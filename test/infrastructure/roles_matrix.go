@@ -83,7 +83,7 @@ var ToolActionCatalog = []ToolAction{
 var personaSummaries = map[string]string{
 	"sre":                 "full operational persona: investigate, run, approve, and watch remediations end to end",
 	"ai-orchestrator":     "autonomous agent persona: investigate and execute remediations, no approval authority",
-	"cicd":                "pipeline persona: start remediations and watch them, nothing else",
+	"cicd":                "pipeline persona: monitor remediations and agent sessions, nothing else",
 	"observability":       "read-only persona: remediation status, workflow catalog, and effectiveness",
 	"l3-audit":            "postmortem persona: remediation history, effectiveness, and audit trails",
 	"remediation-approver": "approval-gate persona: approve or reject remediation plans",
