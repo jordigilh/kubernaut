@@ -94,6 +94,14 @@ var personaSummaries = map[string]string{
 // docs/user/ROLES_AND_CAPABILITIES.md must byte-for-byte equal this output
 // (UT-INFRA-RBAC-003); regenerate with `make docs-roles-matrix`.
 func RenderRolesCapabilityMatrix(personas map[string][]string) (string, error) {
+	if len(personas) == 0 {
+		return "", fmt.Errorf("persona tool contract is empty; refusing to render a vacuous roles matrix")
+	}
+	for persona := range personas {
+		if _, ok := personaSummaries[persona]; !ok {
+			return "", fmt.Errorf("persona %q has no summary in personaSummaries; the doc would render an empty description", persona)
+		}
+	}
 	personaTools := make(map[string]map[string]bool, len(personas))
 	for persona, tools := range personas {
 		set := make(map[string]bool, len(tools))

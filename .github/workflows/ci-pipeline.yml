@@ -887,6 +887,32 @@ jobs:
           path: operator-artifacts
           retention-days: 2
 
+  # ========================================
+  # DOCS PARITY (BR-RBAC-012/014, UT-INFRA-RBAC-003)
+  # The user-facing roles-and-capabilities reference is generated from
+  # the persona tool contract; this gate fails when the committed doc
+  # drifts from the contract (assert mode -- no UPDATE_ROLES_MATRIX).
+  # ========================================
+
+  docs-roles-parity:
+    name: Docs roles matrix parity
+    needs: [detect-changes]
+    if: needs.detect-changes.outputs.code_changed == 'true'
+    runs-on: ${{ 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: '1.26.11'
+
+      - name: Run roles matrix parity specs
+        run: |
+          set -euo pipefail
+          go test ./test/infrastructure -ginkgo.focus='RBAC-003' -count=1 -v
+
   # STAGE 3: INTEGRATION TESTS
   # Waits for BOTH unit-tests AND build-images to complete
   # Matrix strategy: 10 services (all Go, same pattern: envtest + Podman)
@@ -1750,7 +1776,7 @@ jobs:
   # ========================================
   summary:
     name: Test Suite Summary
-    needs: [detect-changes, lint-go, unit-tests, build-images, build-infra-images, build-operator, integration-tests, cel-immutability-regression, e2e-tests, must-gather-e2e-test]
+    needs: [detect-changes, lint-go, unit-tests, build-images, build-infra-images, build-operator, integration-tests, cel-immutability-regression, e2e-tests, must-gather-e2e-test, docs-roles-parity]
     if: always() && needs.detect-changes.outputs.code_changed == 'true'
     runs-on: ${{ 'ubuntu-26.04' }}
     permissions:
@@ -2016,6 +2042,20 @@ jobs:
             exit 1
           fi
 
+          # Check docs roles matrix parity (BR-RBAC-012/014, UT-INFRA-RBAC-003)
+          if [ "${{ needs.docs-roles-parity.result }}" == "failure" ]; then
+            echo ""
+            echo "❌ Docs roles matrix parity failed - docs/user/ROLES_AND_CAPABILITIES.md is out of date with the persona tool contract; run 'make docs-roles-matrix' and commit the result"
+            exit 1
+          elif [ "${{ needs.docs-roles-parity.result }}" == "skipped" ]; then
+            echo ""
+            echo "⏭️  Docs roles matrix parity skipped (dependencies failed)"
+          elif [ "${{ needs.docs-roles-parity.result }}" == "cancelled" ]; then
+            echo ""
+            echo "⚠️  Docs roles matrix parity cancelled"
+            exit 1
+          fi
+
           # Check for E2E tests (handle skipped if dependencies failed)
           if [ "${{ needs.e2e-tests.result }}" == "failure" ]; then
             echo ""
@@ -2038,7 +2078,8 @@ jobs:
           if [ "${{ needs.integration-tests.result }}" == "success" ] && \
              [ "${{ needs.cel-immutability-regression.result }}" == "success" ] && \
              [ "${{ needs.e2e-tests.result }}" == "success" ] && \
-             [ "${{ needs.e2e-tests.result }}" == "success" ]; then
+             [ "${{ needs.e2e-tests.result }}" == "success" ] && \
+             [ "${{ needs.docs-roles-parity.result }}" == "success" ]; then
             echo "✅ All tests passed!"
             exit 0
           else
@@ -2152,6 +2193,7 @@ jobs:
           echo "  cel-immut-regression: ${{ needs.cel-immutability-regression.result }}"
           echo "  e2e-tests:            ${{ needs.e2e-tests.result }}"
           echo "  must-gather-e2e-test: ${{ needs.must-gather-e2e-test.result }}"
+          echo "  docs-roles-parity: ${{ needs.docs-roles-parity.result }}"
           echo "  summary:              ${{ needs.summary.result }}"
           echo ""
 
