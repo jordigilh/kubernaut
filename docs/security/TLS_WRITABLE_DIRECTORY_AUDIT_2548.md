@@ -43,7 +43,7 @@ inspection) for:
 | Combined-CA generation | No residual combined-bundle generation path in production code; the only historical generator was the pre-#2546 `InjectAmbientCACerts` |
 | DataStorage signing certificate | `pkg/datastorage/server/server_lifecycle.go` only *reads* cert-manager-provisioned `tls.crt`/`tls.key` |
 | Repository workload manifests | No static `SSL_CERT_FILE`/`SSL_CERT_DIR` injection and no writable CA/TLS mount in any scanned workload document (guarded by UT-TLS-2548-001/002) |
-| CI-rendered operator bundles | Guarded by the `tls-rendered-contract` CI job running IT-TLS-2548-001 against the operator-qualification artifact |
+| CI-rendered operator bundles | Guarded by the `build-operator` qualification job running IT-TLS-2548-001 against the rendered bundles before packaging |
 
 ### Out of scope (reviewed, justified writers — none write certificate material)
 
@@ -88,7 +88,7 @@ future addition cannot silently escape the contract.
 | UT-TLS-2548-006 | UT (detector self-test) | Template placeholders in one document never mask a syntax error or a violation in another; CRLF streams split correctly; malformed template documents skip individually |
 | UT-TLS-2548-007 | UT (detector self-test) | `envFrom` sources resolve across corpus files and union-merge same-named sources (cross-file and in-stream shadowing both closed) |
 | UT-TLS-2548-008 | UT (detector self-test) | `ScanManifestCorpus` resolves `envFrom` across rendered-bundle streams and aborts fail-closed on any malformed stream |
-| IT-TLS-2548-001 | IT (CI) | Rendered operator bundles satisfy the same contract (`tls-rendered-contract` job, gated by the `summary` job) |
+| IT-TLS-2548-001 | IT (CI) | Rendered operator bundles satisfy the same contract (run inside the `build-operator` qualification job before the artifact is packaged; repo-corpus specs run in the `shared` integration lane) |
 | IT-TLS-2545-001 | IT | Read-only UBI private+public CA bootstrap (pre-existing from #2545) |
 | IT-TLS-2545-002 | IT | `TLS_CA_FILE` hot-reload with last-known-good retention, proven in a read-only Linux container via the `rotatechild` podman child (implemented in this issue; the #2545 test plan had specified it but it was never implemented). A second valid rotation after the invalid one proves the watcher kept processing events (non-vacuous rejection) |
 
@@ -168,6 +168,7 @@ envelope is:
   at runtime from the Kubernaut CR, are absent from the CI-rendered
   bundles, and cannot be qualified by this gate. They are owned by
   `jordigilh/kubernaut-operator#571`.
-- The `tls-rendered-contract` job consumes the `build-operator` artifact
-  and is wired into the `summary` job's needs; branch protection must
-  include `summary` for merge gating.
+- The rendered-bundle scan runs inside the `build-operator`
+  qualification job (before the artifact is packaged), so its result is
+  carried by that job's status; branch protection must include `summary`
+  (which gates on `build-operator`) for merge gating.

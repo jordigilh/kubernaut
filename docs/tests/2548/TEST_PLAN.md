@@ -28,8 +28,9 @@
 - `test/infrastructure/tls_ambient_contract_2548_test.go`
 - `test/integration/tls2548rendered` (CI-only rendered-contract suite)
 - `test/integration/shared/tls` (IT-TLS-2545-002 + `rotatechild`)
-- `.github/workflows/ci-pipeline.yml` (shared integration matrix entry,
-  `tls-rendered-contract` job, `summary` needs)
+- `.github/workflows/ci-pipeline.yml` (shared integration matrix entry;
+  the rendered-contract IT runs inside the `build-operator`
+  qualification job)
 
 ### Out of scope
 
@@ -68,11 +69,13 @@ Target: 9/9 in-scope UT scenarios and 100% of critical security scenarios
   (`rotatechild` under podman; macOS kqueue directory watches cannot
   attribute events to file names, so the proof must run on Linux
   fsnotify).
-- **E2E / CI**: the `tls-rendered-contract` job runs both the
-  repository-corpus UT specs (`-ginkgo.focus='TLS-2548'`) and the
-  rendered-bundle IT suite, so neither guardrail can be silently
-  unwired; the `shared` integration matrix entry and the operator
-  repository own the remaining deployment journeys.
+- **E2E / CI**: the `shared` integration lane runs both the runtime
+  TLS suites and the repository-corpus guardrail specs
+  (`make test-integration-shared`), and the `build-operator`
+  qualification job runs the rendered-bundle IT before packaging the
+  artifact, so neither guardrail half can be silently unwired; the
+  operator repository owns the remaining deployment journeys
+  (operand Deployments).
 
 ## 4. Vacuity controls
 

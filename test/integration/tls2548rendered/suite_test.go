@@ -17,10 +17,10 @@ limitations under the License.
 // Package tls2548rendered gates the CI-rendered operator deployment
 // contract for BR-SECURITY-2548 (issue #2548). Like the live E2E packages,
 // it is deliberately not reachable by any regular make target: it is
-// invoked only by the tls-rendered-contract CI job, which downloads the
-// operator-qualification artifact (operator-bootstrap-rendered.yaml and
-// operator-dependencies-rendered.yaml) rendered from the production
-// operator chart, and points TLS_2548_RENDERED_DIR at it. The package
+// invoked only by the build-operator qualification job, which renders the
+// operator chart bundles (operator-bootstrap-rendered.yaml and
+// operator-dependencies-rendered.yaml) and points TLS_2548_RENDERED_DIR
+// at them before packaging the qualification artifact. The package
 // fails closed when that variable is unset -- it never skips silently.
 package tls2548rendered
 

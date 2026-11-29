@@ -76,9 +76,11 @@ audit-evidence/monitoring aspects of CA rotation.
 
 - Static manifest contract tests (UT-TLS-2548-001..009) pass over the
   repository corpus with anti-vacuity anchors.
-- The CI `tls-rendered-contract` job proves the rendered operator bundles
-  (operator-bootstrap-rendered.yaml, operator-dependencies-rendered.yaml)
-  satisfy the same contract.
+- The `build-operator` qualification job proves the rendered operator
+  bundles (operator-bootstrap-rendered.yaml,
+  operator-dependencies-rendered.yaml) satisfy the same contract before
+  packaging the qualification artifact; the repository-corpus specs run in
+  the `shared` integration lane.
 - IT-TLS-2545-001 (read-only UBI private+public trust) and IT-TLS-2545-002
   (rotation with last-known-good) pass in the `shared` integration lane,
   which runs in CI.
