@@ -194,9 +194,9 @@ generate-crd-docs: crd-ref-docs ## Generate CRD API reference docs from Go types
 	@echo "✅ CRD docs generated: docs/generated/crds.md"
 
 .PHONY: docs-roles-matrix
-docs-roles-matrix: ## Regenerate docs/user/ROLES_AND_CAPABILITIES.md from the persona tool contract
+docs-roles-matrix: ## Regenerate docs/user/ROLES_AND_CAPABILITIES.md from the production tool registries
 	@echo "📋 Regenerating user roles capability matrix..."
-	@UPDATE_ROLES_MATRIX=1 go test ./test/infrastructure -ginkgo.focus='RBAC-003' -count=1 >/dev/null
+	@UPDATE_ROLES_MATRIX=1 go test ./test/infrastructure/rbacdocs -count=1 >/dev/null
 	@echo "✅ User roles matrix generated: docs/user/ROLES_AND_CAPABILITIES.md"
 
 .PHONY: fmt

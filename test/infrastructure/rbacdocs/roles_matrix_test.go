@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package infrastructure
+package rbacdocs
 
 import (
 	"os"
@@ -22,6 +22,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
 // UT-INFRA-RBAC-003: the user-facing roles-and-capabilities reference
@@ -42,7 +44,7 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 
 	BeforeEach(func() {
 		var err error
-		registry, err = ProductionAuthorizableTools(getProjectRoot())
+		registry, err = ProductionAuthorizableTools(projectRoot())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(registry).NotTo(BeEmpty(), "the production tool registry must not be empty")
 	})
@@ -51,7 +53,7 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 		rendered, err := RenderRolesCapabilityMatrix(registry)
 		Expect(err).NotTo(HaveOccurred())
 
-		docFile := filepath.Join(getProjectRoot(), docPath)
+		docFile := filepath.Join(projectRoot(), docPath)
 		if os.Getenv("UPDATE_ROLES_MATRIX") == "1" {
 			Expect(os.MkdirAll(filepath.Dir(docFile), 0o750)).To(Succeed())
 			Expect(os.WriteFile(docFile, []byte(rendered), 0o644)).To(Succeed())
@@ -97,7 +99,7 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 		// tool the production registries do not serve (a fixture
 		// drifting ahead of production would produce tests that pass
 		// against capabilities users cannot actually be granted).
-		personas, err := LoadPersonaTools()
+		personas, err := infrastructure.LoadPersonaTools()
 		Expect(err).NotTo(HaveOccurred())
 		for persona, tools := range personas {
 			for _, tool := range tools {
@@ -107,3 +109,22 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 		}
 	})
 })
+
+// projectRoot locates the repository root by walking up from the working
+// directory to the go.mod file.
+func projectRoot() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
+}
