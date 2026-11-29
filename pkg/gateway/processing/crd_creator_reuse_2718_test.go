@@ -1,0 +1,117 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package processing_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
+	"github.com/sony/gobreaker/v2"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/gateway/k8s"
+	"github.com/jordigilh/kubernaut/pkg/gateway/metrics"
+	"github.com/jordigilh/kubernaut/pkg/gateway/processing"
+	"github.com/jordigilh/kubernaut/pkg/gateway/types"
+)
+
+// Issue #2718: production wires CRDCreator to the circuit-breaker client,
+// whose CreateRemediationRequest used to turn a 409 into nil. The caller then
+// counted status="created" for an object it never wrote. These specs drive
+// the production wiring (CRDCreator -> ClientWithCircuitBreaker -> fake that
+// answers 409) and check the outcome is reported as a reuse, while the
+// breaker still doesn't count the 409 as a failure
+// (BR-GATEWAY-CIRCUIT-BREAKER-IDEMPOTENT-FIX v3.0).
+var _ = Describe("Issue #2718: AlreadyExists through the circuit-breaker client", func() {
+	var (
+		ctx         context.Context
+		metricsInst *metrics.Metrics
+		createCalls *atomic.Int32
+		cbClient    *k8s.ClientWithCircuitBreaker
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		metricsInst = metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
+		createCalls = &atomic.Int32{}
+
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(buildScheme()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+					createCalls.Add(1)
+					return apierrors.NewAlreadyExists(
+						schema.GroupResource{Group: "remediation.kubernaut.ai", Resource: "remediationrequests"},
+						obj.GetName())
+				},
+			}).
+			Build()
+		cbClient = k8s.NewClientWithCircuitBreaker(k8s.NewClient(fakeClient), metricsInst)
+	})
+
+	It("[UT-GW-2718-001] counts status=\"reused\" instead of \"created\" and returns the sentinel", func() {
+		retries := &atomic.Int32{}
+		observer := &recordingRetryObserver{onRetry: func(context.Context, *types.NormalizedSignal, int, error) {
+			retries.Add(1)
+		}}
+		creator := processing.NewCRDCreator(cbClient, logr.Discard(), metricsInst, nil, observer, "kubernaut-system")
+		signal := newTestSignal("fp-2718-reused-0001", "CollisionAlert")
+		signal.Source = "alertmanager"
+
+		rr, err := creator.CreateRemediationRequest(ctx, signal)
+
+		Expect(errors.Is(err, k8s.ErrRemediationRequestAlreadyExists)).To(BeTrue(),
+			"caller must be able to tell a 409 apart from a real creation, got: %v", err)
+		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "original 409 must stay in the error chain")
+		Expect(rr.Name).To(HavePrefix("rr-fp-2718-reus"), "RR must point at the existing object's name")
+		Expect(rr.Namespace).To(Equal("kubernaut-system"))
+
+		Expect(testutil.ToFloat64(metricsInst.CRDsCreatedTotal.WithLabelValues("alertmanager", "reused"))).To(Equal(1.0))
+		Expect(testutil.ToFloat64(metricsInst.CRDsCreatedTotal.WithLabelValues("alertmanager", "created"))).To(Equal(0.0),
+			"a 409 must not be counted as a created CRD")
+		Expect(testutil.ToFloat64(metricsInst.CRDCreationErrors.WithLabelValues("k8s_api_error"))).To(Equal(0.0),
+			"a 409 is not a creation failure either")
+		Expect(createCalls.Load()).To(Equal(int32(1)), "409 is not retryable")
+		Expect(retries.Load()).To(Equal(int32(0)), "no gateway.crd.failed retry audit for a 409")
+	})
+
+	It("[UT-GW-2718-002] keeps the breaker closed when every create returns 409", func() {
+		for i := 0; i < 20; i++ {
+			rr := &remediationv1alpha1.RemediationRequest{
+				ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("rr-collision-%d", i), Namespace: "kubernaut-system"},
+			}
+			err := cbClient.CreateRemediationRequest(ctx, rr)
+			Expect(errors.Is(err, k8s.ErrRemediationRequestAlreadyExists)).To(BeTrue())
+		}
+		Expect(cbClient.State()).To(Equal(gobreaker.StateClosed),
+			"BR-GATEWAY-CIRCUIT-BREAKER-IDEMPOTENT-FIX v3.0: 409 must not count as a breaker failure")
+		Expect(createCalls.Load()).To(Equal(int32(20)), "breaker must not short-circuit calls")
+	})
+})

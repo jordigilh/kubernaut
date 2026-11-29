@@ -19,6 +19,7 @@ package processing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -157,6 +158,12 @@ func NewCRDCreatorWithClock(k8sClient k8s.ClientInterface, logger logr.Logger, m
 // Returns:
 // - *RemediationRequest: Created CRD with populated fields
 // - error: Kubernetes API errors or validation errors
+//
+// Issue #2718: if the generated name is already taken (409 from the
+// circuit-breaker client), BOTH return values are non-nil: the RR carries the
+// existing object's name/namespace and the error wraps
+// k8s.ErrRemediationRequestAlreadyExists. The outcome is counted as
+// gateway_crds_created_total{status="reused"}, not "created".
 func (c *CRDCreator) CreateRemediationRequest(
 	ctx context.Context,
 	signal *types.NormalizedSignal,
@@ -182,6 +189,14 @@ func (c *CRDCreator) CreateRemediationRequest(
 	// Create CRD in Kubernetes with retry logic
 	// BR-GATEWAY-112: Retry logic for transient K8s API errors
 	if err := c.createCRDWithRetry(ctx, rr, signal); err != nil {
+		if errors.Is(err, k8s.ErrRemediationRequestAlreadyExists) {
+			c.metrics.CRDsCreatedTotal.WithLabelValues(signal.Source, "reused").Inc()
+			c.logger.Info("RemediationRequest name already taken, reusing existing CRD",
+				"name", crdName,
+				"namespace", c.controllerNamespace,
+				"fingerprint", signal.Fingerprint)
+			return rr, err
+		}
 		return nil, c.buildCreationFailureError(err, crdName, signal, startTime)
 	}
 
