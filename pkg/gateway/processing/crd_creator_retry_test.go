@@ -470,8 +470,10 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 
 	Context("HTTP 409 Conflict Handling", func() {
 		It("should NOT retry on HTTP 409 (already exists)", func() {
-			// BR-GATEWAY-112: Error Classification (409 is non-retryable, idempotent)
-			// Already exists is not an error condition
+			// BR-GATEWAY-112: Error Classification (409 is non-retryable)
+			// #2718: in production the circuit-breaker client absorbs 409
+			// (BR-GATEWAY-CIRCUIT-BREAKER-IDEMPOTENT-FIX), so the CRDCreator never
+			// sees it. With a bare client a 409 is a non-retryable "conflict".
 
 			// Setup: Fake client with interceptor (ADR-004)
 			callCount.Store(0)
@@ -497,12 +499,13 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			// Create test signal (with required resource info per BR-GATEWAY-TARGET-RESOURCE-VALIDATION)
 			signal := newTestSignal("test-fingerprint-409", "TestAlert409")
 
-			// Execute: Create CRD (should fail immediately but gracefully)
-			_, _ = creator.CreateRemediationRequest(ctx, signal)
+			// Execute: Create CRD (should fail immediately, no retry)
+			rr, err := creator.CreateRemediationRequest(ctx, signal)
 
-			// Verify: Immediate failure (no retry), but CRD is fetched
-			// Note: The actual implementation fetches the existing CRD, so this test
-			// verifies the retry logic doesn't kick in for 409
+			// Verify: Immediate failure (no retry)
+			Expect(err).To(HaveOccurred(), "a bare-client 409 is reported, not swallowed")
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "the 409 stays in the error chain")
+			Expect(rr).To(BeNil())
 			Expect(callCount.Load()).To(Equal(int32(1)), "Should have made exactly 1 attempt (no retry)")
 		})
 	})
