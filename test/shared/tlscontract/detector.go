@@ -93,6 +93,7 @@ var certPathTokens = map[string]bool{
 	"cert":  true,
 	"certs": true,
 	"pki":   true,
+	"ssl":   true,
 	"tls":   true,
 	"x509":  true,
 }

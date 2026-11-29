@@ -120,6 +120,37 @@ spec:
 		Expect(joined).To(ContainSubstring("readOnly"))
 		Expect(joined).To(ContainSubstring("emptyDir"))
 
+		// /etc/ssl is the canonical system trust directory: a writable
+		// mount there must be caught even when the volume name carries
+		// no certificate token (CodeRabbit round-3 finding).
+		sslMountFixture := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad-ssl-mount
+spec:
+  template:
+    spec:
+      volumes:
+        - name: trust
+          emptyDir: {}
+      containers:
+        - name: app
+          image: registry.example/app:1
+          env:
+            - name: TLS_CA_FILE
+              value: /etc/ssl/root.pem
+          volumeMounts:
+            - name: trust
+              mountPath: /etc/ssl
+`
+		sslMountResult, err := tlscontract.ScanManifestData("planted-ssl-mount.yaml", []byte(sslMountFixture))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(sslMountResult.Violations).To(HaveLen(2),
+			"a writable mount at /etc/ssl is CA/TLS material regardless of the volume name for BR-SECURITY-2548")
+		sslJoined := strings.Join(sslMountResult.SortedViolations(), "\n")
+		Expect(sslJoined).To(ContainSubstring("readOnly"))
+		Expect(sslJoined).To(ContainSubstring("emptyDir"))
+
 		envFromFixture := `apiVersion: v1
 kind: ConfigMap
 metadata:

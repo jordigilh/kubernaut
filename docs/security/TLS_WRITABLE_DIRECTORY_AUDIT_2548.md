@@ -100,7 +100,7 @@ envelope is:
 - **CA-material naming.** Mount paths, subPaths, subPathExprs, volume
   names, and volume source names (secret/configMap/projected, and
   hostPath host directory paths) are matched by whole-segment
-  or token matching (`ca`, `cert`, `certs`, `pki`, `tls`, `x509`, `.crt`,
+  or token matching (`ca`, `cert`, `certs`, `pki`, `ssl`, `tls`, `x509`, `.crt`,
   `.pem`, `.key` suffixes). An arbitrarily-named CA volume (e.g. a secret
   named `cache` mounted at `/var/lib/app`) is not detected. Token matching
   accepts compound names like `signing-cert`, `webhook-certs`, and
