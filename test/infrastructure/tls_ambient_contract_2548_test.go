@@ -70,6 +70,19 @@ var _ = Describe("TLS ambient CA deployment contract [BR-SECURITY-2548]", func()
 		// must be matched by the CA-material heuristic.
 		Expect(result.CertMountCount).To(BeNumerically(">", 0),
 			"CA-material heuristic matched no mounts; the positive corpus anchor is missing for BR-SECURITY-2548")
+
+		// Anchor by identity, not just count: the DataStorage signing-cert
+		// mount itself must be scanned and matched, so the count assertion
+		// cannot pass on an unrelated certificate mount alone.
+		dataStorageManifest := filepath.Join(repoRoot, "test", "fixtures", "kubernetes", "datastorage", "deployment.yaml")
+		data, err := os.ReadFile(dataStorageManifest) //nolint:gosec // G304: fixed repository fixture
+		Expect(err).ToNot(HaveOccurred())
+		anchorResult, err := tlscontract.ScanManifestData(dataStorageManifest, data)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(anchorResult.HasViolations()).To(BeFalse(),
+			"the DataStorage signing-cert mount fixture must satisfy the CA mount contract for BR-SECURITY-2548")
+		Expect(anchorResult.CertMountCount).To(BeNumerically(">", 0),
+			"the DataStorage /etc/certs mount must be matched by the CA-material heuristic for BR-SECURITY-2548")
 	})
 
 	// UT-TLS-2548-003: the detector itself is proven non-vacuous and
@@ -351,6 +364,68 @@ spec:
 			"envFrom prefix SSL_ applied to key CERT_DIR injects SSL_CERT_DIR and must be flagged for BR-SECURITY-2548")
 		Expect(prefixResult.Violations[0].String()).To(ContainSubstring("SSL_CERT_DIR"))
 
+		// envFrom prefix effective-name-only: a key that only carries the
+		// ambient name in its RAW form, under an unrelated prefix, injects
+		// APP_SSL_CERT_DIR -- not an ambient var -- and must NOT be flagged.
+		unrelatedPrefixFixture := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-prefixed-env
+data:
+  SSL_CERT_DIR: /etc/custom-ca
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: unrelated-prefix-envfrom
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: registry.example/app:1
+          envFrom:
+            - prefix: APP_
+              configMapRef:
+                name: app-prefixed-env
+`
+		unrelatedPrefixResult, err := tlscontract.ScanManifestData("planted-unrelated-prefix-envfrom.yaml", []byte(unrelatedPrefixFixture))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(unrelatedPrefixResult.HasViolations()).To(BeFalse(),
+			"raw key SSL_CERT_DIR under unrelated prefix APP_ injects APP_SSL_CERT_DIR and must not be flagged for BR-SECURITY-2548")
+
+		// A literal absolute TLS_CA_FILE value explicitly names the trust
+		// source: the writable volume mounted at its parent directory is
+		// CA material even with neutral names everywhere (CodeRabbit
+		// round-4 finding, major).
+		caFileMountFixture := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bad-cafile-mount
+spec:
+  template:
+    spec:
+      volumes:
+        - name: shared
+          emptyDir: {}
+      containers:
+        - name: app
+          image: registry.example/app:1
+          env:
+            - name: TLS_CA_FILE
+              value: /work/roots.pem
+          volumeMounts:
+            - name: shared
+              mountPath: /work
+`
+		caFileMountResult, err := tlscontract.ScanManifestData("planted-cafile-mount.yaml", []byte(caFileMountFixture))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(caFileMountResult.Violations).To(HaveLen(2),
+			"a writable mount containing the literal TLS_CA_FILE path must be treated as CA material for BR-SECURITY-2548")
+		caFileJoined := strings.Join(caFileMountResult.SortedViolations(), "\n")
+		Expect(caFileJoined).To(ContainSubstring("readOnly"))
+		Expect(caFileJoined).To(ContainSubstring("emptyDir"))
+
 		// kind: List wrapper documents are unpacked: a violating
 		// workload inside items[] cannot hide from the contract.
 		listFixture := `apiVersion: v1
@@ -549,6 +624,19 @@ data:
 		Expect(err).To(HaveOccurred(),
 			"a template marker must not mask violations in residual documents of a merged segment for BR-SECURITY-2548")
 		Expect(err.Error()).To(ContainSubstring("planted-template-mask-residual.yaml"))
+
+		// A malformed FIRST document (parse error before the
+		// residual-document check can run) must not let the template
+		// skip drop a same-line-marked residual document either: any
+		// remaining document-marker line in the segment blocks the skip.
+		malformedFirstWithResidual := `values: "{{ .Values.render-time }}"
+extra: [unclosed
+--- {apiVersion: v1, kind: Pod, metadata: {name: bad-merged}, spec: {containers: [{name: app, image: registry.example/app:1, env: [{name: SSL_CERT_DIR, value: /etc/custom-ca}]}]}}
+`
+		_, err = tlscontract.ScanManifestData("planted-malformed-first-residual.yaml", []byte(malformedFirstWithResidual))
+		Expect(err).To(HaveOccurred(),
+			"a malformed template first document must not mask a residual same-line-marked document for BR-SECURITY-2548")
+		Expect(err.Error()).To(ContainSubstring("planted-malformed-first-residual.yaml"))
 	})
 
 	// UT-TLS-2548-007: envFrom references resolve across files of the
@@ -798,6 +886,7 @@ spec:
         - name: cert-bootstrap-tmp
           emptyDir:
             medium: Memory
+            sizeLimit: 16Mi
       containers:
         - name: certificate-bootstrap
           image: registry.example/bootstrap:1
@@ -810,13 +899,23 @@ spec:
 		memoryResult, err := tlscontract.ScanManifestData("job-memory-backed.yaml", []byte(jobMemoryBacked))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(memoryResult.HasViolations()).To(BeFalse(),
-			"a memory-backed emptyDir cert staging volume in an init-only Job is the documented exception for BR-SECURITY-2548")
+			"a bounded memory-backed emptyDir cert staging volume in an init-only Job is the documented exception for BR-SECURITY-2548")
 		Expect(memoryResult.CertMountCount).To(BeNumerically(">", 0),
 			"the exception fixture must still be counted as a CA-material mount for BR-SECURITY-2548")
 
+		// The exception requires a BOUNDED tmpfs: medium: Memory without a
+		// positive sizeLimit can grow to the node's allocatable memory.
+		jobUnboundedTmpfs := strings.Replace(jobMemoryBacked,
+			"            medium: Memory\n            sizeLimit: 16Mi\n", "            medium: Memory\n", 1)
+		jobUnboundedTmpfs = strings.Replace(jobUnboundedTmpfs, "name: cert-bootstrap-memory", "name: cert-bootstrap-unbounded", 1)
+		unboundedResult, err := tlscontract.ScanManifestData("job-unbounded-tmpfs.yaml", []byte(jobUnboundedTmpfs))
+		Expect(err).ToNot(HaveOccurred())
+		Expect(unboundedResult.Violations).To(HaveLen(2),
+			"an unbounded memory-backed emptyDir (no positive sizeLimit) must not qualify for the init-only staging exception for BR-SECURITY-2548")
+
 		jobDiskBacked := strings.Replace(jobMemoryBacked, "name: cert-bootstrap-memory", "name: cert-bootstrap-disk", 1)
 		jobDiskBacked = strings.Replace(jobDiskBacked,
-			"          emptyDir:\n            medium: Memory\n", "          emptyDir: {}\n", 1)
+			"          emptyDir:\n            medium: Memory\n            sizeLimit: 16Mi\n", "          emptyDir: {}\n", 1)
 		diskResult, err := tlscontract.ScanManifestData("job-disk-backed.yaml", []byte(jobDiskBacked))
 		Expect(err).ToNot(HaveOccurred())
 		Expect(diskResult.Violations).To(HaveLen(2),

@@ -46,7 +46,11 @@ shared runtime behavior and the upstream deployment-contract guardrails.
    owned by `jordigilh/kubernaut-operator#571`.
 5. Ambient trust environment ownership MUST NOT drift out of
    `pkg/shared/tls`: no other non-test Go source may set or reference
-   `SSL_CERT_FILE` / `SSL_CERT_DIR`.
+   `SSL_CERT_FILE` / `SSL_CERT_DIR`. The source-ownership guard covers
+   production Go sources under `pkg/`, `cmd/`, and `internal/` only;
+   test-support binaries under `test/` (e.g. the `ambientchild` verifier,
+   which asserts `SSL_CERT_FILE` is empty after bootstrap) are explicitly
+   outside its scope and never ship in production images.
 6. The no-write property of `pkg/shared/tls` (DD-TLS-001) MUST be guarded
    against reintroduction of file-creation/mutation APIs.
 7. Explicit `TLS_CA_FILE` transports MUST hot-reload valid CA rotations and

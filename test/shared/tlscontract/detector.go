@@ -42,6 +42,8 @@ import (
 	"strconv"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -219,6 +221,14 @@ func splitYAMLDocuments(data []byte) [][]byte {
 // never be template-skipped: the residual documents may carry violations.
 var errResidualDocs = errors.New("segment contains multiple yaml documents after splitting")
 
+// docMarkerLine matches any line that still begins with a YAML document
+// marker inside a pre-split segment: either a same-line separator form
+// (`--- {…}`) or marker text inside a block scalar. Both block the
+// template-skip path (fail-closed): the segment may hold more than one
+// document that a template marker in a malformed first document must not
+// be allowed to mask.
+var docMarkerLine = regexp.MustCompile(`(?m)^(?:---|\.\.\.)`)
+
 // decodeSegment decodes exactly one YAML document from a pre-split
 // segment. It fails closed if the segment still contains more than one
 // document (an unrecognized separator form): yaml.Unmarshal would
@@ -264,8 +274,14 @@ func decodeManifestDocs(path string, data []byte, allowTemplateSkip bool) ([]man
 			// documents, and the residual ones may carry violations
 			// that a template marker in the first document must not
 			// mask. Only a single-document segment whose own parse
-			// fails may be skipped as a template document.
+			// fails may be skipped as a template document. Because a
+			// malformed first document surfaces its parse error before
+			// the residual-document check can run, any remaining
+			// document-marker line in the segment (same-line `--- {…}`
+			// form, or marker text inside a block scalar) also blocks
+			// the skip -- fail-closed abort rather than a silent drop.
 			if allowTemplateSkip && !errors.Is(err, errResidualDocs) &&
+				!docMarkerLine.Match(seg) &&
 				strings.Contains(string(seg), "{{") {
 				continue // template document: skip this document only
 			}
@@ -503,15 +519,54 @@ func scanPodSpec(path, kind string, podSpec map[string]any, envSourceIndex map[s
 		for _, envFrom := range mapSlice(container, "envFrom") {
 			scanEnvFrom(path, kind, containerName, envFrom, envSourceIndex, result)
 		}
-		scanContainerMounts(path, kind, containerName, container, volumes, certVolumes, result)
+		// A literal absolute TLS_CA_FILE value explicitly names the
+		// trust source: the volume mounted at its parent directory is
+		// certificate material even when no naming heuristic matches.
+		caFilePaths := literalTLSCAFilePaths(container)
+		scanContainerMounts(path, kind, containerName, container, volumes, certVolumes, caFilePaths, result)
 	}
+}
+
+// literalTLSCAFilePaths returns the container's literal absolute
+// TLS_CA_FILE env values. The env var itself stays permitted (explicit
+// reloadable transports, PR #2546); only its mount is classified.
+func literalTLSCAFilePaths(container map[string]any) []string {
+	var paths []string
+	for _, env := range mapSlice(container, "env") {
+		name, _ := env["name"].(string)
+		if name != "TLS_CA_FILE" {
+			continue
+		}
+		value, _ := env["value"].(string)
+		if value != "" && filepath.IsAbs(value) {
+			paths = append(paths, filepath.Clean(value))
+		}
+	}
+	return paths
+}
+
+// caFileUnderMount reports whether a literal TLS_CA_FILE path resolves
+// inside the given mount path.
+func caFileUnderMount(caFilePaths []string, mountPath string) bool {
+	if mountPath == "" {
+		return false
+	}
+	cleanMount := filepath.Clean(mountPath)
+	for _, p := range caFilePaths {
+		if p == cleanMount || strings.HasPrefix(p, cleanMount+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 
 // scanContainerMounts checks one container's volumeMounts against the
 // CA-material contract (read-only mounts, secret/configMap/projected
 // backing, and the documented init-only memory-backed staging exception).
+// A mount is CA material by naming heuristic OR by containing the
+// container's literal TLS_CA_FILE path.
 func scanContainerMounts(path, kind, containerName string, container map[string]any,
-	volumes []map[string]any, certVolumes map[string]bool, result *ScanResult) {
+	volumes []map[string]any, certVolumes map[string]bool, caFilePaths []string, result *ScanResult) {
 	for _, mount := range mapSlice(container, "volumeMounts") {
 		mountPath, _ := mount["mountPath"].(string)
 		subPath, _ := mount["subPath"].(string)
@@ -519,7 +574,7 @@ func scanContainerMounts(path, kind, containerName string, container map[string]
 		volumeName := volumeNameFor(mount)
 		if !IsCertMaterialPath(mountPath) && !IsCertMaterialPath(subPath) &&
 			!IsCertMaterialPath(subPathExpr) && !IsCertMaterialPath(volumeName) &&
-			!certVolumes[volumeName] {
+			!certVolumes[volumeName] && !caFileUnderMount(caFilePaths, mountPath) {
 			continue
 		}
 		result.CertMountCount++
@@ -555,10 +610,12 @@ func scanContainerMounts(path, kind, containerName string, container map[string]
 }
 
 // scanEnvFrom checks that a configMapRef/secretRef source does not carry
-// ambient CA env keys. envFrom.prefix is applied to every key of the
-// source, so both the unprefixed key and prefix+key forms are matched:
-// a source key "CERT_DIR" under prefix "SSL_" injects SSL_CERT_DIR.
-// Sources not present in the scanned stream cannot be
+// ambient CA env keys. Kubernetes prepends envFrom.prefix to every source
+// key, so only the effective name (prefix+key) is matched: a source key
+// "CERT_DIR" under prefix "SSL_" injects SSL_CERT_DIR and is flagged, while
+// a key "SSL_CERT_DIR" under an unrelated prefix (e.g. "APP_") injects
+// APP_SSL_CERT_DIR and is not. With no prefix, the raw key is the
+// effective name. Sources not present in the scanned stream cannot be
 // verified and are skipped (documented detection envelope).
 func scanEnvFrom(path, kind, containerName string, envFrom map[string]any, envSourceIndex map[string]map[string]bool, result *ScanResult) {
 	prefix, _ := envFrom["prefix"].(string)
@@ -578,10 +635,13 @@ func scanEnvFrom(path, kind, containerName string, envFrom map[string]any, envSo
 		}
 		for _, envVar := range AmbientEnvVars {
 			key := envVar
-			if prefix != "" && strings.HasPrefix(envVar, prefix) {
+			if prefix != "" {
+				if !strings.HasPrefix(envVar, prefix) {
+					continue
+				}
 				key = strings.TrimPrefix(envVar, prefix)
 			}
-			if dataKeys[envVar] || dataKeys[key] {
+			if dataKeys[key] {
 				result.Violations = append(result.Violations, Violation{
 					File:    path,
 					Kind:    kind,
@@ -664,9 +724,12 @@ func containerReadOnlyRootFS(container map[string]any) bool {
 // init-only certificate-generation exception's volume condition applies:
 // the workload is a Job (runs to completion, never long-running) and the
 // named volume is an emptyDir explicitly backed by memory (medium:
-// Memory, i.e. bounded tmpfs). Callers must additionally require
+// Memory) with a positive sizeLimit, i.e. a BOUNDED tmpfs. medium: Memory
+// alone does not bound the volume -- without sizeLimit the tmpfs can grow
+// to the node's allocatable memory, which the exception's own wording
+// ("bounded tmpfs") forbids. Callers must additionally require
 // containerReadOnlyRootFS. Everything else -- disk-backed emptyDir,
-// hostPath, long-running kinds -- stays a violation.
+// hostPath, unbounded tmpfs, long-running kinds -- stays a violation.
 func initOnlyMemoryBackedCertStaging(kind string, volumes []map[string]any, volumeName string) bool {
 	if kind != "Job" {
 		return false
@@ -681,7 +744,18 @@ func initOnlyMemoryBackedCertStaging(kind string, volumes []map[string]any, volu
 			return false
 		}
 		medium, _ := emptyDir["medium"].(string)
-		return medium == "Memory"
+		if medium != "Memory" {
+			return false
+		}
+		sizeLimit, _ := emptyDir["sizeLimit"].(string)
+		if sizeLimit == "" {
+			return false // unbounded tmpfs: not a bounded staging volume
+		}
+		quantity, err := resource.ParseQuantity(sizeLimit)
+		if err != nil || quantity.Sign() <= 0 {
+			return false
+		}
+		return true
 	}
 	return false
 }
@@ -861,6 +935,14 @@ var bannedWriteAPIs = map[string]bool{
 	"Chown":       true,
 }
 
+// ioutilOnlyBannedAPIs are file-creation APIs unique to io/ioutil: they
+// must not be added to bannedWriteAPIs, which also applies to os (os.TempDir
+// only returns a path and must stay permitted).
+var ioutilOnlyBannedAPIs = map[string]bool{
+	"TempFile": true,
+	"TempDir":  true,
+}
+
 // SourceViolation is a source-level guardrail finding.
 type SourceViolation struct {
 	File    string
@@ -882,16 +964,33 @@ func (v SourceViolation) String() string {
 // exist; dot-imports fail lint anyway).
 func ScanTLSSourceWrites(tlsPkgDir string) ([]SourceViolation, error) {
 	return scanGoSources(tlsPkgDir, func(file *ast.File, fset *token.FileSet, path string) []SourceViolation {
-		writePackageAliases := importAliases(file, "os", "io/ioutil")
-		dotImportsBanned := hasDotImport(file, "os", "io/ioutil")
+		osAliases := importAliases(file, "os")
+		ioutilAliases := importAliases(file, "io/ioutil")
+		dotImportsOS := hasDotImport(file, "os")
+		dotImportsIoutil := hasDotImport(file, "io/ioutil")
 		var found []SourceViolation
+		flag := func(line int, format string, args ...any) {
+			found = append(found, SourceViolation{
+				File:    path,
+				Line:    line,
+				Message: fmt.Sprintf(format, args...),
+			})
+		}
 		ast.Inspect(file, func(n ast.Node) bool {
-			if ident, ok := n.(*ast.Ident); ok && dotImportsBanned && bannedWriteAPIs[ident.Name] {
-				found = append(found, SourceViolation{
-					File:    path,
-					Line:    fset.Position(ident.Pos()).Line,
-					Message: fmt.Sprintf("%s is forbidden in the no-write ambient CA package (dot-import of os/ioutil)", ident.Name),
-				})
+			// Dot-imports resolve bare identifiers to the package:
+			// os.TempDir only returns a path (permitted), while
+			// ioutil.TempFile/ioutil.TempDir create files (forbidden).
+			if ident, ok := n.(*ast.Ident); ok {
+				if (dotImportsOS || dotImportsIoutil) && bannedWriteAPIs[ident.Name] {
+					flag(fset.Position(ident.Pos()).Line,
+						"%s is forbidden in the no-write ambient CA package (dot-import of os/ioutil)", ident.Name)
+					return true
+				}
+				if dotImportsIoutil && ioutilOnlyBannedAPIs[ident.Name] {
+					flag(fset.Position(ident.Pos()).Line,
+						"%s is forbidden in the no-write ambient CA package (dot-import of io/ioutil)", ident.Name)
+					return true
+				}
 				return true
 			}
 			selector, ok := n.(*ast.SelectorExpr)
@@ -902,12 +1001,13 @@ func ScanTLSSourceWrites(tlsPkgDir string) ([]SourceViolation, error) {
 			if !ok {
 				return true
 			}
-			if writePackageAliases[ident.Name] && bannedWriteAPIs[selector.Sel.Name] {
-				found = append(found, SourceViolation{
-					File:    path,
-					Line:    fset.Position(selector.Pos()).Line,
-					Message: fmt.Sprintf("%s is forbidden in the no-write ambient CA package (aliased import of os/ioutil)", ident.Name),
-				})
+			if osAliases[ident.Name] && bannedWriteAPIs[selector.Sel.Name] {
+				flag(fset.Position(selector.Pos()).Line,
+					"os.%s is forbidden in the no-write ambient CA package", selector.Sel.Name)
+			}
+			if ioutilAliases[ident.Name] && (bannedWriteAPIs[selector.Sel.Name] || ioutilOnlyBannedAPIs[selector.Sel.Name]) {
+				flag(fset.Position(selector.Pos()).Line,
+					"io/ioutil.%s is forbidden in the no-write ambient CA package", selector.Sel.Name)
 			}
 			return true
 		})

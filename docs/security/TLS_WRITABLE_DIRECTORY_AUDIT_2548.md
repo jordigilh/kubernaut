@@ -101,8 +101,12 @@ envelope is:
   names, and volume source names (secret/configMap/projected, and
   hostPath host directory paths) are matched by whole-segment
   or token matching (`ca`, `cert`, `certs`, `pki`, `ssl`, `tls`, `x509`, `.crt`,
-  `.pem`, `.key` suffixes). An arbitrarily-named CA volume (e.g. a secret
-  named `cache` mounted at `/var/lib/app`) is not detected. Token matching
+  `.pem`, `.key` suffixes). A container's literal absolute `TLS_CA_FILE`
+  value additionally classifies the volume mounted at its parent
+  directory as CA material (the manifest explicitly names its trust
+  source). An arbitrarily-named CA volume with no such declaration
+  (e.g. a secret named `cache` mounted at `/var/lib/app`) is not
+  detected. Token matching
   accepts compound names like `signing-cert`, `webhook-certs`, and
   `tls-ca` while rejecting lookalikes like `replicas-cache`.
 - **envFrom external sources.** `envFrom` references are resolved against
@@ -111,8 +115,9 @@ envelope is:
   against Secrets): across all scanned files (`ScanManifestFiles`),
   across the streams of a rendered deployment surface
   (`ScanManifestCorpus`, used by the operator-bundle gate), or within a
-  single stream (`ScanManifestData`). `envFrom.prefix` is applied when
-  matching keys. Rendered surfaces never skip template documents: a
+  single stream (`ScanManifestData`). only the effective name (prefix+key) is
+  matched: a raw key `SSL_CERT_DIR` under an unrelated prefix injects
+  `APP_SSL_CERT_DIR` and is not flagged. Rendered surfaces never skip template documents: a
   `{{`-bearing parse failure aborts the corpus scan, and a segment with
   residual documents (unrecognized separator) is never template-skipped
   in any entrypoint. Same-named sources across files/namespaces are union-merged:
@@ -134,15 +139,19 @@ envelope is:
   skipped, never retried in a loop). CRLF line endings are normalized
   before splitting, and a segment that still contains multiple documents
   after splitting (an unrecognized separator form) aborts the scan
-  fail-closed rather than silently decoding only the first.
+  fail-closed rather than silently decoding only the first; any
+  remaining document-marker line inside a segment also blocks the
+  template skip, so a malformed template first document cannot mask a
+  same-line-marked residual document.
 - **kind: List and non-YAML files.** Top-level `kind: List` wrapper
   documents are unpacked and their `items` scanned like top-level
   documents. `.json` manifest files are not scanned (only `.yaml`/`.yml`
   files); no such documents exist in the scanned corpus today.
 - **Init-only certificate-generation exception.** A `kind: Job`
   workload (runs to completion) may mount writable CA/TLS material when
-  the volume is a memory-backed emptyDir (`medium: Memory`, bounded
-  tmpfs) AND the staging container sets
+  the volume is a memory-backed emptyDir with a positive `sizeLimit`
+  (`medium: Memory` + a bounded tmpfs — `medium: Memory` alone is
+  unbounded and does not qualify) AND the staging container sets
   `securityContext.readOnlyRootFilesystem: true` (the tmpfs is its only
   writable path) -- the operator chart's `certificate-bootstrap` Job
   pattern (issue #2548 acceptance criterion 3). Disk-backed staging and
@@ -155,9 +164,11 @@ envelope is:
 - **ephemeralContainers** are scanned like init containers.
 - **Source guards.** The AST scans exclude `_test.go`, `testdata`, and
   hidden directories; import aliases are resolved through each file's
-  import list (string literals decoded via `strconv.Unquote`), and
-  dot-imports of `os`/`io/ioutil` flag bare write-API identifiers
-  (fail-closed). The ambient-env ownership exemption covers only files
+  import list per package (string literals decoded via `strconv.Unquote`);
+  `io/ioutil`-only creation APIs (`TempFile`, `TempDir`) are banned for
+  that package alone (`os.TempDir` only returns a path and stays
+  permitted), and dot-imports of `os`/`io/ioutil` flag bare write-API
+  identifiers (fail-closed). The ambient-env ownership exemption covers only files
   directly in `pkg/shared/tls`, not subpackages.
 
 
@@ -170,5 +181,8 @@ envelope is:
   `jordigilh/kubernaut-operator#571`.
 - The rendered-bundle scan runs inside the `build-operator`
   qualification job (before the artifact is packaged), so its result is
-  carried by that job's status; branch protection must include `summary`
-  (which gates on `build-operator`) for merge gating.
+  carried by that job's status. `summary` waits on `build-operator` but
+  its final success condition does not inspect that job's result; the
+  **Merge Gate** job is the check that blocks a rendered TLS failure (it
+  gates on `build-operator` via `needs.*.result`). Branch protection must
+  require `summary` (and the Merge Gate check) for merge gating.
