@@ -203,20 +203,21 @@ part of this per-tool contract: they are granted by the operator-rendered
 
 ### Roles the platform renders (and what they allow)
 
-The operator renders exactly three unbound ClusterRoles, prefixed with the
-Kubernaut CR's namespace. Everything else is operator-composed capability
-roles (#2716).
-
-> **Resolving `<ns>`:** the placeholder is the namespace of your Kubernaut
-> custom resource — `kubernaut-system` on a default install. Find yours with:
-> `kubectl get kubernaut -A -o custom-columns=NS:.metadata.namespace`. The
-> demo fixtures assume `kubernaut-system`.
+The operator renders exactly three unbound ClusterRoles. On the default
+install (CR namespace `kubernaut-system`) they are named:
 
 | ClusterRole | Rule | What it allows |
 |---|---|---|
-| `<ns>-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
-| `<ns>-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
-| `<ns>-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
+| `kubernaut-system-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
+| `kubernaut-system-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
+| `kubernaut-system-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
+
+> Non-default install: the `kubernaut-system-` prefix follows the namespace
+> of your Kubernaut CR (find it: `kubectl get kubernaut -A`). This namespace
+> derivation is slated for removal in favor of fixed
+> `kubernaut-console-*` names (kubernaut-operator#691, tracked in #2726).
+
+Everything else is operator-composed capability roles (#2716).
 
 Bind them to your IdP groups via ClusterRoleBindings (see
 [`test/fixtures/demo/rbac/console-bindings.yaml`](../../../../test/fixtures/demo/rbac/console-bindings.yaml)
