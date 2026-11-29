@@ -25,23 +25,30 @@ import (
 )
 
 // UT-INFRA-RBAC-003: the user-facing roles-and-capabilities reference
-// (docs/user/ROLES_AND_CAPABILITIES.md) is generated from the persona tool
-// contract (LoadPersonaTools, pinned by UT-INFRA-RBAC-002), so a user can
-// look up "which capability do I need for this action?" without reading
-// role YAML. The doc itself is role-agnostic: role composition is the
-// deployer's bespoke configuration, so no example roles or personas
-// appear in it -- the contract is only the anti-drift source for which
-// tools exist. The committed doc must equal the rendered matrix exactly; drift
-// fails CI with regeneration instructions. BR-RBAC-012 (custom role
-// composition), BR-RBAC-014 (role assignment); FedRAMP AC-6.
+// (docs/user/ROLES_AND_CAPABILITIES.md) is generated from the PRODUCTION
+// tool registries (ProductionAuthorizableTools: the ADK tool constructors
+// in pkg/apifrontend/tools and the raw MCP bridge registrations in
+// pkg/apifrontend/handler/mcp_bridge.go), so a user can look up "which
+// capability do I need for this action?" without reading role YAML. The
+// doc itself is role-agnostic: role composition is the deployer's bespoke
+// configuration, so no example roles or personas appear in it. Test
+// fixtures (LoadPersonaTools) are checked for consistency against the
+// production registry but never feed the documentation. BR-RBAC-012
+// (custom role composition), BR-RBAC-014 (role assignment); FedRAMP AC-6.
 var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 	docPath := filepath.Join("docs", "user", "ROLES_AND_CAPABILITIES.md")
 
-	It("UT-INFRA-RBAC-003: the committed user doc matches the rendered action catalog", func() {
-		personas, err := LoadPersonaTools()
-		Expect(err).NotTo(HaveOccurred())
+	var registry map[string][]string
 
-		rendered, err := RenderRolesCapabilityMatrix(personas)
+	BeforeEach(func() {
+		var err error
+		registry, err = ProductionAuthorizableTools(getProjectRoot())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(registry).NotTo(BeEmpty(), "the production tool registry must not be empty")
+	})
+
+	It("UT-INFRA-RBAC-003: the committed user doc matches the rendered production registry", func() {
+		rendered, err := RenderRolesCapabilityMatrix(registry)
 		Expect(err).NotTo(HaveOccurred())
 
 		docFile := filepath.Join(getProjectRoot(), docPath)
@@ -56,34 +63,40 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 			"docs/user/ROLES_AND_CAPABILITIES.md must exist; run 'make docs-roles-matrix' to generate it")
 
 		Expect(string(committed)).To(Equal(rendered),
-			"docs/user/ROLES_AND_CAPABILITIES.md is out of date with the persona tool contract; "+
+			"docs/user/ROLES_AND_CAPABILITIES.md is out of date with the production tool registry; "+
 				"run 'make docs-roles-matrix' and commit the result")
 	})
 
-	It("UT-INFRA-RBAC-003: every persona tool has a catalog entry and vice versa", func() {
+	It("UT-INFRA-RBAC-003: the catalog and the production registry cover exactly the same tools", func() {
+		// RenderRolesCapabilityMatrix fails loudly on any mismatch in
+		// either direction; render it to exercise both checks.
+		_, err := RenderRolesCapabilityMatrix(registry)
+		Expect(err).NotTo(HaveOccurred(),
+			"catalog/registry drift: %s\nregistry tools: %v", err, sortedRegistryNames(registry))
+
+		// Anti-vacuity: every catalog entry names a real production
+		// tool with a non-empty action, and the registry contains the
+		// expected shape of tools (not a parse accident).
+		for _, entry := range ToolActionCatalog {
+			Expect(entry.Tool).NotTo(BeEmpty())
+			Expect(entry.Action).NotTo(BeEmpty(), "catalog entry %s must describe a user action", entry.Tool)
+		}
+		Expect(registry).To(HaveLen(len(ToolActionCatalog)),
+			"production registry and catalog sizes differ; registry tools: %v", sortedRegistryNames(registry))
+	})
+
+	It("UT-INFRA-RBAC-003: test-fixture persona tools all exist in the production registry", func() {
+		// The persona contract is a test fixture; it must never grant a
+		// tool the production registries do not serve (a fixture
+		// drifting ahead of production would produce tests that pass
+		// against capabilities users cannot actually be granted).
 		personas, err := LoadPersonaTools()
 		Expect(err).NotTo(HaveOccurred())
-
-		catalog := ToolActionCatalog
-		known := make(map[string]bool, len(catalog))
-		for _, entry := range catalog {
-			Expect(entry.Tool).NotTo(BeEmpty(), "catalog entries must name a tool")
-			Expect(entry.Action).NotTo(BeEmpty(), "catalog entry %s must describe a user action", entry.Tool)
-			known[entry.Tool] = true
-		}
-
-		granted := make(map[string]bool)
 		for persona, tools := range personas {
-			Expect(tools).NotTo(BeEmpty(), "persona %s grants no tools", persona)
 			for _, tool := range tools {
-				Expect(known[tool]).To(BeTrue(),
-					"persona %s grants tool %s which has no catalog action; add it to ToolActionCatalog", persona, tool)
-				granted[tool] = true
+				Expect(registry).To(HaveKey(tool),
+					"persona fixture %s grants tool %s which no production surface registers", persona, tool)
 			}
-		}
-		for _, entry := range catalog {
-			Expect(granted[entry.Tool]).To(BeTrue(),
-				"catalog entry %s is granted by no persona; remove it or extend the contract", entry.Tool)
 		}
 	})
 })

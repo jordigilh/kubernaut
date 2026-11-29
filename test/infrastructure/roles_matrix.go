@@ -18,24 +18,25 @@ package infrastructure
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
 // ToolAction maps one authorizable tool to the plain-language user action
 // it grants, for the user-facing roles reference
 // (docs/user/ROLES_AND_CAPABILITIES). Tool is the kubernaut.ai/tools
-// resourceName checked by SubjectAccessReview (verb "use"); SurfaceNote
-// records surface constraints (chat/A2A vs raw MCP).
+// resourceName checked by SubjectAccessReview (verb "use"); the surfaces
+// each tool is registered on are derived from the production registries
+// by ProductionAuthorizableTools, not hand-written here.
 type ToolAction struct {
-	Tool        string
-	Action      string
-	SurfaceNote string
+	Tool   string
+	Action string
 }
 
 // ToolActionCatalog is the ordered, plain-language action catalog for the
-// persona tool contract (LoadPersonaTools). UT-INFRA-RBAC-003 fails when a
-// persona tool is missing from this catalog or a catalog entry is granted
-// by no persona.
+// production tool registry (ProductionAuthorizableTools). UT-INFRA-RBAC-003
+// fails when a production tool is missing from this catalog or a catalog
+// entry names a tool nothing registers.
 var ToolActionCatalog = []ToolAction{
 	// Remediations
 	{Tool: "kubernaut_list_remediations", Action: "List remediation requests"},
@@ -64,8 +65,8 @@ var ToolActionCatalog = []ToolAction{
 	{Tool: "kubernaut_present_decision", Action: "Present a workflow decision for approval"},
 	{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
 	// Alerts
-	{Tool: "kubernaut_list_alerts", Action: "List alerts", SurfaceNote: "same name on chat/A2A and raw MCP surfaces"},
-	{Tool: "kubernaut_get_alert_details", Action: "Read one alert in full", SurfaceNote: "chat/A2A only; not registered on the raw MCP bridge"},
+	{Tool: "kubernaut_list_alerts", Action: "List alerts"},
+	{Tool: "kubernaut_get_alert_details", Action: "Read one alert in full"},
 	{Tool: "kubernaut_investigate_alert", Action: "Ask the agent to investigate an alert"},
 	// Read-only cluster access
 	{Tool: "kubectl_get", Action: "Run kubectl get against target clusters"},
@@ -78,28 +79,59 @@ var ToolActionCatalog = []ToolAction{
 	{Tool: "list_clusters", Action: "List the fleet's registered target clusters"},
 }
 
-// RenderRolesCapabilityMatrix renders the complete user-facing roles
-// reference from the persona tool contract. The committed
-// docs/user/ROLES_AND_CAPABILITIES.md must byte-for-byte equal this output
-// (UT-INFRA-RBAC-003); regenerate with `make docs-roles-matrix`.
-func RenderRolesCapabilityMatrix(personas map[string][]string) (string, error) {
-	if len(personas) == 0 {
-		return "", fmt.Errorf("persona tool contract is empty; refusing to render a vacuous roles matrix")
-	}
-	// The persona tool contract is the anti-drift source of truth for
-	// which tools exist, but the rendered user doc is deliberately
-	// role-agnostic: role composition is the deployer's bespoke
-	// configuration and out of Kubernaut's scope, so no example roles,
-	// personas, or group bindings appear in the documentation.
-	grantedTools := make(map[string]bool)
-	for _, tools := range personas {
-		for _, tool := range tools {
-			grantedTools[tool] = true
+// surfaceLabel renders the surfaces a tool is registered on in user
+// terms: "both" needs no note; agent-only and MCP-only tools carry a
+// surface qualifier so users know where the capability is usable.
+func surfaceLabel(surfaces []string) string {
+	hasAgent, hasMCP := false, false
+	for _, surface := range surfaces {
+		switch surface {
+		case surfaceAgent:
+			hasAgent = true
+		case surfaceMCP:
+			hasMCP = true
 		}
 	}
+	switch {
+	case hasAgent && hasMCP:
+		return ""
+	case hasAgent:
+		return " *(agent/chat surface only; not on the raw MCP bridge)*"
+	case hasMCP:
+		return " *(raw MCP bridge only)*"
+	default:
+		return " *(unregistered)*"
+	}
+}
+
+// RenderRolesCapabilityMatrix renders the complete user-facing roles
+// reference from the production tool registry
+// (ProductionAuthorizableTools). The committed
+// docs/user/ROLES_AND_CAPABILITIES.md must byte-for-byte equal this output
+// (UT-INFRA-RBAC-003); regenerate with `make docs-roles-matrix`.
+//
+// The doc is deliberately role-agnostic: role composition is the
+// deployer's bespoke configuration and out of Kubernaut's scope, so no
+// example roles, personas, or group bindings appear in it.
+func RenderRolesCapabilityMatrix(registry map[string][]string) (string, error) {
+	if len(registry) == 0 {
+		return "", fmt.Errorf("production tool registry is empty; refusing to render a vacuous roles matrix")
+	}
 	for _, entry := range ToolActionCatalog {
-		if !grantedTools[entry.Tool] {
-			return "", fmt.Errorf("catalog tool %q is granted by no contract persona; the action table would list a capability nothing registers", entry.Tool)
+		if _, ok := registry[entry.Tool]; !ok {
+			return "", fmt.Errorf("catalog tool %q is not registered by any production surface; the action table would list a capability nothing serves", entry.Tool)
+		}
+	}
+	for name := range registry {
+		known := false
+		for _, entry := range ToolActionCatalog {
+			if entry.Tool == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return "", fmt.Errorf("production tool %q has no catalog action; add it to ToolActionCatalog", name)
 		}
 	}
 
@@ -111,27 +143,30 @@ func RenderRolesCapabilityMatrix(personas map[string][]string) (string, error) {
 	b.WriteString("resourceName your ClusterRole must enumerate (verb `use`). ")
 	b.WriteString("Role composition and bindings are yours: grant exactly the ")
 	b.WriteString("capabilities each team needs, and nothing more.\n\n")
-	b.WriteString("| Action | Tool |\n")
-	b.WriteString("|---|---|\n")
+	b.WriteString("| Action | Tool | Surfaces |\n")
+	b.WriteString("|---|---|---|\n")
 	for _, entry := range ToolActionCatalog {
-		fmt.Fprintf(&b, "| %s | `%s` |\n", entry.label(), entry.Tool)
+		fmt.Fprintf(&b, "| %s | `%s` |%s |\n", entry.Action, entry.Tool, surfaceLabel(registry[entry.Tool]))
 	}
 
 	b.WriteString(docFooter)
 	return b.String(), nil
 }
 
-// label renders the catalog entry's action with its optional surface note.
-func (e ToolAction) label() string {
-	if e.SurfaceNote == "" {
-		return e.Action
+// sortedRegistryNames returns the registry's tool names in stable order
+// (used by the parity spec's diagnostics).
+func sortedRegistryNames(registry map[string][]string) []string {
+	names := make([]string, 0, len(registry))
+	for name := range registry {
+		names = append(names, name)
 	}
-	return e.Action + " *(" + e.SurfaceNote + ")*"
+	sort.Strings(names)
+	return names
 }
 
 const docHeader = `<!-- GENERATED FILE: docs/user/ROLES_AND_CAPABILITIES.md -->
 <!-- Do not edit by hand. Regenerate with: make docs-roles-matrix -->
-<!-- Parity-enforced by UT-INFRA-RBAC-003 against the tool contract. -->
+<!-- Parity-enforced by UT-INFRA-RBAC-003 against the production tool registry. -->
 
 # Roles and capabilities: what do I need to do X?
 
