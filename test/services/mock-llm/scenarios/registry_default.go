@@ -170,10 +170,17 @@ func DefaultRegistryFull(overrides *config.Overrides, goldenDir string) *Registr
 				ToolCallName:      ks.ToolCall.Name,
 				ToolCallArgs:      ks.ToolCall.Arguments,
 				FallbackArguments: ks.ToolCall.FallbackArguments,
-				ForceText:         BoolPtr(false),
+				ForceText:         selectorForceText(ks.ForceText),
 				RepeatToolCall:    ks.RepeatToolCall,
 				ThoughtText:       ks.ThoughtText,
 			}
+			// RCA typed fields (issue #2732): flow YAML-authored analysis
+			// content into the config consumed by analysisJSON/rcaOnlyJSON,
+			// so selector-driven signals can submit complete RCAs.
+			cfg.RootCause = ks.RootCause
+			cfg.Severity = strings.ToLower(strings.TrimSpace(ks.Severity))
+			cfg.Contributing = ks.ContributingFactors
+			cfg.SignalName = ks.SignalName
 			cfg.NextToolCall = convertToolCallChain(ks.NextToolCall)
 			// BR-KA-016: consumer-defined discovery selectors may author an
 			// independent workflow score through the existing scenario override.
@@ -191,6 +198,17 @@ func DefaultRegistryFull(overrides *config.Overrides, goldenDir string) *Registr
 		}
 	}
 	return r
+}
+
+// selectorForceText preserves the pinned tool-protocol default (ForceText=false,
+// issue #1160 behavior) while honoring an explicit per-selector force_text
+// override (issue #2732) so the global MOCK_LLM_FORCE_TEXT behavior can be
+// restored per-scenario.
+func selectorForceText(forceText *bool) *bool {
+	if forceText != nil {
+		return forceText
+	}
+	return BoolPtr(false)
 }
 
 // DefaultRegistry returns a fully populated registry with all 15 scenarios
