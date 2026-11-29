@@ -110,55 +110,9 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 		return nil, fmt.Errorf("failed to scan production tool constructors: %w", err)
 	}
 
-	bridge := filepath.Join(repoRoot, "pkg", "apifrontend", "handler", "mcp_bridge.go")
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, bridge, nil, 0)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse mcp_bridge.go: %w", err)
+	if err := scanMCPBridge(repoRoot, add); err != nil {
+		return nil, err
 	}
-	ast.Inspect(file, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
-		}
-		if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "shouldRegister" && len(call.Args) > 0 {
-			if lit, ok := call.Args[0].(*ast.BasicLit); ok {
-				if value, ok := goLiteralValue(lit); ok {
-					add(value, surfaceMCP)
-				}
-			}
-		}
-		if fn, ok := call.Fun.(*ast.Ident); ok && fn.Name == "registerTool" && len(call.Args) >= 4 {
-			if lit, ok := call.Args[3].(*ast.BasicLit); ok {
-				if value, ok := goLiteralValue(lit); ok {
-					add(value, surfaceMCP)
-				}
-			}
-		}
-		if sel, ok := call.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "AddTool" && len(call.Args) > 0 {
-			// mcp.AddTool(srv, &mcp.Tool{Name: "...", ...}, ...)
-			if unary, ok := call.Args[1].(*ast.UnaryExpr); ok {
-				if comp, ok := unary.X.(*ast.CompositeLit); ok {
-					for _, elt := range comp.Elts {
-						kv, ok := elt.(*ast.KeyValueExpr)
-						if !ok {
-							continue
-						}
-						key, ok := kv.Key.(*ast.Ident)
-						if !ok || key.Name != "Name" {
-							continue
-						}
-						if lit, ok := kv.Value.(*ast.BasicLit); ok {
-							if value, ok := goLiteralValue(lit); ok {
-								add(value, surfaceMCP)
-							}
-						}
-					}
-				}
-			}
-		}
-		return true
-	})
 
 	result := make(map[string][]string, len(surfaces))
 	for name, set := range surfaces {
@@ -170,6 +124,78 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 		result[name] = list
 	}
 	return result, nil
+}
+
+// scanMCPBridge extracts the raw MCP bridge's registered tool names
+// (registerTool calls, shouldRegister gates, and mcp.AddTool Name fields)
+// from pkg/apifrontend/handler/mcp_bridge.go.
+func scanMCPBridge(repoRoot string, add func(name, surface string)) error {
+	bridge := filepath.Join(repoRoot, "pkg", "apifrontend", "handler", "mcp_bridge.go")
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, bridge, nil, 0)
+	if err != nil {
+		return fmt.Errorf("failed to parse mcp_bridge.go: %w", err)
+	}
+	ast.Inspect(file, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		switch fn := call.Fun.(type) {
+		case *ast.Ident:
+			switch fn.Name {
+			case "shouldRegister":
+				addLiteral(call.Args[0], add)
+			case "registerTool":
+				// registerTool(srv, cfg, sem, "name", ...)
+				if len(call.Args) >= 4 {
+					addLiteral(call.Args[3], add)
+				}
+			}
+		case *ast.SelectorExpr:
+			// mcp.AddTool(srv, &mcp.Tool{Name: "...", ...}, ...)
+			if fn.Sel.Name == "AddTool" && len(call.Args) >= 2 {
+				scanAddToolName(call.Args[1], add)
+			}
+		}
+		return true
+	})
+	return nil
+}
+
+// scanAddToolName extracts the Name field from the &mcp.Tool{...}
+// composite literal passed as mcp.AddTool's second argument.
+func scanAddToolName(expr ast.Expr, add func(name, surface string)) {
+	unary, ok := expr.(*ast.UnaryExpr)
+	if !ok {
+		return
+	}
+	comp, ok := unary.X.(*ast.CompositeLit)
+	if !ok {
+		return
+	}
+	for _, elt := range comp.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		key, ok := kv.Key.(*ast.Ident)
+		if !ok || key.Name != "Name" {
+			continue
+		}
+		addLiteral(kv.Value, add)
+	}
+}
+
+// addLiteral records a string literal's tool name on the MCP surface.
+func addLiteral(expr ast.Expr, add func(name, surface string)) {
+	lit, ok := expr.(*ast.BasicLit)
+	if !ok {
+		return
+	}
+	if value, ok := goLiteralValue(lit); ok {
+		add(value, surfaceMCP)
+	}
 }
 
 // scanGoFiles walks dir (non-test .go files only) and invokes visit on
