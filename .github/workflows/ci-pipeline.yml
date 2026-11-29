@@ -129,6 +129,9 @@ jobs:
               - 'docker/**'
               - 'config/**'
               - 'hack/**'
+              # The generated roles doc is parity-checked by lint-go
+              # (UT-INFRA-RBAC-003); a hand-edit to it must not skip CI.
+              - 'docs/user/ROLES_AND_CAPABILITIES.md'
 
   # ========================================
   # STAGE 1: LINT, LICENSE SCAN & UNIT TESTS (ALL PARALLEL)

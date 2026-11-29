@@ -24,7 +24,7 @@ Follow remediations from request to result without touching them.
 | List remediation requests | `kubernaut_list_remediations` | |
 | Read one remediation request in full | `kubernaut_get_remediation` | |
 | Follow a remediation's live progress | `kubernaut_watch` | |
-| Wait for an agent session to finish | `kubernaut_await_session` | |
+| Wait for an agent session to become ready | `kubernaut_await_session` | |
 | Read a remediation's execution history | `kubernaut_get_remediation_history` | |
 
 Grant this area:
@@ -66,7 +66,6 @@ Decide remediation plans awaiting human approval. Granted together: an approver 
 | Approve a remediation awaiting approval | `kubernaut_approve` | |
 | List approval requests waiting on you | `kubernaut_list_approval_requests` | |
 | Read one approval request in full | `kubernaut_get_approval_request` | |
-| Resolve an approval request without taking action | `kubernaut_complete_no_action` | *(raw MCP bridge only)* |
 
 Grant this area:
 
@@ -75,7 +74,6 @@ resourceNames:
   - "kubernaut_approve"
   - "kubernaut_list_approval_requests"
   - "kubernaut_get_approval_request"
-  - "kubernaut_complete_no_action"
 ```
 
 ### Agent-driven investigation
@@ -93,6 +91,7 @@ Run interactive investigations end to end: start one, drive the agent, pick and 
 | Complete an agent session | `kubernaut_complete` | |
 | Cancel an agent session | `kubernaut_cancel` | |
 | Reconnect to a live agent session | `kubernaut_reconnect` | |
+| Complete an investigation without selecting a workflow -- dismiss or escalate to a human team | `kubernaut_complete_no_action` | *(raw MCP bridge only)* |
 
 Grant this area:
 
@@ -107,6 +106,7 @@ resourceNames:
   - "kubernaut_complete"
   - "kubernaut_cancel"
   - "kubernaut_reconnect"
+  - "kubernaut_complete_no_action"
 ```
 
 ### Review and audit
@@ -172,7 +172,8 @@ resourceNames:
 ## Operator-rendered console roles
 
 The operator renders three ClusterRoles
-(unbound, prefixed with your CR's namespace):
+(unbound, prefixed with your CR's namespace; dropping the prefix is
+tracked in kubernaut-operator#692):
 
 | ClusterRole | Grants |
 |---|---|
@@ -195,7 +196,6 @@ rules:
     verbs: ["use"]
     resourceNames:
       - "kubernaut_approve"        # replace with the Tool column value
-      - "kubernaut_list_approval_requests"
 ```
 
 Bind it to your IdP group:

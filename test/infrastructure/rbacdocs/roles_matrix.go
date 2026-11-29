@@ -55,7 +55,7 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_list_remediations", Action: "List remediation requests"},
 			{Tool: "kubernaut_get_remediation", Action: "Read one remediation request in full"},
 			{Tool: "kubernaut_watch", Action: "Follow a remediation's live progress"},
-			{Tool: "kubernaut_await_session", Action: "Wait for an agent session to finish"},
+			{Tool: "kubernaut_await_session", Action: "Wait for an agent session to become ready"},
 			{Tool: "kubernaut_get_remediation_history", Action: "Read a remediation's execution history"},
 		},
 	},
@@ -75,7 +75,6 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_approve", Action: "Approve a remediation awaiting approval"},
 			{Tool: "kubernaut_list_approval_requests", Action: "List approval requests waiting on you"},
 			{Tool: "kubernaut_get_approval_request", Action: "Read one approval request in full"},
-			{Tool: "kubernaut_complete_no_action", Action: "Resolve an approval request without taking action"},
 		},
 	},
 	{
@@ -91,6 +90,7 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_complete", Action: "Complete an agent session"},
 			{Tool: "kubernaut_cancel", Action: "Cancel an agent session"},
 			{Tool: "kubernaut_reconnect", Action: "Reconnect to a live agent session"},
+			{Tool: "kubernaut_complete_no_action", Action: "Complete an investigation without selecting a workflow -- dismiss or escalate to a human team"},
 		},
 	},
 	{
@@ -240,7 +240,8 @@ const docFooter = `
 ## Operator-rendered console roles
 
 The operator renders three ClusterRoles
-(unbound, prefixed with your CR's namespace):
+(unbound, prefixed with your CR's namespace; dropping the prefix is
+tracked in kubernaut-operator#692):
 
 | ClusterRole | Grants |
 |---|---|
@@ -263,7 +264,6 @@ rules:
     verbs: ["use"]
     resourceNames:
       - "kubernaut_approve"        # replace with the Tool column value
-      - "kubernaut_list_approval_requests"
 ` + "```" + `
 
 Bind it to your IdP group:
