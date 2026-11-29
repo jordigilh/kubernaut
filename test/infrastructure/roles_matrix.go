@@ -18,7 +18,6 @@ package infrastructure
 
 import (
 	"fmt"
-	"sort"
 	"strings"
 )
 
@@ -79,16 +78,6 @@ var ToolActionCatalog = []ToolAction{
 	{Tool: "list_clusters", Action: "List the fleet's registered target clusters"},
 }
 
-// personaSummaries are the one-line descriptions shown above the matrix.
-var personaSummaries = map[string]string{
-	"sre":                 "full operational persona: investigate, run, approve, and watch remediations end to end",
-	"ai-orchestrator":     "autonomous agent persona: investigate and execute remediations, no approval authority",
-	"cicd":                "pipeline persona: monitor remediations and agent sessions, nothing else",
-	"observability":       "read-only persona: remediation status, workflow catalog, and effectiveness",
-	"l3-audit":            "postmortem persona: remediation history, effectiveness, and audit trails",
-	"remediation-approver": "approval-gate persona: approve or reject remediation plans",
-}
-
 // RenderRolesCapabilityMatrix renders the complete user-facing roles
 // reference from the persona tool contract. The committed
 // docs/user/ROLES_AND_CAPABILITIES.md must byte-for-byte equal this output
@@ -97,54 +86,35 @@ func RenderRolesCapabilityMatrix(personas map[string][]string) (string, error) {
 	if len(personas) == 0 {
 		return "", fmt.Errorf("persona tool contract is empty; refusing to render a vacuous roles matrix")
 	}
-	for persona := range personas {
-		if _, ok := personaSummaries[persona]; !ok {
-			return "", fmt.Errorf("persona %q has no summary in personaSummaries; the doc would render an empty description", persona)
-		}
-	}
-	personaTools := make(map[string]map[string]bool, len(personas))
-	for persona, tools := range personas {
-		set := make(map[string]bool, len(tools))
+	// The persona tool contract is the anti-drift source of truth for
+	// which tools exist, but the rendered user doc is deliberately
+	// role-agnostic: role composition is the deployer's bespoke
+	// configuration and out of Kubernaut's scope, so no example roles,
+	// personas, or group bindings appear in the documentation.
+	grantedTools := make(map[string]bool)
+	for _, tools := range personas {
 		for _, tool := range tools {
-			set[tool] = true
+			grantedTools[tool] = true
 		}
-		personaTools[persona] = set
 	}
-	columns := matrixColumns(personas)
+	for _, entry := range ToolActionCatalog {
+		if !grantedTools[entry.Tool] {
+			return "", fmt.Errorf("catalog tool %q is granted by no contract persona; the action table would list a capability nothing registers", entry.Tool)
+		}
+	}
 
 	var b strings.Builder
 	b.WriteString(docHeader)
-	b.WriteString("\n## Ready-made persona roles\n\n")
-	b.WriteString("These six example roles (from `test/fixtures/demo/rbac/persona-tool-roles.yaml`) ")
-	b.WriteString("cover the common personas. Bind one to your IdP group and every action marked ")
-	b.WriteString("with a check is authorized; anything unmarked is denied by default.\n\n")
-	for _, persona := range columns {
-		fmt.Fprintf(&b, "- **%s** — %s\n", persona, personaSummaries[persona])
-	}
 
-	b.WriteString("\n## Action matrix\n\n")
-	b.WriteString("Find your action, then read down the column: any role with a check grants it. ")
-	b.WriteString("The *Tool* column is the `kubernaut.ai/tools` resourceName a role must ")
-	b.WriteString("enumerate (verb `use`) — copy it when composing your own role.\n\n")
-
-	header := "| Action | Tool |"
-	divider := "|---|---|"
-	for _, persona := range columns {
-		header += " " + persona + " |"
-		divider += "---|"
-	}
-	b.WriteString(header + "\n" + divider + "\n")
-
+	b.WriteString("\n## Action catalog\n\n")
+	b.WriteString("Find your action; the *Tool* column is the `kubernaut.ai/tools` ")
+	b.WriteString("resourceName your ClusterRole must enumerate (verb `use`). ")
+	b.WriteString("Role composition and bindings are yours: grant exactly the ")
+	b.WriteString("capabilities each team needs, and nothing more.\n\n")
+	b.WriteString("| Action | Tool |\n")
+	b.WriteString("|---|---|\n")
 	for _, entry := range ToolActionCatalog {
-		row := fmt.Sprintf("| %s | `%s` |", entry.label(), entry.Tool)
-		for _, persona := range columns {
-			if personaTools[persona][entry.Tool] {
-				row += " ✓ |"
-			} else {
-				row += "  |"
-			}
-		}
-		b.WriteString(row + "\n")
+		fmt.Fprintf(&b, "| %s | `%s` |\n", entry.label(), entry.Tool)
 	}
 
 	b.WriteString(docFooter)
@@ -159,48 +129,24 @@ func (e ToolAction) label() string {
 	return e.Action + " *(" + e.SurfaceNote + ")*"
 }
 
-// matrixColumns returns the deterministic persona column order: the
-// canonical personaOrder first, then any additional personas sorted by
-// name (a persona unknown to personaOrder still gets a column, never a
-// silent drop).
-func matrixColumns(personas map[string][]string) []string {
-	columns := make([]string, 0, len(personas))
-	known := make(map[string]bool, len(personaOrder))
-	for _, persona := range personaOrder {
-		if _, ok := personas[persona]; ok {
-			columns = append(columns, persona)
-			known[persona] = true
-		}
-	}
-	extra := make([]string, 0)
-	for persona := range personas {
-		if !known[persona] {
-			extra = append(extra, persona)
-		}
-	}
-	sort.Strings(extra)
-	return append(columns, extra...)
-}
-
 const docHeader = `<!-- GENERATED FILE: docs/user/ROLES_AND_CAPABILITIES.md -->
 <!-- Do not edit by hand. Regenerate with: make docs-roles-matrix -->
-<!-- Parity-enforced by UT-INFRA-RBAC-003 against LoadPersonaTools. -->
+<!-- Parity-enforced by UT-INFRA-RBAC-003 against the tool contract. -->
 
 # Roles and capabilities: what do I need to do X?
 
 Every action you take in Kubernaut — a chat tool call, a console read, a
 raw MCP bridge call — is authorized as **you**, with a real Kubernetes
 ` + "`SubjectAccessReview`" + `: group ` + "`kubernaut.ai`" + `, resource ` + "`tools`" + `, verb ` + "`use`" + `,
-resourceName = the tool name from the matrix below. Access is
+resourceName = the tool name from the catalog below. Access is
 **deny-by-default**: you can do exactly what a ClusterRole bound to one of
 your OIDC groups enumerates, and nothing more.
-
 `
 
 const docFooter = `
 ## Operator-rendered console roles
 
-Besides the persona roles above, the operator renders three ClusterRoles
+The operator renders three ClusterRoles
 (unbound, prefixed with your CR's namespace):
 
 | ClusterRole | Grants |
@@ -245,8 +191,8 @@ subjects:
 ` + "```" + `
 
 A binding grants nothing by itself — capabilities exist only where a role
-enumerates them. The ready-made bundles in
-` + "`test/fixtures/demo/rbac/`" + ` show full examples.
+enumerates them. Compose each role from exactly the capabilities its
+users need (least privilege, FedRAMP AC-6).
 
 ## When access is denied
 

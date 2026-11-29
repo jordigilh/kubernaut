@@ -27,14 +27,17 @@ import (
 // UT-INFRA-RBAC-003: the user-facing roles-and-capabilities reference
 // (docs/user/ROLES_AND_CAPABILITIES.md) is generated from the persona tool
 // contract (LoadPersonaTools, pinned by UT-INFRA-RBAC-002), so a user can
-// look up "which role do I need for this action?" without reading role
-// YAML. The committed doc must equal the rendered matrix exactly; drift
+// look up "which capability do I need for this action?" without reading
+// role YAML. The doc itself is role-agnostic: role composition is the
+// deployer's bespoke configuration, so no example roles or personas
+// appear in it -- the contract is only the anti-drift source for which
+// tools exist. The committed doc must equal the rendered matrix exactly; drift
 // fails CI with regeneration instructions. BR-RBAC-012 (custom role
 // composition), BR-RBAC-014 (role assignment); FedRAMP AC-6.
 var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 	docPath := filepath.Join("docs", "user", "ROLES_AND_CAPABILITIES.md")
 
-	It("UT-INFRA-RBAC-003: the committed user doc matches the rendered persona matrix", func() {
+	It("UT-INFRA-RBAC-003: the committed user doc matches the rendered action catalog", func() {
 		personas, err := LoadPersonaTools()
 		Expect(err).NotTo(HaveOccurred())
 
