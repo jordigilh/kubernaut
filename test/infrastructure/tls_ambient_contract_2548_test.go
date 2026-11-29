@@ -526,12 +526,12 @@ data:
 	// must be flagged.
 	It("UT-TLS-2548-007: envFrom ambient env sources are resolved across corpus files", func() {
 		corpusRoot := GinkgoT().TempDir()
-		// The pinned Tekton exclusion directory must exist for the
-		// exclusion pin check; recreate the pinned marker so the scan
-		// runs against a self-contained corpus.
+		// The pinned Tekton exclusion file must exist for the exclusion
+		// pin check; recreate the pinned marker so the scan runs against
+		// a self-contained corpus.
 		tektonDir := filepath.Join(corpusRoot, "test", "fixtures", "tekton", "releases")
 		Expect(os.MkdirAll(tektonDir, 0o750)).To(Succeed())
-		Expect(os.WriteFile(filepath.Join(tektonDir, "tekton-v0.59.0.yaml"), []byte("# pinned upstream fixture\n"), 0o640)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(tektonDir, "tekton-pipelines-v0.59.0.yaml"), []byte("# pinned upstream fixture\n"), 0o640)).To(Succeed())
 
 		envSourceDir := filepath.Join(corpusRoot, "envsource")
 		workloadDir := filepath.Join(corpusRoot, "workloads")
@@ -567,6 +567,31 @@ spec:
 		Expect(result.Violations).To(HaveLen(1),
 			"envFrom must resolve a same-corpus ConfigMap defined in a different file for BR-SECURITY-2548")
 		Expect(result.Violations[0].String()).To(ContainSubstring("envFrom"))
+
+		// The pinned exclusion skips only the exact vendored file: a
+		// repository-owned workload YAML placed in the same directory is
+		// still scanned (an exclusion must never widen into a blind spot
+		// for its neighbors).
+		neighbor := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: excluded-neighbor
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          image: registry.example/app:1
+          env:
+            - name: SSL_CERT_DIR
+              value: /etc/custom-ca
+`
+		Expect(os.WriteFile(filepath.Join(tektonDir, "neighbor-workload.yaml"), []byte(neighbor), 0o640)).To(Succeed())
+		neighborResult, err := tlscontract.ScanManifestFiles(corpusRoot, []string{"test"})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(neighborResult.Violations).To(HaveLen(1),
+			"a workload next to the pinned exclusion file must remain in scope for BR-SECURITY-2548")
+		Expect(neighborResult.Violations[0].String()).To(ContainSubstring("neighbor-workload.yaml"))
 
 		// Same-named sources in different files (e.g. different
 		// namespaces) must union-merge: a clean same-named ConfigMap in

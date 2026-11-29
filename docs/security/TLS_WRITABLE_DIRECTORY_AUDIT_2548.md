@@ -59,7 +59,7 @@ inspection) for:
 
 | Path | Pin | Reason |
 |---|---|---|
-| `test/fixtures/tekton/releases/` | `v0.59.0` (asserted by filename in the exclusion check) | Vendored upstream Tekton release manifest; its `SSL_CERT_FILE`/`SSL_CERT_DIR` point at configmap-mounted read-only paths |
+| `test/fixtures/tekton/releases/tekton-pipelines-v0.59.0.yaml` | `v0.59.0` (asserted by file name in the exclusion check; neighbors stay in scope) | Vendored upstream Tekton release manifest; its `SSL_CERT_FILE`/`SSL_CERT_DIR` point at configmap-mounted read-only paths |
 | Heredoc-embedded manifests in `docs/development/e2e-testing/setup-complete-e2e-environment*.sh` | n/a (documented exclusion) | Dev-only environment setup scripts; they render the same dev fixtures and contain no CA/TLS material |
 
 ### Documentation-only notes

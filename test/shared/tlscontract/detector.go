@@ -724,11 +724,12 @@ func mapSlice(parent map[string]any, field string) []map[string]any {
 
 // Exclusion is an explicitly pinned skip-list entry for manifest scanning.
 // Exclusions are loud (asserted in the guardrail spec), never silent root
-// omissions.
+// omissions, and pin an exact file: neighboring repository-owned YAML in
+// the same directory stays in scope.
 type Exclusion struct {
-	// Path is the repository-relative directory prefix to skip.
+	// Path is the repository-relative manifest FILE to skip.
 	Path string
-	// PinnedVersion must appear in the excluded file names (vendored
+	// PinnedVersion must appear in the excluded file's name (vendored
 	// upstream pin, e.g. the Tekton release fixture).
 	PinnedVersion string
 	// Reason documents why the location is out of contract scope.
@@ -738,7 +739,7 @@ type Exclusion struct {
 // ManifestExclusions lists the pinned exclusions for the repository corpus.
 var ManifestExclusions = []Exclusion{
 	{
-		Path:          filepath.Join("test", "fixtures", "tekton", "releases"),
+		Path:          filepath.Join("test", "fixtures", "tekton", "releases", "tekton-pipelines-v0.59.0.yaml"),
 		PinnedVersion: "v0.59.0",
 		Reason:        "vendored upstream Tekton release manifest, pinned; its SSL_CERT_FILE/SSL_CERT_DIR point at configmap-mounted read-only paths",
 	},
@@ -766,9 +767,9 @@ func collectCorpusDocs(repoRoot string, roots []string, excluded map[string]bool
 				return err
 			}
 			if d.IsDir() {
-				if excluded[path] {
-					return filepath.SkipDir
-				}
+				return nil
+			}
+			if excluded[path] {
 				return nil
 			}
 			ext := strings.ToLower(filepath.Ext(path))
@@ -812,17 +813,18 @@ func ScanManifestFiles(repoRoot string, roots []string) (ScanResult, error) {
 	result := ScanResult{}
 	excluded := map[string]bool{}
 	for _, ex := range ManifestExclusions {
-		exDir := filepath.Join(repoRoot, ex.Path)
-		excluded[exDir] = true
-		// Pin check: the excluded directory must exist and contain the
-		// pinned version, so a future fixture move fails loudly here.
-		pinned, err := containsPinnedVersion(exDir, ex.PinnedVersion)
+		// Pin check: the excluded FILE must exist and carry the pinned
+		// version in its name, so a future fixture move or rename fails
+		// loudly here instead of silently widening or narrowing scope.
+		exFile := filepath.Join(repoRoot, ex.Path)
+		info, err := os.Stat(exFile)
 		if err != nil {
 			return result, fmt.Errorf("exclusion pin check failed for %s: %w", ex.Path, err)
 		}
-		if !pinned {
-			return result, fmt.Errorf("exclusion pin %s no longer matches any file under %s", ex.PinnedVersion, ex.Path)
+		if info.IsDir() || !strings.Contains(filepath.Base(ex.Path), ex.PinnedVersion) {
+			return result, fmt.Errorf("exclusion pin %s no longer matches the excluded file %s", ex.PinnedVersion, ex.Path)
 		}
+		excluded[exFile] = true
 	}
 
 	decoded, corpusIndex, err := collectCorpusDocs(repoRoot, roots, excluded)
@@ -837,20 +839,6 @@ func ScanManifestFiles(repoRoot string, roots []string) (ScanResult, error) {
 		result.CertMountCount += fileResult.CertMountCount
 	}
 	return result, nil
-}
-
-func containsPinnedVersion(dir, version string) (bool, error) {
-	found := false
-	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && strings.Contains(d.Name(), version) {
-			found = true
-		}
-		return nil
-	})
-	return found, err
 }
 
 // bannedWriteAPIs are the file-mutation APIs forbidden in the ambient CA
