@@ -111,16 +111,20 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_investigate_alert", Action: "Ask the agent to investigate an alert"},
 		},
 	},
-	{
-		Name:        "Cluster triage",
-		Description: "Read-only Kubernetes triage across the fleet's target clusters (agent surface only).",
-		Tools: []ToolAction{
-			{Tool: "list_clusters", Action: "List the fleet's registered target clusters"},
-			{Tool: "kubectl_get", Action: "Run kubectl get against target clusters"},
-			{Tool: "kubectl_list", Action: "Run kubectl list against target clusters"},
-			{Tool: "kubectl_list_events", Action: "List Kubernetes events on target clusters"},
-		},
-	},
+}
+
+// internalTools are the AF agent's own instruments: registered on the
+// agent surface for minimal triage during investigations, but NOT part
+// of Kubernaut's grantable surface. Kubernaut is not a frontend to
+// Kubernetes -- a third party that wants to triage on its own uses its
+// own mechanisms. The RBAC-guard exemption that makes them truly
+// internal is tracked in issue #2734; they are excluded from the
+// grantable catalog either way.
+var internalTools = map[string]bool{
+	"kubectl_get":        true,
+	"kubectl_list":       true,
+	"kubectl_list_events": true,
+	"list_clusters":      true,
 }
 
 // surfaceLabel renders the surfaces a tool is registered on in user
@@ -178,8 +182,13 @@ func RenderRolesCapabilityMatrix(registry map[string][]string) (string, error) {
 		}
 	}
 	for name := range registry {
-		if _, ok := seen[name]; !ok {
-			return "", fmt.Errorf("production tool %q is in no focus area; add it to FocusAreaCatalog", name)
+		if _, ok := seen[name]; !ok && !internalTools[name] {
+			return "", fmt.Errorf("production tool %q is neither in a focus area nor in internalTools; classify it", name)
+		}
+	}
+	for name := range internalTools {
+		if _, ok := registry[name]; !ok {
+			return "", fmt.Errorf("internal tool %q is no longer registered by any production surface; remove it from internalTools", name)
 		}
 	}
 
@@ -207,9 +216,20 @@ func RenderRolesCapabilityMatrix(registry map[string][]string) (string, error) {
 		b.WriteString("```\n\n")
 	}
 
+	b.WriteString(internalToolsNote)
 	b.WriteString(docFooter)
 	return b.String(), nil
 }
+
+// internalToolsNote documents the agent-internal instruments excluded
+// from the grantable surface.
+const internalToolsNote = `### Agent-internal tools
+
+The AF agent has internal instruments for minimal triage during an
+investigation -- read-only kubectl operations (` + "`kubectl_get`" + `, ` + "`kubectl_list`" + `, ` + "`kubectl_list_events`" + `) and fleet cluster discovery (` + "`list_clusters`" + `), executed with the API Frontend's own ServiceAccount. These are **not grantable capabilities**: Kubernaut is not a frontend to Kubernetes. A third party or agent that wants to triage on its own uses its own mechanisms at its disposal. Authorizing an investigation (` + "`kubernaut_investigate`" + ` in the Agent-driven investigation area) authorizes the agent's evidence gathering as a whole.
+
+`
+
 
 // sortedRegistryNames returns the registry's tool names in stable order
 // (used by the parity spec's diagnostics).

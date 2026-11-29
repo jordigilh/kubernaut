@@ -90,8 +90,20 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 				catalogSize++
 			}
 		}
-		Expect(registry).To(HaveLen(catalogSize),
-			"production registry and focus-area catalog sizes differ; registry tools: %v", sortedRegistryNames(registry))
+		internalCount := 0
+		for name := range internalTools {
+			Expect(registry).To(HaveKey(name),
+				"internal tool %s is no longer registered; remove it from internalTools", name)
+			internalCount++
+		}
+		Expect(registry).To(HaveLen(catalogSize+internalCount),
+			"production registry must equal the grantable catalog plus the internal tools; registry tools: %v", sortedRegistryNames(registry))
+		for _, area := range FocusAreaCatalog {
+			for _, entry := range area.Tools {
+				Expect(internalTools).NotTo(HaveKey(entry.Tool),
+					"internal tool %s must not appear in grantable focus area %s", entry.Tool, area.Name)
+			}
+		}
 	})
 
 	It("UT-INFRA-RBAC-003: test-fixture persona tools all exist in the production registry", func() {

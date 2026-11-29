@@ -147,26 +147,10 @@ resourceNames:
   - "kubernaut_investigate_alert"
 ```
 
-### Cluster triage
+### Agent-internal tools
 
-Read-only Kubernetes triage across the fleet's target clusters (agent surface only).
-
-| Action | Tool | Surfaces |
-|---|---|---|
-| List the fleet's registered target clusters | `list_clusters` | *(agent/chat surface only; not on the raw MCP bridge)* |
-| Run kubectl get against target clusters | `kubectl_get` | *(agent/chat surface only; not on the raw MCP bridge)* |
-| Run kubectl list against target clusters | `kubectl_list` | *(agent/chat surface only; not on the raw MCP bridge)* |
-| List Kubernetes events on target clusters | `kubectl_list_events` | *(agent/chat surface only; not on the raw MCP bridge)* |
-
-Grant this area:
-
-```yaml
-resourceNames:
-  - "list_clusters"
-  - "kubectl_get"
-  - "kubectl_list"
-  - "kubectl_list_events"
-```
+The AF agent has internal instruments for minimal triage during an
+investigation -- read-only kubectl operations (`kubectl_get`, `kubectl_list`, `kubectl_list_events`) and fleet cluster discovery (`list_clusters`), executed with the API Frontend's own ServiceAccount. These are **not grantable capabilities**: Kubernaut is not a frontend to Kubernetes. A third party or agent that wants to triage on its own uses its own mechanisms at its disposal. Authorizing an investigation (`kubernaut_investigate` in the Agent-driven investigation area) authorizes the agent's evidence gathering as a whole.
 
 
 ## Operator-rendered console roles
