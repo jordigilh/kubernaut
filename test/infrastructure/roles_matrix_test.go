@@ -74,15 +74,22 @@ var _ = Describe("user roles capability matrix (UT-INFRA-RBAC-003)", func() {
 		Expect(err).NotTo(HaveOccurred(),
 			"catalog/registry drift: %s\nregistry tools: %v", err, sortedRegistryNames(registry))
 
-		// Anti-vacuity: every catalog entry names a real production
-		// tool with a non-empty action, and the registry contains the
-		// expected shape of tools (not a parse accident).
-		for _, entry := range ToolActionCatalog {
-			Expect(entry.Tool).NotTo(BeEmpty())
-			Expect(entry.Action).NotTo(BeEmpty(), "catalog entry %s must describe a user action", entry.Tool)
+		// Anti-vacuity: every focus-area entry names a real production
+		// tool with a non-empty action, and the areas partition the
+		// registry exactly (RenderRolesCapabilityMatrix enforces the
+		// partition; sizes must also agree).
+		catalogSize := 0
+		for _, area := range FocusAreaCatalog {
+			Expect(area.Name).NotTo(BeEmpty())
+			Expect(area.Description).NotTo(BeEmpty(), "focus area %s must describe what it grants", area.Name)
+			Expect(area.Tools).NotTo(BeEmpty(), "focus area %s grants no tools", area.Name)
+			for _, entry := range area.Tools {
+				Expect(entry.Action).NotTo(BeEmpty(), "catalog entry %s must describe a user action", entry.Tool)
+				catalogSize++
+			}
 		}
-		Expect(registry).To(HaveLen(len(ToolActionCatalog)),
-			"production registry and catalog sizes differ; registry tools: %v", sortedRegistryNames(registry))
+		Expect(registry).To(HaveLen(catalogSize),
+			"production registry and focus-area catalog sizes differ; registry tools: %v", sortedRegistryNames(registry))
 	})
 
 	It("UT-INFRA-RBAC-003: test-fixture persona tools all exist in the production registry", func() {

@@ -22,61 +22,105 @@ import (
 	"strings"
 )
 
-// ToolAction maps one authorizable tool to the plain-language user action
-// it grants, for the user-facing roles reference
-// (docs/user/ROLES_AND_CAPABILITIES). Tool is the kubernaut.ai/tools
-// resourceName checked by SubjectAccessReview (verb "use"); the surfaces
-// each tool is registered on are derived from the production registries
-// by ProductionAuthorizableTools, not hand-written here.
+// ToolAction maps one authorizable tool to the plain-language user
+// action it grants. Tool is the kubernaut.ai/tools resourceName checked
+// by SubjectAccessReview (verb "use"); the surfaces each tool is
+// registered on are derived from the production registries by
+// ProductionAuthorizableTools, not hand-written here.
 type ToolAction struct {
 	Tool   string
 	Action string
 }
 
-// ToolActionCatalog is the ordered, plain-language action catalog for the
-// production tool registry (ProductionAuthorizableTools). UT-INFRA-RBAC-003
-// fails when a production tool is missing from this catalog or a catalog
-// entry names a tool nothing registers.
-var ToolActionCatalog = []ToolAction{
-	// Remediations
-	{Tool: "kubernaut_list_remediations", Action: "List remediation requests"},
-	{Tool: "kubernaut_get_remediation", Action: "Read one remediation request in full"},
-	{Tool: "kubernaut_remediate", Action: "Start a new remediation from a signal or finding"},
-	{Tool: "kubernaut_check_existing_remediation", Action: "Check whether a remediation already exists before starting one"},
-	{Tool: "kubernaut_cancel_remediation", Action: "Cancel a running remediation"},
-	{Tool: "kubernaut_get_remediation_history", Action: "Read a remediation's execution history"},
-	// Approvals
-	{Tool: "kubernaut_approve", Action: "Approve a remediation awaiting approval"},
-	{Tool: "kubernaut_list_approval_requests", Action: "List approval requests waiting on you"},
-	{Tool: "kubernaut_get_approval_request", Action: "Read one approval request in full"},
-	{Tool: "kubernaut_complete_no_action", Action: "Resolve an approval request without taking action"},
-	// Chat / A2A session
-	{Tool: "kubernaut_watch", Action: "Follow a remediation's live progress"},
-	{Tool: "kubernaut_await_session", Action: "Wait for an agent session to finish"},
-	{Tool: "kubernaut_investigate", Action: "Ask the agent to investigate an incident or finding"},
-	{Tool: "kubernaut_message", Action: "Send a message into an agent session"},
-	{Tool: "kubernaut_complete", Action: "Complete an agent session"},
-	{Tool: "kubernaut_cancel", Action: "Cancel an agent session"},
-	{Tool: "kubernaut_status", Action: "Read an agent session's status"},
-	{Tool: "kubernaut_reconnect", Action: "Reconnect to a live agent session"},
-	// Workflows
-	{Tool: "kubernaut_discover_workflows", Action: "Discover which workflows can handle a situation"},
-	{Tool: "kubernaut_select_workflow", Action: "Select the workflow an agent session should run"},
-	{Tool: "kubernaut_present_decision", Action: "Present a workflow decision for approval"},
-	{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
-	// Alerts
-	{Tool: "kubernaut_list_alerts", Action: "List alerts"},
-	{Tool: "kubernaut_get_alert_details", Action: "Read one alert in full"},
-	{Tool: "kubernaut_investigate_alert", Action: "Ask the agent to investigate an alert"},
-	// Read-only cluster access
-	{Tool: "kubectl_get", Action: "Run kubectl get against target clusters"},
-	{Tool: "kubectl_list", Action: "Run kubectl list against target clusters"},
-	{Tool: "kubectl_list_events", Action: "List Kubernetes events on target clusters"},
-	// Effectiveness and audit
-	{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
-	{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},
-	// Fleet
-	{Tool: "list_clusters", Action: "List the fleet's registered target clusters"},
+// FocusArea is a capability bundle: the grant unit of the user-facing
+// roles documentation. Tools inside one area are granted together -- a
+// user who can approve always needs the approval triad, an investigator
+// always needs the session tools -- so the deployer grants areas, not
+// individual tools, and never under-grants an operation. Areas are
+// capability bundles only: no bindings, groups, or personas.
+type FocusArea struct {
+	Name        string
+	Description string
+	Tools       []ToolAction
+}
+
+// FocusAreaCatalog partitions the production tool registry into the
+// focus areas a deployer grants. UT-INFRA-RBAC-003 fails when the
+// catalog and the production registry diverge in either direction.
+var FocusAreaCatalog = []FocusArea{
+	{
+		Name:        "Remediation tracking",
+		Description: "Follow remediations from request to result without touching them.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_list_remediations", Action: "List remediation requests"},
+			{Tool: "kubernaut_get_remediation", Action: "Read one remediation request in full"},
+			{Tool: "kubernaut_watch", Action: "Follow a remediation's live progress"},
+			{Tool: "kubernaut_await_session", Action: "Wait for an agent session to finish"},
+			{Tool: "kubernaut_get_remediation_history", Action: "Read a remediation's execution history"},
+		},
+	},
+	{
+		Name:        "Remediation execution",
+		Description: "Start and stop remediations, e.g. from a pipeline or automation.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_check_existing_remediation", Action: "Check whether a remediation already exists before starting one"},
+			{Tool: "kubernaut_remediate", Action: "Start a new remediation from a signal or finding"},
+			{Tool: "kubernaut_cancel_remediation", Action: "Cancel a running remediation"},
+		},
+	},
+	{
+		Name:        "Approval gate",
+		Description: "Decide remediation plans awaiting human approval. Granted together: an approver always needs the full triad.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_approve", Action: "Approve a remediation awaiting approval"},
+			{Tool: "kubernaut_list_approval_requests", Action: "List approval requests waiting on you"},
+			{Tool: "kubernaut_get_approval_request", Action: "Read one approval request in full"},
+			{Tool: "kubernaut_complete_no_action", Action: "Resolve an approval request without taking action"},
+		},
+	},
+	{
+		Name:        "Agent-driven investigation",
+		Description: "Run interactive investigations end to end: start one, drive the agent, pick and present the workflow, close the session.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_investigate", Action: "Ask the agent to investigate an incident or finding"},
+			{Tool: "kubernaut_discover_workflows", Action: "Discover which workflows can handle a situation"},
+			{Tool: "kubernaut_select_workflow", Action: "Select the workflow an agent session should run"},
+			{Tool: "kubernaut_present_decision", Action: "Present a workflow decision for approval"},
+			{Tool: "kubernaut_message", Action: "Send a message into an agent session"},
+			{Tool: "kubernaut_status", Action: "Read an agent session's status"},
+			{Tool: "kubernaut_complete", Action: "Complete an agent session"},
+			{Tool: "kubernaut_cancel", Action: "Cancel an agent session"},
+			{Tool: "kubernaut_reconnect", Action: "Reconnect to a live agent session"},
+		},
+	},
+	{
+		Name:        "Review and audit",
+		Description: "Read-only postmortem and compliance access: workflow catalog, effectiveness metrics, audit trails.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
+			{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
+			{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},
+		},
+	},
+	{
+		Name:        "Alert triage",
+		Description: "Triage firing alerts and hand them to an investigation.",
+		Tools: []ToolAction{
+			{Tool: "kubernaut_list_alerts", Action: "List alerts"},
+			{Tool: "kubernaut_get_alert_details", Action: "Read one alert in full"},
+			{Tool: "kubernaut_investigate_alert", Action: "Ask the agent to investigate an alert"},
+		},
+	},
+	{
+		Name:        "Cluster triage",
+		Description: "Read-only Kubernetes triage across the fleet's target clusters (agent surface only).",
+		Tools: []ToolAction{
+			{Tool: "list_clusters", Action: "List the fleet's registered target clusters"},
+			{Tool: "kubectl_get", Action: "Run kubectl get against target clusters"},
+			{Tool: "kubectl_list", Action: "Run kubectl list against target clusters"},
+			{Tool: "kubectl_list_events", Action: "List Kubernetes events on target clusters"},
+		},
+	},
 }
 
 // surfaceLabel renders the surfaces a tool is registered on in user
@@ -117,36 +161,50 @@ func RenderRolesCapabilityMatrix(registry map[string][]string) (string, error) {
 	if len(registry) == 0 {
 		return "", fmt.Errorf("production tool registry is empty; refusing to render a vacuous roles matrix")
 	}
-	for _, entry := range ToolActionCatalog {
-		if _, ok := registry[entry.Tool]; !ok {
-			return "", fmt.Errorf("catalog tool %q is not registered by any production surface; the action table would list a capability nothing serves", entry.Tool)
+	// The focus areas must partition the production registry exactly:
+	// every registered tool appears in exactly one area (so granting
+	// areas never under-covers an operation), and no area lists a tool
+	// nothing serves (so the doc never promises a dead capability).
+	seen := make(map[string]string, len(registry))
+	for _, area := range FocusAreaCatalog {
+		for _, entry := range area.Tools {
+			if prev, dup := seen[entry.Tool]; dup {
+				return "", fmt.Errorf("tool %q appears in both %q and %q; focus areas must partition the registry", entry.Tool, prev, area.Name)
+			}
+			if _, ok := registry[entry.Tool]; !ok {
+				return "", fmt.Errorf("focus area %q lists tool %q which no production surface registers", area.Name, entry.Tool)
+			}
+			seen[entry.Tool] = area.Name
 		}
 	}
 	for name := range registry {
-		known := false
-		for _, entry := range ToolActionCatalog {
-			if entry.Tool == name {
-				known = true
-				break
-			}
-		}
-		if !known {
-			return "", fmt.Errorf("production tool %q has no catalog action; add it to ToolActionCatalog", name)
+		if _, ok := seen[name]; !ok {
+			return "", fmt.Errorf("production tool %q is in no focus area; add it to FocusAreaCatalog", name)
 		}
 	}
 
 	var b strings.Builder
 	b.WriteString(docHeader)
 
-	b.WriteString("\n## Action catalog\n\n")
-	b.WriteString("Find your action; the *Tool* column is the `kubernaut.ai/tools` ")
-	b.WriteString("resourceName your ClusterRole must enumerate (verb `use`). ")
-	b.WriteString("Role composition and bindings are yours: grant exactly the ")
-	b.WriteString("capabilities each team needs, and nothing more.\n\n")
-	b.WriteString("| Action | Tool | Surfaces |\n")
-	b.WriteString("|---|---|---|\n")
-	for _, entry := range ToolActionCatalog {
-		fmt.Fprintf(&b, "| %s | `%s` |%s |\n", entry.Action, entry.Tool, surfaceLabel(registry[entry.Tool]))
+	b.WriteString("\n## Focus areas\n\n")
+	b.WriteString("Grant **focus areas**, not individual tools: the tools inside an area are ")
+	b.WriteString("used together, and granting an area always covers its operation completely. ")
+	b.WriteString("Each area lists its `kubernaut.ai/tools` resourceNames (verb `use`) and a ")
+	b.WriteString("ready-to-paste resourceNames block for your ClusterRole. Combine areas per ")
+	b.WriteString("team as you see fit -- and nothing more.\n\n")
+
+	for _, area := range FocusAreaCatalog {
+		fmt.Fprintf(&b, "### %s\n\n%s\n\n", area.Name, area.Description)
+		b.WriteString("| Action | Tool | Surfaces |\n")
+		b.WriteString("|---|---|---|\n")
+		for _, entry := range area.Tools {
+			fmt.Fprintf(&b, "| %s | `%s` |%s |\n", entry.Action, entry.Tool, surfaceLabel(registry[entry.Tool]))
+		}
+		b.WriteString("\nGrant this area:\n\n```yaml\nresourceNames:\n")
+		for _, entry := range area.Tools {
+			fmt.Fprintf(&b, "  - %q\n", entry.Tool)
+		}
+		b.WriteString("```\n\n")
 	}
 
 	b.WriteString(docFooter)
