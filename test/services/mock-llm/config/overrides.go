@@ -95,6 +95,25 @@ type ScenarioSelectorOverride struct {
 	RepeatToolCall bool              `yaml:"repeat_tool_call,omitempty"`
 	ThoughtText    string            `yaml:"thought_text,omitempty"`
 	NextToolCall   *ToolCallOverride `yaml:"next_tool_call,omitempty"`
+
+	// RCA typed fields (issue #2732): selector-driven signals previously
+	// submitted empty root_cause_analysis payloads because these fields had
+	// no YAML representation, so KA's select_workflow gate refused them with
+	// "RCA requires human review". RootCause is the gate-clearing field;
+	// Severity is payload fidelity only (KA's parser ignores model-authored
+	// severity) but mirrors the golden-transcript shape. ContributingFactors
+	// maps to MockScenarioConfig.Contributing (empty falls back to the
+	// traffic_spike/resource_limits defaults in the response builders).
+	RootCause           string   `yaml:"root_cause,omitempty"`
+	Severity            string   `yaml:"severity,omitempty"`
+	ContributingFactors []string `yaml:"contributing_factors,omitempty"`
+	SignalName          string   `yaml:"signal_name,omitempty"`
+
+	// ForceText overrides the pinned tool-protocol default for this selector
+	// (issue #2732): nil keeps ForceText=false (tool calls), true forces text
+	// responses so the global MOCK_LLM_FORCE_TEXT behavior can be restored
+	// per-scenario for validation self-correction turns.
+	ForceText *bool `yaml:"force_text,omitempty"`
 }
 
 // KeywordScenarioOverride is retained for source compatibility with existing
@@ -204,7 +223,26 @@ func validateScenarioSelector(selector ScenarioSelectorOverride) error {
 	if strings.TrimSpace(selector.ToolCall.Name) == "" {
 		return errors.New("scenario selector tool call name is required")
 	}
+	if err := validateScenarioSelectorSeverity(selector.Severity); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validScenarioSelectorSeverities mirrors the AF alert severity enum
+// (pkg/apifrontend/tools/af_alerts.go). KA's parser ignores model-authored
+// RCA severity, so this is authoring hygiene only: it catches mock YAML
+// typos at load time instead of producing a silently degraded payload.
+func validateScenarioSelectorSeverity(severity string) error {
+	if severity == "" {
+		return nil
+	}
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "critical", "high", "warning", "info":
+		return nil
+	default:
+		return errors.New("scenario selector severity must be one of: critical, high, warning, info")
+	}
 }
 
 func validateNonEmptyScenarioValues(values []string, message string) error {
