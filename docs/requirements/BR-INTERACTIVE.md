@@ -49,6 +49,20 @@ When a human user drives an investigation, K8s API calls made during that sessio
 4. Non-K8s tools (Prometheus, DS) use KA SA (documented known limitation)
 5. KA SA requires `impersonate` RBAC verb (kubernaut-operator#26)
 
+### Amendment (#2734, November 29, 2026): agent-internal triage tools
+
+The AF agent's four internal triage instruments (`kubectl_get`,
+`kubectl_list`, `kubectl_list_events`, `list_clusters`) execute as AF's
+ServiceAccount with read-only verbs and are NOT user-grantable: Kubernaut is
+not a frontend to Kubernetes, and authorizing `kubernaut_investigate`
+authorizes the agent's evidence gathering as a whole. The ADK
+`BeforeToolCallback` RBAC guard (`newRBACGuard`) exempts exactly this
+enumerated set (`agent.InternalTriageTools`) from the per-user per-tool
+SubjectAccessReview. Identity resolution, the console-access gate (#1919),
+and audit emission (BR-INTERACTIVE-003) still apply fail-closed to the
+exempt tools, and every user-grantable tool remains per-user SAR-gated.
+Persona definitions, fixtures, and docs carry no grants for these tools.
+
 ---
 
 ## BR-INTERACTIVE-003: Audit Attribution for Interactive Actions

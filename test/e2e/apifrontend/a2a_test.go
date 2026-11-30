@@ -140,6 +140,12 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 		It("TC-E2E-A2A-T13: kubernaut_get_audit_trail", func() {
 			toolTest("a2a-t13", "Get the audit trail for remediation rr-audit")
 		})
+		// #2734: kubectl_list_events/kubectl_list are agent-internal triage
+		// instruments, exempt from per-user tool RBAC (BR-INTERACTIVE-002).
+		// The sre persona holds NO kubectl tool grant anymore, so these
+		// happy-path tests double as E2E proof that an investigation user
+		// (identity + console access + kubernaut_investigate) can drive the
+		// agent's internal evidence gathering without a per-tool grant.
 		It("TC-E2E-A2A-T14: kubectl_list_events", func() {
 			toolTest("a2a-t14", "List Kubernetes events in the kubernaut-system namespace")
 		})
@@ -203,8 +209,10 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 		// cicd persona — denied tools
 		// NOTE: kubernaut_approve removed from A2A toolset (#1415) — RBAC denial
 		// for approve is tested at the MCP layer instead (TC-E2E-A2A-MET-04).
-		It("TC-E2E-A2A-RBAC-02: cicd denied kubectl_list", func() {
-			rbacDenialTest("rbac-02", cicdToken, "Get all pods in the default namespace", "kubectl_list")
+		// #2734: kubectl_list is agent-internal (not per-user grantable), so the
+		// denial probes below use kubernaut_remediate instead.
+		It("TC-E2E-A2A-RBAC-02: cicd denied kubernaut_remediate", func() {
+			rbacDenialTest("rbac-02", cicdToken, "Create a remediation request for deployment web in prod namespace", "kubernaut_remediate")
 		})
 		It("TC-E2E-A2A-RBAC-03: cicd denied kubernaut_investigate", func() {
 			rbacDenialTest("rbac-03", cicdToken, "Start investigation on pod nginx in default namespace", "kubernaut_investigate")
@@ -221,8 +229,8 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 
 		// l3-audit persona — denied tools
 		// NOTE: kubernaut_approve removed from A2A toolset (#1415) — see TC-E2E-A2A-MET-04.
-		It("TC-E2E-A2A-RBAC-08: l3-audit denied kubectl_list", func() {
-			rbacDenialTest("rbac-08", auditorToken, "Get all pods in the default namespace", "kubectl_list")
+		It("TC-E2E-A2A-RBAC-08: l3-audit denied kubernaut_remediate", func() {
+			rbacDenialTest("rbac-08", auditorToken, "Create a remediation request for deployment web in prod namespace", "kubernaut_remediate")
 		})
 		It("TC-E2E-A2A-RBAC-09: l3-audit denied kubernaut_investigate", func() {
 			rbacDenialTest("rbac-09", auditorToken, "Start investigation on pod nginx in default namespace", "kubernaut_investigate")
@@ -232,8 +240,8 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 		It("TC-E2E-A2A-RBAC-10: approver denied kubernaut_investigate", func() {
 			rbacDenialTest("rbac-10", approverToken, "Start investigation on pod nginx in default namespace", "kubernaut_investigate")
 		})
-		It("TC-E2E-A2A-RBAC-11: approver denied kubectl_list", func() {
-			rbacDenialTest("rbac-11", approverToken, "Get all pods in the default namespace", "kubectl_list")
+		It("TC-E2E-A2A-RBAC-11: approver denied kubernaut_remediate", func() {
+			rbacDenialTest("rbac-11", approverToken, "Create a remediation request for deployment web in prod namespace", "kubernaut_remediate")
 		})
 		It("TC-E2E-A2A-RBAC-12: approver denied kubernaut_list_workflows", func() {
 			rbacDenialTest("rbac-12", approverToken, "List all available remediation workflows", "kubernaut_list_workflows")

@@ -184,14 +184,20 @@ var _ = Describe("RBAC tool name alignment", func() {
 	// These are exposed via A2A (ADK) and authorized through the same persona
 	// definitions but are NOT registered in the MCP bridge.
 	a2aInternalTools := map[string]bool{
-		"kubectl_get":                          true,
-		"kubectl_list":                         true,
-		"kubectl_list_events":                  true,
 		"kubernaut_check_existing_remediation": true,
 		"kubernaut_remediate":                  true,
 		"kubernaut_get_alert_details":          true,
 		"kubernaut_investigate_alert":          true,
-		"list_clusters":                        true,
+	}
+
+	// Agent-internal triage instruments (#2734, BR-INTERACTIVE-002): the four
+	// kubectl/cluster-discovery tools are exempt from per-user tool RBAC in
+	// newRBACGuard (agent.InternalTriageTools) and must NOT be grantable --
+	// they must never appear in any persona definition. Names must match
+	// agent.InternalTriageTools and the rbacdocs parity generator's
+	// internalTools set (PR #2727).
+	internalTriageTools := []string{
+		"kubectl_get", "kubectl_list", "kubectl_list_events", "list_clusters",
 	}
 
 	allKnownTools := map[string]bool{}
@@ -232,7 +238,7 @@ var _ = Describe("RBAC tool name alignment", func() {
 		}
 	})
 
-	It("TC-A-RBAC-01d: every A2A internal tool must appear in at least one persona", func() {
+	It("TC-A-RBAC-01d: every persona-grantable A2A internal tool must appear in at least one persona", func() {
 		personas := loadPersonas()
 		allPersonaTools := map[string]bool{}
 		for _, tools := range personas {
@@ -243,6 +249,17 @@ var _ = Describe("RBAC tool name alignment", func() {
 		for tool := range a2aInternalTools {
 			Expect(allPersonaTools).To(HaveKey(tool),
 				"A2A internal tool %q has no persona assignment in operator contract", tool)
+		}
+	})
+
+	It("TC-A-RBAC-01e: agent-internal triage tools must not be grantable by any persona (#2734, BR-INTERACTIVE-002, AC-6)", func() {
+		personas := loadPersonas()
+		for persona, tools := range personas {
+			for _, t := range tools {
+				Expect(t).NotTo(BeElementOf(internalTriageTools),
+					"persona %q grants agent-internal triage tool %q -- these tools are not user-grantable (#2734); "+
+						"authorizing kubernaut_investigate authorizes the agent's evidence gathering as a whole", persona, t)
+			}
 		}
 	})
 
