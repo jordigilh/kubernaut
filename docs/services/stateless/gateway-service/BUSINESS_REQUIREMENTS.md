@@ -489,7 +489,8 @@ This document provides a comprehensive list of all business requirements for the
 **Note**: Test uses BR-103 numbering for observability suite consistency
 **Metric semantics**: `gateway_crds_created_total{source_type, status}`
 - `status="created"`: the RR was written to the cluster
-- `status="reused"`: the generated RR name was already taken (409 on create). Nothing is written; the signal is handled as a duplicate of the existing RR (occurrence count bumped, `gateway.signal.deduplicated` audit). Not counted in `gateway_crd_creation_errors_total` ([Issue #2718](https://github.com/jordigilh/kubernaut/issues/2718))
+- `status="reused"`: the generated RR name was already taken (409 on the first create attempt). Nothing is written; the signal is handled as a duplicate of the existing RR (occurrence count bumped, `gateway.signal.deduplicated` audit). Not counted in `gateway_crd_creation_errors_total` ([Issue #2718](https://github.com/jordigilh/kubernaut/issues/2718))
+- A 409 on a retry (an earlier attempt failed with a retryable error after the server stored the RR) is the request's own write and counts as `status="created"`
 - Success-rate queries should use `status="created"` only
 
 ### **BR-GATEWAY-069: Deduplication Metrics**

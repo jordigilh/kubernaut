@@ -257,6 +257,9 @@ gets `ErrRemediationRequestAlreadyExists` (wrapping the original 409, so `k8serr
 still matches). `CRDCreator` does not retry it, counts `gateway_crds_created_total{status="reused"}`
 and returns `CreateOutcomeReused`; the signal is then handled as a duplicate of the existing RR
 (occurrence count bumped, `gateway.signal.deduplicated` audit) instead of reporting a created CRD.
+This applies to a 409 on the first attempt only. A 409 on a retry means an earlier attempt of the same
+call stored the RR before failing with a retryable error (the "retry logic" case above), so
+`createCRDWithRetry` treats it as a successful creation (`status="created"`, `gateway.crd.created`).
 
 **Rationale**: `AlreadyExists` errors occur during:
 - **Parallel test execution**: Multiple test processes attempt to create the same CRD with identical fingerprint

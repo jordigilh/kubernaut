@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -36,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/gateway/config"
 	"github.com/jordigilh/kubernaut/pkg/gateway/k8s"
 	"github.com/jordigilh/kubernaut/pkg/gateway/metrics"
 	"github.com/jordigilh/kubernaut/pkg/gateway/processing"
@@ -115,5 +117,46 @@ var _ = Describe("Issue #2718: AlreadyExists through the circuit-breaker client"
 		Expect(cbClient.State()).To(Equal(gobreaker.StateClosed),
 			"BR-GATEWAY-CIRCUIT-BREAKER-IDEMPOTENT-FIX v3.0: 409 must not count as a breaker failure")
 		Expect(createCalls.Load()).To(Equal(int32(20)), "breaker must not short-circuit calls")
+	})
+
+	It("[UT-GW-2718-004] treats a 409 on a retry as its own earlier write, not a reuse", func() {
+		// Attempt 1 persists the RR but the call fails with a retryable error
+		// (e.g. the response is lost); attempt 2 then gets 409 from the store
+		// for the name this request just wrote. That RR was created by this
+		// request, so the outcome must be Created (BR-GATEWAY-093 FR-03 lists
+		// "retry after transient failure, CRD already exists" as idempotent).
+		calls := &atomic.Int32{}
+		fakeClient := fake.NewClientBuilder().
+			WithScheme(buildScheme()).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+					if calls.Add(1) == 1 {
+						// the server stores it, the response never reaches the caller
+						// (so the caller's object isn't updated either)
+						Expect(c.Create(ctx, obj.DeepCopyObject().(client.Object), opts...)).To(Succeed())
+						return apierrors.NewServiceUnavailable("api server overloaded")
+					}
+					return c.Create(ctx, obj, opts...) // store answers 409 for the name it already holds
+				},
+			}).
+			Build()
+		client := k8s.NewClientWithCircuitBreaker(k8s.NewClient(fakeClient), metricsInst)
+		retryCfg := &config.RetrySettings{MaxAttempts: 3, InitialBackoff: 10 * time.Millisecond, MaxBackoff: 50 * time.Millisecond}
+		creator := processing.NewCRDCreator(client, logr.Discard(), metricsInst, retryCfg, &recordingRetryObserver{}, "kubernaut-system")
+		signal := newTestSignal("fp-2718-retry-0001", "RetryAlert")
+		signal.Source = "alertmanager"
+
+		rr, outcome, err := creator.CreateRemediationRequest(ctx, signal)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(outcome).To(Equal(processing.CreateOutcomeCreated),
+			"the RR was written by this request's first attempt")
+		Expect(calls.Load()).To(Equal(int32(2)))
+		stored := &remediationv1alpha1.RemediationRequestList{}
+		Expect(fakeClient.List(ctx, stored)).To(Succeed())
+		Expect(stored.Items).To(HaveLen(1))
+		Expect(rr.Name).To(Equal(stored.Items[0].Name))
+		Expect(testutil.ToFloat64(metricsInst.CRDsCreatedTotal.WithLabelValues("alertmanager", "created"))).To(Equal(1.0))
+		Expect(testutil.ToFloat64(metricsInst.CRDsCreatedTotal.WithLabelValues("alertmanager", "reused"))).To(Equal(0.0))
 	})
 })

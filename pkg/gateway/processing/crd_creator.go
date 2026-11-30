@@ -51,8 +51,8 @@ type CreateOutcome int
 const (
 	// CreateOutcomeCreated means the RR was written to the cluster.
 	CreateOutcomeCreated CreateOutcome = iota + 1
-	// CreateOutcomeReused means the generated name was already taken (409)
-	// and nothing was written. The returned RR carries the name and namespace
+	// CreateOutcomeReused means the generated name was already taken (409 on
+	// the first attempt) and nothing was written. The returned RR carries the name and namespace
 	// of the existing object, not its stored spec (Issue #2718).
 	CreateOutcomeReused
 )
