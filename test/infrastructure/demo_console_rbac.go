@@ -40,9 +40,9 @@ import (
 //   - console-inventory-reader: the user-side local-target get/list grants for
 //     the console inventory projection (#663).
 //
-// The operator renders these with the CR namespace prefixed
-// (<namespace>-console-access etc.); it never renders a user-facing
-// ClusterRoleBinding. Binding them to the deployment's IdP groups is the demo
+// The operator renders these with fixed kubernaut--prefixed names
+// (kubernaut-console-access etc., operator#694 / kubernaut-operator#691); it
+// never renders a user-facing ClusterRoleBinding. Binding them to the deployment's IdP groups is the demo
 // operator's SOP (BR-PLATFORM-014; FedRAMP AC-6 least privilege -- capability
 // SARs stay deny-by-default unless a role is explicitly bound).
 var demoConsoleRoleBaseNames = []string{"console-access", "console-reader", "console-inventory-reader"}
@@ -66,12 +66,12 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: %s-%s
+  name: kubernaut-%s
 subjects:
   - kind: Group
     name: %s
     apiGroup: rbac.authorization.k8s.io
-`, base, namespace, namespace, base, group)
+`, base, namespace, base, group)
 	}
 	return b.String()
 }

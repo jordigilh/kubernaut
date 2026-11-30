@@ -83,9 +83,9 @@ var _ = Describe("Demo console RBAC manifest (UT-INFRA-2703-001)", func() {
 			Expect(crb.Subjects[0].Name).To(Equal(demoGrp))
 			roleRefs[crb.RoleRef.Name] = crb.Name
 		}
-		Expect(roleRefs).To(HaveKey(demoNS + "-console-access"))
-		Expect(roleRefs).To(HaveKey(demoNS + "-console-reader"))
-		Expect(roleRefs).To(HaveKey(demoNS + "-console-inventory-reader"))
+		Expect(roleRefs).To(HaveKey("kubernaut-console-access"))
+		Expect(roleRefs).To(HaveKey("kubernaut-console-reader"))
+		Expect(roleRefs).To(HaveKey("kubernaut-console-inventory-reader"))
 	})
 
 	It("grants nothing itself: bindings only, never roles (deny-by-default AC-6)", func() {

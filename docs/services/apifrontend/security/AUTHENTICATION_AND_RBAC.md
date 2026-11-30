@@ -158,19 +158,14 @@ registered tool set. Worked example compositions live in
 
 ### Roles the platform renders (and what they allow)
 
-The operator renders exactly three unbound ClusterRoles. On the default
-install (CR namespace `kubernaut-system`) they are named:
+The operator renders exactly three unbound ClusterRoles, with fixed names
+(kubernaut-operator#691, implemented in #694):
 
 | ClusterRole | Rule | What it allows |
 |---|---|---|
-| `kubernaut-system-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
-| `kubernaut-system-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
-| `kubernaut-system-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
-
-> Non-default install: the `kubernaut-system-` prefix follows the namespace
-> of your Kubernaut CR (find it: `kubectl get kubernaut -A`). This namespace
-> derivation is slated for removal in favor of fixed
-> `kubernaut-console-*` names (kubernaut-operator#691, tracked in #2726).
+| `kubernaut-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
+| `kubernaut-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
+| `kubernaut-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
 
 Everything else is operator-composed capability roles (#2716).
 

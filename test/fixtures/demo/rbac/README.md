@@ -31,10 +31,9 @@ roles however you like: one role per team, one per capability, shared roles
 across groups — the platform does not expect any particular set of roles or
 groups.
 
-The operator-rendered console roles are namespace-prefixed
-(`kubernaut-system-console-access`, `-console-reader`,
-`-console-inventory-reader`); adjust the prefix if your CR lives in another
-namespace. The demo Keycloak realm
+The operator-rendered console roles use fixed names
+(`kubernaut-console-access`, `kubernaut-console-reader`,
+`kubernaut-console-inventory-reader`; kubernaut-operator#691). The demo Keycloak realm
 (`test/infrastructure/keycloak-realm-demo.json`) defines one group per demo
 bundle and the user `sre-user` in `sre` — an example IdP shape, not a
 requirement.

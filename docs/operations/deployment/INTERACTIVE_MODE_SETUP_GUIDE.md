@@ -131,14 +131,14 @@ Every tool call and console read is authorized with a real Kubernetes
 **deny-by-default**: a user holds a capability only if a ClusterRole bound to
 one of their OIDC groups grants it (AC-6 least privilege).
 
-The operator renders three ClusterRoles, unbound, prefixed with the CR's
-namespace:
+The operator renders three ClusterRoles, unbound, with fixed names
+(kubernaut-operator#691):
 
 | ClusterRole | Grants |
 |---|---|
-| `<ns>-console-access` | Passing the console login gate |
-| `<ns>-console-reader` | Console read capabilities (`kubernaut_read_policy_scope`, `kubernaut_list/get_managed_resource(s)`) |
-| `<ns>-console-inventory-reader` | Local-target `get`/`list` for the console inventory projection |
+| `kubernaut-console-access` | Passing the console login gate |
+| `kubernaut-console-reader` | Console read capabilities (`kubernaut_read_policy_scope`, `kubernaut_list/get_managed_resource(s)`) |
+| `kubernaut-console-inventory-reader` | Local-target `get`/`list` for the console inventory projection |
 
 It renders no user-facing tool roles and no user-facing ClusterRoleBindings,
 and the CR carries no user-access policy. The per-tool capability role is the
@@ -158,8 +158,9 @@ registered on the raw MCP bridge.
 
 `spec.apiFrontend.rbac` configures APIFrontend itself, not users:
 `consoleAccessAuthorizationCheckEnabled` (default `false` — auth-only gate)
-and `sarCacheTTL`. Enable the check only after binding `<ns>-console-access`
-to your groups; without the binding it denies every user.
+and `sarCacheTTL`. Enable the check only after binding
+`kubernaut-console-access` to your groups; without the binding it denies
+every user.
 
 Without a matching group claim and role binding, the symptom looks like
 "login works, then every tool call silently fails" rather than an obvious

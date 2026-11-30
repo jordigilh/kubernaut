@@ -2,8 +2,9 @@
 #
 # One worked example of role composition for the roles-only model — NOT the
 # model itself. The product primitive is the per-tool capability role: the
-# operator renders only the unbound console roles (kubernaut-system-console-
-# access/-reader/-inventory-reader) and no user-facing tool ClusterRoles or
+# operator renders only the unbound console roles (kubernaut-console-
+# access/-reader/-inventory-reader, fixed names per kubernaut-operator#691)
+# and no user-facing tool ClusterRoles or
 # ClusterRoleBindings, so the deployer composes tool roles and binds them to
 # their IdP's groups however they like. These six demo bundles happen to pair
 # one role with one demo IdP group
