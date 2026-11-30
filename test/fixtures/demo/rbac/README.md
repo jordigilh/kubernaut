@@ -55,8 +55,11 @@ reconciliation (`infrastructure.BindAFPersonaRBAC` +
 for a fleet-core cluster. Manually:
 
 ```bash
-kubectl apply -f test/fixtures/demo/rbac/example-tool-roles.yaml
-kubectl apply -f test/fixtures/demo/rbac/console-bindings.yaml
+# kubectl auth reconcile (not apply): roleRef is immutable on
+# ClusterRoleBindings, so re-running this over a pre-rename install (bindings
+# pointing at the old <ns>-console-* names) must replace, not patch, them
+kubectl auth reconcile -f test/fixtures/demo/rbac/example-tool-roles.yaml
+kubectl auth reconcile -f test/fixtures/demo/rbac/console-bindings.yaml
 ```
 
 `test/infrastructure/demo_console_rbac_test.go` (UT-INFRA-2703-004/005)

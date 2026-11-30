@@ -51,6 +51,15 @@ kubectl get clusterrolebindings -o json | jq -r '.items[] | . as $b | .subjects[
 kubectl auth can-i use tools.kubernaut.ai/kubernaut_list_remediations \
   --as=alice@example.com \
   --as-group=platform-sre
+
+# #2734 exception: the agent-internal triage tools (kubectl_get, kubectl_list,
+# kubectl_list_events, list_clusters) are not individually grantable — a denial
+# for one of them with audit reason no_investigate_grant means the user lacks
+# the kubernaut_investigate grant that authorizes the agent's evidence
+# gathering as a whole (see RB-AF-009 step 1):
+kubectl auth can-i use tools.kubernaut.ai/kubernaut_investigate \
+  --as=alice@example.com \
+  --as-group=platform-sre
 ```
 
 ### 5. Check Cache TTL

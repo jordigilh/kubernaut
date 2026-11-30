@@ -85,7 +85,11 @@ subjects:
 // E2E harness lanes (#2702) while the console bindings are demo SOP (#2703).
 func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🔑 Binding operator-rendered console roles to demo IdP group %q...\n", group)
-	if err := kubectlApplyManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleRBACManifest(namespace, group)); err != nil {
+	// kubectl auth reconcile, not apply: roleRef is immutable on
+	// ClusterRoleBindings, so re-running the demo over a pre-fixed-names
+	// install (bindings referencing the old <ns>-console-* roles) must
+	// replace the bindings rather than patch them.
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleRBACManifest(namespace, group)); err != nil {
 		return fmt.Errorf("failed to bind demo console RBAC: %w", err)
 	}
 	return waitForDemoConsoleRBAC(ctx, kubeconfigPath, namespace, group, writer)

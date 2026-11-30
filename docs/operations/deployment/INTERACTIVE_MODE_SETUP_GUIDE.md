@@ -145,7 +145,7 @@ and the CR carries no user-access policy. The per-tool capability role is the
 primitive: compose your own roles and bind them to your IdP groups
 (`kubectl apply`, GitOps, OpenShift RBAC) after the CR is reconciled — any
 group-to-role mapping is equally supported. The generated user reference
-[`docs/user/ROLES_AND_CAPABILITIES.md`](../../../user/ROLES_AND_CAPABILITIES.md)
+[`docs/user/ROLES_AND_CAPABILITIES.md`](../../user/ROLES_AND_CAPABILITIES.md)
 has the action catalog and copy-paste role + binding templates. Ready-made
 example bundles — six demo capability-role compositions plus bindings for the
 three console roles — live in

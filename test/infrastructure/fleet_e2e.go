@@ -4208,6 +4208,18 @@ func kubectlApplyManifest(ctx context.Context, kubeconfigPath string, writer io.
 	return cmd.Run()
 }
 
+// kubectlAuthReconcileManifest applies RBAC manifests with `kubectl auth
+// reconcile` instead of `apply`: unlike apply, it replaces objects whose
+// immutable fields changed (notably ClusterRoleBinding.roleRef), which is
+// required when a manifest's role references are renamed across revisions.
+func kubectlAuthReconcileManifest(ctx context.Context, kubeconfigPath string, writer io.Writer, manifest string) error {
+	cmd := exec.CommandContext(ctx, "kubectl", "auth", "reconcile", "--kubeconfig", kubeconfigPath, "-f", "-")
+	cmd.Stdin = strings.NewReader(manifest)
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+	return cmd.Run()
+}
+
 // runHelmTemplateApply renders a Helm chart and pipes the output to kubectl apply.
 // Helm is used purely as a YAML renderer -- no Helm release is created.
 func runHelmTemplateApply(ctx context.Context, kubeconfigPath string, writer io.Writer, releaseName, chart, namespace string, extraArgs ...string) error {
