@@ -129,6 +129,9 @@ jobs:
               - 'docker/**'
               - 'config/**'
               - 'hack/**'
+              # The generated roles doc is parity-checked by lint-go
+              # (UT-INFRA-RBAC-003); a hand-edit to it must not skip CI.
+              - 'docs/user/ROLES_AND_CAPABILITIES.md'
 
   # ========================================
   # STAGE 1: LINT, LICENSE SCAN & UNIT TESTS (ALL PARALLEL)
@@ -221,6 +224,15 @@ jobs:
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@v1.3.0
           IGNORE_FILE=.govulncheck-ignore.yaml ./scripts/ci/govulncheck-gated.sh
+
+      - name: Roles matrix doc parity (BR-RBAC-012/014, UT-INFRA-RBAC-003)
+        # docs/user/ROLES_AND_CAPABILITIES.md is generated from the
+        # production tool registries; this fails when the committed doc
+        # drifts. Runs the whole concern-scoped rbacdocs package -- no
+        # Ginkgo focus string needed.
+        run: |
+          set -euo pipefail
+          go test ./test/infrastructure/rbacdocs -count=1 -v
 
   license-scan:
     name: License Scan
@@ -2063,6 +2075,7 @@ jobs:
           echo ""
           if [ "${{ needs.integration-tests.result }}" == "success" ] && \
              [ "${{ needs.cel-immutability-regression.result }}" == "success" ] && \
+             [ "${{ needs.e2e-tests.result }}" == "success" ] && \
              [ "${{ needs.e2e-tests.result }}" == "success" ] && \
              [ "${{ needs.e2e-tests.result }}" == "success" ]; then
             echo "✅ All tests passed!"
