@@ -124,6 +124,17 @@ func (m *mockAuthorizerImpl) Check(_ context.Context, _ string, _ []string, _ st
 	return m.allow, m.err
 }
 
+// grantSetAuthorizer implements auth.ToolAuthorizer with an explicit per-tool
+// grant set, for testing the #2734 internal-triage investigate gate without
+// the all-or-nothing semantics of mockAuthorizerImpl.
+type grantSetAuthorizer struct {
+	grants map[string]bool
+}
+
+func (g *grantSetAuthorizer) Check(_ context.Context, _ string, _ []string, tool string) (bool, error) {
+	return g.grants[tool], nil
+}
+
 // dualAuthorizer implements both auth.ToolAuthorizer and auth.ConsoleAuthorizer
 // with independently controllable outcomes, for testing #1919's console-access
 // enforcement layered on top of the pre-existing per-tool check in newRBACGuard.
@@ -338,7 +349,7 @@ var _ = Describe("Root Agent", func() {
 
 		buildRunner := func(mockLLM *mockToolCallLLM, authorizer auth.ToolAuthorizer) (*runner.Runner, tool.Tool) {
 			noopTool, err := functiontool.New(functiontool.Config{
-				Name:        "af_test_tool",
+				Name:        mockLLM.targetTool,
 				Description: "No-op tool for RBAC guard integration tests",
 			}, func(_ agent.Context, args noopArgs) (noopResult, error) {
 				return noopResult{Output: "executed"}, nil
@@ -387,6 +398,9 @@ var _ = Describe("Root Agent", func() {
 						if p.FunctionResponse != nil && p.FunctionResponse.Response != nil {
 							if errMsg, ok := p.FunctionResponse.Response["error"].(string); ok {
 								allText.WriteString(fmt.Sprintf(" [fn_error:%s]", errMsg))
+							}
+							if out, ok := p.FunctionResponse.Response["output"].(string); ok {
+								allText.WriteString(fmt.Sprintf(" [fn_out:%s]", out))
 							}
 						}
 					}
@@ -562,6 +576,206 @@ var _ = Describe("Root Agent", func() {
 			Expect(result).To(BeNil(),
 				"AC-3: an authorizer that doesn't implement ConsoleAuthorizer must fall through to the unchanged per-tool-only check (nil result = proceed)")
 		})
+		// ===================================================================
+		// Issue #2734: internal triage tools are not user-grantable; they are
+		// authorized via the acting user's kubernaut_investigate grant
+		// (BR-INTERACTIVE-002). The AF agent's kubectl/cluster-discovery
+		// instruments execute as AF's ServiceAccount (read-only); authorizing
+		// kubernaut_investigate authorizes the agent's evidence gathering as
+		// a whole. Identity and console-access gates still apply fail-closed
+		// (AC-3/AC-6, AU-12).
+		// ===================================================================
+		Describe("internal triage tool RBAC exemption (#2734, BR-INTERACTIVE-002)", func() {
+			investigateOnly := func() auth.ToolAuthorizer {
+				return &grantSetAuthorizer{grants: map[string]bool{"kubernaut_investigate": true}}
+			}
+
+			DescribeTable("UT-AF-2734-001: internal triage tool is allowed for a kubernaut_investigate holder without a per-tool grant",
+				func(toolName string) {
+					spyAuditor := &spyAuditEmitter{}
+					guard := agentpkg.NewRBACGuardForTest(investigateOnly(), spyAuditor)
+
+					testTool, err := functiontool.New(functiontool.Config{
+						Name:        toolName,
+						Description: "internal triage tool under test",
+					}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+						return struct{}{}, nil
+					})
+					Expect(err).NotTo(HaveOccurred())
+
+					baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+						Username: "sre-user@example.com",
+						Groups:   []string{"sre"},
+					})
+					ctx := mockToolCtx{Context: baseCtx, callID: "2734-exempt-001"}
+
+					result, err := guard(ctx, testTool, map[string]any{})
+					Expect(err).NotTo(HaveOccurred())
+					Expect(result).To(BeNil(),
+						"#2734: the agent's internal triage tool %q must not require a per-user tool grant", toolName)
+					Expect(spyAuditor.events).To(BeEmpty(),
+						"AU-12: an allowed internal triage call must not emit a spurious access-denied audit event")
+				},
+				Entry("kubectl_get", "kubectl_get"),
+				Entry("kubectl_list", "kubectl_list"),
+				Entry("kubectl_list_events", "kubectl_list_events"),
+				Entry("list_clusters", "list_clusters"),
+			)
+
+			It("UT-AF-2734-006: internal triage tool is denied without kubernaut_investigate (AC-6, AU-12)", func() {
+				spyAuditor := &spyAuditEmitter{}
+				// Console access is granted; only the investigate grant is missing.
+				noInvestigate := &grantSetAuthorizer{grants: map[string]bool{"kubernaut_list_remediations": true}}
+				guard := agentpkg.NewRBACGuardForTest(noInvestigate, spyAuditor)
+
+				testTool, err := functiontool.New(functiontool.Config{
+					Name:        "kubectl_get",
+					Description: "internal triage tool under test",
+				}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+					return struct{}{}, nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+					Username: "cicd-user@example.com",
+					Groups:   []string{"cicd"},
+				})
+				ctx := mockToolCtx{Context: baseCtx, callID: "2734-exempt-006"}
+
+				result, err := guard(ctx, testTool, map[string]any{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(HaveKey("error"))
+				Expect(result["error"]).To(ContainSubstring("forbidden"),
+					"AC-6: a user without kubernaut_investigate must not reach the agent's internal triage tools")
+
+				Expect(spyAuditor.events).To(HaveLen(1), "AU-12: the denial must be audited")
+				ev := spyAuditor.events[0]
+				Expect(ev.Type).To(Equal(audit.EventAuthAccessDenied))
+				Expect(ev.UserID).To(Equal("cicd-user@example.com"))
+				Expect(ev.Detail["reason"]).To(Equal("no_investigate_grant"))
+				Expect(ev.Detail["tool_name"]).To(Equal("kubectl_get"))
+			})
+
+			It("UT-AF-2734-002: internal triage exemption still requires an identity (fail-closed, AU-12)", func() {
+				spyAuditor := &spyAuditEmitter{}
+				guard := agentpkg.NewRBACGuardForTest(&mockAuthorizerImpl{allow: true}, spyAuditor)
+
+				testTool, err := functiontool.New(functiontool.Config{
+					Name:        "kubectl_get",
+					Description: "internal triage tool under test",
+				}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+					return struct{}{}, nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				ctx := mockToolCtx{Context: context.Background(), callID: "2734-exempt-002"}
+
+				result, err := guard(ctx, testTool, map[string]any{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(HaveKey("error"))
+				Expect(result["error"]).To(ContainSubstring("unauthorized"),
+					"#2734: the exemption must not bypass the identity requirement")
+
+				Expect(spyAuditor.events).To(HaveLen(1), "AU-12: identity denial for an internal triage tool must still be audited")
+				ev := spyAuditor.events[0]
+				Expect(ev.Type).To(Equal(audit.EventAuthAccessDenied))
+				Expect(ev.Detail["reason"]).To(Equal("no_identity_in_context"))
+				Expect(ev.Detail["tool_name"]).To(Equal("kubectl_get"))
+			})
+
+			It("UT-AF-2734-003: internal triage exemption still enforces the console-access gate (AC-3, AU-12)", func() {
+				spyAuditor := &spyAuditEmitter{}
+				guard := agentpkg.NewRBACGuardForTest(&dualAuthorizer{toolAllowed: true, consoleAllowed: false}, spyAuditor)
+
+				testTool, err := functiontool.New(functiontool.Config{
+					Name:        "kubectl_list",
+					Description: "internal triage tool under test",
+				}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+					return struct{}{}, nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+					Username: "sre-user@example.com",
+					Groups:   []string{"sre"},
+				})
+				ctx := mockToolCtx{Context: baseCtx, callID: "2734-exempt-003"}
+
+				result, err := guard(ctx, testTool, map[string]any{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(HaveKey("error"))
+				Expect(result["error"]).To(ContainSubstring("console"),
+					"AC-3: the exemption must not bypass the console-access gate")
+
+				Expect(spyAuditor.events).To(HaveLen(1), "AU-12: console denial for an internal triage tool must still be audited")
+				ev := spyAuditor.events[0]
+				Expect(ev.Type).To(Equal(audit.EventAuthAccessDenied))
+				Expect(ev.UserID).To(Equal("sre-user@example.com"))
+				Expect(ev.Detail["reason"]).To(Equal("console_access_denied"))
+				Expect(ev.Detail["tool_name"]).To(Equal("kubectl_list"))
+			})
+
+			It("UT-AF-2734-004: a non-internal tool still requires a per-user grant (regression guard, AC-6)", func() {
+				guard := agentpkg.NewRBACGuardForTest(&mockAuthorizerImpl{allow: false}, nil)
+
+				testTool, err := functiontool.New(functiontool.Config{
+					Name:        "kubernaut_get_audit_trail",
+					Description: "user-grantable tool under test",
+				}, func(_ agent.Context, _ struct{}) (struct{}, error) {
+					return struct{}{}, nil
+				})
+				Expect(err).NotTo(HaveOccurred())
+
+				baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+					Username: "sre-user@example.com",
+					Groups:   []string{"sre"},
+				})
+				ctx := mockToolCtx{Context: baseCtx, callID: "2734-exempt-004"}
+
+				result, err := guard(ctx, testTool, map[string]any{})
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result).To(HaveKey("error"))
+				Expect(result["error"]).To(ContainSubstring("forbidden"),
+					"AC-6: only the four internal triage tools are exempt from per-tool RBAC")
+			})
+
+			It("UT-AF-2734-005: internal triage set matches the production A2A registration names", func() {
+				registered := agentpkg.CoreToolConstructorNames()
+				for _, name := range []string{"kubectl_get", "kubectl_list", "kubectl_list_events", "list_clusters"} {
+					Expect(agentpkg.IsInternalTriageTool(name)).To(BeTrue(),
+						"#2734: %q must be classified as an internal triage tool", name)
+					Expect(registered).To(ContainElement(name),
+						"#2734: internal triage tool %q must stay registered on the A2A surface (root.go constructors)", name)
+				}
+				Expect(agentpkg.IsInternalTriageTool("kubernaut_get_audit_trail")).To(BeFalse(),
+					"#2734: user-grantable tools must not leak into the internal triage set")
+			})
+		})
+
+		It("IT-AF-2734-001: internal triage tool executes via runner.Run for a kubernaut_investigate holder without a per-tool grant (BR-INTERACTIVE-002)", func() {
+			// The mock LLM targets kubectl_get; the authorizer grants only
+			// kubernaut_investigate (no per-tool grants at all). The
+			// investigation must still gather evidence: authorizing the
+			// investigation authorizes the agent's internal reads.
+			mockLLM := &mockToolCallLLM{targetTool: "kubectl_get"}
+			r, _ := buildRunner(mockLLM, &grantSetAuthorizer{grants: map[string]bool{"kubernaut_investigate": true}})
+
+			ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+				Username: "sre-user@example.com",
+				Groups:   []string{"sre"},
+			})
+
+			result := runAgent(r, ctx)
+			Expect(result).To(ContainSubstring("Done."))
+			// The tool's own response must appear: proves kubectl_get actually
+			// executed rather than a guard denial echoed back followed by the
+			// mock LLM's terminal "Done." (CodeRabbit: distinguish execution
+			// from a denied call).
+			Expect(result).To(ContainSubstring("[fn_out:executed]"),
+				"the kubectl_get tool call must have been allowed through the guard and executed")
+			Expect(mockLLM.callCount.Load()).To(BeNumerically(">=", 2),
+				"the loop must have terminated after the tool round trip")
+		})
 	})
 
 	// =============================================================================
@@ -657,6 +871,9 @@ var _ = Describe("Root Agent", func() {
 						if p.FunctionResponse != nil && p.FunctionResponse.Response != nil {
 							if errMsg, ok := p.FunctionResponse.Response["error"].(string); ok {
 								allText.WriteString(fmt.Sprintf(" [fn_error:%s]", errMsg))
+							}
+							if out, ok := p.FunctionResponse.Response["output"].(string); ok {
+								allText.WriteString(fmt.Sprintf(" [fn_out:%s]", out))
 							}
 						}
 					}

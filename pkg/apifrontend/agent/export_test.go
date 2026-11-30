@@ -51,3 +51,15 @@ var (
 	ExportedDriverEntryTools    = driverEntryTools
 	ExportedSessionTerminalTools = sessionTerminalTools
 )
+
+// CoreToolConstructorNames exports the names of the A2A tool constructors
+// registered by NewRootAgent, for consistency testing of the internal triage
+// tool set against production registration names (#2734).
+func CoreToolConstructorNames() []string {
+	constructors := coreToolConstructors(AgentConfig{})
+	names := make([]string, 0, len(constructors))
+	for _, c := range constructors {
+		names = append(names, c.name)
+	}
+	return names
+}

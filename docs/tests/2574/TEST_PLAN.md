@@ -438,6 +438,12 @@ the existing SAR
 group `sre`.  
 **And** the test does not create a new Console-access authorization model.
 
+> **#2734 supersession note (2026-11-29)**: `kubectl_get` is no longer a
+> grantable tool — the persona ClusterRoles carry no per-tool grants for the
+> four internal triage instruments, which the guard now authorizes via the
+> acting user's `kubernaut_investigate` grant. The SAR expectation above is a
+> point-in-time record of the pre-#2734 model.
+
 ### E2E-CONSOLE-2574-001 — Real browser login and callback
 
 **BR**: BR-PLATFORM-006, BR-PLATFORM-014, DD-AUTH-010  

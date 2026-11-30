@@ -49,9 +49,10 @@ rules:
       - "kubernaut_cancel"
       - "kubernaut_status"
       - "kubernaut_reconnect"
-      - "kubectl_get"
-      - "kubectl_list"
-      - "kubectl_list_events"
+      # #2734: kubectl_get/kubectl_list/kubectl_list_events/list_clusters are
+      # agent-internal triage instruments, not user-grantable -- removed from
+      # persona grants; authorizing kubernaut_investigate authorizes the
+      # agent's evidence gathering as a whole.
       - "kubernaut_check_existing_remediation"
       - "kubernaut_remediate"
       # alert capability, both surfaces (single canonical name since #2713)
@@ -61,7 +62,6 @@ rules:
       - "kubernaut_get_approval_request"
       - "kubernaut_complete_no_action"
       - "kubernaut_list_approval_requests"
-      - "list_clusters"
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -104,16 +104,14 @@ rules:
       - "kubernaut_cancel"
       - "kubernaut_status"
       - "kubernaut_reconnect"
-      - "kubectl_get"
-      - "kubectl_list"
-      - "kubectl_list_events"
+      # #2734: see the sre ClusterRole -- kubectl/cluster-discovery tools are
+      # agent-internal, not user-grantable.
       - "kubernaut_check_existing_remediation"
       - "kubernaut_remediate"
       # alert capability, both surfaces (single canonical name since #2713)
       - "kubernaut_list_alerts"
       - "kubernaut_get_alert_details"
       - "kubernaut_investigate_alert"
-      - "list_clusters"
       - "kubernaut_list_approval_requests"
       - "kubernaut_get_approval_request"
 ---

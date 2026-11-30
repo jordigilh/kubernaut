@@ -993,19 +993,22 @@ func LoadPersonaTools() (map[string][]string, error) {
 			"kubernaut_present_decision", "kubernaut_list_workflows", "kubernaut_get_remediation_history",
 			"kubernaut_get_effectiveness", "kubernaut_get_audit_trail", "kubernaut_message",
 			"kubernaut_complete", "kubernaut_cancel", "kubernaut_status", "kubernaut_reconnect",
-			"kubectl_get", "kubectl_list", "kubectl_list_events", "kubernaut_check_existing_remediation",
+			// #2734: kubectl_get/kubectl_list/kubectl_list_events/list_clusters are
+			// agent-internal triage instruments (InternalTriageTools) -- not grantable;
+			// authorizing kubernaut_investigate authorizes the agent's evidence gathering.
+			"kubernaut_check_existing_remediation",
 			"kubernaut_remediate", "kubernaut_list_alerts", "kubernaut_get_alert_details", "kubernaut_investigate_alert",
 			"kubernaut_get_approval_request", "kubernaut_complete_no_action", "kubernaut_list_approval_requests",
-			"list_clusters",
 		},
 		"ai-orchestrator": {
 			"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch",
 			"kubernaut_await_session", "kubernaut_investigate", "kubernaut_discover_workflows",
 			"kubernaut_select_workflow", "kubernaut_present_decision", "kubernaut_message",
 			"kubernaut_complete", "kubernaut_cancel", "kubernaut_status", "kubernaut_reconnect",
-			"kubectl_get", "kubectl_list", "kubectl_list_events", "kubernaut_check_existing_remediation",
+			// #2734: see the sre entry -- kubectl/cluster-discovery tools are internal.
+			"kubernaut_check_existing_remediation",
 			"kubernaut_remediate", "kubernaut_list_alerts", "kubernaut_get_alert_details", "kubernaut_investigate_alert",
-			"list_clusters", "kubernaut_list_approval_requests", "kubernaut_get_approval_request",
+			"kubernaut_list_approval_requests", "kubernaut_get_approval_request",
 		},
 		"cicd":                 {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
 		"observability":        {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session", "kubernaut_get_effectiveness", "kubernaut_list_workflows"},

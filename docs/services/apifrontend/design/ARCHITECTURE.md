@@ -557,13 +557,13 @@ stateDiagram-v2
 
 **Registered tools (27 ADK / 22 MCP-exposed): 5 AF-native + 22 kubernaut proxy**
 
-AF-native tools (ADK agent path only, not exposed via MCP):
+AF-native tools (ADK agent path only, not exposed via MCP; the four triage tools marked #2734 are agent-internal, not user-grantable — authorized via the acting user's `kubernaut_investigate` grant, not per-tool grants):
 
 | Tool | Purpose | Data source |
 |------|---------|-------------|
-| `kubectl_get` | Get any K8s resource by kind/name/namespace (Secret .data/.stringData redacted) | K8s API (AF SA) |
-| `kubectl_list` | List K8s resources by kind/namespace with label selector (Secret .data/.stringData redacted) | K8s API (AF SA) |
-| `kubectl_list_events` | Query K8s Events in namespace with filters | K8s API (AF SA) |
+| `kubectl_get` | Get any K8s resource by kind/name/namespace (Secret .data/.stringData redacted) (#2734: internal) | K8s API (AF SA) |
+| `kubectl_list` | List K8s resources by kind/namespace with label selector (Secret .data/.stringData redacted) (#2734: internal) | K8s API (AF SA) |
+| `kubectl_list_events` | Query K8s Events in namespace with filters (#2734: internal) | K8s API (AF SA) |
 | `af_check_existing_rr` | Check if RR already exists for resource (dedup) | K8s API (AF SA) |
 | `af_create_rr` | Create RemediationRequest. LLM supplies `{kind, name, description}` only; AF auto-resolves namespace, severity, signalName, signalSource | K8s API (AF SA) |
 
