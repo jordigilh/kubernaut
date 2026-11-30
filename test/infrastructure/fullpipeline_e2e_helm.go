@@ -691,24 +691,24 @@ func waitForAFPersonaRBAC(ctx context.Context, kubeconfigPath string, writer io.
 					Verb:     "use",
 					Group:    "kubernaut.ai",
 					Resource: "tools",
-					Name:     "kubectl_get",
+					Name:     "kubernaut_investigate",
 				},
 			},
 		}, metav1.CreateOptions{})
 		if sarErr == nil && result.Status.Allowed {
-			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC SAR verified for sre/kubectl_get")
+			_, _ = fmt.Fprintln(writer, "  ✅ AF persona RBAC SAR verified for sre/kubernaut_investigate")
 			return nil
 		}
 		if sarErr != nil {
 			err = sarErr
 		} else {
-			err = fmt.Errorf("SubjectAccessReview denied sre/kubectl_get: %s", result.Status.Reason)
+			err = fmt.Errorf("SubjectAccessReview denied sre/kubernaut_investigate: %s", result.Status.Reason)
 		}
 		if sleepErr := sleepOrDone(ctx, 2*time.Second); sleepErr != nil {
 			return fmt.Errorf("wait for AF persona RBAC SAR: %w", sleepErr)
 		}
 	}
-	return fmt.Errorf("AF persona RBAC SAR did not allow sre/kubectl_get within 60s: %w", err)
+	return fmt.Errorf("AF persona RBAC SAR did not allow sre/kubernaut_investigate within 60s: %w", err)
 }
 
 // createFullPipelineHelmSecrets creates the Secrets the operator expects to

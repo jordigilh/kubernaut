@@ -37,18 +37,21 @@ const afFleetKubectlRemoteClusterID = "remote-cluster"
 // second cluster + gateway.
 //
 // Deliberately does NOT also call list_clusters (unlike the original design):
-// a live run (2026-07-29) proved AF's SAR-based tool authorization
-// (pkg/apifrontend/auth/sar.go, SubjectAccessReview on kubernaut.ai/tools)
-// denies "list_clusters" for the "sre" persona this suite's Dex user
-// authenticates as — the "sre" persona's ClusterRole
-// (PersonaToolClusterRolesYAML, test/infrastructure/apifrontend_e2e.go)
-// grants kubectl_get/kubectl_list/kubectl_list_events but not list_clusters.
-// That SAR denial cascaded into an ADK reinvocation that failed calling the
-// mock LLM ("consumer stopped"), leaving the completed task with a nil
-// status message. This is a real, intentional persona-scoping policy (see
-// DD-FLEET-006), not a bug to route around — kubectl_get(cluster_id) alone
-// is sufficient to prove Gaps A+C (a real cross-cluster read via AF's own
-// binary), so this scenario is scoped to it.
+// a live run (2026-07-29) predating #2734 proved AF's SAR-based tool
+// authorization (pkg/apifrontend/auth/sar.go, SubjectAccessReview on
+// kubernaut.ai/tools) denied "list_clusters" for the "sre" persona this
+// suite's Dex user authenticates as — at the time the "sre" persona's
+// ClusterRole (PersonaToolClusterRolesYAML, test/infrastructure/
+// apifrontend_e2e.go) granted kubectl_get/kubectl_list/kubectl_list_events
+// but not list_clusters. Since #2734 all four tools are agent-internal
+// (authorized via the acting user's kubernaut_investigate grant, absent from
+// every persona's per-tool grants), so a per-tool denial can no longer occur
+// here for an investigation-capable user — but kubectl_get(
+// cluster_id) alone remains sufficient to prove Gaps A+C (a real
+// cross-cluster read via AF's own binary), so this scenario stays scoped
+// to it. This test is now also E2E proof of the #2734 exemption: the sre
+// persona holds no kubectl tool grant, yet the agent's internal
+// kubectl_get call succeeds.
 //
 // Turn 1 (no function results yet): emits kubectl_get for the remote
 // cluster's coredns Deployment as a single-entry MultiToolCalls batch (kept
