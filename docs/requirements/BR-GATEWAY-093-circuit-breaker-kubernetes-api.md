@@ -270,7 +270,7 @@ These are **idempotent operations**, not true failures. Treating them as failure
 
 **Acceptance Criteria**:
 - ✅ `AlreadyExists` errors do NOT increment circuit breaker failure count
-- ✅ `AlreadyExists` errors are recorded as **success** by the circuit breaker (not counted in `gateway_crd_creation_errors_total`); the CRD outcome is counted as `gateway_crds_created_total{status="reused"}`, not `"created"` (Issue #2718)
+- ✅ `AlreadyExists` errors are recorded as **success** by the circuit breaker (not counted in `gateway_crd_creation_errors_total`); on the first attempt the CRD outcome is counted as `gateway_crds_created_total{status="reused"}`, not `"created"`; on a retry it is the request's own earlier write and counts as `"created"` (Issue #2718)
 - ✅ Circuit breaker does not trip during parallel test execution (50+ concurrent tests)
 - ✅ Circuit breaker does not trip during duplicate alert storms (100+ alerts with same fingerprint)
 
@@ -584,7 +584,7 @@ docs/architecture/decisions/
 | 2025-11-05 | 1.0 | Gateway Team | Initial BR-GATEWAY-093 specification in consolidated catalog |
 | 2026-01-03 | 1.1 | Gateway Team | Implementation completed, tests passing |
 | 2026-01-15 | 2.0 | Gateway Team | Created standalone BR document per documentation standards |
-| 2026-11-30 | 2.1 | Gateway Team | FR-BR-GATEWAY-093-03: client returns `ErrRemediationRequestAlreadyExists` after a 409 (breaker still counts success); caller counts `status="reused"` and handles the signal as a duplicate (Issue #2718) |
+| 2026-11-30 | 2.1 | Gateway Team | FR-BR-GATEWAY-093-03: client returns `ErrRemediationRequestAlreadyExists` after a 409 (breaker still counts success); on the first attempt the caller counts `status="reused"` and handles the signal as a duplicate, on a retry it counts as created (Issue #2718) |
 
 ---
 

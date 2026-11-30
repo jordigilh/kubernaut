@@ -19,8 +19,9 @@ vs. existing) happens in Gateway's `processing` pipeline before this is called.
 // through the same NormalizedSignal shape upstream of this call).
 //
 // CreateOutcome is CreateOutcomeCreated, or CreateOutcomeReused when the generated
-// name is already taken (409); Gateway then handles the signal as a duplicate of the
-// existing RR (Issue #2718). A non-nil error always comes with a nil RR.
+// name is already taken (409 on the first attempt); Gateway then handles the signal as
+// a duplicate of the existing RR (Issue #2718). A 409 on a retry is this call's own
+// earlier write and counts as created. A non-nil error always comes with a nil RR.
 func (c *CRDCreator) CreateRemediationRequest(
     ctx context.Context,
     signal *types.NormalizedSignal,
