@@ -27,7 +27,7 @@ Exempt the four tools from the per-user per-tool SAR check, via an explicit `Int
 | Control | Objective proven |
 |---|---|
 | FedRAMP AC-6 | Internal triage tools carry no user grants; per-user RBAC still gates every user-grantable tool |
-| FedRAMP AU-12 / AU-3 | Identity and console-access denials for exempt tools are still audited with acting-user attribution; allowed internal calls emit no spurious denial events; tool-execution audit attribution to the acting user is unchanged |
+| FedRAMP AU-12 / AU-3 | Console-access denials for exempt tools are still audited with acting-user attribution; missing-identity denials are audited with an empty user ID and reason `no_identity_in_context`; allowed internal calls emit no spurious denial events; tool-execution audit attribution to the acting user is unchanged |
 | SOC2 CC7.2 | Reconstruction of an investigation journey (including internal evidence gathering) remains possible from audit traces |
 | OWASP ASVS 4.1/4.2 (access control) | Deny-by-default holds for user-facing capabilities; the exemption is an explicit, enumerated set, not a blanket bypass |
 
