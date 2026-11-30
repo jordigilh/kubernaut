@@ -381,7 +381,7 @@ func newRBACGuard(authorizer auth.ToolAuthorizer, auditor audit.Emitter) llmagen
 				return nil, nil
 			}
 			denyRBACGuard(ctx, auditor, toolName, identity.Username, "no_investigate_grant", identity.Groups, nil)
-			return map[string]any{"error": fmt.Sprintf("forbidden: role does not grant access to tool %q", toolName)}, nil
+			return map[string]any{"error": fmt.Sprintf("forbidden: kubernaut_investigate grant required for internal tool %q", toolName)}, nil
 		}
 
 		allowed, err := authorizer.Check(ctx, identity.Username, identity.Groups, toolName)

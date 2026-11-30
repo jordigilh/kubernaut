@@ -54,7 +54,7 @@ Exempt the four tools from the per-user per-tool SAR check, via an explicit `Int
 | Remaining A2A internal tools still persona-covered | TC-A-RBAC-01d | UT | unchanged contract for grantable tools |
 | Persona ClusterRole parity after grant removal | UT-INFRA-RBAC-002, UT-2492-RBAC-001, UT-INFRA-2703-004 | UT | derived manifests match contract |
 | A2A happy path kubectl tools without grants (sre) | TC-E2E-A2A-T14/T15/T16 | E2E | internal tool calls succeed via A2A |
-| A2A denial: personas without kubernaut_investigate denied kubectl_list | TC-E2E-A2A-RBAC-02/08/11 | E2E | denial enforced (investigate gate) |
+| A2A denial: personas without kubernaut_investigate denied kubectl_list | TC-E2E-A2A-RBAC-02/08/11 | E2E | deny-by-default enforced; investigate-gate discrimination pinned by UT-AF-2734-006 |
 | Real fleet A2A kubectl_get without grants | E2E-FLEET-016 | E2E | cross-cluster internal read succeeds |
 
 Scenario coverage: 13/13 defined in-scope scenarios have proving tests (100%); all are critical-contract scenarios.

@@ -211,8 +211,10 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 		// NOTE: kubernaut_approve removed from A2A toolset (#1415) — RBAC denial
 		// for approve is tested at the MCP layer instead (TC-E2E-A2A-MET-04).
 		// #2734: kubectl_list is agent-internal; the guard authorizes it via
-		// the acting user's kubernaut_investigate grant, which cicd lacks --
-		// these probes pin that the exemption is not a blanket bypass.
+		// the acting user's kubernaut_investigate grant, which cicd lacks.
+		// These probes prove deny-by-default for the internal tools; the
+		// investigate-gate discrimination itself is pinned by UT-AF-2734-006
+		// (audit reason no_investigate_grant).
 		It("TC-E2E-A2A-RBAC-02: cicd denied kubectl_list (no kubernaut_investigate)", func() {
 			rbacDenialTest("rbac-02", cicdToken, "Get all pods in the default namespace", "kubectl_list")
 		})

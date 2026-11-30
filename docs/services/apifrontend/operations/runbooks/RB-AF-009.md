@@ -45,6 +45,7 @@ sum(rate(af_tool_calls_total{result="throttled"}[5m]))
 1. Check `af_tool_calls_total{result="denied"}` by tool — which tool is being denied?
 2. Verify the user's OIDC groups are bound to the correct `kubernaut-tool-<persona>` ClusterRole via ClusterRoleBindings
 3. Test SAR manually: `kubectl auth can-i use tools.kubernaut.ai/<toolName> --as=<user> --as-group=<group>`
+   - #2734 exception: for the agent-internal triage tools (`kubectl_get`, `kubectl_list`, `kubectl_list_events`, `list_clusters`) test the `kubernaut_investigate` grant instead — `kubectl auth can-i use tools.kubernaut.ai/kubernaut_investigate --as=<user> --as-group=<group>` (audit reason `no_investigate_grant`)
 4. Check audit trail (DataStorage) for `EventMCPToolDenied` events with user/tool
 5. Check SAR cache TTL (`rbac.sarCacheTTL`) — permission changes take up to this duration to propagate
 

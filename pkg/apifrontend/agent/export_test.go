@@ -56,8 +56,9 @@ var (
 // registered by NewRootAgent, for consistency testing of the internal triage
 // tool set against production registration names (#2734).
 func CoreToolConstructorNames() []string {
-	names := make([]string, 0, len(coreToolConstructors(AgentConfig{})))
-	for _, c := range coreToolConstructors(AgentConfig{}) {
+	constructors := coreToolConstructors(AgentConfig{})
+	names := make([]string, 0, len(constructors))
+	for _, c := range constructors {
 		names = append(names, c.name)
 	}
 	return names
