@@ -20,10 +20,10 @@ for the login gate), always as the logged-in user and always deny-by-default.
 A binding grants nothing by itself — capabilities exist only where a role
 enumerates them.
 
-The operator-rendered console roles are namespace-prefixed
-(`kubernaut-system-console-access`, `-console-reader`,
-`-console-inventory-reader`); adjust the prefix if your CR lives in another
-namespace. The demo Keycloak realm
+The operator-rendered console roles have fixed names
+(`kubernaut-console-access`, `kubernaut-console-reader`,
+`kubernaut-console-inventory-reader`) -- one kubernaut instance per cluster,
+so no namespace prefix. The demo Keycloak realm
 (`test/infrastructure/keycloak-realm-demo.json`) defines one group per persona
 and the user `sre-user` in `sre`.
 

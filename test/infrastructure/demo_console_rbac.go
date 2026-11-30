@@ -40,18 +40,23 @@ import (
 //   - console-inventory-reader: the user-side local-target get/list grants for
 //     the console inventory projection (#663).
 //
-// The operator renders these with the CR namespace prefixed
-// (<namespace>-console-access etc.); it never renders a user-facing
-// ClusterRoleBinding. Binding them to the deployment's IdP groups is the demo
-// operator's SOP (BR-PLATFORM-014; FedRAMP AC-6 least privilege -- capability
-// SARs stay deny-by-default unless a role is explicitly bound).
+// The operator renders these with FIXED names (kubernaut-console-access
+// etc., the DD-692 constants, operator#694/faeda7e): Kubernaut supports
+// exactly one instance per cluster, so a namespace-derived prefix bought
+// nothing. It never renders a user-facing ClusterRoleBinding. Binding them
+// to the deployment's IdP groups is the demo operator's SOP
+// (BR-PLATFORM-014; FedRAMP AC-6 least privilege -- capability
+// SARs stay deny-by-default unless a role is explicitly bound). If the
+// operator renames these roles, drift surfaces as the 60s SAR timeout in
+// waitForDemoConsoleRBAC; UT-INFRA-2703-001/005 pin the repo-side contract.
 var demoConsoleRoleBaseNames = []string{"console-access", "console-reader", "console-inventory-reader"}
 
 // BuildDemoConsoleRBACManifest returns the demo-owned external
-// ClusterRoleBindings that bind the operator-rendered console roles in the
-// given namespace to the given IdP group. It renders bindings only -- never
-// ClusterRoles and never inline rules -- so the demo cannot widen any
-// capability beyond what the operator rendered.
+// ClusterRoleBindings that bind the operator-rendered console roles -- fixed
+// names, independent of namespace -- to the given IdP group. The namespace
+// only disambiguates the demo-owned ClusterRoleBinding names. It renders
+// bindings only -- never ClusterRoles and never inline rules -- so the demo
+// cannot widen any capability beyond what the operator rendered.
 func BuildDemoConsoleRBACManifest(namespace, group string) string {
 	var b strings.Builder
 	for _, base := range demoConsoleRoleBaseNames {
@@ -66,12 +71,12 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: %s-%s
+  name: kubernaut-%s
 subjects:
   - kind: Group
     name: %s
     apiGroup: rbac.authorization.k8s.io
-`, base, namespace, namespace, base, group)
+`, base, namespace, base, group)
 	}
 	return b.String()
 }
@@ -100,8 +105,10 @@ const demoConsoleSARUser = "sre-user"
 // waitForDemoConsoleRBAC polls SubjectAccessReviews as the demo user until
 // both the coarse-grained console-access gate and the console-reader
 // capability SAR allow, proving the external bindings took effect (both
-// checks are deny-by-default without them). The reader probe also fails fast
-// if the operator's rendered role names drift from this harness's contract.
+// checks are deny-by-default without them). The probes are resource-based
+// and never reference role names; a drift between this harness's role names
+// and the operator's rendered names surfaces here as the 60s SAR timeout,
+// while UT-INFRA-2703-001/005 pin the repo-side name contract.
 // The 60s deadline is a child context, so a stalled SAR request (not just a
 // slow retry loop) is bounded too.
 func waitForDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
