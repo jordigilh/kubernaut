@@ -76,7 +76,7 @@ var _ = Describe("Issue #2718: AlreadyExists through the circuit-breaker client"
 		cbClient = k8s.NewClientWithCircuitBreaker(k8s.NewClient(fakeClient), metricsInst)
 	})
 
-	It("[UT-GW-2718-001] counts status=\"reused\" instead of \"created\" and returns the sentinel", func() {
+	It("[UT-GW-2718-001] counts status=\"reused\" instead of \"created\" and reports CreateOutcomeReused", func() {
 		retries := &atomic.Int32{}
 		observer := &recordingRetryObserver{onRetry: func(context.Context, *types.NormalizedSignal, int, error) {
 			retries.Add(1)
@@ -85,11 +85,12 @@ var _ = Describe("Issue #2718: AlreadyExists through the circuit-breaker client"
 		signal := newTestSignal("fp-2718-reused-0001", "CollisionAlert")
 		signal.Source = "alertmanager"
 
-		rr, err := creator.CreateRemediationRequest(ctx, signal)
+		rr, outcome, err := creator.CreateRemediationRequest(ctx, signal)
 
-		Expect(errors.Is(err, k8s.ErrRemediationRequestAlreadyExists)).To(BeTrue(),
-			"caller must be able to tell a 409 apart from a real creation, got: %v", err)
-		Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "original 409 must stay in the error chain")
+		Expect(err).ToNot(HaveOccurred(), "a 409 is reported through the outcome, not as an error")
+		Expect(outcome).To(Equal(processing.CreateOutcomeReused),
+			"caller must be able to tell a 409 apart from a real creation")
+		Expect(rr).ToNot(BeNil())
 		Expect(rr.Name).To(HavePrefix("rr-fp-2718-reus"), "RR must point at the existing object's name")
 		Expect(rr.Namespace).To(Equal("kubernaut-system"))
 
@@ -109,6 +110,7 @@ var _ = Describe("Issue #2718: AlreadyExists through the circuit-breaker client"
 			}
 			err := cbClient.CreateRemediationRequest(ctx, rr)
 			Expect(errors.Is(err, k8s.ErrRemediationRequestAlreadyExists)).To(BeTrue())
+			Expect(apierrors.IsAlreadyExists(err)).To(BeTrue(), "original 409 must stay in the error chain")
 		}
 		Expect(cbClient.State()).To(Equal(gobreaker.StateClosed),
 			"BR-GATEWAY-CIRCUIT-BREAKER-IDEMPOTENT-FIX v3.0: 409 must not count as a breaker failure")

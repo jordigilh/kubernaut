@@ -140,10 +140,11 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, outcome, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred(),
 				"CRD creation must succeed for valid signals")
+			Expect(outcome).To(Equal(processing.CreateOutcomeCreated))
 			Expect(rr.Spec.SignalName).To(Equal("HighMemoryUsage"),
 				"AlertName must be correctly populated for remediation identification")
 			Expect(rr.Name).To(ContainSubstring("rr-"),
@@ -169,7 +170,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.Severity).To(Equal("critical"),
@@ -196,7 +197,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.TargetResource.Kind).To(Equal("Deployment"),
@@ -224,7 +225,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.SignalFingerprint).To(Equal("dedup-test-fingerprint-unique"),
@@ -264,14 +265,14 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 			}
 
 			// Create first occurrence
-			rr1, err1 := crdCreatorWithClock.CreateRemediationRequest(ctx, signal)
+			rr1, _, err1 := crdCreatorWithClock.CreateRemediationRequest(ctx, signal)
 			Expect(err1).NotTo(HaveOccurred())
 
 			// Advance clock by 1 second (instant, no actual wait)
 			mockClock.Advance(1 * time.Second)
 
 			// Create second occurrence (same problem recurring)
-			rr2, err2 := crdCreatorWithClock.CreateRemediationRequest(ctx, signal)
+			rr2, _, err2 := crdCreatorWithClock.CreateRemediationRequest(ctx, signal)
 			Expect(err2).NotTo(HaveOccurred())
 
 			// BUSINESS OUTCOME: Different CRD names enable tracking each remediation attempt
@@ -303,7 +304,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, invalidSignal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, invalidSignal)
 
 			Expect(err).To(HaveOccurred(),
 				"Must reject signals without resource Kind - RO cannot select workflow")
@@ -332,7 +333,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, invalidSignal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, invalidSignal)
 
 			Expect(err).To(HaveOccurred(),
 				"Must reject signals without resource Name - cannot target remediation")
@@ -359,7 +360,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, clusterScopedSignal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, clusterScopedSignal)
 
 			Expect(err).NotTo(HaveOccurred(),
 				"Cluster-scoped resources without namespace must be accepted")
@@ -388,7 +389,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.SignalType).To(Equal("alert"),
@@ -420,7 +421,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.FiringTime.Time).To(BeTemporally("~", firingTime, time.Second),
@@ -455,7 +456,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 
@@ -498,7 +499,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Namespace).To(Equal("kubernaut-system"),
@@ -525,7 +526,7 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr.Spec.TargetResource.Namespace).To(Equal("staging"),
@@ -551,10 +552,10 @@ var _ = Describe("BR-GATEWAY-004: RemediationRequest CRD Creation Business Outco
 				},
 			}
 
-			rr1, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr1, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 			Expect(err).NotTo(HaveOccurred())
 
-			rr2, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr2, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(rr2.Namespace).To(Equal("kubernaut-system"),
 				"Existing CRD returned by dedup must be in controller namespace")
@@ -654,7 +655,7 @@ var _ = Describe("BR-GATEWAY-009: Oversized Annotations Truncation", func() {
 				RawPayload:   largePayload,
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS EXPECTATION: CRD created (no K8s size limit error)
 			Expect(err).ToNot(HaveOccurred(),
@@ -685,7 +686,7 @@ var _ = Describe("BR-GATEWAY-009: Oversized Annotations Truncation", func() {
 				SourceType:   "alert",
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			Expect(err).ToNot(HaveOccurred(),
 				"CRD creation succeeds without annotations")
@@ -821,7 +822,7 @@ var _ = Describe("BR-GATEWAY-019: CRDCreator Safe Defaults", func() {
 					},
 				}
 
-				rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+				rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 				Expect(err).ToNot(HaveOccurred())
 				Expect(rr.Spec.SignalType).To(Equal("alert"),
@@ -849,7 +850,7 @@ var _ = Describe("BR-GATEWAY-019: CRDCreator Safe Defaults", func() {
 					},
 				}
 
-				rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+				rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 				Expect(err).ToNot(HaveOccurred())
 				Expect(rr.Spec.SignalLabels).To(BeNil(),
@@ -874,7 +875,7 @@ var _ = Describe("BR-GATEWAY-019: CRDCreator Safe Defaults", func() {
 					},
 				}
 
-				rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+				rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 				Expect(err).ToNot(HaveOccurred())
 				Expect(rr.Spec.SignalType).To(Equal("custom-monitoring-tool"),
@@ -902,7 +903,7 @@ var _ = Describe("BR-GATEWAY-019: CRDCreator Safe Defaults", func() {
 					}
 
 					// Empty namespace means CRD creation happens in "" namespace; we're testing ProviderData
-					rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+					rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 					Expect(err).ToNot(HaveOccurred())
 					Expect(rr.Spec.ProviderData).ToNot(BeNil(),
@@ -934,7 +935,7 @@ var _ = Describe("BR-GATEWAY-019: CRDCreator Safe Defaults", func() {
 						},
 					}
 
-					rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+					rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 					Expect(err).ToNot(HaveOccurred())
 					Expect(rr.Spec.ProviderData).ToNot(BeNil(),

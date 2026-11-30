@@ -17,22 +17,30 @@ vs. existing) happens in Gateway's `processing` pipeline before this is called.
 // CRDCreator.CreateRemediationRequest builds and persists the RemediationRequest CRD
 // from a normalized signal (adapter-agnostic; Prometheus/K8s-event/etc. all funnel
 // through the same NormalizedSignal shape upstream of this call).
+//
+// CreateOutcome is CreateOutcomeCreated, or CreateOutcomeReused when the generated
+// name is already taken (409); Gateway then handles the signal as a duplicate of the
+// existing RR (Issue #2718). A non-nil error always comes with a nil RR.
 func (c *CRDCreator) CreateRemediationRequest(
     ctx context.Context,
     signal *types.NormalizedSignal,
-) (*remediationv1alpha1.RemediationRequest, error) {
+) (*remediationv1alpha1.RemediationRequest, CreateOutcome, error) {
     // V1.0 is Kubernetes-only: reject signals missing resource Kind/Name with HTTP 400.
     if err := c.validateResourceInfo(signal); err != nil {
-        return nil, err
+        return nil, 0, err
     }
 
     crdName := generateCRDName(signal.Fingerprint) // "rr-{fingerprint[:12]}-{uuid-hex[:12]}"
     rr := c.buildRemediationRequestCRD(crdName, signal)
 
     if err := c.createCRDWithRetry(ctx, rr, signal); err != nil {
-        return nil, c.buildCreationFailureError(err, crdName, signal, startTime)
+        if errors.Is(err, k8s.ErrRemediationRequestAlreadyExists) {
+            // gateway_crds_created_total{status="reused"}; nothing was written
+            return rr, CreateOutcomeReused, nil
+        }
+        return nil, 0, c.buildCreationFailureError(err, crdName, signal, startTime)
     }
-    return rr, nil
+    return rr, CreateOutcomeCreated, nil // gateway_crds_created_total{status="created"}
 }
 
 // buildRemediationRequestCRD constructs the (unpersisted) CRD. ADR-057: created in the

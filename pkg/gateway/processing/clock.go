@@ -54,13 +54,13 @@ func (c *RealClock) Now() time.Time {
 //	crdCreator := NewCRDCreator(..., clock)
 //
 //	// First call
-//	rr1, _ := crdCreator.CreateRemediationRequest(ctx, signal)
+//	rr1, _, _ := crdCreator.CreateRemediationRequest(ctx, signal)
 //
 //	// Advance time for uniqueness testing
 //	clock.Advance(1 * time.Second)
 //
 //	// Second call (different timestamp)
-//	rr2, _ := crdCreator.CreateRemediationRequest(ctx, signal)
+//	rr2, _, _ := crdCreator.CreateRemediationRequest(ctx, signal)
 type MockClock struct {
 	currentTime time.Time
 }

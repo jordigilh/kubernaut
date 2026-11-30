@@ -26,13 +26,12 @@ package gateway
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/gateway/k8s"
 	"github.com/jordigilh/kubernaut/pkg/gateway/middleware"
+	"github.com/jordigilh/kubernaut/pkg/gateway/processing"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff" // ADR-052 Addendum 001: Exponential backoff with jitter
 )
@@ -259,13 +258,7 @@ func (s *Server) createRemediationRequestCRD(ctx context.Context, signal *types.
 	logger := middleware.GetLogger(ctx)
 
 	// Create RemediationRequest CRD (classification and path moved to SP)
-	rr, err := s.crdCreator.CreateRemediationRequest(ctx, signal)
-	if errors.Is(err, k8s.ErrRemediationRequestAlreadyExists) {
-		// Issue #2718: an RR with this name already exists, nothing was
-		// created. Handle it like any other duplicate: bump the existing RR's
-		// occurrence count and emit gateway.signal.deduplicated, not crd.created.
-		return s.handleDuplicateSignal(ctx, signal, rr)
-	}
+	rr, outcome, err := s.crdCreator.CreateRemediationRequest(ctx, signal)
 	if err != nil {
 		logger.Error(err, "Failed to create RemediationRequest CRD",
 			"fingerprint", signal.Fingerprint)
@@ -275,6 +268,12 @@ func (s *Server) createRemediationRequestCRD(ctx context.Context, signal *types.
 		s.emitCRDCreationFailedAudit(ctx, signal, err)
 
 		return nil, fmt.Errorf("failed to create RemediationRequest CRD: %w", err)
+	}
+	if outcome == processing.CreateOutcomeReused {
+		// Issue #2718: an RR with this name already exists, nothing was
+		// created. Handle it like any other duplicate: bump the existing RR's
+		// occurrence count and emit gateway.signal.deduplicated, not crd.created.
+		return s.handleDuplicateSignal(ctx, signal, rr)
 	}
 
 	// DD-GATEWAY-011: Initialize status.deduplication for NEW CRD
