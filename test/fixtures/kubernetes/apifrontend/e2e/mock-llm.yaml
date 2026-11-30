@@ -140,6 +140,27 @@ data:
         tool_call:
           name: "submit_result"
 
+      - name: "ka_selector_rca_2732"
+        # #2732: authoring documentation for the selector RCA surface —
+        # exercises root_cause/severity/contributing_factors/signal_name so
+        # selector-driven signals can submit a complete RCA through
+        # respondWithSubmitToolCall. Not driven by any spec in this repo
+        # (the kubernaut-console lane consumes it at runtime); kept valid by
+        # IT-MOCK-2732-010, which parses this ConfigMap. The workflow_id
+        # literal is a placeholder for the console lane to substitute.
+        signal_patterns: ["KubeStatefulSetReplicasMismatch"]
+        caller: "ka"
+        phase: "workflow_selection"
+        workflow_id: "scale-statefulset-uuid"
+        signal_name: "KubeStatefulSetReplicasMismatch"
+        root_cause: "StatefulSet replicas field exceeds available ready pods"
+        severity: "critical"
+        contributing_factors:
+          - "insufficient_ready_pods"
+          - "pod_startup_backoff"
+        tool_call:
+          name: "list_available_actions"
+
       - name: "af_structured_artifact_investigate"
         # #1408 has its own target because it runs concurrently with #1407
         # under Ginkgo --procs>1 and must acquire an independent KA lease.
