@@ -20,7 +20,7 @@ Issue #2734: the ADK `BeforeToolCallback` RBAC guard (`newRBACGuard`, `pkg/apifr
 
 ### 1.2 Approach
 
-Exempt the four tools from the per-user per-tool SAR check, via an explicit `InternalTriageTools` set kept next to the guard; the guard authorizes them via the acting user's `kubernaut_investigate` grant (fail-closed + audited when missing). Identity resolution, the console-access gate (#1919), and audit emission are unchanged and still apply fail-closed. Remove the four from the persona RBAC contract (`LoadPersonaTools`), the demo fixture (`test/fixtures/demo/rbac/persona-tool-roles.yaml`), and re-point the harness SAR wait probe at a grantable tool.
+Exempt the four tools from the per-user per-tool SAR check, via an explicit `InternalTriageTools` set kept next to the guard; the guard authorizes them via the acting user's `kubernaut_investigate` grant (fail-closed + audited when missing). Identity resolution and the console-access gate (#1919) are unchanged and still fail-closed; audit attribution of tool executions to the acting user (after-tool callback, BR-INTERACTIVE-003) is unchanged. Remove the four from the persona RBAC contract (`LoadPersonaTools`), the demo fixture (`test/fixtures/demo/rbac/persona-tool-roles.yaml`), and re-point the harness SAR wait probe at a grantable tool.
 
 ### 1.3 Control objectives
 

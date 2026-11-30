@@ -399,6 +399,9 @@ var _ = Describe("Root Agent", func() {
 							if errMsg, ok := p.FunctionResponse.Response["error"].(string); ok {
 								allText.WriteString(fmt.Sprintf(" [fn_error:%s]", errMsg))
 							}
+							if out, ok := p.FunctionResponse.Response["output"].(string); ok {
+								allText.WriteString(fmt.Sprintf(" [fn_out:%s]", out))
+							}
 						}
 					}
 				}
@@ -764,8 +767,14 @@ var _ = Describe("Root Agent", func() {
 
 			result := runAgent(r, ctx)
 			Expect(result).To(ContainSubstring("Done."))
+			// The tool's own response must appear: proves kubectl_get actually
+			// executed rather than a guard denial echoed back followed by the
+			// mock LLM's terminal "Done." (CodeRabbit: distinguish execution
+			// from a denied call).
+			Expect(result).To(ContainSubstring("[fn_out:executed]"),
+				"the kubectl_get tool call must have been allowed through the guard and executed")
 			Expect(mockLLM.callCount.Load()).To(BeNumerically(">=", 2),
-				"the kubectl_get tool call must have been allowed through the guard and the loop must have terminated")
+				"the loop must have terminated after the tool round trip")
 		})
 	})
 
@@ -862,6 +871,9 @@ var _ = Describe("Root Agent", func() {
 						if p.FunctionResponse != nil && p.FunctionResponse.Response != nil {
 							if errMsg, ok := p.FunctionResponse.Response["error"].(string); ok {
 								allText.WriteString(fmt.Sprintf(" [fn_error:%s]", errMsg))
+							}
+							if out, ok := p.FunctionResponse.Response["output"].(string); ok {
+								allText.WriteString(fmt.Sprintf(" [fn_out:%s]", out))
 							}
 						}
 					}
