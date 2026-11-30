@@ -28,16 +28,20 @@ kubectl logs -l app=apifrontend -n kubernaut-system | grep "SAR denied"
 kubectl get clusterrole -l kubernaut.ai/component=tool-authorization
 kubectl get clusterroles -o json | jq -r '.items[] | select(.rules[]? | .apiGroups? // [] | index("kubernaut.ai")) | .metadata.name'
 
-# Inspect a role's allowed tools
-kubectl get clusterrole kubernaut-tool-sre -o yaml
+# Inspect a role's allowed tools — substitute a role name from the queries
+# above (the manual demo fixture names them demo-tool-*; the automated
+# harness renders kubernaut-tool-*; your own roles use your names)
+kubectl get clusterrole <role-name> -o yaml
 ```
 
 ### 3. Verify ClusterRoleBinding Exists
 
 ```bash
-# Check which OIDC groups are bound to ClusterRoles (any role — no name or
-# label filter, so custom-named tool roles are included)
-kubectl get clusterrolebindings -o json | jq -r '.items[] | "\(.metadata.name) -> \(.roleRef.name): \([.subjects[]? | .name] | join(","))"'
+# Check which subjects are bound to ClusterRoles (any role — no name or
+# label filter, so custom-named tool roles are included). Prints each
+# subject's kind and name (and namespace for namespaced subjects) so User
+# and Group subjects with the same name are distinguishable:
+kubectl get clusterrolebindings -o json | jq -r '.items[] | . as $b | .subjects[]? | "\($b.metadata.name) -> \($b.roleRef.name): \(.kind)/\(.name)\(if .namespace then " (\(.namespace))" else "" end)"'
 ```
 
 ### 4. Test SAR Manually
