@@ -91,6 +91,41 @@ constructors and their accidental reuse to be removed immediately.
   exposes stronger phase evidence; this decision does not add production
   correlation headers or alter service protocols.
 
+## Selector RCA and Force-Text Authoring (issue #2732)
+
+`scenario_selectors` entries additionally accept optional typed RCA fields that
+flow into the scenario's `MockScenarioConfig` and are consumed by the submit
+payload builders (`analysisJSON` / `rcaOnlyJSON`):
+
+- `root_cause` (string): the RCA summary. This is the field that clears KA's
+  "RCA requires human review" gate on `select_workflow` — without it,
+  selector-driven signals submit an empty RCA and are refused.
+- `severity` (string): validated against the AF alert severity enum
+  (`critical`, `high`, `warning`, `info`) at load time. Payload fidelity only —
+  KA's parser ignores model-authored severity (SP owns classification).
+- `contributing_factors` (list of strings): maps to `MockScenarioConfig.Contributing`;
+  empty falls back to the `traffic_spike`/`resource_limits` builder defaults.
+- `signal_name` (string): populates `signal_name` in the RCA payload.
+- `force_text` (bool, default unset): when unset, the selector keeps the pinned
+  tool-protocol behavior (`ForceText=false`); when `true`, responses are forced
+  to text so the global `MOCK_LLM_FORCE_TEXT` behavior can be restored
+  per-scenario (e.g. for validation self-correction turns). Interactive mode
+  without discovery tools still yields text regardless of this value, per the
+  pre-existing #1160 behavior.
+
+The `ToolCallArgs=nil` invariant in `respondWithSubmitToolCall` is deliberately
+preserved: `tool_call.arguments` legitimately carries pre-DAG scripted calls
+(e.g. `list_available_actions`), which must not override the synthesized submit
+payload.
+
+### Known Non-Goals
+
+- Transcript scenarios (`transcript_scenarios`) build only tool-call fields and
+  share the same RCA gap; a transcript step scripted as a submit tool call will
+  emit an empty RCA until a similar field mapping is added.
+- `investigation_outcome` / `actionable` are not settable on selectors; a
+  complete submit journey still requires `workflow_id` for KA outcome routing.
+
 ## Validation
 
 - Unit tests cover selector matching, metadata publication, YAML compatibility,
