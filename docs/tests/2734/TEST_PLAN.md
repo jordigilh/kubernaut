@@ -20,7 +20,7 @@ Issue #2734: the ADK `BeforeToolCallback` RBAC guard (`newRBACGuard`, `pkg/apifr
 
 ### 1.2 Approach
 
-Exempt the four tools from only the per-user per-tool SAR check, via an explicit `InternalTriageTools` set kept next to the guard. Identity resolution, the console-access gate (#1919), and audit emission are unchanged and still apply fail-closed to the exempt tools. Remove the four from the persona RBAC contract (`LoadPersonaTools`), the demo fixture (`test/fixtures/demo/rbac/persona-tool-roles.yaml`), and re-point the harness SAR wait probe at a grantable tool.
+Exempt the four tools from the per-user per-tool SAR check, via an explicit `InternalTriageTools` set kept next to the guard; the guard authorizes them via the acting user's `kubernaut_investigate` grant (fail-closed + audited when missing). Identity resolution, the console-access gate (#1919), and audit emission are unchanged and still apply fail-closed. Remove the four from the persona RBAC contract (`LoadPersonaTools`), the demo fixture (`test/fixtures/demo/rbac/persona-tool-roles.yaml`), and re-point the harness SAR wait probe at a grantable tool.
 
 ### 1.3 Control objectives
 
@@ -43,20 +43,21 @@ Exempt the four tools from only the per-user per-tool SAR check, via an explicit
 
 | Scenario | ID | Tier | Expected behavior |
 |---|---|---|---|
-| Each internal triage tool allowed with per-tool deny authorizer, no spurious audit | UT-AF-2734-001 | UT | guard returns nil result; zero denial events |
+| Each internal triage tool allowed for a kubernaut_investigate holder without per-tool grants, no spurious audit | UT-AF-2734-001 | UT | guard returns nil result; zero denial events |
+| Internal triage tool denied without kubernaut_investigate | UT-AF-2734-006 | UT | forbidden error + `EventAuthAccessDenied` (reason `no_investigate_grant`, acting-user attribution) |
 | Exemption still requires identity (fail-closed, audited) | UT-AF-2734-002 | UT | unauthorized error + `EventAuthAccessDenied` (reason `no_identity_in_context`) |
 | Exemption still enforces console-access gate | UT-AF-2734-003 | UT | console denial + audit with user attribution |
 | Non-internal tool still requires per-user grant | UT-AF-2734-004 | UT | forbidden error |
-| `InternalTriageTools` = exactly the four production names | UT-AF-2734-005 | UT | set has 4 entries, names match registration |
-| Internal tool executes via full `runner.Run` dispatch without grant | IT-AF-2734-001 | IT | loop completes, tool call allowed |
+| Internal triage set grounded against production A2A registration | UT-AF-2734-005 | UT | `IsInternalTriageTool` matches the four constructor names |
+| Internal tool executes via full `runner.Run` dispatch for investigate holder | IT-AF-2734-001 | IT | loop completes, tool call allowed |
 | No persona grants any internal triage tool | TC-A-RBAC-01e | UT | persona contract contains none of the four |
 | Remaining A2A internal tools still persona-covered | TC-A-RBAC-01d | UT | unchanged contract for grantable tools |
 | Persona ClusterRole parity after grant removal | UT-INFRA-RBAC-002, UT-2492-RBAC-001, UT-INFRA-2703-004 | UT | derived manifests match contract |
 | A2A happy path kubectl tools without grants (sre) | TC-E2E-A2A-T14/T15/T16 | E2E | internal tool calls succeed via A2A |
-| A2A denial probes use grantable tool | TC-E2E-A2A-RBAC-02/08/11 | E2E | denial still enforced (kubernaut_remediate) |
+| A2A denial: personas without kubernaut_investigate denied kubectl_list | TC-E2E-A2A-RBAC-02/08/11 | E2E | denial enforced (investigate gate) |
 | Real fleet A2A kubectl_get without grants | E2E-FLEET-016 | E2E | cross-cluster internal read succeeds |
 
-Scenario coverage: 12/12 defined in-scope scenarios have proving tests (100%); all are critical-contract scenarios.
+Scenario coverage: 13/13 defined in-scope scenarios have proving tests (100%); all are critical-contract scenarios.
 
 ## 4. Pass/fail criteria
 

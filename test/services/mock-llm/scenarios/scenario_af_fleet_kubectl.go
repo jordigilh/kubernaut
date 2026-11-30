@@ -44,8 +44,9 @@ const afFleetKubectlRemoteClusterID = "remote-cluster"
 // ClusterRole (PersonaToolClusterRolesYAML, test/infrastructure/
 // apifrontend_e2e.go) granted kubectl_get/kubectl_list/kubectl_list_events
 // but not list_clusters. Since #2734 all four tools are agent-internal
-// (InternalTriageTools: exempt from per-user tool RBAC, absent from every
-// persona), so a denial can no longer occur here — but kubectl_get(
+// (authorized via the acting user's kubernaut_investigate grant, absent from
+// every persona's per-tool grants), so a per-tool denial can no longer occur
+// here for an investigation-capable user — but kubectl_get(
 // cluster_id) alone remains sufficient to prove Gaps A+C (a real
 // cross-cluster read via AF's own binary), so this scenario stays scoped
 // to it. This test is now also E2E proof of the #2734 exemption: the sre

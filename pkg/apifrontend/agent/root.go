@@ -318,32 +318,42 @@ func checkConsoleAccessGuard(ctx agent.Context, authorizer auth.ToolAuthorizer, 
 	return nil, true
 }
 
-// InternalTriageTools lists the AF agent's own triage instruments: tools the
+// internalTriageTools lists the AF agent's own triage instruments: tools the
 // agent uses to gather evidence during an investigation (registered on the
 // ADK agent surface in pkg/apifrontend/tools, deliberately excluded from the
 // MCP bridge) that are NOT part of Kubernaut's user-grantable surface.
 // Kubernaut is not a frontend to Kubernetes; authorizing
 // kubernaut_investigate authorizes the agent's evidence gathering as a whole
 // (issue #2734, BR-INTERACTIVE-002). These tools execute as AF's
-// ServiceAccount with read-only verbs; newRBACGuard skips only the per-user
-// SubjectAccessReview for them -- identity and console-access gates still
-// apply fail-closed, and audit attribution of the agent's internal reads to
-// the acting user is unchanged (AU-12/AU-3, BR-INTERACTIVE-003).
+// ServiceAccount with read-only verbs; newRBACGuard authorizes them via the
+// acting user's kubernaut_investigate grant instead of a per-tool grant --
+// identity and console-access gates still apply fail-closed, and audit
+// attribution of the agent's internal reads to the acting user is unchanged
+// (AU-12/AU-3, BR-INTERACTIVE-003).
 //
 // Keep in sync with the kubectl/cluster-discovery constructors below and the
 // rbacdocs parity generator's internalTools set (PR #2727).
-var InternalTriageTools = map[string]bool{
+var internalTriageTools = map[string]bool{
 	"kubectl_get":         true,
 	"kubectl_list":        true,
 	"kubectl_list_events": true,
 	"list_clusters":       true,
 }
 
+// IsInternalTriageTool reports whether name is one of the AF agent's
+// internal triage instruments (#2734) -- agent-internal, not user-grantable,
+// authorized via the acting user's kubernaut_investigate grant.
+func IsInternalTriageTool(name string) bool {
+	return internalTriageTools[name]
+}
+
 // newRBACGuard returns a BeforeToolCallback that enforces RBAC via SAR.
 // Fail-closed: if no identity, authorizer error, or denial, the tool call is rejected.
 // Denied attempts are emitted as audit events for FedRAMP SI-4 compliance.
-// Internal triage tools (InternalTriageTools, #2734) skip only the per-user
-// per-tool SAR check; identity and console-access gates still apply.
+// Internal triage tools (internalTriageTools, #2734) are authorized via the
+// acting user's kubernaut_investigate grant (authorizing the investigation
+// authorizes the agent's evidence gathering as a whole) rather than a per-tool
+// grant; identity and console-access gates still apply.
 func newRBACGuard(authorizer auth.ToolAuthorizer, auditor audit.Emitter) llmagent.BeforeToolCallback {
 	return func(ctx agent.Context, t tool.Tool, _ map[string]any) (map[string]any, error) {
 		toolName := t.Name()
@@ -358,8 +368,20 @@ func newRBACGuard(authorizer auth.ToolAuthorizer, auditor audit.Emitter) llmagen
 			return result, nil
 		}
 
-		if InternalTriageTools[toolName] {
-			return nil, nil
+		if internalTriageTools[toolName] {
+			// #2734: the agent's internal evidence gathering is authorized by
+			// the investigation grant, not by per-tool grants. Fail-closed on
+			// authorizer errors, same as the per-tool path below.
+			allowed, err := authorizer.Check(ctx, identity.Username, identity.Groups, "kubernaut_investigate")
+			if err != nil {
+				denyRBACGuard(ctx, auditor, toolName, identity.Username, "authorizer_error", identity.Groups, err)
+				return map[string]any{"error": "authorization check failed"}, nil
+			}
+			if allowed {
+				return nil, nil
+			}
+			denyRBACGuard(ctx, auditor, toolName, identity.Username, "no_investigate_grant", identity.Groups, nil)
+			return map[string]any{"error": fmt.Sprintf("forbidden: role does not grant access to tool %q", toolName)}, nil
 		}
 
 		allowed, err := authorizer.Check(ctx, identity.Username, identity.Groups, toolName)

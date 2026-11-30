@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -191,11 +192,11 @@ var _ = Describe("RBAC tool name alignment", func() {
 	}
 
 	// Agent-internal triage instruments (#2734, BR-INTERACTIVE-002): the four
-	// kubectl/cluster-discovery tools are exempt from per-user tool RBAC in
-	// newRBACGuard (agent.InternalTriageTools) and must NOT be grantable --
-	// they must never appear in any persona definition. Names must match
-	// agent.InternalTriageTools and the rbacdocs parity generator's
-	// internalTools set (PR #2727).
+	// kubectl/cluster-discovery tools are authorized via the acting user's
+	// kubernaut_investigate grant in newRBACGuard (agent.IsInternalTriageTool)
+	// and must NOT be grantable -- they must never appear in any persona
+	// definition. The classification below is grounded against the production
+	// set so name drift between the guard and this contract test fails CI.
 	internalTriageTools := []string{
 		"kubectl_get", "kubectl_list", "kubectl_list_events", "list_clusters",
 	}
@@ -253,6 +254,10 @@ var _ = Describe("RBAC tool name alignment", func() {
 	})
 
 	It("TC-A-RBAC-01e: agent-internal triage tools must not be grantable by any persona (#2734, BR-INTERACTIVE-002, AC-6)", func() {
+		for _, t := range internalTriageTools {
+			Expect(agentpkg.IsInternalTriageTool(t)).To(BeTrue(),
+				"#2734: %q must be classified as internal in agent.IsInternalTriageTool -- the guard and this contract test have drifted", t)
+		}
 		personas := loadPersonas()
 		for persona, tools := range personas {
 			for _, t := range tools {

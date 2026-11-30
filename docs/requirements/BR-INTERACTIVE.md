@@ -56,12 +56,14 @@ The AF agent's four internal triage instruments (`kubectl_get`,
 ServiceAccount with read-only verbs and are NOT user-grantable: Kubernaut is
 not a frontend to Kubernetes, and authorizing `kubernaut_investigate`
 authorizes the agent's evidence gathering as a whole. The ADK
-`BeforeToolCallback` RBAC guard (`newRBACGuard`) exempts exactly this
-enumerated set (`agent.InternalTriageTools`) from the per-user per-tool
-SubjectAccessReview. Identity resolution, the console-access gate (#1919),
-and audit emission (BR-INTERACTIVE-003) still apply fail-closed to the
-exempt tools, and every user-grantable tool remains per-user SAR-gated.
-Persona definitions, fixtures, and docs carry no grants for these tools.
+`BeforeToolCallback` RBAC guard (`newRBACGuard`) authorizes exactly this
+enumerated set (`agent.IsInternalTriageTool`) via the acting user's
+`kubernaut_investigate` grant instead of a per-tool grant -- a user without
+`kubernaut_investigate` is denied (fail-closed, audited). Identity
+resolution, the console-access gate (#1919), and audit emission
+(BR-INTERACTIVE-003) still apply fail-closed to the exempt tools, and every
+other user-grantable tool remains per-user SAR-gated. Persona definitions,
+fixtures, and docs carry no grants for these tools.
 
 ---
 
