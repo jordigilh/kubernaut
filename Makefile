@@ -345,6 +345,11 @@ test-unit-datastorage: ginkgo ensure-coverage-dirs ## Run datastorage unit tests
 # These packages are not standalone services (no cmd/ entry or internal/controller/),
 # so the generic test-integration-% pattern generates a bogus coverpkg path.
 # This dedicated target uses the correct coverpkg for shared packages only.
+# It also runs the TLS ambient deployment-contract guardrail specs
+# (UT-TLS-2548-*, BR-SECURITY-2548) from test/infrastructure: those scan
+# repository manifests and Go sources rather than pkg/shared code, so they
+# run without a coverage profile -- they are a guardrail measured by
+# scenario coverage, not line coverage.
 .PHONY: test-integration-shared
 test-integration-shared: ginkgo ensure-coverage-dirs ## Run integration tests for shared infrastructure packages (TLS, etc.)
 	@echo "════════════════════════════════════════════════════════════════════════"
@@ -357,6 +362,8 @@ test-integration-shared: ginkgo ensure-coverage-dirs ## Run integration tests fo
 		echo "📊 Coverage report generated: coverage_integration_shared.out"; \
 		go tool cover -func=coverage_integration_shared.out | grep total || echo "No coverage data"; \
 	fi
+	@echo "🛡️  TLS ambient deployment-contract guardrails (BR-SECURITY-2548)"
+	go test ./test/infrastructure -ginkgo.focus='TLS-2548' -count=1 -v
 
 # Integration Tests
 .PHONY: test-integration-remediationorchestrator-approvalsafety
