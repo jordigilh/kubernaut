@@ -16,6 +16,7 @@ limitations under the License.
 package config
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -144,7 +145,9 @@ func (s *ScenarioSelectorOverride) UnmarshalYAML(value *yaml.Node) error {
 // mappingHasKey reports whether a YAML mapping node contains the given key,
 // following merge keys (`<<`) into the values they reference. Merge values may
 // be alias nodes, anchored or plain mapping nodes, or sequences thereof; all
-// forms are traversed recursively.
+// forms are traversed recursively. Key names are compared as the yaml.v3
+// decoder interprets them (aliases resolved, !!binary decoded) so a key
+// written through an alias or binary tag cannot hide the field it names.
 func mappingHasKey(node *yaml.Node, key string) bool {
 	if node == nil {
 		return false
@@ -157,12 +160,10 @@ func mappingHasKey(node *yaml.Node, key string) bool {
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode, valueNode := node.Content[i], node.Content[i+1]
-		if keyNode.Kind == yaml.AliasNode {
-			// An aliased key (`? *key_anchor`) carries the anchor name in
-			// Value; resolve it so the key name comparison sees the
-			// aliased scalar's text.
-			keyNode = keyNode.Alias
-		}
+		// Merge status is decided on the original key node: yaml.v3 ignores
+		// aliased merge keys when decoding struct fields, so dereferencing
+		// before this check would let an aliased `<<` key whose value points
+		// back into this mapping recurse forever (fatal stack overflow).
 		if keyNode.Tag == "!!merge" {
 			if valueNode.Kind == yaml.SequenceNode {
 				for _, item := range valueNode.Content {
@@ -177,11 +178,29 @@ func mappingHasKey(node *yaml.Node, key string) bool {
 			}
 			continue
 		}
-		if keyNode.Value == key {
+		if decodedKeyName(keyNode) == key {
 			return true
 		}
 	}
 	return false
+}
+
+// decodedKeyName returns a mapping key's text as the yaml.v3 decoder
+// interprets it for struct field matching: alias references resolve to their
+// target, and !!binary keys decode from base64.
+func decodedKeyName(keyNode *yaml.Node) string {
+	if keyNode == nil {
+		return ""
+	}
+	if keyNode.Kind == yaml.AliasNode {
+		return decodedKeyName(keyNode.Alias)
+	}
+	if keyNode.Tag == "!!binary" {
+		if decoded, err := base64.StdEncoding.DecodeString(keyNode.Value); err == nil {
+			return string(decoded)
+		}
+	}
+	return keyNode.Value
 }
 
 // KeywordScenarioOverride is retained for source compatibility with existing

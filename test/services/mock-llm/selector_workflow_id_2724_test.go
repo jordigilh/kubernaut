@@ -251,4 +251,64 @@ scenario_selectors:
 			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(Equal("resolved-uuid"))
 		})
 	})
+
+	Describe("UT-MOCK-2724-007: aliased merge keys cannot loop the key scan", func() {
+		It("UT-MOCK-2724-007-001: a self-referencing aliased merge key terminates and loads", func() {
+			// yaml.v3 ignores aliased merge keys when decoding struct fields,
+			// so the key scan must decide merge status on the original key
+			// node; dereferencing first would recurse into this mapping
+			// forever (CodeRabbit finding on #2747).
+			yamlContent := `
+merge_key: &merge_key <<
+scenario_selectors:
+  - &selector
+    name: "recursive_selector"
+    keywords: ["trigger"]
+    tool_call:
+      name: "some_tool"
+    ? *merge_key
+    : *selector
+`
+			overrides, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
+			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(BeEmpty())
+		})
+	})
+
+	Describe("UT-MOCK-2724-008: binary-tagged workflow_id keys are decoded before comparison", func() {
+		// yaml.v3 base64-decodes !!binary string keys before matching struct
+		// fields, so presence detection must compare the decoded text
+		// (CodeRabbit finding on #2747). d29ya2Zsb3dfaWQ= is "workflow_id".
+		It("UT-MOCK-2724-008-001: rejects an explicitly empty workflow_id written through a binary key", func() {
+			yamlContent := `
+scenario_selectors:
+  - name: "binary_empty_id"
+    keywords: ["binary trigger"]
+    tool_call:
+      name: "some_tool"
+    ? !!binary d29ya2Zsb3dfaWQ=
+    : ""
+`
+			_, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).To(MatchError(ContainSubstring("binary_empty_id")))
+			Expect(err).To(MatchError(ContainSubstring("workflow_id")))
+		})
+
+		It("UT-MOCK-2724-008-002: accepts a non-empty workflow_id written through a binary key", func() {
+			yamlContent := `
+scenario_selectors:
+  - name: "binary_valid_id"
+    keywords: ["binary trigger"]
+    tool_call:
+      name: "some_tool"
+    ? !!binary d29ya2Zsb3dfaWQ=
+    : "resolved-uuid"
+`
+			overrides, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
+			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(Equal("resolved-uuid"))
+		})
+	})
 })
