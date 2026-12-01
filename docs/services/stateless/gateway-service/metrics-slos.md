@@ -1,10 +1,11 @@
 # Gateway Service - Metrics & SLOs
 
-**Version**: v1.1
-**Last Updated**: January 3, 2026
+**Version**: v1.2
+**Last Updated**: November 30, 2026
 **Status**: ✅ Production (Redis Removed per DD-GATEWAY-012)
 
 **Changelog**:
+- **2026-11-30**: `gateway_crds_created_total` gains `status="reused"` (RR name collision, nothing written; Issue #2718). CRD Creation Success Rate panel now filters on `status="created"` (it queried `status="success"`, which the code never emitted) and aggregates with `sum()` before combining the two metrics (their label sets differ, so the old query never matched)
 - **2026-01-03**: Added performance observability metrics (Option A: conflict resolution, field index)
 - **2026-01-03**: Added circuit breaker metrics (Option B: K8s API resilience)
 - **2026-01-03**: Circuit breaker implementation using github.com/sony/gobreaker
@@ -47,8 +48,12 @@ var (
     crdsCreatedTotal = promauto.NewCounterVec(
         prometheus.CounterOpts{
             Name: "gateway_crds_created_total",
-            Help: "Total RemediationRequest CRDs created by source type",
+            Help: "Total RemediationRequest CRDs created by source type and creation status",
         },
+        // status: "created" = RR written to the cluster
+        //         "reused"  = generated name already taken (409 on the first attempt), nothing
+        //                     written; the signal is handled as a duplicate of the existing RR (Issue #2718).
+        //                     A 409 on a retry is this request's own earlier write and counts as "created".
         []string{"source_type", "status"},
     )
 
@@ -112,9 +117,14 @@ count(kube_customresource_remediation_request_status_deduplication_occurrence_co
 
 **3. CRD Creation Success Rate**
 ```promql
-rate(gateway_crds_created_total{status="success"}[5m]) /
-(rate(gateway_crds_created_total[5m]) +
- rate(gateway_crd_creation_errors_total[5m]))
+# Aggregate before combining: the two metrics have different labels
+# (source_type,status vs error_type), so unaggregated vectors never match.
+# status="reused" is excluded: a name collision is neither a creation nor a failure.
+(sum(rate(gateway_crds_created_total{status="created"}[5m])) or vector(0)) /
+(
+  (sum(rate(gateway_crds_created_total{status="created"}[5m])) or vector(0)) +
+  (sum(rate(gateway_crd_creation_errors_total[5m])) or vector(0))
+)
 ```
 
 **4. API Latency (P50/P95/P99)**

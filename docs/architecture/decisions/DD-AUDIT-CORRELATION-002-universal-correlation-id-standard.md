@@ -101,7 +101,7 @@ crdName := fmt.Sprintf("rr-%s-%d", fingerprintPrefix, timestamp)
 
 **Example**: `"rr-pod-crash-f8a3b9c27d41"`
 
-> **Update (2026-11, #2718)**: the suffix was 8 hex chars (32 bits, ~2^-32 collision odds per pair of names with the same prefix). Widened to 12 hex chars (48 bits, ~2^-48). A collision is still possible in theory; it is not "zero risk".
+> **Update (2026-11, #2718)**: the suffix was 8 hex chars (32 bits, ~2^-32 collision odds per pair of names with the same prefix). Widened to 12 hex chars (48 bits, ~2^-48). A collision is still possible in theory; it is not "zero risk". When one happens, the Gateway does not overwrite or create anything: it counts `gateway_crds_created_total{status="reused"}` and handles the signal as a duplicate of the RR that already holds the name.
 
 ---
 
