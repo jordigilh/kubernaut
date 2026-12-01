@@ -1,7 +1,7 @@
 # Gateway Service - API Specification
 
-**Version**: v2.26
-**Last Updated**: December 6, 2025
+**Version**: v2.27
+**Last Updated**: November 30, 2026
 **Service Type**: Stateless HTTP API Service
 **HTTP Port**: 8080
 **Metrics Port**: 9090
@@ -9,6 +9,7 @@
 > **📋 Changelog**
 > | Version | Date | Changes |
 > |---------|------|---------|
+> | v2.27 | 2026-11-30 | 409 on RR create: not retried; first attempt is handled as a duplicate of the existing RR (202), a 409 on a retry is the request's own earlier write (201) (Issue #2718) |
 > | v2.26 | 2025-12-06 | Removed `environment` and `priority` from HTTP response; Classification owned by SP |
 > | v2.25 | 2025-11-07 | K8s API retry logic and error responses |
 
@@ -587,10 +588,12 @@ The Gateway **does NOT retry** these permanent error types (immediate failure):
 | **Validation Error** | 400 Bad Request | Fail immediately | Invalid CRD schema, cannot be fixed by retry |
 | **RBAC Error** | 403 Forbidden | Fail immediately | Insufficient permissions, requires RBAC configuration fix |
 | **Schema Validation** | 422 Unprocessable Entity | Fail immediately | CRD schema mismatch, requires code fix |
-| **Already Exists** | 409 Conflict | Fail immediately | CRD already exists (idempotent operation) |
+| **Already Exists** | 409 Conflict | Not retried, not a failure (see below) | CRD name already taken (idempotent operation) |
 | **Not Found** | 404 Not Found | Fail immediately (with fallback) | Namespace not found, uses fallback namespace |
 
 **Rationale**: These errors indicate permanent configuration or code issues that cannot be resolved by retrying.
+
+**409 on RemediationRequest create (Issue #2718)**: the circuit breaker counts it as a success. On the first attempt the generated name belongs to another RR, so nothing is created: the signal is handled as a duplicate of that RR (HTTP 202 `duplicate`, occurrence count bumped, `gateway_crds_created_total{status="reused"}`). On a retry, an earlier attempt of the same request already stored the RR before failing with a retryable error, so the request is reported as created (HTTP 201, `gateway.crd.created`, `status="created"`).
 
 ---
 

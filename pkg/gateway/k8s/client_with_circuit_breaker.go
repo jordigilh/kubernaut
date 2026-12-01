@@ -18,6 +18,7 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,6 +28,14 @@ import (
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/gateway/metrics"
 )
+
+// ErrRemediationRequestAlreadyExists is returned (wrapped around the original
+// Kubernetes AlreadyExists error) by ClientWithCircuitBreaker.CreateRemediationRequest
+// when the API server answers 409 because an RR with the same name already
+// exists. The breaker records the call as a success; callers use this sentinel
+// to report the outcome as a reuse instead of a creation (Issue #2718).
+// k8serrors.IsAlreadyExists still matches the returned error.
+var ErrRemediationRequestAlreadyExists = errors.New("remediation request already exists")
 
 // ClientWithCircuitBreaker wraps K8s client operations with circuit breaker protection
 //
@@ -102,7 +111,7 @@ func NewClientWithCircuitBreaker(client *Client, metricsInstance *metrics.Metric
 // Circuit Breaker Behavior:
 // - If circuit is OPEN: Returns gobreaker.ErrOpenState immediately (fail-fast)
 // - If circuit is CLOSED/HALF-OPEN: Executes K8s API call and tracks result
-// - AlreadyExists errors are treated as idempotent success (don't trip circuit breaker)
+// - AlreadyExists errors don't trip the breaker; the caller gets ErrRemediationRequestAlreadyExists (Issue #2718)
 //
 // Benefits (BR-GATEWAY-093):
 // - Fail-fast during K8s API outages (BR-GATEWAY-093-A)
@@ -114,8 +123,9 @@ func NewClientWithCircuitBreaker(client *Client, metricsInstance *metrics.Metric
 // - rr: RemediationRequest CRD to create
 //
 // Returns:
-// - error: gobreaker.ErrOpenState if circuit is open, or K8s API error
+// - error: gobreaker.ErrOpenState if circuit is open, ErrRemediationRequestAlreadyExists on 409, or K8s API error
 func (c *ClientWithCircuitBreaker) CreateRemediationRequest(ctx context.Context, rr *remediationv1alpha1.RemediationRequest) error {
+	var alreadyExistsErr error
 	_, err := c.cb.Execute(func() (interface{}, error) {
 		err := c.Client.CreateRemediationRequest(ctx, rr)
 
@@ -123,16 +133,23 @@ func (c *ClientWithCircuitBreaker) CreateRemediationRequest(ctx context.Context,
 		// Treat "AlreadyExists" as idempotent success for circuit breaker state.
 		// This prevents circuit breaker from opening during parallel test execution.
 		if k8serrors.IsAlreadyExists(err) {
+			alreadyExistsErr = err
 			// nolint:nilnil // intentional "treat as success" sentinel for
 			// gobreaker's failure counter, not an ambiguous not-found value —
 			// already documented on the line above; the caller discards the
 			// interface{} result entirely (`_, err := c.cb.Execute(...)`) and
-			// only returns err (Issue #1546 Tier 2).
+			// the 409 is reported after Execute returns (Issue #1546 Tier 2).
 			return nil, nil // Circuit breaker: success (don't increment failure count)
 		}
 
 		return nil, err
 	})
+	if err == nil && alreadyExistsErr != nil {
+		// Issue #2718: the breaker already counted this as a success; now tell
+		// the caller the RR was not created so it doesn't count `created` or
+		// emit gateway.crd.created for an object it didn't write.
+		return fmt.Errorf("%w: %w", ErrRemediationRequestAlreadyExists, alreadyExistsErr)
+	}
 	return err
 }
 

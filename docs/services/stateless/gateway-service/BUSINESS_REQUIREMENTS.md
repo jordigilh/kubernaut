@@ -1,7 +1,7 @@
 # Gateway Service - Business Requirements
 
-**Version**: v1.11
-**Last Updated**: 2026-03-04
+**Version**: v1.12
+**Last Updated**: 2026-11-30
 **Status**: ✅ APPROVED
 **Owner**: Gateway Team
 **Total BRs**: 79 identified BRs (BR-GATEWAY-001 through BR-GATEWAY-185)
@@ -9,6 +9,7 @@
 > **📋 Changelog**
 > | Version | Date | Changes | Reference |
 > |---------|------|---------|-----------|
+> | v1.12 | 2026-11-30 | **BR-GATEWAY-068 metric semantics**: `gateway_crds_created_total{status}` documented; new `status="reused"` value for RR name collisions (409 on create), which are handled as duplicates and not counted as created or as errors. | [Issue #2718](https://github.com/jordigilh/kubernaut/issues/2718) |
 > | v1.11 | 2026-03-04 | **NEW BR-GATEWAY-185**: Normalized Signal Description Capture. Gateway MUST extract and normalize human-readable signal context (summary, description, runbook URL, dashboard URL) from all adapters into a structured `SignalDescription`. Replaces `SignalAnnotations map[string]string`. Cross-emitter design validated against 8 signal sources. | [Issue #462](https://github.com/jordigilh/kubernaut/issues/462), [DD-GATEWAY-017](../../../architecture/decisions/DD-GATEWAY-017-normalized-signal-description.md) |
 > | v1.10 | 2026-03-06 | **UPDATED BR-GATEWAY-004**: Three-tier owner resolution strategy. Tier 2 (#282): direct API fallback on cache miss. Tier 3 (#284): trust-but-verify when cache returns stale metadata without ownerReferences. Signals are only dropped when the resource is truly deleted; standalone resources (e.g., debug Pods) are accepted with resource-level fingerprints. | [Issue #282](https://github.com/jordigilh/kubernaut/issues/282), [Issue #284](https://github.com/jordigilh/kubernaut/issues/284) |
 > | v1.8 | 2026-02-23 | **NEW BR-GATEWAY-184**: Target Resource Extraction Priority. Gateway MUST check specific Kubernetes resource labels (HPA, PDB, PVC, Deployment, StatefulSet, etc.) before `pod` when extracting target resource from Prometheus alerts. Fixes kube-state-metrics misidentification. | [Issue #178](https://github.com/jordigilh/kubernaut/issues/178), [BR-GATEWAY-184](../../../../requirements/BR-GATEWAY-184-target-resource-extraction-priority.md) |
@@ -486,6 +487,11 @@ This document provides a comprehensive list of all business requirements for the
 **Tests**: `test/integration/gateway/observability_test.go` (Context: "BR-103: CRD Creation Metrics")
 **Related BRs**: Covered via BR-GATEWAY-103 in observability tests
 **Note**: Test uses BR-103 numbering for observability suite consistency
+**Metric semantics**: `gateway_crds_created_total{source_type, status}`
+- `status="created"`: the RR was written to the cluster
+- `status="reused"`: the generated RR name was already taken (409 on the first create attempt). Nothing is written; the signal is handled as a duplicate of the existing RR (occurrence count bumped, `gateway.signal.deduplicated` audit). Not counted in `gateway_crd_creation_errors_total` ([Issue #2718](https://github.com/jordigilh/kubernaut/issues/2718))
+- A 409 on a retry (an earlier attempt failed with a retryable error after the server stored the RR) is the request's own write and counts as `status="created"`
+- Success-rate queries should use `status="created"` only
 
 ### **BR-GATEWAY-069: Deduplication Metrics**
 **Description**: Gateway must expose deduplication hit/miss rate metrics

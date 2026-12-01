@@ -31,6 +31,7 @@ import (
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/gateway/middleware"
+	"github.com/jordigilh/kubernaut/pkg/gateway/processing"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff" // ADR-052 Addendum 001: Exponential backoff with jitter
 )
@@ -197,6 +198,7 @@ func (s *Server) acquireDistributedLockWithRetry(ctx context.Context, signal *ty
 
 // handleDuplicateSignal handles the case where another pod created a RemediationRequest during lock contention
 // TDD REFACTOR: Extracted from ProcessSignal lock retry loop for clarity and testability
+// Also used when CRD creation hits a name collision (Issue #2718).
 //
 // BR-GATEWAY-190: Multi-replica deduplication safety
 // ADR-052 Addendum 001: This helper is called when exponential backoff retry discovers
@@ -256,7 +258,7 @@ func (s *Server) createRemediationRequestCRD(ctx context.Context, signal *types.
 	logger := middleware.GetLogger(ctx)
 
 	// Create RemediationRequest CRD (classification and path moved to SP)
-	rr, err := s.crdCreator.CreateRemediationRequest(ctx, signal)
+	rr, outcome, err := s.crdCreator.CreateRemediationRequest(ctx, signal)
 	if err != nil {
 		logger.Error(err, "Failed to create RemediationRequest CRD",
 			"fingerprint", signal.Fingerprint)
@@ -266,6 +268,12 @@ func (s *Server) createRemediationRequestCRD(ctx context.Context, signal *types.
 		s.emitCRDCreationFailedAudit(ctx, signal, err)
 
 		return nil, fmt.Errorf("failed to create RemediationRequest CRD: %w", err)
+	}
+	if outcome == processing.CreateOutcomeReused {
+		// Issue #2718: an RR with this name already exists, nothing was
+		// created. Handle it like any other duplicate: bump the existing RR's
+		// occurrence count and emit gateway.signal.deduplicated, not crd.created.
+		return s.handleDuplicateSignal(ctx, signal, rr)
 	}
 
 	// DD-GATEWAY-011: Initialize status.deduplication for NEW CRD
