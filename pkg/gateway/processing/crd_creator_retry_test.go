@@ -178,7 +178,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-429", "TestAlert429")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -221,7 +221,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-503", "TestAlert503")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -257,7 +257,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-503-fail", "TestAlert503Fail")
 
 			// Execute: Create CRD with retry (should fail)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Failure after max retries
 			Expect(err).To(HaveOccurred())
@@ -305,7 +305,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-504", "TestAlert504")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -344,7 +344,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-timeout", "TestAlertTimeout")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -380,7 +380,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-400", "TestAlert400")
 
 			// Execute: Create CRD (should fail immediately)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Immediate failure (no retry)
 			Expect(err).To(HaveOccurred())
@@ -419,7 +419,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-403", "TestAlert403")
 
 			// Execute: Create CRD (should fail immediately)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Immediate failure (no retry)
 			Expect(err).To(HaveOccurred())
@@ -458,7 +458,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-422", "TestAlert422")
 
 			// Execute: Create CRD (should fail immediately)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Immediate failure (no retry)
 			Expect(err).To(HaveOccurred())
@@ -500,7 +500,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-409", "TestAlert409")
 
 			// Execute: Create CRD (should fail immediately, no retry)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Immediate failure (no retry)
 			Expect(err).To(HaveOccurred(), "a bare-client 409 is reported, not swallowed")
@@ -542,7 +542,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-connrefused", "TestAlertConnRefused")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -581,7 +581,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-connreset", "TestAlertConnReset")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -627,7 +627,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-backoff-cap", "TestAlertBackoffCap")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -672,7 +672,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-initial-backoff", "TestAlertInitialBackoff")
 
 			// Execute: Create CRD with retry
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry
 			Expect(err).ToNot(HaveOccurred())
@@ -718,7 +718,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 
 			// Execute: Create CRD with retry (context will be cancelled)
 			// Note: environment/priority parameters removed (2025-12-06) - SP owns classification
-			rr, err := creator.CreateRemediationRequest(cancelCtx, signal)
+			rr, _, err := creator.CreateRemediationRequest(cancelCtx, signal)
 
 			// Verify: Failure due to context cancellation (no retry)
 			Expect(err).To(HaveOccurred())
@@ -758,7 +758,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 
 			// Execute: Create CRD with retry (context will timeout during backoff)
 			// Note: environment/priority parameters removed (2025-12-06) - SP owns classification
-			rr, err := creator.CreateRemediationRequest(deadlineCtx, signal)
+			rr, _, err := creator.CreateRemediationRequest(deadlineCtx, signal)
 
 			// Verify: Failure due to context deadline
 			Expect(err).To(HaveOccurred())
@@ -799,7 +799,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			signal := newTestSignal("test-fingerprint-default-config", "TestAlertDefaultConfig")
 
 			// Execute: Create CRD with retry (using default config)
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success after retry (default config allows retries)
 			Expect(err).ToNot(HaveOccurred())
@@ -902,7 +902,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			creator = processing.NewCRDCreator(k8sClient, logger, metricsInst, retryConfig, observer, "kubernaut-system")
 
 			signal := newTestSignal("test-fingerprint-obs-001", "TestAlertObs001")
-			_, err := creator.CreateRemediationRequest(ctx, signal)
+			_, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Should fail after all retries exhausted
 			Expect(err).To(HaveOccurred())
@@ -940,7 +940,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			creator = processing.NewCRDCreator(k8sClient, logger, metricsInst, retryConfig, observer, "kubernaut-system")
 
 			signal := newTestSignal("test-fingerprint-obs-002", "TestAlertObs002")
-			_, err := creator.CreateRemediationRequest(ctx, signal)
+			_, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Should fail immediately (non-retryable)
 			Expect(err).To(HaveOccurred())
@@ -968,7 +968,7 @@ var _ = Describe("CRDCreator Retry Logic", func() {
 			creator = processing.NewCRDCreator(k8sClient, logger, metricsInst, retryConfig, observer, "kubernaut-system")
 
 			signal := newTestSignal("test-fingerprint-obs-003", "TestAlertObs003")
-			rr, err := creator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := creator.CreateRemediationRequest(ctx, signal)
 
 			// Verify: Success
 			Expect(err).ToNot(HaveOccurred())

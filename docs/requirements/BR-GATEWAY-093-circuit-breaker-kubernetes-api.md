@@ -230,20 +230,36 @@ func (c *ClientWithCircuitBreaker) CreateRemediationRequest(ctx context.Context,
 **Idempotent Error Handling**:
 ```go
 func (c *ClientWithCircuitBreaker) CreateRemediationRequest(ctx context.Context, rr *RemediationRequest) error {
-    _, err := c.circuitBreaker.Execute(func() (interface{}, error) {
-        err := c.k8sClient.Create(ctx, rr)
+    var alreadyExistsErr error
+    _, err := c.cb.Execute(func() (interface{}, error) {
+        err := c.Client.CreateRemediationRequest(ctx, rr)
 
         // Treat "AlreadyExists" as success for circuit breaker purposes
         if k8serrors.IsAlreadyExists(err) {
+            alreadyExistsErr = err
             return nil, nil  // Circuit breaker: success (don't increment failure count)
         }
 
         // All other errors: return as-is
         return nil, err
     })
+    if err == nil && alreadyExistsErr != nil {
+        // Issue #2718: the breaker counted a success, but nothing was created.
+        // Tell the caller so it doesn't report a new CRD.
+        return fmt.Errorf("%w: %w", ErrRemediationRequestAlreadyExists, alreadyExistsErr)
+    }
     return err
 }
 ```
+
+**Caller handling (Issue #2718)**: the breaker still records the 409 as a success, but the caller
+gets `ErrRemediationRequestAlreadyExists` (wrapping the original 409, so `k8serrors.IsAlreadyExists`
+still matches). `CRDCreator` does not retry it, counts `gateway_crds_created_total{status="reused"}`
+and returns `CreateOutcomeReused`; the signal is then handled as a duplicate of the existing RR
+(occurrence count bumped, `gateway.signal.deduplicated` audit) instead of reporting a created CRD.
+This applies to a 409 on the first attempt only. A 409 on a retry means an earlier attempt of the same
+call stored the RR before failing with a retryable error (the "retry logic" case above), so
+`createCRDWithRetry` treats it as a successful creation (`status="created"`, `gateway.crd.created`).
 
 **Rationale**: `AlreadyExists` errors occur during:
 - **Parallel test execution**: Multiple test processes attempt to create the same CRD with identical fingerprint
@@ -254,7 +270,7 @@ These are **idempotent operations**, not true failures. Treating them as failure
 
 **Acceptance Criteria**:
 - ✅ `AlreadyExists` errors do NOT increment circuit breaker failure count
-- ✅ `AlreadyExists` errors are recorded as **success** in Prometheus metrics
+- ✅ `AlreadyExists` errors are recorded as **success** by the circuit breaker (not counted in `gateway_crd_creation_errors_total`); on the first attempt the CRD outcome is counted as `gateway_crds_created_total{status="reused"}`, not `"created"`; on a retry it is the request's own earlier write and counts as `"created"` (Issue #2718)
 - ✅ Circuit breaker does not trip during parallel test execution (50+ concurrent tests)
 - ✅ Circuit breaker does not trip during duplicate alert storms (100+ alerts with same fingerprint)
 
@@ -568,6 +584,7 @@ docs/architecture/decisions/
 | 2025-11-05 | 1.0 | Gateway Team | Initial BR-GATEWAY-093 specification in consolidated catalog |
 | 2026-01-03 | 1.1 | Gateway Team | Implementation completed, tests passing |
 | 2026-01-15 | 2.0 | Gateway Team | Created standalone BR document per documentation standards |
+| 2026-11-30 | 2.1 | Gateway Team | FR-BR-GATEWAY-093-03: client returns `ErrRemediationRequestAlreadyExists` after a 409 (breaker still counts success); on the first attempt the caller counts `status="reused"` and handles the signal as a duplicate, on a retry it counts as created (Issue #2718) |
 
 ---
 
