@@ -34,7 +34,7 @@ func main() {
 		flag.String("kubeconfig", "", "path to the fleet-core cluster's kubeconfig (required)")
 	}
 	if flag.Lookup("namespace") == nil {
-		flag.String("namespace", "kubernaut-system", "namespace of the Kubernaut CR whose operator-rendered console roles should be bound")
+		flag.String("namespace", "kubernaut-system", "namespace of the Kubernaut CR; only disambiguates the demo-owned ClusterRoleBinding names (the console role names are fixed operator constants)")
 	}
 	flag.Parse()
 	kubeconfigPath := flag.Lookup("kubeconfig").Value.String()
