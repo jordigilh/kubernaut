@@ -157,6 +157,12 @@ func mappingHasKey(node *yaml.Node, key string) bool {
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode, valueNode := node.Content[i], node.Content[i+1]
+		if keyNode.Kind == yaml.AliasNode {
+			// An aliased key (`? *key_anchor`) carries the anchor name in
+			// Value; resolve it so the key name comparison sees the
+			// aliased scalar's text.
+			keyNode = keyNode.Alias
+		}
 		if keyNode.Tag == "!!merge" {
 			if valueNode.Kind == yaml.SequenceNode {
 				for _, item := range valueNode.Content {

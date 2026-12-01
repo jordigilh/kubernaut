@@ -216,4 +216,39 @@ scenario_selectors:
 			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(Equal("resolved-uuid"))
 		})
 	})
+
+	Describe("UT-MOCK-2724-006: an aliased workflow_id key cannot hide an empty value", func() {
+		It("UT-MOCK-2724-006-001: rejects an explicitly empty workflow_id written through an aliased key", func() {
+			yamlContent := `
+id_key: &id_key workflow_id
+scenario_selectors:
+  - name: "aliased_empty_id"
+    keywords: ["aliased trigger"]
+    tool_call:
+      name: "some_tool"
+    ? *id_key
+    : ""
+`
+			_, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).To(MatchError(ContainSubstring("aliased_empty_id")))
+			Expect(err).To(MatchError(ContainSubstring("workflow_id")))
+		})
+
+		It("UT-MOCK-2724-006-002: accepts a non-empty workflow_id written through an aliased key", func() {
+			yamlContent := `
+id_key: &id_key workflow_id
+scenario_selectors:
+  - name: "aliased_valid_id"
+    keywords: ["aliased trigger"]
+    tool_call:
+      name: "some_tool"
+    ? *id_key
+    : "resolved-uuid"
+`
+			overrides, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
+			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(Equal("resolved-uuid"))
+		})
+	})
 })
