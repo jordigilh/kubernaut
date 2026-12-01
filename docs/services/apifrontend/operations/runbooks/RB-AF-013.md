@@ -21,18 +21,27 @@ kubectl logs -l app=apifrontend -n kubernaut-system | grep "SAR denied"
 ### 2. Verify ClusterRole Exists
 
 ```bash
-# List per-persona ClusterRoles
+# List tool-authorization ClusterRoles. NOTE: the label filter covers only
+# resources that carry the optional kubernaut.ai/component=tool-authorization
+# label (demo/example fixtures); your own roles may omit it, so also check by
+# rule shape:
 kubectl get clusterrole -l kubernaut.ai/component=tool-authorization
+kubectl get clusterroles -o json | jq -r '.items[] | select(.rules[]? | .apiGroups? // [] | index("kubernaut.ai")) | .metadata.name'
 
-# Inspect a specific persona's allowed tools
-kubectl get clusterrole kubernaut-tool-sre -o yaml
+# Inspect a role's allowed tools — substitute a role name from the queries
+# above (the manual demo fixture names them demo-tool-*; the automated
+# harness renders kubernaut-tool-*; your own roles use your names)
+kubectl get clusterrole <role-name> -o yaml
 ```
 
 ### 3. Verify ClusterRoleBinding Exists
 
 ```bash
-# Check if the user's OIDC group is bound to the correct ClusterRole
-kubectl get clusterrolebinding -l kubernaut.ai/component=tool-authorization
+# Check which subjects are bound to ClusterRoles (any role — no name or
+# label filter, so custom-named tool roles are included). Prints each
+# subject's kind and name (and namespace for namespaced subjects) so User
+# and Group subjects with the same name are distinguishable:
+kubectl get clusterrolebindings -o json | jq -r '.items[] | . as $b | .subjects[]? | "\($b.metadata.name) -> \($b.roleRef.name): \(.kind)/\(.name)\(if .namespace then " (\(.namespace))" else "" end)"'
 ```
 
 ### 4. Test SAR Manually
@@ -40,6 +49,15 @@ kubectl get clusterrolebinding -l kubernaut.ai/component=tool-authorization
 ```bash
 # Test if a specific user/group can use a tool
 kubectl auth can-i use tools.kubernaut.ai/kubernaut_list_remediations \
+  --as=alice@example.com \
+  --as-group=platform-sre
+
+# #2734 exception: the agent-internal triage tools (kubectl_get, kubectl_list,
+# kubectl_list_events, list_clusters) are not individually grantable — a denial
+# for one of them with audit reason no_investigate_grant means the user lacks
+# the kubernaut_investigate grant that authorizes the agent's evidence
+# gathering as a whole (see RB-AF-009 step 1):
+kubectl auth can-i use tools.kubernaut.ai/kubernaut_investigate \
   --as=alice@example.com \
   --as-group=platform-sre
 ```
@@ -61,8 +79,8 @@ Wait for the TTL to expire, or restart the AF pod to clear the cache.
 
 | Cause | Fix |
 |-------|-----|
-| Missing ClusterRoleBinding | Create a binding for the user's OIDC group to the appropriate `kubernaut-tool-<persona>` ClusterRole |
-| Missing ClusterRole | Ensure the Helm chart deployed all 6 persona ClusterRoles. Re-run `helm upgrade`. |
+| Missing ClusterRoleBinding | Create a binding from the user's OIDC group to a ClusterRole that grants the tool |
+| Missing ClusterRole | Create (or re-apply) a ClusterRole enumerating the tool under `kubernaut.ai/tools`, verb `use`, resourceName = tool name. The Helm chart no longer ships user-facing tool roles (kubernaut-operator#682) — compose your own or start from the demo example bundles in `test/fixtures/demo/rbac/` |
 | Wrong OIDC group | Verify the JWT `groups` claim matches the group in the ClusterRoleBinding |
 | Cached denial | Wait for `sarCacheTTL` to expire, or restart the AF pod |
 | AF ServiceAccount lacks SAR permission | Verify the AF ClusterRole includes `authorization.k8s.io/subjectaccessreviews: create` |

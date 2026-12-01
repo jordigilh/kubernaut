@@ -2,8 +2,8 @@
 
 **Service:** kubernaut-apifrontend
 **NIST Controls:** AC-2, AC-3, AC-6, IA-2, IA-5, IA-8
-**Source of truth:** `pkg/apifrontend/auth/sar.go`, `charts/kubernaut/values.yaml` (persona ClusterRoles)
-**Last updated:** 2026-11-09
+**Source of truth:** `pkg/apifrontend/auth/sar.go` (per-tool SAR checks; role composition is operator-owned — see the demo example bundles in `test/fixtures/demo/rbac/`)
+**Last updated:** 2026-11-28
 
 ---
 
@@ -108,25 +108,70 @@ denials result in tool rejection and an audit event.
    ClusterRoleBindings.
 4. Results are cached for `sarCacheTTL` (default 30s) to reduce API server load.
 
+**Why these grants look unusual (and why that's fine).** Tool authorization is
+not a Kubernetes object operation, so the rule reuses RBAC as a policy engine
+over a **virtual resource**: `kubernaut.ai` / `tools` is never a real CRD or
+APIService — RBAC matching is pure string comparison against request
+attributes, so no registration is needed. The verb `use` follows the
+Kubernetes convention for capability-style grants (PodSecurityPolicy used
+`verbs: ["use"]` the same way), and `resourceNames` — normally an object name —
+discriminates the capability being granted. The check is a genuine SubjectAccessReview whose **subject** is the logged-in
+user: AF submits it with its own service account, setting the user's name and
+OIDC groups as the SAR subject (`sar.go` → `checkSARAttributes`,
+`Spec.User`/`Spec.Groups`). The RBAC engine answers for that subject, so it
+works with `kubectl auth can-i` (same question, asked manually), standard
+GitOps/IAM tooling, and K8s RBAC auditing, with no bespoke policy engine
+(rationale: [ADR-021](../adr/ADR-021-sar-based-tool-authorization.md)).
+
 ### `tools/list` Is Unfiltered
 
 Per [ADR-020](../adr/ADR-020-mcp-bridge-rbac-runtime.md), `tools/list` always
 returns all registered tools regardless of caller identity. Authorization is
 enforced only at `tools/call` execution time to eliminate TOCTOU races.
 
-### Persona ClusterRoles
+### Capability Roles (composition is the operator's)
 
-The Helm chart ships pre-built ClusterRoles for each persona. Bind them to
-OIDC groups via ClusterRoleBindings.
+The per-tool capability role is the product primitive: a ClusterRole
+enumerating tool names under `kubernaut.ai/tools` (verb `use`,
+resourceName = tool name), bound to OIDC groups via ClusterRoleBindings. The
+operator renders only unbound generic console roles (kubernaut-operator#682);
+which roles exist and which groups they bind to is the deployer's composition
+decision (#2716: only roles and grants — no user classification).
 
-| Persona | ClusterRole | Tool Count |
-|---------|-------------|-----------|
-| `sre` | `kubernaut-tool-sre` | 19 |
-| `ai-orchestrator` | `kubernaut-tool-ai-orchestrator` | 15 |
-| `observability` | `kubernaut-tool-observability` | 8 |
-| `l3-audit` | `kubernaut-tool-l3-audit` | 6 |
-| `cicd` | `kubernaut-tool-cicd` | 3 |
-| `remediation-approver` | `kubernaut-tool-remediation-approver` | 4 |
+The demo bundles (one role per demo IdP group, in
+[`test/fixtures/demo/rbac/example-tool-roles.yaml`](../../../../test/fixtures/demo/rbac/example-tool-roles.yaml))
+are a **worked example composition**, not a platform contract; an entirely
+different set of roles and group mappings is equally supported. They are also
+what the E2E harness renders (`test/infrastructure`, `UT-INFRA-RBAC-002`).
+
+### Which grants exist, and how to compose roles
+
+The authoritative, action-oriented reference — every operation's grant name,
+surface notes, the operator-rendered console roles, and copy-paste
+ClusterRole/ClusterRoleBinding templates — is the generated user reference:
+[`docs/user/ROLES_AND_CAPABILITIES.md`](../../../../docs/user/ROLES_AND_CAPABILITIES.md)
+(kubernaut#2727). It is rendered from the tool contract
+(`LoadPersonaTools`) and CI-pinned against it
+(`UT-INFRA-RBAC-003`, `docs-roles-parity` job), so it cannot drift from the
+registered tool set. Worked example compositions live in
+[`test/fixtures/demo/rbac/example-tool-roles.yaml`](../../../../test/fixtures/demo/rbac/example-tool-roles.yaml).
+
+### Roles the platform renders (and what they allow)
+
+The operator renders exactly three unbound ClusterRoles, with fixed names
+(kubernaut-operator#691, implemented in #694):
+
+| ClusterRole | Rule | What it allows |
+|---|---|---|
+| `kubernaut-console-access` | `kubernaut.ai` `console`, verb `use` | Passing the console login gate (checked only when `consoleAccessAuthorizationCheckEnabled=true`; default is auth-only) |
+| `kubernaut-console-reader` | `kubernaut.ai` `tools`, verb `use`, resourceNames: `kubernaut_read_policy_scope`, `kubernaut_list_managed_resources`, `kubernaut_get_managed_resource` | The Console UI's read capabilities (policy scope, managed-resource projections) |
+| `kubernaut-console-inventory-reader` | core API-group `get`/`list` on local-target resources | The Console's inventory projection reads |
+
+Everything else is operator-composed capability roles (#2716).
+
+Bind them to your IdP groups via ClusterRoleBindings (see
+[`test/fixtures/demo/rbac/console-bindings.yaml`](../../../../test/fixtures/demo/rbac/console-bindings.yaml)
+for a worked example). All checks are deny-by-default.
 
 ### Enforcement Code Paths
 
