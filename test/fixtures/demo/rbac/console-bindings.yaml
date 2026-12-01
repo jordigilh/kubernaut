@@ -1,17 +1,17 @@
 # Demo-owned external console ClusterRoleBindings (Issue #2703).
 #
 # Binds the operator-rendered console ClusterRoles -- which are unbound by
-# design and namespaced by the Kubernaut CR's namespace -- to the demo IdP
+# design and use fixed names (kubernaut-operator#691) -- to the demo IdP
 # group:
 #
-#   kubernaut-system-console-access           console login gate
+#   kubernaut-console-access                  console login gate
 #                                             (kubernaut.ai/console, verb=use)
-#   kubernaut-system-console-reader           console read capabilities
+#   kubernaut-console-reader                  console read capabilities
 #                                             (kubernaut.ai/tools resourceNames
 #                                             kubernaut_read_policy_scope,
 #                                             kubernaut_list_managed_resources,
 #                                             kubernaut_get_managed_resource)
-#   kubernaut-system-console-inventory-reader local-target get/list grants for
+#   kubernaut-console-inventory-reader        local-target get/list grants for
 #                                             the inventory projection
 #
 # All three SAR checks are deny-by-default: without an external binding, a
@@ -35,7 +35,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubernaut-system-console-access
+  name: kubernaut-console-access
 subjects:
   - kind: Group
     name: sre
@@ -51,7 +51,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubernaut-system-console-reader
+  name: kubernaut-console-reader
 subjects:
   - kind: Group
     name: sre
@@ -67,7 +67,7 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: kubernaut-system-console-inventory-reader
+  name: kubernaut-console-inventory-reader
 subjects:
   - kind: Group
     name: sre

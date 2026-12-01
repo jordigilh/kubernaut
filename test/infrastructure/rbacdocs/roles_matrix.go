@@ -259,15 +259,14 @@ your OIDC groups enumerates, and nothing more.
 const docFooter = `
 ## Operator-rendered console roles
 
-The operator renders three ClusterRoles
-(unbound, prefixed with your CR's namespace; dropping the prefix is
-tracked in kubernaut-operator#692):
+The operator renders three ClusterRoles (unbound, fixed names —
+kubernaut-operator#691, implemented in #694):
 
 | ClusterRole | Grants |
 |---|---|
-| ` + "`<ns>-console-access`" + ` | Passing the console login gate |
-| ` + "`<ns>-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + ` |
-| ` + "`<ns>-console-inventory-reader`" + ` | Local-target ` + "`get`" + `/` + "`list`" + ` for the console inventory projection |
+| ` + "`kubernaut-console-access`" + ` | Passing the console login gate |
+| ` + "`kubernaut-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + ` |
+| ` + "`kubernaut-console-inventory-reader`" + ` | Local-target ` + "`get`" + `/` + "`list`" + ` for the console inventory projection |
 
 ## Composing your own role
 

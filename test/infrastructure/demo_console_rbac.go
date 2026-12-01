@@ -40,9 +40,9 @@ import (
 //   - console-inventory-reader: the user-side local-target get/list grants for
 //     the console inventory projection (#663).
 //
-// The operator renders these with the CR namespace prefixed
-// (<namespace>-console-access etc.); it never renders a user-facing
-// ClusterRoleBinding. Binding them to the deployment's IdP groups is the demo
+// The operator renders these with fixed kubernaut--prefixed names
+// (kubernaut-console-access etc., operator#694 / kubernaut-operator#691); it
+// never renders a user-facing ClusterRoleBinding. Binding them to the deployment's IdP groups is the demo
 // operator's SOP (BR-PLATFORM-014; FedRAMP AC-6 least privilege -- capability
 // SARs stay deny-by-default unless a role is explicitly bound).
 var demoConsoleRoleBaseNames = []string{"console-access", "console-reader", "console-inventory-reader"}
@@ -66,12 +66,12 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: %s-%s
+  name: kubernaut-%s
 subjects:
   - kind: Group
     name: %s
     apiGroup: rbac.authorization.k8s.io
-`, base, namespace, namespace, base, group)
+`, base, namespace, base, group)
 	}
 	return b.String()
 }
@@ -85,7 +85,11 @@ subjects:
 // E2E harness lanes (#2702) while the console bindings are demo SOP (#2703).
 func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🔑 Binding operator-rendered console roles to demo IdP group %q...\n", group)
-	if err := kubectlApplyManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleRBACManifest(namespace, group)); err != nil {
+	// kubectl auth reconcile, not apply: roleRef is immutable on
+	// ClusterRoleBindings, so re-running the demo over a pre-fixed-names
+	// install (bindings referencing the old <ns>-console-* roles) must
+	// replace the bindings rather than patch them.
+	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleRBACManifest(namespace, group)); err != nil {
 		return fmt.Errorf("failed to bind demo console RBAC: %w", err)
 	}
 	return waitForDemoConsoleRBAC(ctx, kubeconfigPath, namespace, group, writer)
@@ -98,10 +102,11 @@ func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group s
 const demoConsoleSARUser = "sre-user"
 
 // waitForDemoConsoleRBAC polls SubjectAccessReviews as the demo user until
-// both the coarse-grained console-access gate and the console-reader
-// capability SAR allow, proving the external bindings took effect (both
-// checks are deny-by-default without them). The reader probe also fails fast
-// if the operator's rendered role names drift from this harness's contract.
+// the coarse-grained console-access gate and the console-reader capability
+// SAR allow, proving the external bindings took effect (both checks are
+// deny-by-default without them). Scope note: the wait checks only these two
+// probed permissions — a missing kubernaut-console-inventory-reader role
+// passes the wait and would surface later in the inventory projection.
 // The 60s deadline is a child context, so a stalled SAR request (not just a
 // slow retry loop) is bounded too.
 func waitForDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
