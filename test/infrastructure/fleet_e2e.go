@@ -3370,7 +3370,7 @@ spec:
             # which the (pre-fix) handler indistinguishably reported as
             # managed=false, causing Gateway to reject alerts as unmanaged.
             # Raised to match/exceed the production Helm chart's default
-            # (the operator qualification persona contract fleetmetadatacache.resources:
+            # (the operator's former persona-shaped qualification contract fleetmetadatacache.resources:
             # 128Mi/200m) since this test infra was actually *tighter* than
             # production.
             memory: "128Mi"
@@ -4202,6 +4202,18 @@ func runKubectl(ctx context.Context, kubeconfigPath string, writer io.Writer, ar
 // kubectlApplyManifest applies an inline YAML manifest via stdin.
 func kubectlApplyManifest(ctx context.Context, kubeconfigPath string, writer io.Writer, manifest string) error {
 	cmd := exec.CommandContext(ctx, "kubectl", "apply", "--kubeconfig", kubeconfigPath, "-f", "-")
+	cmd.Stdin = strings.NewReader(manifest)
+	cmd.Stdout = writer
+	cmd.Stderr = writer
+	return cmd.Run()
+}
+
+// kubectlAuthReconcileManifest applies RBAC manifests with `kubectl auth
+// reconcile` instead of `apply`: unlike apply, it replaces objects whose
+// immutable fields changed (notably ClusterRoleBinding.roleRef), which is
+// required when a manifest's role references are renamed across revisions.
+func kubectlAuthReconcileManifest(ctx context.Context, kubeconfigPath string, writer io.Writer, manifest string) error {
+	cmd := exec.CommandContext(ctx, "kubectl", "auth", "reconcile", "--kubeconfig", kubeconfigPath, "-f", "-")
 	cmd.Stdin = strings.NewReader(manifest)
 	cmd.Stdout = writer
 	cmd.Stderr = writer
