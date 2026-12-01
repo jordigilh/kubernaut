@@ -2868,7 +2868,14 @@ func OperatorChartPathsFromEnvironment(ctx context.Context, requestedRefs ...str
 // OperatorOperandImagesFromBuiltImages maps upstream image-builder names to
 // the operator's exact image-name contract. Auxiliary images are immutable
 // profile inputs and may be overridden by the qualification environment.
-func OperatorOperandImagesFromBuiltImages(builtImages map[string]string) (map[string]string, error) {
+// The oauth2-proxy operand follows the operator chart under qualification
+// (#2729): an explicit KUBERNAUT_OAUTH2_PROXY_IMAGE override wins, then the
+// relatedImages.OAUTH2_PROXY default of operatorChartPath — the chart the
+// lane actually installs, as resolved by OperatorChartPathsFromEnvironment
+// or resolveDemoOperatorDeploymentInputs — then the pinned floor.
+// The override intentionally bypasses digest pinning (BR-PLATFORM-014
+// tradeoff) so qualification environments can align the operand exactly.
+func OperatorOperandImagesFromBuiltImages(builtImages map[string]string, operatorChartPath string) (map[string]string, error) {
 	images := map[string]string{
 		"console": os.Getenv("KUBERNAUT_CONSOLE_IMAGE"),
 		// The pinned operator RC marks this helper runAsNonRoot. Its source
@@ -2876,10 +2883,22 @@ func OperatorOperandImagesFromBuiltImages(builtImages map[string]string) (map[st
 		// reuse the pinned non-root console UBI image, which contains the same
 		// shell/CA tooling required by build-ca-bundle.
 		"init-ubi-minimal": "quay.io/kubernaut-ai/kubernaut-console@sha256:68cf5aebbca09c079fccda92b4c86f4a019a8f6878cf30e5b6724f4e2e48657b",
-		"oauth2-proxy":     "quay.io/oauth2-proxy/oauth2-proxy@sha256:37c1570c0427e02fc7c947ef2c04e8995b8347b7abc9fcf1dbb4e376a4b221a7",
+		// The oauth2-proxy override is trimmed so a whitespace-only value
+		// falls through to the chart-derived default; the sibling
+		// console/init overrides keep their legacy raw Getenv semantics
+		// (a whitespace-only KUBERNAUT_CONSOLE_IMAGE is treated as set) to
+		// avoid changing established lane behavior in this fix.
+		"oauth2-proxy": strings.TrimSpace(os.Getenv("KUBERNAUT_OAUTH2_PROXY_IMAGE")),
 	}
 	if images["console"] == "" {
 		images["console"] = "quay.io/kubernaut-ai/kubernaut-console@sha256:68cf5aebbca09c079fccda92b4c86f4a019a8f6878cf30e5b6724f4e2e48657b"
+	}
+	if images["oauth2-proxy"] == "" {
+		image, err := operatorOAuth2ProxyImageDefault(operatorChartPath)
+		if err != nil {
+			return nil, fmt.Errorf("resolve oauth2-proxy operand image: %w", err)
+		}
+		images["oauth2-proxy"] = image
 	}
 	for _, name := range operatorOperandImageKeys {
 		if _, exists := images[name]; exists && images[name] != "" {
@@ -2895,6 +2914,50 @@ func OperatorOperandImagesFromBuiltImages(builtImages map[string]string) (map[st
 		return nil, err
 	}
 	return images, nil
+}
+
+// operatorOAuth2ProxyFloorImage is the oauth2-proxy digest pinned by the
+// operator chart at operatorRevision. It is only used when no local operator
+// chart is available (e.g. oci:// chart references) so the qualification
+// profile never silently falls back to a mutable tag. Keep this digest in
+// sync with relatedImages.OAUTH2_PROXY whenever operatorRevision is bumped:
+// the oci:// lanes cannot derive it from the chart (#2729).
+const operatorOAuth2ProxyFloorImage = "quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"
+
+// operatorOAuth2ProxyImageDefault resolves the oauth2-proxy operand image
+// from the operator chart the qualification lane installs, so the
+// relatedImages override can never drift from the operator's own default
+// (#2729: the previous hard-coded v7.15.3 digest rejected the alpha config's
+// claimSource field and crashlooped Console's oauth2-proxy sidecar).
+//
+// When the lane's chart is a local directory the resolution is fail-closed:
+// a values.yaml that is unreadable, malformed, or lacks
+// relatedImages.OAUTH2_PROXY is an error, not a silent floor fallback — the
+// floor is reserved for lanes with no local chart (no chart configured, or
+// an oci:// reference). Source-root checkouts are validated for dirtiness
+// and pinned SHA by OperatorChartPathsFromEnvironment before their chart
+// path reaches this function.
+func operatorOAuth2ProxyImageDefault(operatorChartPath string) (string, error) {
+	chartPath := strings.TrimSpace(operatorChartPath)
+	if chartPath == "" || strings.HasPrefix(chartPath, "oci://") {
+		return operatorOAuth2ProxyFloorImage, nil
+	}
+	valuesPath := filepath.Join(chartPath, "values.yaml")
+	data, err := os.ReadFile(valuesPath)
+	if err != nil {
+		return "", fmt.Errorf("read operator chart values %s: %w", valuesPath, err)
+	}
+	var values struct {
+		RelatedImages map[string]string `yaml:"relatedImages"`
+	}
+	if err := yaml.Unmarshal(data, &values); err != nil {
+		return "", fmt.Errorf("parse operator chart values %s: %w", valuesPath, err)
+	}
+	image := strings.TrimSpace(values.RelatedImages["OAUTH2_PROXY"])
+	if image == "" {
+		return "", fmt.Errorf("operator chart %s does not define relatedImages.OAUTH2_PROXY", chartPath)
+	}
+	return image, nil
 }
 
 // OperatorPortMappings converts adapter evidence into the Kind config entries
@@ -2982,7 +3045,11 @@ func chartVersionOrDefault(chartPath, fallback string) string {
 	return strings.TrimSpace(chart.Version)
 }
 
-func operatorOperandImagesForDemo(options DemoHelmOptions, version string) (map[string]string, error) {
+// operatorOperandImagesForDemo maps the demo's local image references into
+// the operator operand contract. operatorChartPath is the chart the demo
+// actually installs, as resolved by resolveDemoOperatorDeploymentInputs; its
+// relatedImages provide the oauth2-proxy default (#2729).
+func operatorOperandImagesForDemo(options DemoHelmOptions, version, operatorChartPath string) (map[string]string, error) {
 	repository := strings.TrimRight(options.ImageRepository, "/")
 	if repository == "" {
 		repository = strings.TrimRight(os.Getenv("KUBERNAUT_IMAGE_REPOSITORY"), "/")
@@ -3004,7 +3071,7 @@ func operatorOperandImagesForDemo(options DemoHelmOptions, version string) (map[
 	if options.OperatorArtifacts.KubernautDigest != "" && !strings.Contains(built["gateway"], "@sha256:") {
 		built["gateway"] += "@" + options.OperatorArtifacts.KubernautDigest
 	}
-	return OperatorOperandImagesFromBuiltImages(built)
+	return OperatorOperandImagesFromBuiltImages(built, operatorChartPath)
 }
 
 func operatorFleetOptionsFromDeploy(options *FleetDeployOptions) *OperatorFleetOptions {
