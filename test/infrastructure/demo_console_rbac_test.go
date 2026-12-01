@@ -294,6 +294,33 @@ var _ = Describe("Demo console binding manifest (UT-INFRA-2703-005)", func() {
 	})
 })
 
+// UT-INFRA-2703-007 [BR-PLATFORM-014]: a ClusterRoleBinding's roleRef is
+// immutable in Kubernetes, so upgrading a cluster that already holds the
+// pre-#2726 demo bindings (same CRB names, namespace-derived roleRefs)
+// fails a plain kubectl apply before the SAR wait ever runs. The harness
+// must delete its own console bindings by exact name before applying --
+// never by the shared kubernaut.ai/demo-rbac label, which also covers the
+// persona bindings -- and the cleanup set must equal the applied set: a
+// missing entry leaves an unupgradable stale binding, an extra entry
+// deletes bindings this step does not own.
+var _ = Describe("Demo console RBAC upgrade cleanup (UT-INFRA-2703-007)", func() {
+	It("cleans up exactly the bindings the manifest applies", func() {
+		const ns = "kubernaut-system"
+		applied := decodeClusterRoleBindings(BuildDemoConsoleRBACManifest(ns, "sre"))
+		cleanup := demoConsoleRBACBindingNames(ns)
+		Expect(cleanup).To(HaveLen(len(applied)),
+			"the pre-apply cleanup must cover exactly the applied ClusterRoleBindings")
+		for _, crb := range applied {
+			Expect(cleanup).To(ContainElement(crb.Name),
+				"applied CRB %q must be covered by the pre-apply cleanup", crb.Name)
+		}
+		Expect(cleanup).To(ConsistOf(
+			"demo-console-access-"+ns+"-binding",
+			"demo-console-reader-"+ns+"-binding",
+			"demo-console-inventory-reader-"+ns+"-binding"))
+	})
+})
+
 // UT-INFRA-2703-006 (CHECKPOINT W wiring proof): the demo deployment path and
 // the manual make target must both apply the demo-owned console bindings --
 // the operator no longer renders any user-facing ClusterRoleBinding

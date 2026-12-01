@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -81,6 +82,21 @@ subjects:
 	return b.String()
 }
 
+// demoConsoleRBACBindingNames returns the exact ClusterRoleBinding names
+// BuildDemoConsoleRBACManifest applies. A ClusterRoleBinding's roleRef is
+// immutable, so upgrading a cluster that already holds the pre-#2726 demo
+// bindings (same CRB names, namespace-derived roleRefs) fails a plain
+// kubectl apply; BindDemoConsoleRBAC deletes these by exact name first --
+// never via the shared kubernaut.ai/demo-rbac label, which also covers the
+// persona bindings -- with --ignore-not-found so a fresh cluster is a no-op.
+func demoConsoleRBACBindingNames(namespace string) []string {
+	names := make([]string, 0, len(demoConsoleRoleBaseNames))
+	for _, base := range demoConsoleRoleBaseNames {
+		names = append(names, fmt.Sprintf("demo-%s-%s-binding", base, namespace))
+	}
+	return names
+}
+
 // BindDemoConsoleRBAC applies the demo-owned console ClusterRoleBindings and
 // waits until the coarse-grained console-access SAR allows the demo user.
 // Must run after operator reconciliation -- the ClusterRoles it binds are
@@ -90,6 +106,16 @@ subjects:
 // E2E harness lanes (#2702) while the console bindings are demo SOP (#2703).
 func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🔑 Binding operator-rendered console roles to demo IdP group %q...\n", group)
+	// roleRef is immutable: replace any prior demo-owned console bindings
+	// (e.g. the pre-#2726 namespace-derived roleRefs) instead of patching.
+	deleteArgs := []string{"--kubeconfig", kubeconfigPath, "delete", "clusterrolebinding", "--ignore-not-found"}
+	deleteArgs = append(deleteArgs, demoConsoleRBACBindingNames(namespace)...)
+	deleteCmd := exec.CommandContext(ctx, "kubectl", deleteArgs...)
+	deleteCmd.Stdout = writer
+	deleteCmd.Stderr = writer
+	if err := deleteCmd.Run(); err != nil {
+		return fmt.Errorf("failed to replace demo console RBAC bindings: %w", err)
+	}
 	if err := kubectlApplyManifest(ctx, kubeconfigPath, writer, BuildDemoConsoleRBACManifest(namespace, group)); err != nil {
 		return fmt.Errorf("failed to bind demo console RBAC: %w", err)
 	}
@@ -105,10 +131,13 @@ const demoConsoleSARUser = "sre-user"
 // waitForDemoConsoleRBAC polls SubjectAccessReviews as the demo user until
 // both the coarse-grained console-access gate and the console-reader
 // capability SAR allow, proving the external bindings took effect (both
-// checks are deny-by-default without them). The probes are resource-based
-// and never reference role names; a drift between this harness's role names
-// and the operator's rendered names surfaces here as the 60s SAR timeout,
-// while UT-INFRA-2703-001/005 pin the repo-side name contract.
+// checks are deny-by-default without them). The probes cover only those two
+// probed permissions: a missing kubernaut-console-inventory-reader binding
+// is NOT detected here and surfaces later as inventory-read denials. The
+// probes are resource-based and never reference role names; a drift between
+// this harness's role names and the operator's rendered names surfaces here
+// as the 60s SAR timeout, while UT-INFRA-2703-001/005 pin the repo-side
+// name contract.
 // The 60s deadline is a child context, so a stalled SAR request (not just a
 // slow retry loop) is bounded too.
 func waitForDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
