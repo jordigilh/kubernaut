@@ -91,7 +91,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 				RawPayload:   json.RawMessage(`{"alerts":[{"status":"firing"}]}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Notification has alert name and severity
 			Expect(err).NotTo(HaveOccurred())
@@ -135,7 +135,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Notification has timestamps for incident timeline
 			Expect(err).NotTo(HaveOccurred())
@@ -195,7 +195,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 				RawPayload:   json.RawMessage(`{"alerts":[{"labels":{"alertname":"PodMemoryHigh"},"annotations":{"summary":"Pod memory > 90%"}}]}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Notification shows all Prometheus labels
 			Expect(err).NotTo(HaveOccurred())
@@ -253,7 +253,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: CRD structure is correct for deduplication
 			Expect(err).NotTo(HaveOccurred())
@@ -316,7 +316,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 					},
 				}
 
-				rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+				rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 				// BUSINESS OUTCOME: CRD created successfully with truncated label
 				Expect(err).NotTo(HaveOccurred())
@@ -362,7 +362,7 @@ var _ = Describe("BR-GATEWAY-092: Notification Metadata in RemediationRequest CR
 					},
 				}
 
-				rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+				rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 				// BUSINESS OUTCOME: CRD created successfully (annotation truncated or rejected)
 				// Implementation may either:
@@ -440,7 +440,7 @@ var _ = Describe("BR-GATEWAY-TARGET-RESOURCE-VALIDATION: Resource Info Validatio
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Signal rejected with clear error
 			Expect(err).To(HaveOccurred(), "Signal without resource Kind must be rejected")
@@ -477,7 +477,7 @@ var _ = Describe("BR-GATEWAY-TARGET-RESOURCE-VALIDATION: Resource Info Validatio
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Signal rejected with clear error
 			Expect(err).To(HaveOccurred(), "Signal without resource Name must be rejected")
@@ -514,7 +514,7 @@ var _ = Describe("BR-GATEWAY-TARGET-RESOURCE-VALIDATION: Resource Info Validatio
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: Signal rejected
 			Expect(err).To(HaveOccurred(), "Signal with empty resource must be rejected")
@@ -547,7 +547,7 @@ var _ = Describe("BR-GATEWAY-TARGET-RESOURCE-VALIDATION: Resource Info Validatio
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: CRD created with populated TargetResource
 			Expect(err).NotTo(HaveOccurred(), "Valid signal should be processed")
@@ -583,7 +583,7 @@ var _ = Describe("BR-GATEWAY-TARGET-RESOURCE-VALIDATION: Resource Info Validatio
 				RawPayload:   json.RawMessage(`{}`),
 			}
 
-			rr, err := crdCreator.CreateRemediationRequest(ctx, signal)
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, signal)
 
 			// BUSINESS OUTCOME: CRD created - cluster-scoped resources have empty namespace
 			Expect(err).NotTo(HaveOccurred(), "Cluster-scoped resource should be processed")

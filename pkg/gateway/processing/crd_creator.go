@@ -19,6 +19,7 @@ package processing
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -42,6 +43,19 @@ import (
 type RetryObserver interface {
 	OnRetryAttempt(ctx context.Context, signal *types.NormalizedSignal, attempt int, err error)
 }
+
+// CreateOutcome reports what CreateRemediationRequest did with the RR.
+// The zero value is not a valid outcome; it only comes back with a non-nil error.
+type CreateOutcome int
+
+const (
+	// CreateOutcomeCreated means the RR was written to the cluster.
+	CreateOutcomeCreated CreateOutcome = iota + 1
+	// CreateOutcomeReused means the generated name was already taken (409 on
+	// the first attempt) and nothing was written. The returned RR carries the name and namespace
+	// of the existing object, not its stored spec (Issue #2718).
+	CreateOutcomeReused
+)
 
 // CRDCreator converts NormalizedSignal to RemediationRequest CRD
 //
@@ -155,12 +169,15 @@ func NewCRDCreatorWithClock(k8sClient k8s.ClientInterface, logger logr.Logger, m
 // These are now owned by Signal Processing service per DD-CATEGORIZATION-001.
 //
 // Returns:
-// - *RemediationRequest: Created CRD with populated fields
-// - error: Kubernetes API errors or validation errors
+// - *RemediationRequest: Created CRD with populated fields (existing RR's name/namespace on CreateOutcomeReused)
+// - CreateOutcome: CreateOutcomeCreated, or CreateOutcomeReused when the generated name is already taken (Issue #2718)
+// - error: Kubernetes API errors or validation errors; when non-nil the RR is nil
+//
+// gateway_crds_created_total is counted with status="created" or status="reused" to match the outcome.
 func (c *CRDCreator) CreateRemediationRequest(
 	ctx context.Context,
 	signal *types.NormalizedSignal,
-) (*remediationv1alpha1.RemediationRequest, error) {
+) (*remediationv1alpha1.RemediationRequest, CreateOutcome, error) {
 	// GAP-10: Track start time for error duration reporting
 	startTime := c.clock.Now()
 
@@ -173,7 +190,7 @@ func (c *CRDCreator) CreateRemediationRequest(
 			"fingerprint", signal.Fingerprint,
 			"signal_name", signal.SignalName,
 			"error", err)
-		return nil, err
+		return nil, 0, err
 	}
 
 	crdName := rrname.New(signal.Fingerprint)
@@ -182,7 +199,15 @@ func (c *CRDCreator) CreateRemediationRequest(
 	// Create CRD in Kubernetes with retry logic
 	// BR-GATEWAY-112: Retry logic for transient K8s API errors
 	if err := c.createCRDWithRetry(ctx, rr, signal); err != nil {
-		return nil, c.buildCreationFailureError(err, crdName, signal, startTime)
+		if errors.Is(err, k8s.ErrRemediationRequestAlreadyExists) {
+			c.metrics.CRDsCreatedTotal.WithLabelValues(signal.Source, "reused").Inc()
+			c.logger.Info("RemediationRequest name already taken, reusing existing CRD",
+				"name", crdName,
+				"namespace", c.controllerNamespace,
+				"fingerprint", signal.Fingerprint)
+			return rr, CreateOutcomeReused, nil
+		}
+		return nil, 0, c.buildCreationFailureError(err, crdName, signal, startTime)
 	}
 
 	// Record success metric
@@ -198,7 +223,7 @@ func (c *CRDCreator) CreateRemediationRequest(
 		"severity", signal.Severity,
 		"signal_name", signal.SignalName)
 
-	return rr, nil
+	return rr, CreateOutcomeCreated, nil
 }
 
 // buildRemediationRequestCRD constructs the RemediationRequest object (not
