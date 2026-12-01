@@ -102,10 +102,11 @@ func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group s
 const demoConsoleSARUser = "sre-user"
 
 // waitForDemoConsoleRBAC polls SubjectAccessReviews as the demo user until
-// both the coarse-grained console-access gate and the console-reader
-// capability SAR allow, proving the external bindings took effect (both
-// checks are deny-by-default without them). The reader probe also fails fast
-// if the operator's rendered role names drift from this harness's contract.
+// the coarse-grained console-access gate and the console-reader capability
+// SAR allow, proving the external bindings took effect (both checks are
+// deny-by-default without them). Scope note: the wait checks only these two
+// probed permissions — a missing kubernaut-console-inventory-reader role
+// passes the wait and would surface later in the inventory projection.
 // The 60s deadline is a child context, so a stalled SAR request (not just a
 // slow retry loop) is bounded too.
 func waitForDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group string, writer io.Writer) error {
