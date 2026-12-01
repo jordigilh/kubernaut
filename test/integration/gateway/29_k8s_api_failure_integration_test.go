@@ -137,7 +137,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			// BUSINESS SCENARIO: Kubernetes API down during CRD creation
 			// Expected: Error returned, caller (webhook handler) returns 500
 
-			_, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 
 			// BUSINESS OUTCOME: K8s API failure detected
 			Expect(err).To(HaveOccurred(), "K8s API failure must be detected and propagated")
@@ -155,15 +155,15 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			// Expected: Each attempt fails gracefully, Gateway remains operational
 
 			// Attempt 1: Failure
-			_, err1 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err1 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 			Expect(err1).To(HaveOccurred())
 
 			// Attempt 2: Failure
-			_, err2 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err2 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 			Expect(err2).To(HaveOccurred())
 
 			// Attempt 3: Failure
-			_, err3 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err3 := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 			Expect(err3).To(HaveOccurred())
 
 			// BUSINESS CAPABILITY VERIFIED:
@@ -176,7 +176,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			// BR-GATEWAY-019: Operational visibility during failures
 			// Expected: Error messages contain K8s-specific details
 
-			_, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 
 			Expect(err.Error()).To(ContainSubstring("connection refused"), "Error must include specific K8s error details for troubleshooting")
 
@@ -194,12 +194,12 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 
 			// Simulate K8s API down
 			failingK8sClient.failCreate = true
-			_, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			_, _, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 			Expect(err).To(HaveOccurred(), "First attempt fails when K8s API down")
 
 			// Simulate K8s API recovery
 			failingK8sClient.failCreate = false
-			rr, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
+			rr, _, err := crdCreator.CreateRemediationRequest(ctx, testSignal) // environment/priority removed - SP owns classification
 
 			Expect(err).ToNot(HaveOccurred(), "Second attempt succeeds when K8s API recovers")
 			Expect(rr).NotTo(BeNil(), "RemediationRequest CRD must be returned on success")
@@ -228,7 +228,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 				},
 			}
 			failingK8sClient.failCreate = true
-			_, err1 := crdCreator.CreateRemediationRequest(ctx, signal1) // environment/priority removed - SP owns classification
+			_, _, err1 := crdCreator.CreateRemediationRequest(ctx, signal1) // environment/priority removed - SP owns classification
 			Expect(err1).To(HaveOccurred(), "First signal fails when K8s API down")
 
 			// Signal 2: K8s API recovers
@@ -242,7 +242,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 				},
 			}
 			failingK8sClient.failCreate = false
-			_, err2 := crdCreator.CreateRemediationRequest(ctx, signal2) // environment/priority removed - SP owns classification
+			_, _, err2 := crdCreator.CreateRemediationRequest(ctx, signal2) // environment/priority removed - SP owns classification
 			Expect(err2).NotTo(HaveOccurred(), "Second signal succeeds when K8s API recovers")
 
 			// BUSINESS CAPABILITY VERIFIED:
@@ -364,7 +364,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			failureCount := 0
 			for i := 0; i < 10; i++ {
 				signal.Fingerprint = "cb-test-093a-" + string(rune(i))
-				_, err := cbCrdCreator.CreateRemediationRequest(ctx, signal)
+				_, _, err := cbCrdCreator.CreateRemediationRequest(ctx, signal)
 				if err != nil {
 					failureCount++
 				}
@@ -385,7 +385,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			// Verify next request fails fast (no K8s API call)
 			signal.Fingerprint = "cb-test-093a-failfast"
 			startTime := time.Now()
-			_, err := cbCrdCreator.CreateRemediationRequest(ctx, signal)
+			_, _, err := cbCrdCreator.CreateRemediationRequest(ctx, signal)
 			duration := time.Since(startTime)
 
 			Expect(err).To(HaveOccurred(), "Request should fail when circuit breaker is open")
@@ -427,7 +427,7 @@ var _ = Describe("BR-GATEWAY-019: Kubernetes API Failure Handling - Integration 
 			cbFailingK8sClient.failCreate = true
 			for i := 0; i < 10; i++ {
 				signal.Fingerprint = "cb-test-093c-fail-" + string(rune(i))
-				_, _ = cbCrdCreator.CreateRemediationRequest(ctx, signal)
+				_, _, _ = cbCrdCreator.CreateRemediationRequest(ctx, signal)
 			}
 
 			// Verify circuit opened (state = 2)
