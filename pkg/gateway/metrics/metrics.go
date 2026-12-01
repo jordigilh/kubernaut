@@ -44,7 +44,8 @@ const (
 	// MetricNameSignalsDeduplicatedTotal tracks signals deduplicated by fingerprint
 	MetricNameSignalsDeduplicatedTotal = "gateway_signals_deduplicated_total"
 
-	// MetricNameCRDsCreatedTotal tracks successful CRD creations
+	// MetricNameCRDsCreatedTotal tracks CRD creation outcomes by status:
+	// "created" (RR written) or "reused" (name already taken, nothing written; Issue #2718)
 	MetricNameCRDsCreatedTotal = "gateway_crds_created_total"
 
 	// MetricNameCRDCreationErrorsTotal tracks CRD creation failures by error type

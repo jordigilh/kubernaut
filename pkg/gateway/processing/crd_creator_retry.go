@@ -26,11 +26,13 @@ package processing
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/gateway/k8s"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff"
 )
@@ -73,6 +75,24 @@ func (c *CRDCreator) createCRDWithRetry(ctx context.Context, rr *remediationv1al
 		if err == nil {
 			c.logSuccessAfterRetry(attempt, startTime, rr)
 			return nil
+		}
+
+		// Issue #2718: name already taken (409 reported by the circuit-breaker
+		// client). Not a failure and not retryable.
+		if errors.Is(err, k8s.ErrRemediationRequestAlreadyExists) {
+			if attempt > 0 {
+				// An earlier attempt of this call failed with a retryable error
+				// after the server had already stored the RR under this name
+				// (BR-GATEWAY-093 FR-03: retry after a transient failure). The
+				// RR is ours, so this is a creation, not a reuse.
+				c.logger.Info("CRD already created by an earlier attempt",
+					"attempt", attempt+1,
+					"name", rr.Name,
+					"namespace", rr.Namespace)
+				return nil
+			}
+			// First attempt: the name belongs to another RR; hand it to the caller.
+			return err
 		}
 
 		// Determine if error is retryable
