@@ -147,6 +147,63 @@ func TestOgenClient_QueryCorrelationAuditEvents_BoundsLimit(t *testing.T) {
 	}
 }
 
+const correlationQueryResponseNoPagination = `{
+  "data": [
+    {
+      "event_id": "0f4f79e4-7a8b-4b6e-9d2f-3c1b2a4d5e6f",
+      "version": "1.0",
+      "event_type": "aiagent.session.started",
+      "event_timestamp": "2026-12-01T10:00:00Z",
+      "event_category": "aiagent",
+      "event_action": "started",
+      "event_outcome": "success",
+      "correlation_id": "rr-123",
+      "event_data": {
+        "event_type": "aiagent.session.started",
+        "event_id": "0f4f79e4-7a8b-4b6e-9d2f-3c1b2a4d5e6f",
+        "session_id": "sess-1"
+      }
+    }
+  ]
+}`
+
+// UT-AF-2749-009e [BR-AUDIT-005, fail-open safety]: a response without a
+// pagination block maps to an unknown-pagination page the caller must not
+// classify from.
+func TestOgenClient_QueryCorrelationAuditEvents_UnknownPagination(t *testing.T) {
+	server := &correlationQueryServer{response: correlationQueryResponseNoPagination, status: http.StatusOK}
+	client := newTestOgenClient(t, server)
+
+	page, err := client.QueryCorrelationAuditEvents(context.Background(), CorrelationAuditQuery{CorrelationID: "rr-123"})
+	if err != nil {
+		t.Fatalf("QueryCorrelationAuditEvents() error = %v", err)
+	}
+	if page.PaginationKnown {
+		t.Error("pagination known = true, want false when the pagination block is absent")
+	}
+	if len(page.Events) != 1 {
+		t.Fatalf("events = %d, want 1 (events still project; classification is the caller's fail-closed concern)", len(page.Events))
+	}
+}
+
+// UT-AF-2749-009f [BR-AUDIT-005]: a response with a partially populated
+// pagination block (total present, has_more absent) is still unknown.
+func TestOgenClient_QueryCorrelationAuditEvents_PartialPagination(t *testing.T) {
+	server := &correlationQueryServer{
+		response: `{"data": [], "pagination": {"limit": 50, "offset": 0, "total": 0}}`,
+		status:   http.StatusOK,
+	}
+	client := newTestOgenClient(t, server)
+
+	page, err := client.QueryCorrelationAuditEvents(context.Background(), CorrelationAuditQuery{CorrelationID: "rr-123"})
+	if err != nil {
+		t.Fatalf("QueryCorrelationAuditEvents() error = %v", err)
+	}
+	if page.PaginationKnown {
+		t.Error("pagination known = true, want false when has_more is absent from the pagination block")
+	}
+}
+
 // UT-AF-2749-009d [BR-AUDIT-005]: a DS error maps to a wrapped error.
 func TestOgenClient_QueryCorrelationAuditEvents_MapsUpstreamError(t *testing.T) {
 	server := &correlationQueryServer{response: `{"title":"unavailable"}`, status: http.StatusServiceUnavailable}

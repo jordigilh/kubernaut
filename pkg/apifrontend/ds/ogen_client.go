@@ -205,14 +205,13 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 		Limit:  limit,
 		Offset: offset,
 	}
-	if resp.Pagination.Set {
+	if resp.Pagination.Set && resp.Pagination.Value.Total.Set && resp.Pagination.Value.HasMore.Set {
+		// All pagination members must be present before Total/HasMore are
+		// trustworthy: a partially populated block must not be classified
+		// from (#2749 review loop 2, finding 5).
 		page.PaginationKnown = true
-		if resp.Pagination.Value.Total.Set {
-			page.Total = resp.Pagination.Value.Total.Value
-		}
-		if resp.Pagination.Value.HasMore.Set {
-			page.HasMore = resp.Pagination.Value.HasMore.Value
-		}
+		page.Total = resp.Pagination.Value.Total.Value
+		page.HasMore = resp.Pagination.Value.HasMore.Value
 	}
 	attributionFailures := 0
 	for i := range resp.Data {

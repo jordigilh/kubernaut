@@ -70,12 +70,13 @@ func ValidateQuery(query Query) (offset int, limit int, err error) {
 	return offset, limit, nil
 }
 
-// MaxCaseScanPages bounds the full-correlation case-uniqueness scan (finding
-// 1, #2749 review): when a page has more events, the remaining pages are
-// scanned for foreign case references before serving, so a correlation that
-// spans cases fails closed on every page, not just the one carrying the
-// foreign ref. 100 pages x 200 events = 20,000 events; a correlation whose
-// scan cannot complete within the bound fails closed to unavailable.
+// MaxCaseScanPages bounds the whole-correlation case-uniqueness scan: the
+// correlation is resolved from offset 0 at a fixed scan page size
+// (MaxPageLimit), decoupled from the client's paging choice, so a foreign
+// case ref on any page fails the read on every page and the derived case_id
+// is identical on every page. 100 pages x 200 events = 20,000 events; a
+// correlation whose scan cannot complete within the bound fails closed to
+// unavailable.
 const MaxCaseScanPages = 100
 
 // Read serves one bounded lifecycle page for the correlation ID. Fail-closed
@@ -132,9 +133,12 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
 	}
 
-	caseID, err := s.resolveCase(ctx, query.CorrelationID, page, limit)
+	caseID, err := s.resolveCase(ctx, query.CorrelationID)
 	if err != nil {
-		s.emitRead(ctx, user, query.CorrelationID, inventory.StateNotFound, page.Total, false)
+		// Persist the error's actual state: a scan failure or bound
+		// exhaustion is unavailable, a spanning correlation is not_found
+		// (CC7.2 signal fidelity).
+		s.emitRead(ctx, user, query.CorrelationID, StateOf(err), page.Total, false)
 		return Page{}, err
 	}
 
@@ -144,55 +148,64 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	return result, nil
 }
 
-// resolveCase derives the single remediation case for the whole correlation
-// and fails closed when it spans cases (finding 1, #2749 review). Case refs
-// are resolved across every page of the correlation, not just the served
-// one: the first page's refs seed the set, and when more pages exist the
-// remaining pages are scanned (bounded by MaxCaseScanPages) so a foreign
-// case ref on any page fails the read on every page.
-func (s *Service) resolveCase(ctx context.Context, correlationID string, first ds.CorrelationAuditPage, limit int) (string, error) {
+// scanCaseRefs walks the whole correlation at the fixed scan page size,
+// collecting distinct non-self case references until the correlation is
+// exhausted, the bound is hit, or a second case ref proves spanning.
+func (s *Service) scanCaseRefs(ctx context.Context, correlationID string) (map[string]struct{}, error) {
 	refs := map[string]struct{}{}
-	collectRefs := func(events []ds.CorrelationAuditEvent) {
-		for _, event := range events {
+	offset := 0
+	for scanned := 0; scanned < MaxCaseScanPages; scanned++ {
+		next, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
+			CorrelationID: correlationID,
+			Limit:         MaxPageLimit,
+			Offset:        offset,
+		})
+		if err != nil {
+			return nil, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan failed: %w", err))
+		}
+		if !next.PaginationKnown {
+			return nil, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan pagination metadata missing"))
+		}
+		for _, event := range next.Events {
 			if ref := event.Attribution.CaseRef; ref != "" && ref != correlationID {
 				refs[ref] = struct{}{}
 			}
 		}
-	}
-
-	collectRefs(first.Events)
-	if len(refs) > 1 {
-		return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
-	}
-
-	hasMore, offset := first.HasMore, first.Offset+limit
-	for scanned := 1; hasMore && scanned < MaxCaseScanPages; scanned++ {
-		next, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
-			CorrelationID: correlationID,
-			Limit:         limit,
-			Offset:        offset,
-		})
-		if err != nil {
-			return "", stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan failed: %w", err))
-		}
-		collectRefs(next.Events)
 		if len(refs) > 1 {
-			return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
+			return refs, nil
 		}
-		hasMore, offset = next.HasMore, offset+limit
+		if !next.HasMore {
+			return refs, nil
+		}
+		offset += MaxPageLimit
 	}
-	if hasMore {
-		// The bounded scan could not verify case uniqueness for the whole
-		// correlation: fail closed rather than serve an unverified page.
-		return "", stateError(inventory.StateUnavailable, fmt.Errorf("correlation exceeds the case-uniqueness scan bound"))
-	}
+	// The bounded scan could not verify case uniqueness for the whole
+	// correlation: fail closed rather than serve an unverified page.
+	return nil, stateError(inventory.StateUnavailable, fmt.Errorf("correlation exceeds the case-uniqueness scan bound"))
+}
 
-	if len(refs) == 1 {
+// resolveCase derives the single remediation case for the whole correlation
+// and fails closed when it spans cases. The scan always starts at offset 0
+// with a fixed page size (MaxPageLimit), independent of which page the
+// client asked for and with which limit: case uniqueness and the derived
+// case_id are therefore identical on every page of the same correlation
+// (#2749 review loop 2, findings 1-3).
+func (s *Service) resolveCase(ctx context.Context, correlationID string) (string, error) {
+	refs, err := s.scanCaseRefs(ctx, correlationID)
+	if err != nil {
+		return "", err
+	}
+	switch len(refs) {
+	case 1:
 		for ref := range refs {
 			return ref, nil
 		}
+		return correlationID, nil
+	case 0:
+		return correlationID, nil
+	default:
+		return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
 	}
-	return correlationID, nil
 }
 
 // projectPage builds the sanitized, redacted projection with honest paging,

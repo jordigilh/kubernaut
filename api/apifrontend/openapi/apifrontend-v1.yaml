@@ -528,6 +528,10 @@ paths:
         freshness semantics. The projection is an allowlist
         (`additionalProperties: false` on every schema): no raw event_data,
         actor IP, error message or chain hash is ever returned.
+        Pages are not snapshots: audit events appended between page requests
+        can shift the content of subsequent offset pages (skips or repeats
+        with no error). Clients detecting drift should restart paging from
+        the first page; `total` changing across pages is the drift signal.
       tags: [console]
       security:
         - bearerAuth: []
