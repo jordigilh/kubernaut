@@ -192,13 +192,16 @@ func prepareFullPipelineOperatorInputs(ctx context.Context, clusterName, namespa
 		return fullPipelineOperatorInputs{}, fmt.Errorf("PHASE 1: db-migrate image failed: %w", err)
 	}
 	builtImages["db-migrate"] = dbMigrateImage
-	relatedImages, err := OperatorOperandImagesFromBuiltImages(builtImages)
-	if err != nil {
-		return fullPipelineOperatorInputs{}, fmt.Errorf("PHASE 1: operator operand image map: %w", err)
-	}
+	// Resolve the chart artifacts first: a mis-configured chart path then
+	// surfaces as the clearer chart-artifacts error, and the operand
+	// resolution below reads the chart's values.yaml for its defaults.
 	operatorChartPath, dependencyChartPath, err := OperatorChartPathsFromEnvironment(ctx)
 	if err != nil {
 		return fullPipelineOperatorInputs{}, fmt.Errorf("PHASE 1: operator chart artifacts: %w", err)
+	}
+	relatedImages, err := OperatorOperandImagesFromBuiltImages(builtImages, operatorChartPath)
+	if err != nil {
+		return fullPipelineOperatorInputs{}, fmt.Errorf("PHASE 1: operator operand image map: %w", err)
 	}
 	operatorImage := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_IMAGE"))
 	if operatorImage == "" {

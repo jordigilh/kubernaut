@@ -26,6 +26,7 @@ import (
 
 	"google.golang.org/genai"
 
+	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	eav1alpha1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
@@ -46,6 +47,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	readinessaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
@@ -131,6 +133,11 @@ type backendDeps struct {
 	CurrentPolicySource policyread.CurrentPolicySource
 	HistorySource       policyread.HistorySource
 	ReadGuard           *policyread.ReadGuard
+	// WorkflowCatalogSource is the #2751 Console workflow-catalog projection
+	// source (RemediationWorkflow/ActionType CRDs through the bounded typed
+	// client). Consumed only by the authenticated /api/v1/console/workflows
+	// routes; nil fails those reads closed unavailable.
+	WorkflowCatalogSource *workflowread.KubernetesSource
 }
 
 // FleetResilientClient returns the MCP Gateway connection backing
@@ -204,6 +211,8 @@ func buildBackendDeps(ctx context.Context, cfg *config.Config, metricsReg *metri
 		return nil, fmt.Errorf("policy-read dependency wiring: %w", err)
 	}
 
+	buildWorkflowReadDeps(deps, logger)
+
 	if err := buildSeverityTriageDeps(ctx, cfg, deps, auditor, logger); err != nil {
 		return nil, err
 	}
@@ -267,6 +276,26 @@ func buildPolicyReadDeps(cfg *config.Config, deps *backendDeps, logger logr.Logg
 			"backend", cfg.Fleet.Backend)
 	}
 	return nil
+}
+
+// buildWorkflowReadDeps wires the #2751 Console workflow-catalog source.
+// It reads the RemediationWorkflow/ActionType CRDs through a bounded typed
+// Kubernetes client (DD-WORKFLOW-018 sole source of truth; the retired DS
+// workflow REST API is never consulted). Construction failure degrades to a
+// nil source so the Console catalog routes fail closed unavailable rather
+// than blocking AF startup, mirroring every other console read dependency.
+func buildWorkflowReadDeps(deps *backendDeps, logger logr.Logger) {
+	if deps.k8sPolicyClient == nil {
+		logger.Error(nil, "bounded K8s policy-read client unavailable — Console workflow catalog reads will be unavailable (#2751)")
+		return
+	}
+	source, err := workflowread.NewKubernetesSource(deps.k8sPolicyClient)
+	if err != nil {
+		logger.Error(err, "Console workflow catalog source creation failed — Console workflow catalog reads will be unavailable (#2751)")
+		return
+	}
+	deps.WorkflowCatalogSource = source
+	logger.Info("Console workflow catalog source initialized over RemediationWorkflow/ActionType CRDs (#2751)")
 }
 
 // buildScopeCheckerDeps wires the ADR-053/#2025 scope checker used by
@@ -528,6 +557,10 @@ func buildK8sTypedScheme() *k8sruntime.Scheme {
 	utilruntime.Must(corev1.AddToScheme(typedScheme))
 	utilruntime.Must(eav1alpha1.AddToScheme(typedScheme))
 	utilruntime.Must(remediationv1.AddToScheme(typedScheme))
+	// #2751: the Console workflow-catalog projection lists ActionType CRs to
+	// resolve action-type descriptions for the /api/v1/console/workflows
+	// reads, alongside RemediationWorkflow.
+	utilruntime.Must(atv1alpha1.AddToScheme(typedScheme))
 	utilruntime.Must(remediationworkflowv1.AddToScheme(typedScheme))
 	utilruntime.Must(aianalysisv1.AddToScheme(typedScheme))
 	utilruntime.Must(spv1.AddToScheme(typedScheme))
