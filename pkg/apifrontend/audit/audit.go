@@ -95,6 +95,12 @@ const (
 	// Authenticated, read-only Console correlation-ID lifecycle audit read
 	// (Issue #2749, BR-AUDIT-005 reconstruction, AU-2/AU-3/AU-9, AC-6).
 	EventConsoleAuditLifecycleRead EventType = "console.audit_lifecycle_read"
+
+	// Authenticated, read-only Console fleet-registry cluster projections
+	// (Issue #2750, BR-API-021, DD-AF-020; AU-2/AU-3 attribution, AC-6
+	// scoped capability).
+	EventConsoleClusterListRead EventType = "console.cluster_list_read"
+	EventConsoleClusterGetRead  EventType = "console.cluster_get_read"
 )
 
 // Event represents a SOC2-compatible audit event.

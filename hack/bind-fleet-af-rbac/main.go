@@ -54,5 +54,12 @@ func main() {
 		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
 		os.Exit(1)
 	}
-	fmt.Println("\n✅ Demo example capability-role bundles (per-group) and console-access/console-reader/console-inventory-reader (sre group) bound.")
+	// #2750 (DD-AF-020): the cluster read capabilities are not yet in the
+	// operator-rendered console-reader bundle, so the harness owns this
+	// qualification grant.
+	if err := infrastructure.BindConsoleClusterReaderRBAC(ctx, kubeconfigPath, "sre", os.Stdout); err != nil {
+		fmt.Fprintf(os.Stderr, "\n❌ bind-fleet-af-rbac failed: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("\n✅ Demo example capability-role bundles (per-group), console-access/console-reader/console-inventory-reader (sre group) and console cluster-reader capabilities bound.")
 }
