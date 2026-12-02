@@ -62,6 +62,10 @@ native (`status.workflowId` + `spec.version` are stored fields).
   fingerprints as `(id, "")` — the refused query content is intentionally not
   fingerprinted because raw query values are excluded from audit payloads by
   policy; only `result_state` distinguishes it.
+- **Limit semantics**: the HTTP surface rejects an explicitly requested
+  `limit < 1` (published minimum 1) and `limit > 500`; the service treats a
+  zero-value `Filters.Limit` as absent/default because Go zero values cannot
+  express an explicit 0 — presence is only knowable at the parse layer.
 - **Operator RBAC**: the operator's trustedWorkflowCatalogGrants gives AF
   `remediationworkflows get/list` but not `actiontypes` yet — until that
   operator change lands (tracked with operator#662's capability work),
