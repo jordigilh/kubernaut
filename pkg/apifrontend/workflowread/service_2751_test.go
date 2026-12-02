@@ -428,6 +428,18 @@ var _ = Describe("BR-WORKFLOW-006: exact-version detail semantics (#2751)", func
 			Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound), "id=%q version=%q", tc[0], tc[1])
 		}
 	})
+
+	It("UT-AF-2751-AUDIT-003 [BR-AUDIT-005, AU-3]: an invalid exact pair audits as not_found, matching the returned state", func() {
+		recorder := &auditRecorder{}
+		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: &fakeSource{}, Authorizer: &capabilityAuthorizer{allowed: true}, Auditor: recorder})
+		Expect(err).NotTo(HaveOccurred())
+
+		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "")
+		_, _ = svc.GetWorkflow(context.Background(), user("bob", false), "not-a-uuid", "1.0.0")
+		Expect(recorder.events).To(HaveLen(2))
+		Expect(recorder.events[0].Detail["result_state"]).To(Equal("not_found"), "absent version must audit as not_found, not the fail-safe unavailable default")
+		Expect(recorder.events[1].Detail["result_state"]).To(Equal("not_found"))
+	})
 })
 
 var _ = Describe("BR-AUDIT-005 / AU-2 / AU-3: typed audit for every authenticated catalog read (#2751)", func() {

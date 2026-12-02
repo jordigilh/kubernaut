@@ -224,6 +224,18 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "duplicated version parameters must be rejected")
 	})
 
+	It("IT-AF-2751-HTTP-009 [BR-API-001, SI-10]: rejects malformed query encodings instead of silently dropping pairs", func() {
+		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, &workflowSourceStub{}, &workflowAuditRecorder{}, alice)
+
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?status=Active&status=%ZZ", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "an undecodable pair must not be silently discarded into an accepted request")
+
+		recorder = httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=%ZZ", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+	})
+
 	It("IT-AF-2751-HTTP-006 [BR-WORKFLOW-006]: fails closed unavailable when the catalog source errors", func() {
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, &workflowSourceStub{listErr: errors.New("etcd down")}, &workflowAuditRecorder{}, alice)
 		recorder := httptest.NewRecorder()

@@ -878,9 +878,15 @@ func newConsoleWorkflowReadHandler(p routerBuildParams, logger logr.Logger) (htt
 	var deps workflowread.Dependencies
 	if p.HDeps.Backends != nil {
 		deps = workflowread.Dependencies{
-			Source:  p.HDeps.Backends.WorkflowCatalogSource,
 			Auditor: p.HDeps.Auditor,
 			Logger:  logger,
+		}
+		// Assign the Source interface only for a non-nil concrete pointer:
+		// a nil *KubernetesSource boxed in the interface defeats the
+		// service's nil-source guard and panics on the first read instead of
+		// failing closed unavailable (CodeRabbit #2752).
+		if p.HDeps.Backends.WorkflowCatalogSource != nil {
+			deps.Source = p.HDeps.Backends.WorkflowCatalogSource
 		}
 		if readAuthorizer, ok := p.HDeps.Authorizer.(workflowread.Authorizer); ok {
 			deps.Authorizer = readAuthorizer

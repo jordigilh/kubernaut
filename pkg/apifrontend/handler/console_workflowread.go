@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/go-logr/logr"
@@ -103,7 +104,13 @@ func (h *ConsoleWorkflowReadHandler) serveWorkflowGet(w http.ResponseWriter, r *
 // parseWorkflowListFilters accepts only the v1 server-side catalog filters.
 // Any other query parameter is a 400, mirroring the policyread contract.
 func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
-	values := r.URL.Query()
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		// URL.Query() silently drops undecodable pairs; parsing the raw query
+		// rejects malformed encodings (e.g. ?status=%ZZ) instead of accepting
+		// a request whose real content was discarded (CodeRabbit #2752).
+		return workflowread.Filters{}, fmt.Errorf("%w: malformed query encoding", workflowread.ErrInvalidFilter)
+	}
 	allowed := map[string]bool{"status": true, "actionType": true, "limit": true, "cursor": true}
 	for key, items := range values {
 		if !allowed[key] || len(items) != 1 {
@@ -134,7 +141,10 @@ func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
 // parseWorkflowDetailVersion accepts only the single required version
 // parameter, mirroring the list route's closed parameter set.
 func parseWorkflowDetailVersion(r *http.Request) (string, error) {
-	values := r.URL.Query()
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", fmt.Errorf("%w: malformed query encoding", workflowread.ErrInvalidFilter)
+	}
 	for key, items := range values {
 		if key != "version" || len(items) != 1 {
 			return "", fmt.Errorf("%w: exact workflow reads accept only a single version parameter", workflowread.ErrInvalidFilter)

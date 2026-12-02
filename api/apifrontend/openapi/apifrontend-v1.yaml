@@ -525,7 +525,7 @@ paths:
         - $ref: "#/components/parameters/ConsoleWorkflowStatus"
         - $ref: "#/components/parameters/ConsoleWorkflowActionType"
         - $ref: "#/components/parameters/ConsoleWorkflowLimit"
-        - $ref: "#/components/parameters/ConsoleCursor"
+        - $ref: "#/components/parameters/ConsoleWorkflowCursor"
       responses:
         "200":
           description: Complete catalog page, including an empty page when no records match
@@ -842,6 +842,15 @@ components:
       schema:
         type: string
         enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+    ConsoleWorkflowCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque continuation token exactly as returned by a previous catalog page (nextCursor)
+      schema:
+        type: string
+        maxLength: 32
+        pattern: "^v1:[0-9]+$"
     ConsoleWorkflowActionType:
       name: actionType
       in: query

@@ -154,12 +154,17 @@ func (s *Service) GetWorkflow(ctx context.Context, user *auth.UserIdentity, id, 
 		state = StateOf(err)
 		return stateOnlyDetail(state), err
 	}
+	// The deferred audit must record the same not_found outcome the caller
+	// receives for an invalid exact pair, not the fail-safe unavailable
+	// default (CodeRabbit #2752).
 	if !validWorkflowID(id) {
+		state = inventory.StateNotFound
 		return stateOnlyDetail(inventory.StateNotFound), stateError(inventory.StateNotFound, errors.New("workflow id is invalid"))
 	}
 	if !validVersion(version) {
 		// An absent or malformed version is a missing exact pair, not a
 		// request to broaden: fail closed as not_found.
+		state = inventory.StateNotFound
 		return stateOnlyDetail(inventory.StateNotFound), stateError(inventory.StateNotFound, errors.New("workflow version is absent or invalid"))
 	}
 
