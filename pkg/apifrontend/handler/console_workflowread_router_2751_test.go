@@ -103,7 +103,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		router, authCalls := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
 		for _, path := range []string{
 			"/api/v1/console/workflows",
-			"/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0",
+			"/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01",
 		} {
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, http.NoBody))
@@ -153,30 +153,28 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(page.Items[0].Status).To(Equal("Active"))
 	})
 
-	It("IT-AF-2751-HTTP-003 [BR-WORKFLOW-006]: detail resolves only the exact id+version pair", func() {
+	It("IT-AF-2751-HTTP-003 [BR-WORKFLOW-006]: detail resolves by the exact content-hash id alone", func() {
 		source := &workflowSourceStub{workflows: []rwv1alpha1.RemediationWorkflow{workflowReadFixture()}}
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
 
 		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusOK))
 		var detail struct {
 			State    string `json:"state"`
 			Workflow struct {
+				Version      string `json:"version"`
 				WhenNotToUse string `json:"whenNotToUse"`
 			} `json:"workflow"`
 		}
 		Expect(json.Unmarshal(recorder.Body.Bytes(), &detail)).To(Succeed())
 		Expect(detail.State).To(Equal("success"))
+		Expect(detail.Workflow.Version).To(Equal("1.0.0"), "the version is served from the resolved record")
 		Expect(detail.Workflow.WhenNotToUse).To(Equal("maintenance"))
 
 		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=2.0.0", http.NoBody))
-		Expect(recorder.Code).To(Equal(http.StatusNotFound))
-
-		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01", http.NoBody))
-		Expect(recorder.Code).To(Equal(http.StatusNotFound), "absent version must never fall back to latest")
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc99", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusNotFound), "an unknown id must never fall back to another record")
 	})
 
 	It("IT-AF-2751-HTTP-004 [BR-SECURITY-016]: denies a service-account identity with 403", func() {
@@ -211,17 +209,20 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "limit above the documented maximum of 500 must be rejected")
 	})
 
-	It("IT-AF-2751-HTTP-007 [BR-WORKFLOW-006]: exact reads reject unknown or duplicated query parameters", func() {
+	It("IT-AF-2751-HTTP-007 [BR-WORKFLOW-006]: exact reads reject every query parameter, including legacy version links", func() {
 		source := &workflowSourceStub{workflows: []rwv1alpha1.RemediationWorkflow{workflowReadFixture()}}
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
 
 		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0&category=pods", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?category=pods", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "unknown query parameters must be rejected on exact reads too")
 
+		// Maintainer contract change (2026-12-02): the version parameter is
+		// dropped; the id is 1:1 with the stored version. Legacy ?version=
+		// links hard-fail with 400 — no back-compat surface by decision.
 		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0&version=2.0.0", http.NoBody))
-		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "duplicated version parameters must be rejected")
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "legacy version links must hard-fail, not resolve")
 	})
 
 	It("IT-AF-2751-HTTP-009 [BR-API-001, SI-10]: rejects malformed query encodings instead of silently dropping pairs", func() {
@@ -232,7 +233,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "an undecodable pair must not be silently discarded into an accepted request")
 
 		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=%ZZ", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?category=%ZZ", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
 	})
 
@@ -261,7 +262,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, recorder, alice)
 
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows", http.NoBody))
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=2.0.0", http.NoBody))
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc99", http.NoBody))
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?status=Healthy", http.NoBody))
 
 		Expect(recorder.events).To(HaveLen(3))

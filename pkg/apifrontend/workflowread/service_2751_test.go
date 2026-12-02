@@ -143,7 +143,7 @@ var _ = Describe("BR-SECURITY-016 / BR-AUDIT-005: Console workflow catalog autho
 
 		_, err = svc.ListWorkflows(context.Background(), user("system:sa", true), workflowread.Filters{})
 		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateForbidden))
-		_, err = svc.GetWorkflow(context.Background(), user("system:sa", true), "id", "1.0.0")
+		_, err = svc.GetWorkflow(context.Background(), user("system:sa", true), "id")
 		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateForbidden))
 	})
 
@@ -169,7 +169,7 @@ var _ = Describe("BR-SECURITY-016 / BR-AUDIT-005: Console workflow catalog autho
 		Expect(err).NotTo(HaveOccurred())
 
 		_, _ = svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{})
-		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), "id", "1.0.0")
+		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), "id")
 		Expect(authorizer.requested).To(ContainElement("kubernaut_list_workflows"))
 		Expect(authorizer.requested).To(ContainElement("kubernaut_get_workflow"))
 	})
@@ -362,86 +362,66 @@ var _ = Describe("BR-WORKFLOW-006 / BR-WORKFLOW-007: Console workflow catalog pr
 	})
 })
 
-var _ = Describe("BR-WORKFLOW-006: exact-version detail semantics (#2751)", func() {
-	It("UT-AF-2751-GET-001 [BR-WORKFLOW-006]: resolves the exact id+version pair with stored detail fields", func() {
+var _ = Describe("BR-WORKFLOW-006: exact-id detail semantics (#2751, maintainer contract change 2026-12-02)", func() {
+	It("UT-AF-2751-GET-001 [BR-WORKFLOW-006]: resolves the exact content-hash id with stored detail fields", func() {
 		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")}}
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "1.0.0")
+		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.State).To(Equal(inventory.StateSuccess))
 		Expect(page.Workflow).NotTo(BeNil())
+		Expect(page.Workflow.Version).To(Equal("1.0.0"), "the version is served from the resolved record, never supplied by the caller")
 		Expect(page.Workflow.WhenNotToUse).To(Equal("during maintenance windows"))
 		Expect(page.Workflow.Preconditions).To(Equal("pod is managed by a controller"))
 		Expect(page.Workflow.RegisteredAt).NotTo(BeNil())
 	})
 
-	It("UT-AF-2751-GET-006 [BR-WORKFLOW-006]: resolves a legally stored semver pre-release version", func() {
-		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0-rc1+build.2", "restart-pod", "RestartPod", "Active")}}
-		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
-		Expect(err).NotTo(HaveOccurred())
-
-		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "1.0.0-rc1+build.2")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(page.State).To(Equal(inventory.StateSuccess))
-		Expect(page.Workflow.Version).To(Equal("1.0.0-rc1+build.2"))
-	})
-
-	It("UT-AF-2751-GET-002 [BR-WORKFLOW-006]: an unknown version is not_found, never latest or first record", func() {
+	It("UT-AF-2751-GET-002 [BR-WORKFLOW-006]: an unknown id is not_found, never latest or first record", func() {
 		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")}}
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "2.0.0")
+		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("9"))
 		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound))
 		Expect(page.Workflow).To(BeNil())
 	})
 
-	It("UT-AF-2751-GET-003 [BR-WORKFLOW-006]: an absent version is not_found, not an implicit latest read", func() {
-		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")}}
-		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
-		Expect(err).NotTo(HaveOccurred())
-
-		_, err = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "")
-		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound))
-	})
-
-	It("UT-AF-2751-GET-004 [BR-WORKFLOW-006]: a known id with a different stored version never broadens", func() {
+	It("UT-AF-2751-GET-004 [BR-WORKFLOW-006]: resolves by id alone; the stored version is echoed verbatim", func() {
+		// The id is a content hash, 1:1 with the stored version, so two
+		// records sharing an id cannot differ in content in a real cluster;
+		// the first exact-id match is the record.
 		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{
-			workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active"),
-			workflow(workflowUUID("1"), "1.1.0", "restart-pod", "RestartPod", "Active"),
+			workflow(workflowUUID("1"), "1.0.0-rc1+build.2", "restart-pod", "RestartPod", "Active"),
 		}}
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "1.1.0")
+		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(page.Workflow.Version).To(Equal("1.1.0"))
-
-		_, err = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "9.9.9")
-		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound))
+		Expect(page.Workflow.Version).To(Equal("1.0.0-rc1+build.2"), "a legally stored semver pre-release version resolves and echoes verbatim")
 	})
 
-	It("UT-AF-2751-GET-005 [BR-WORKFLOW-006]: malformed ids and versions fail closed as not_found", func() {
+	It("UT-AF-2751-GET-005 [BR-WORKFLOW-006]: malformed ids fail closed as not_found", func() {
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: &fakeSource{}, Authorizer: &capabilityAuthorizer{allowed: true}})
 		Expect(err).NotTo(HaveOccurred())
 
-		for _, tc := range [][2]string{{"../../etc", "1.0.0"}, {workflowUUID("1"), "latest"}, {"", "1.0.0"}} {
-			_, err = svc.GetWorkflow(context.Background(), user("alice", false), tc[0], tc[1])
-			Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound), "id=%q version=%q", tc[0], tc[1])
+		for _, id := range []string{"../../etc", "latest", ""} {
+			_, err = svc.GetWorkflow(context.Background(), user("alice", false), id)
+			Expect(workflowread.StateOf(err)).To(Equal(inventory.StateNotFound), "id=%q", id)
 		}
 	})
 
-	It("UT-AF-2751-AUDIT-003 [BR-AUDIT-005, AU-3]: an invalid exact pair audits as not_found, matching the returned state", func() {
+	It("UT-AF-2751-AUDIT-003 [BR-AUDIT-005, AU-3]: an invalid id audits as not_found, matching the returned state", func() {
 		recorder := &auditRecorder{}
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: &fakeSource{}, Authorizer: &capabilityAuthorizer{allowed: true}, Auditor: recorder})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "")
-		_, _ = svc.GetWorkflow(context.Background(), user("bob", false), "not-a-uuid", "1.0.0")
+		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("9"))
+		_, _ = svc.GetWorkflow(context.Background(), user("bob", false), "not-a-uuid")
 		Expect(recorder.events).To(HaveLen(2))
-		Expect(recorder.events[0].Detail["result_state"]).To(Equal("not_found"), "absent version must audit as not_found, not the fail-safe unavailable default")
+		Expect(recorder.events[0].Detail["result_state"]).To(Equal("not_found"), "an unknown id must audit as not_found, not the fail-safe unavailable default")
 		Expect(recorder.events[1].Detail["result_state"]).To(Equal("not_found"))
 	})
 })
@@ -454,7 +434,7 @@ var _ = Describe("BR-AUDIT-005 / AU-2 / AU-3: typed audit for every authenticate
 		Expect(err).NotTo(HaveOccurred())
 
 		_, _ = svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Status: "Active"})
-		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "2.0.0")
+		_, _ = svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("9"))
 
 		deniedSvc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: false}, Auditor: recorder})
 		Expect(err).NotTo(HaveOccurred())
@@ -481,7 +461,7 @@ var _ = Describe("BR-AUDIT-005 / AU-2 / AU-3: typed audit for every authenticate
 		_, _ = svc.ListWorkflows(ctx, user("alice", false), workflowread.Filters{})
 		Expect(recorder.events).To(BeEmpty(), "handler-level EmitReadAudit owns the single event")
 
-		svc.EmitReadAudit(ctx, user("alice", false), audit.EventConsoleWorkflowListRead, workflowread.Filters{}, "", "", inventory.StateSuccess)
+		svc.EmitReadAudit(ctx, user("alice", false), audit.EventConsoleWorkflowListRead, workflowread.Filters{}, "", inventory.StateSuccess)
 		Expect(recorder.events).To(HaveLen(1))
 		Expect(recorder.events[0].Detail["result_state"]).To(Equal("success"))
 	})

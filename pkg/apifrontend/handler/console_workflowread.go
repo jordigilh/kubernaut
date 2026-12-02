@@ -54,13 +54,12 @@ func (h *ConsoleWorkflowReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 	eventType := consoleWorkflowReadEventType(workflowID != "")
 	state := inventory.StateUnavailable
 	filters := workflowread.Filters{}
-	version := ""
 	ctx := workflowread.WithAuditBoundary(r.Context())
 	ctx = workflowread.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType != "" {
-			h.service.EmitReadAudit(ctx, user, eventType, filters, workflowID, version, state)
+			h.service.EmitReadAudit(ctx, user, eventType, filters, workflowID, state)
 		}
 	}()
 
@@ -75,12 +74,11 @@ func (h *ConsoleWorkflowReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	version, err := parseWorkflowDetailVersion(r)
-	if err != nil {
+	if err := parseWorkflowDetailQuery(r); err != nil {
 		state = h.writeInvalidFilter(w, r)
 		return
 	}
-	state = h.serveWorkflowGet(w, r, user, workflowID, version)
+	state = h.serveWorkflowGet(w, r, user, workflowID)
 }
 
 func (h *ConsoleWorkflowReadHandler) serveWorkflowList(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, filters workflowread.Filters) inventory.State {
@@ -92,8 +90,8 @@ func (h *ConsoleWorkflowReadHandler) serveWorkflowList(w http.ResponseWriter, r 
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
 
-func (h *ConsoleWorkflowReadHandler) serveWorkflowGet(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, id, version string) inventory.State {
-	result, err := h.service.GetWorkflow(r.Context(), user, id, version)
+func (h *ConsoleWorkflowReadHandler) serveWorkflowGet(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, id string) inventory.State {
+	result, err := h.service.GetWorkflow(r.Context(), user, id)
 	if err != nil {
 		h.writeServiceError(w, r, err)
 		return workflowread.StateOf(err)
@@ -138,19 +136,20 @@ func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
 	return filters, nil
 }
 
-// parseWorkflowDetailVersion accepts only the single required version
-// parameter, mirroring the list route's closed parameter set.
-func parseWorkflowDetailVersion(r *http.Request) (string, error) {
+// parseWorkflowDetailQuery enforces the detail route's closed, empty query
+// parameter set. The detail read resolves by the exact content-hash id alone
+// (maintainer contract change, 2026-12-02): every query parameter — including
+// legacy ?version= links — is rejected with 400; there is deliberately no
+// back-compat surface.
+func parseWorkflowDetailQuery(r *http.Request) error {
 	values, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return "", fmt.Errorf("%w: malformed query encoding", workflowread.ErrInvalidFilter)
+		return fmt.Errorf("%w: malformed query encoding", workflowread.ErrInvalidFilter)
 	}
-	for key, items := range values {
-		if key != "version" || len(items) != 1 {
-			return "", fmt.Errorf("%w: exact workflow reads accept only a single version parameter", workflowread.ErrInvalidFilter)
-		}
+	for key := range values {
+		return fmt.Errorf("%w: exact workflow reads accept no query parameters (unknown %q)", workflowread.ErrInvalidFilter, key)
 	}
-	return values.Get("version"), nil
+	return nil
 }
 
 func (h *ConsoleWorkflowReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {

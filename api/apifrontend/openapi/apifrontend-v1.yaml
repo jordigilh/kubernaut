@@ -561,14 +561,18 @@ paths:
   /api/v1/console/workflows/{workflowId}:
     get:
       operationId: getConsoleWorkflow
-      summary: Read one exact stored workflow version
+      summary: Read one exact stored workflow version by content-hash id
       description: |
-        Resolves a workflow by the exact id+version pair. `version` is
-        required: an absent, unknown, or mismatched version returns `404`
-        not_found — never a latest or first-record fallback (#2751 fail-closed
-        detail semantics). Requires the `kubernaut_get_workflow` capability
-        SAR; service-account identities are rejected on the Console surface.
-        Only stored fields are returned.
+        Resolves a workflow by its exact deterministic content-hash id
+        (status.workflowId). The id is 1:1 with the stored content, including
+        the version, so no version parameter is accepted: the version is
+        served from the resolved record, never supplied by the caller
+        (maintainer contract change, 2026-12-02, recorded on issue #2751).
+        An unknown id returns `404` not_found. The route rejects every query
+        parameter (closed parameter set): legacy `?version=` links fail with
+        `400` — there is deliberately no back-compat surface. Requires the
+        `kubernaut_get_workflow` capability SAR; service-account identities
+        are rejected on the Console surface. Only stored fields are returned.
       tags: [console]
       security:
         - bearerAuth: []
@@ -582,14 +586,6 @@ paths:
             minLength: 1
             maxLength: 64
             pattern: "^[0-9A-Fa-f-]+$"
-        - name: version
-          in: query
-          required: true
-          description: Exact semantic version (RemediationWorkflow spec.version); absent or unknown returns 404
-          schema:
-            type: string
-            maxLength: 50
-            pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
       responses:
         "200":
           description: Exact stored workflow version

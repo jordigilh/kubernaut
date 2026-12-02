@@ -34,8 +34,8 @@ native (`status.workflowId` + `spec.version` are stored fields).
 
 | Decision | Contract |
 |---|---|
-| Routes | `GET /api/v1/console/workflows`, `GET /api/v1/console/workflows/{workflowId}?version=` |
-| Detail semantics | Exact id+version pair only; absent/unknown/mismatched version = `404 not_found`, never latest/first-record |
+| Routes | `GET /api/v1/console/workflows`, `GET /api/v1/console/workflows/{workflowId}` |
+| Detail semantics | Exact content-hash id alone (maintainer contract change, 2026-12-02, recorded on issue #2751): the id is 1:1 with the stored content including the version, so no version parameter is accepted — the version is served from the resolved record. Unknown id = `404 not_found`; every query parameter (including legacy `?version=` links) is a `400`, no back-compat surface |
 | Fields | Stored only; absent = omitted. `id`, `version`, `name`, `description` (what), `applicability` (whenToUse), `actionType` `{name, description?}` (singular; description from ActionType CR), `status` (catalogStatus), `createdAt`, `registeredAt`, detail adds `whenNotToUse`, `preconditions` |
 | Status vocabulary | CRD enum: Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded |
 | Filters (v1) | `status`, `actionType` (server-side, validated); `limit`/`cursor` paging; unknown params = 400 |
@@ -94,7 +94,7 @@ native (`status.workflowId` + `spec.version` are stored fields).
 
 | Location | Evidence | Control objective |
 |---|---|---|
-| `pkg/apifrontend/workflowread/service_2751_test.go` | UT-AF-2751-AUTH-001..005, LIST-001..010, GET-001..006, AUDIT-001..002 | AC-6, AU-2/AU-3, BR-WORKFLOW-006/007 |
+| `pkg/apifrontend/workflowread/service_2751_test.go` | UT-AF-2751-AUTH-001..005, LIST-001..010, GET-001/002/004/005, AUDIT-001..003 | AC-6, AU-2/AU-3, BR-WORKFLOW-006/007 |
 | `pkg/apifrontend/handler/console_workflowread_router_2751_test.go` | IT-AF-2751-ROUTE-001, HTTP-001..007, AUDIT-001 | wiring, wire states, audit |
 | `pkg/apifrontend/handler/console_workflowread_openapi_2751_test.go` | IT-AF-2751-OPENAPI-001..004 | SI-10, BR-API-001 |
 | `pkg/apifrontend/audit/store_adapter_2751_test.go` | IT-AF-2751-AUDIT (table), UT-AF-2751-AUDIT-UNION-001 | AU-2/AU-3, CC7.2 |

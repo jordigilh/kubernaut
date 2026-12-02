@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,35 +143,30 @@ func firstPage(cursor string) bool {
 	return cursor == ""
 }
 
-// GetWorkflow returns one exact stored workflow version. Absent or unknown
-// version, or an id+version mismatch, is not_found: the read never falls
-// back to a latest or first record (#2751 fail-closed detail semantics).
-func (s *Service) GetWorkflow(ctx context.Context, user *auth.UserIdentity, id, version string) (page WorkflowDetailPage, err error) {
+// GetWorkflow returns the one stored workflow version identified by the
+// exact content-hash id. The id is 1:1 with the stored content, including
+// the version, so no version is supplied by the caller: the version is
+// served from the resolved record (maintainer contract change, 2026-12-02).
+// An unknown id is not_found (#2751 fail-closed detail semantics).
+func (s *Service) GetWorkflow(ctx context.Context, user *auth.UserIdentity, id string) (page WorkflowDetailPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
 		if !auditBoundaryRequested(ctx) {
-			s.emitRead(ctx, user, audit.EventConsoleWorkflowGetRead, state, "", resourceFingerprint(id, version))
+			s.emitRead(ctx, user, audit.EventConsoleWorkflowGetRead, state, "", resourceFingerprint(id))
 		}
 	}()
 
-	// Authorization runs before any id or version classification so a denied
-	// caller can never use the not_found path as an existence oracle.
+	// Authorization runs before any id classification so a denied caller can
+	// never use the not_found path as an existence oracle.
 	if err := s.authorize(ctx, user, workflowGetCapability); err != nil {
 		state = StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 	// The deferred audit must record the same not_found outcome the caller
-	// receives for an invalid exact pair, not the fail-safe unavailable
-	// default (CodeRabbit #2752).
+	// receives for an invalid id, not the fail-safe unavailable default.
 	if !validWorkflowID(id) {
 		state = inventory.StateNotFound
 		return stateOnlyDetail(inventory.StateNotFound), stateError(inventory.StateNotFound, errors.New("workflow id is invalid"))
-	}
-	if !validVersion(version) {
-		// An absent or malformed version is a missing exact pair, not a
-		// request to broaden: fail closed as not_found.
-		state = inventory.StateNotFound
-		return stateOnlyDetail(inventory.StateNotFound), stateError(inventory.StateNotFound, errors.New("workflow version is absent or invalid"))
 	}
 
 	operationCtx, cancel := context.WithTimeout(ctx, s.config.OperationTimeout)
@@ -186,7 +180,7 @@ func (s *Service) GetWorkflow(ctx context.Context, user *auth.UserIdentity, id, 
 
 	for i := range workflows {
 		workflow := &workflows[i]
-		if workflow.Status.WorkflowID != id || workflow.Spec.Version != version {
+		if workflow.Status.WorkflowID != id {
 			continue
 		}
 		detail := projectWorkflow(workflow, actionTypeDescriptions(actionTypes))
@@ -303,18 +297,6 @@ func validWorkflowID(id string) bool {
 		}
 	}
 	return true
-}
-
-// semverCorePattern mirrors the RemediationWorkflow CRD's spec.version
-// pattern (semver-core with optional pre-release and build suffixes, semver.org
-// §9-10). The detail read must accept every version the CRD can store, or a
-// legally stored pre-release version would be unreachable (#2751 review).
-const semverCorePattern = `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`
-
-var semverCore = regexp.MustCompile(semverCorePattern)
-
-func validVersion(version string) bool {
-	return version != "" && len(version) <= 50 && semverCore.MatchString(version)
 }
 
 // projectWorkflows maps stored CRD records onto the sanitized projection.
@@ -441,8 +423,8 @@ func filterFingerprint(filters Filters) string {
 	return fingerprint(strings.Join([]string{filters.Status, filters.ActionType, strconv.Itoa(filters.Limit), filters.Cursor}, "\x00"))
 }
 
-func resourceFingerprint(id, version string) string {
-	return fingerprint(id + "\x00" + version)
+func resourceFingerprint(id string) string {
+	return fingerprint(id)
 }
 
 func fingerprint(value string) string {
@@ -476,11 +458,11 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 // EmitReadAudit records the final outcome of an HTTP-served Console read,
 // mirroring policyread's handler-audit boundary so malformed requests and
 // serialization failures are audited with their true wire state.
-func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, eventType audit.EventType, filters Filters, id, version string, state inventory.State) {
+func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, eventType audit.EventType, filters Filters, id string, state inventory.State) {
 	filterHash := ""
 	resourceHash := ""
-	if id != "" || version != "" {
-		resourceHash = resourceFingerprint(id, version)
+	if id != "" {
+		resourceHash = resourceFingerprint(id)
 	} else {
 		filterHash = filterFingerprint(filters)
 	}
