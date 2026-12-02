@@ -256,13 +256,14 @@ const maxAttributionValueBytes = 2048
 
 // boundedAttributionValue truncates on a UTF-8 rune boundary so the
 // projection never carries invalid UTF-8 that JSON encoding would silently
-// coerce to U+FFFD (#2749 review finding 5).
+// coerce to U+FFFD (#2749 review findings). The whole prefix is validated:
+// trailing bytes are removed only while the prefix itself is invalid.
 func boundedAttributionValue(value string) string {
 	if len(value) <= maxAttributionValueBytes {
 		return value
 	}
 	cut := value[:maxAttributionValueBytes]
-	for len(cut) > 0 && !utf8.ValidString(cut[len(cut)-1:]) {
+	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut

@@ -194,18 +194,21 @@ func stateError(state inventory.State, err error) error {
 	return &StateError{State: state, Err: err}
 }
 
-// maxReasonChars bounds the sanitized reason/policy_ref projection values;
-// longer recorded rationales are truncated with an explicit marker so the
-// console never renders them as complete. The cut lands on a UTF-8 rune
-// boundary (#2749 review finding 5).
+// maxReasonChars bounds the sanitized reason/policy_ref projection values in
+// Unicode characters; longer recorded rationales are truncated with an
+// explicit marker so the console never renders them as complete. The cut
+// lands on a UTF-8 rune boundary (#2749 review findings).
 const maxReasonChars = 512
 
 func sanitizeReason(value string) string {
-	if len(value) <= maxReasonChars {
+	if utf8.RuneCountInString(value) <= maxReasonChars {
 		return value
 	}
-	cut := value[:maxReasonChars]
-	for len(cut) > 0 && !utf8.ValidString(cut[len(cut)-1:]) {
+	runes := []rune(value)
+	cut := string(runes[:maxReasonChars])
+	// The rune slice already guarantees a valid boundary; the prefix
+	// validation keeps malformed input from slipping through unchanged.
+	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
 	return cut + "…[truncated]"

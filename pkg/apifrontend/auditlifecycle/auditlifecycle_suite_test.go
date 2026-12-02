@@ -2,6 +2,7 @@ package auditlifecycle_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -168,30 +169,37 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(e.Namespace).To(Equal("payments"))
 	})
 
-	It("UT-AF-2749-002 [BR-AUDIT-005, ASVS 7.x]: the projection cannot carry redacted fields by construction", func() {
-		// The typed Event struct has no event_data, actor IP, error message
-		// or chain-hash fields: prove the wire projection stays within the
-		// allowlist by round-tripping through JSON.
+	It("UT-AF-2749-002 [BR-AUDIT-005, ASVS 7.x]: the serialized projection carries exactly the allowlisted fields", func() {
 		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		source.page = ds.CorrelationAuditPage{Total: 1, Events: []ds.CorrelationAuditEvent{event("evt-1", "gateway.signal.received", "gateway", ts)}}
 
 		page, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
 		Expect(err).NotTo(HaveOccurred())
 
-		By("asserting the allowlisted field set exactly")
-		Expect(page.Events[0]).To(BeAssignableToTypeOf(auditlifecycle.Event{}))
-		fields := map[string]any{
-			"id": page.Events[0].ID, "version": page.Events[0].Version, "time": page.Events[0].Time,
-			"phase": page.Events[0].Phase, "category": page.Events[0].Category, "type": page.Events[0].Type,
-			"action": page.Events[0].Action, "outcome": page.Events[0].Outcome,
-			"actor": page.Events[0].Actor, "acting_user": page.Events[0].ActingUser,
-			"initiator": page.Events[0].Initiator, "reviewer": page.Events[0].Reviewer,
-			"reason": page.Events[0].Reason, "policy_ref": page.Events[0].PolicyRef,
-			"resource": page.Events[0].Resource, "severity": page.Events[0].Severity,
-			"cluster_id": page.Events[0].ClusterID, "namespace": page.Events[0].Namespace,
-			"legal_hold": page.Events[0].LegalHold, "retention_days": page.Events[0].RetentionDays,
+		By("inspecting the serialized wire event's actual keys")
+		raw, err := json.Marshal(page.Events[0])
+		Expect(err).NotTo(HaveOccurred())
+		var decoded map[string]json.RawMessage
+		Expect(json.Unmarshal(raw, &decoded)).To(Succeed())
+		// The hard allowlist: every key the serializer emits must be
+		// permitted -- adding a field to auditlifecycle.Event without
+		// extending this set fails the P0 redaction proof. (Sparse events
+		// omit empty optional fields, so this is a subset check, not
+		// equality.)
+		permitted := map[string]bool{
+			"id": true, "version": true, "time": true, "phase": true, "category": true,
+			"type": true, "action": true, "outcome": true, "actor": true,
+			"acting_user": true, "initiator": true, "reviewer": true, "reason": true,
+			"policy_ref": true, "resource": true, "severity": true, "cluster_id": true,
+			"namespace": true, "legal_hold": true, "retention_days": true,
 		}
-		Expect(fields).To(HaveLen(20), "no redacted field can be added to the projection without extending this allowlist proof")
+		Expect(decoded).NotTo(BeEmpty())
+		for key := range decoded {
+			Expect(permitted).To(HaveKey(key), "serialized field %q is outside the redaction allowlist", key)
+		}
+		Expect(string(raw)).NotTo(ContainSubstring("event_data"), "no raw payload on the wire")
+		Expect(string(raw)).NotTo(ContainSubstring("actor_ip"), "no actor IP on the wire")
+		Expect(string(raw)).NotTo(ContainSubstring("error_message"), "no error message on the wire")
 	})
 
 	It("UT-AF-2749-003 [BR-INTERACTIVE-005, AU-3]: actor kind human marks the acting user identity", func() {

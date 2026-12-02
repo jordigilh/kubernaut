@@ -129,6 +129,16 @@ var _ = Describe("IT-AF-2749: Console audit lifecycle read route", func() {
 		}
 	})
 
+	It("IT-AF-2749-010 [CC7.2]: an authenticated validation-rejected query is audited once without reaching DataStorage", func() {
+		recorder := httptest.NewRecorder()
+		read.ServeHTTP(recorder, auditLifecycleGet("/api/v1/console/audit/lifecycle?correlation_id=rr-123&limit=0"))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+		Expect(auditor.events).To(HaveLen(1), "the rejected attempt is audited exactly once (handler-side only)")
+		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleAuditLifecycleRead))
+		Expect(auditor.events[0].CorrelationID).To(Equal("rr-123"))
+		Expect(auditor.events[0].Detail["result_state"]).To(Equal("unavailable"))
+	})
+
 	It("IT-AF-2749-004 [BR-API-001, SI-10]: the served page satisfies the versioned OpenAPI schema and rejects undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
 		source.page = auditLifecycleSuccessPage()

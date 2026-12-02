@@ -57,6 +57,11 @@ func (h *ConsoleAuditLifecycleHandler) ServeHTTP(w http.ResponseWriter, r *http.
 
 	query, err := parseAuditLifecycleQuery(r)
 	if err != nil {
+		// CC7.2 (CodeRabbit review): an authenticated read attempt rejected
+		// by query validation is still part of the read trail. Emitted here
+		// only, so requests that reach Service.Read produce exactly one
+		// audit event.
+		h.service.EmitInvalidRead(r.Context(), user.Username, query.CorrelationID)
 		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid audit lifecycle query")
 		return
 	}
@@ -71,35 +76,38 @@ func (h *ConsoleAuditLifecycleHandler) ServeHTTP(w http.ResponseWriter, r *http.
 
 // parseAuditLifecycleQuery validates the bounded query surface (SI-10):
 // exactly correlation_id, limit and cursor are accepted, each at most once.
+// The partially parsed query is returned alongside the error so the caller
+// can audit the rejected attempt with whatever correlation identity was
+// supplied.
 func parseAuditLifecycleQuery(r *http.Request) (auditlifecycle.Query, error) {
 	values := r.URL.Query()
 	allowed := map[string]bool{"correlation_id": true, "limit": true, "cursor": true}
-	for key, items := range values {
-		if !allowed[key] || len(items) != 1 {
-			return auditlifecycle.Query{}, fmt.Errorf("%w: unsupported or duplicated query parameter %q", auditlifecycle.ErrInvalidQuery, key)
-		}
-	}
 	query := auditlifecycle.Query{
 		CorrelationID: values.Get("correlation_id"),
 		Cursor:        values.Get("cursor"),
 	}
+	for key, items := range values {
+		if !allowed[key] || len(items) != 1 {
+			return query, fmt.Errorf("%w: unsupported or duplicated query parameter %q", auditlifecycle.ErrInvalidQuery, key)
+		}
+	}
 	if rawLimit := values.Get("limit"); rawLimit != "" {
 		limit, err := strconv.Atoi(rawLimit)
 		if err != nil {
-			return auditlifecycle.Query{}, fmt.Errorf("%w: limit must be an integer", auditlifecycle.ErrInvalidQuery)
+			return query, fmt.Errorf("%w: limit must be an integer", auditlifecycle.ErrInvalidQuery)
 		}
 		// An explicitly supplied limit must be within the wire bounds; the
 		// service treats an unset (zero) limit as the default, so the bound
 		// check for the explicit value happens here (SI-10).
 		if limit < 1 || limit > auditlifecycle.MaxPageLimit {
-			return auditlifecycle.Query{}, fmt.Errorf("%w: limit must be between 1 and %d", auditlifecycle.ErrInvalidQuery, auditlifecycle.MaxPageLimit)
+			return query, fmt.Errorf("%w: limit must be between 1 and %d", auditlifecycle.ErrInvalidQuery, auditlifecycle.MaxPageLimit)
 		}
 		query.Limit = limit
 	}
 	// Full validation (bounds, charset, cursor form) lives in the service so
 	// every caller shares one contract.
 	if _, _, err := auditlifecycle.ValidateQuery(query); err != nil {
-		return auditlifecycle.Query{}, err
+		return query, err
 	}
 	return query, nil
 }
@@ -155,15 +163,18 @@ func (h *ConsoleAuditLifecycleHandler) writeState(w http.ResponseWriter, r *http
 		status = http.StatusNotFound
 		message = "no audit lifecycle found for the correlation id"
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
 	body, err := json.Marshal(consoleStateEnvelope{
 		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	})
 	if err != nil {
+		h.logger.Error(err, "encode Console audit lifecycle state response", "state", state)
 		return
 	}
-	_, _ = w.Write(body)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(body); err != nil {
+		h.logger.Error(err, "write Console audit lifecycle state response", "state", state)
+	}
 }
 
 func (h *ConsoleAuditLifecycleHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {

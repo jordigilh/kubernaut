@@ -32,7 +32,7 @@ var eventPhaseMap = map[string]string{
 	"orchestrator.lifecycle.created":   "RR Creation",
 	"orchestrator.lifecycle.completed": "Execution",
 	"orchestrator.lifecycle.failed":    "Execution",
-	"apifrontend.user.decision":       "Approval",
+	"apifrontend.user.decision":        "Approval",
 
 	"gateway.signal.":              "Signal Processing",
 	"signalprocessing.":            "Signal Processing",

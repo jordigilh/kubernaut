@@ -56,6 +56,7 @@ mutation of any kind (AU-9).
 | IT-AF-2749-007 | Read-only: only `GET` is routable; no mutation surface on the path | AU-9 |
 | IT-AF-2749-008 | Read-audit event `apifrontend.console.audit_lifecycle_read` emitted with result state | CC7.2 |
 | IT-AF-2749-009 | Router/`cmd` wiring: handler constructed from production deps (DSClient + Authorizer + Auditor) | Wiring manifest |
+| IT-AF-2749-010 | Authenticated validation-rejected queries audited once (handler-side) without reaching DataStorage | CC7.2 |
 
 ## E2E
 

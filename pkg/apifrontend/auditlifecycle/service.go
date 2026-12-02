@@ -134,7 +134,7 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
 	}
 
-	caseID, err := s.resolveCase(ctx, query.CorrelationID)
+	caseID, err := s.resolveCase(ctx, query.CorrelationID, page)
 	if err != nil {
 		// Persist the error's actual state: a scan failure or bound
 		// exhaustion is unavailable, a spanning correlation is not_found
@@ -149,11 +149,29 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	return result, nil
 }
 
-// scanCaseRefs walks the whole correlation at the fixed scan page size,
-// collecting distinct non-self case references until the correlation is
-// exhausted, the bound is hit, or a second case ref proves spanning.
-func (s *Service) scanCaseRefs(ctx context.Context, correlationID string) (map[string]struct{}, error) {
+// resolveCase derives the single remediation case for the whole correlation
+// and fails closed when it spans cases. The scan always starts at offset 0
+// with a fixed page size (MaxPageLimit), independent of which page the
+// client asked for and with which limit: case uniqueness and the derived
+// case_id are therefore identical on every page of the same correlation
+// (#2749 review loop 2, findings 1-3). The served page's own case refs are
+// included in the uniqueness set as well (CodeRabbit review): a served page
+// from a marginally different snapshot than the scan must not bypass the
+// check.
+func (s *Service) resolveCase(ctx context.Context, correlationID string, served ds.CorrelationAuditPage) (string, error) {
 	refs := map[string]struct{}{}
+	collectRefs := func(events []ds.CorrelationAuditEvent) {
+		for _, event := range events {
+			if ref := event.Attribution.CaseRef; ref != "" && ref != correlationID {
+				refs[ref] = struct{}{}
+			}
+		}
+	}
+	collectRefs(served.Events)
+	if len(refs) > 1 {
+		return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
+	}
+
 	offset := 0
 	for scanned := 0; scanned < MaxCaseScanPages; scanned++ {
 		next, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
@@ -162,40 +180,26 @@ func (s *Service) scanCaseRefs(ctx context.Context, correlationID string) (map[s
 			Offset:        offset,
 		})
 		if err != nil {
-			return nil, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan failed: %w", err))
+			return "", stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan failed: %w", err))
 		}
 		if !next.PaginationKnown {
-			return nil, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan pagination metadata missing"))
+			return "", stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan pagination metadata missing"))
 		}
-		for _, event := range next.Events {
-			if ref := event.Attribution.CaseRef; ref != "" && ref != correlationID {
-				refs[ref] = struct{}{}
-			}
-		}
+		collectRefs(next.Events)
 		if len(refs) > 1 {
-			return refs, nil
+			return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
 		}
 		if !next.HasMore {
-			return refs, nil
+			return deriveCaseID(correlationID, refs)
 		}
 		offset += MaxPageLimit
 	}
 	// The bounded scan could not verify case uniqueness for the whole
 	// correlation: fail closed rather than serve an unverified page.
-	return nil, stateError(inventory.StateUnavailable, fmt.Errorf("correlation exceeds the case-uniqueness scan bound"))
+	return "", stateError(inventory.StateUnavailable, fmt.Errorf("correlation exceeds the case-uniqueness scan bound"))
 }
 
-// resolveCase derives the single remediation case for the whole correlation
-// and fails closed when it spans cases. The scan always starts at offset 0
-// with a fixed page size (MaxPageLimit), independent of which page the
-// client asked for and with which limit: case uniqueness and the derived
-// case_id are therefore identical on every page of the same correlation
-// (#2749 review loop 2, findings 1-3).
-func (s *Service) resolveCase(ctx context.Context, correlationID string) (string, error) {
-	refs, err := s.scanCaseRefs(ctx, correlationID)
-	if err != nil {
-		return "", err
-	}
+func deriveCaseID(correlationID string, refs map[string]struct{}) (string, error) {
 	switch len(refs) {
 	case 1:
 		for ref := range refs {
@@ -322,6 +326,14 @@ func relatedResource(source ds.CorrelationAuditEvent) string {
 	default:
 		return kind
 	}
+}
+
+// EmitInvalidRead records an authenticated read attempt that failed query
+// validation (CodeRabbit review, CC7.2): the request never reached the audit
+// store, but the rejected attempt is part of the read trail. Mirrors the
+// policyread invalid-filter path (state-only unavailable envelope).
+func (s *Service) EmitInvalidRead(ctx context.Context, user, correlationID string) {
+	s.emitRead(ctx, user, correlationID, inventory.StateUnavailable, 0, false)
 }
 
 // emitRead records the console audit read itself (CC7.2). The correlation ID
