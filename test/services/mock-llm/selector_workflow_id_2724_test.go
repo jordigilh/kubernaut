@@ -274,6 +274,63 @@ scenario_selectors:
 			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
 			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(BeEmpty())
 		})
+
+		It("UT-MOCK-2724-007-002: a non-merge key merely tagged !!merge is not traversed as one", func() {
+			// yaml.v3's isMerge requires a scalar `<<` value; a key tagged
+			// !!merge but named otherwise is an ordinary (unknown) field for
+			// the decoder, so following its self-referencing value as a merge
+			// would recurse forever (CodeRabbit finding on #2747).
+			yamlContent := `
+scenario_selectors:
+  - &selector
+    name: "fake_merge_selector"
+    keywords: ["trigger"]
+    tool_call:
+      name: "some_tool"
+    ? !!merge ignored
+    : *selector
+`
+			overrides, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
+			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(BeEmpty())
+		})
+	})
+
+	Describe("UT-MOCK-2724-009: a workflow_id key tagged !!merge is still the workflow_id field", func() {
+		// The decoder only treats `<<` as a merge; `? !!merge workflow_id`
+		// names the workflow_id field and must not be skipped as a merge
+		// value traversal (CodeRabbit finding on #2747).
+		It("UT-MOCK-2724-009-001: rejects an explicitly empty workflow_id written through a !!merge-tagged key", func() {
+			yamlContent := `
+scenario_selectors:
+  - name: "merge_tagged_empty_id"
+    keywords: ["trigger"]
+    tool_call:
+      name: "some_tool"
+    ? !!merge workflow_id
+    : ""
+`
+			_, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).To(MatchError(ContainSubstring("merge_tagged_empty_id")))
+			Expect(err).To(MatchError(ContainSubstring("workflow_id")))
+		})
+
+		It("UT-MOCK-2724-009-002: accepts a non-empty workflow_id written through a !!merge-tagged key", func() {
+			yamlContent := `
+scenario_selectors:
+  - name: "merge_tagged_valid_id"
+    keywords: ["trigger"]
+    tool_call:
+      name: "some_tool"
+    ? !!merge workflow_id
+    : "resolved-uuid"
+`
+			overrides, err := config.LoadYAMLOverrides(writeOverrides(yamlContent))
+			Expect(err).NotTo(HaveOccurred())
+			Expect(overrides.ScenarioSelectors).To(HaveLen(1))
+			Expect(overrides.ScenarioSelectors[0].WorkflowID).To(Equal("resolved-uuid"))
+		})
 	})
 
 	Describe("UT-MOCK-2724-008: binary-tagged workflow_id keys are decoded before comparison", func() {

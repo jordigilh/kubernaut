@@ -143,11 +143,13 @@ func (s *ScenarioSelectorOverride) UnmarshalYAML(value *yaml.Node) error {
 }
 
 // mappingHasKey reports whether a YAML mapping node contains the given key,
-// following merge keys (`<<`) into the values they reference. Merge values may
-// be alias nodes, anchored or plain mapping nodes, or sequences thereof; all
-// forms are traversed recursively. Key names are compared as the yaml.v3
-// decoder interprets them (aliases resolved, !!binary decoded) so a key
-// written through an alias or binary tag cannot hide the field it names.
+// following merge keys (`<<`) into the values they reference. Merge status
+// and key names are matched exactly as the yaml.v3 decoder interprets them
+// (merge keys via the isMerge predicate, aliases resolved, !!binary decoded)
+// so a key written through an alias, binary tag or stray !!merge tag cannot
+// hide — or impersonate — the field it names. Merge values may be alias
+// nodes, anchored or plain mapping nodes, or sequences thereof; all forms
+// are traversed recursively.
 func mappingHasKey(node *yaml.Node, key string) bool {
 	if node == nil {
 		return false
@@ -160,11 +162,13 @@ func mappingHasKey(node *yaml.Node, key string) bool {
 	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode, valueNode := node.Content[i], node.Content[i+1]
-		// Merge status is decided on the original key node: yaml.v3 ignores
-		// aliased merge keys when decoding struct fields, so dereferencing
-		// before this check would let an aliased `<<` key whose value points
-		// back into this mapping recurse forever (fatal stack overflow).
-		if keyNode.Tag == "!!merge" {
+		// Merge status is decided on the original key node, and only when the
+		// key matches yaml.v3's own isMerge predicate (a scalar `<<`): the
+		// decoder ignores aliased merge keys, and a key merely tagged
+		// !!merge but named otherwise is an ordinary field — following
+		// either as a merge could recurse into a self-referencing value
+		// forever (fatal stack overflow).
+		if isMergeKey(keyNode) {
 			if valueNode.Kind == yaml.SequenceNode {
 				for _, item := range valueNode.Content {
 					if mappingHasKey(item, key) {
@@ -183,6 +187,15 @@ func mappingHasKey(node *yaml.Node, key string) bool {
 		}
 	}
 	return false
+}
+
+// isMergeKey mirrors yaml.v3's isMerge predicate (decode.go): a merge key is
+// a scalar `<<` whose tag is empty, non-specific, or !!merge. A key merely
+// tagged !!merge but named otherwise (e.g. `? !!merge workflow_id`) is an
+// ordinary field for the decoder and must be name-compared, not traversed.
+func isMergeKey(keyNode *yaml.Node) bool {
+	return keyNode.Kind == yaml.ScalarNode && keyNode.Value == "<<" &&
+		(keyNode.Tag == "" || keyNode.Tag == "!" || keyNode.Tag == "!!merge" || keyNode.Tag == "tag:yaml.org,2002:merge")
 }
 
 // decodedKeyName returns a mapping key's text as the yaml.v3 decoder
