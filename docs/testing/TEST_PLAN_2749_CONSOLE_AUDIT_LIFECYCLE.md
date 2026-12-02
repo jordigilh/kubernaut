@@ -28,6 +28,17 @@ mutation of any kind (AU-9).
 | UT-AF-2749-007 | Fail-closed: empty/invalid correlation ID rejected before any DS call; DS error maps to `unavailable`; zero matching events maps to `not_found` (never another record's events) | BR-AUDIT-005, AU-9 | P0 |
 | UT-AF-2749-008 | Authorization: SAR grant (`kubernaut_get_audit_trail`) allows; denial returns `forbidden`; SAR error fails closed to `unavailable` | AC-6 | P0 |
 | UT-AF-2749-009 | ds client: `QueryCorrelationAuditEvents` always sends the correlation filter and forwards limit/offset; maps pagination + full fields | BR-AUDIT-005 | P0 |
+| UT-AF-2749-009b-e | ds client: fail-closed without correlation; limit clamped; upstream error mapped; absent and partial pagination blocks are unknown | BR-AUDIT-005 | P0 |
+| UT-AF-2749-010 | Read-audit event emitted on every outcome with fingerprinted correlation and paging signals (incl. request id) | CC7.2 | P0 |
+| UT-AF-2749-011 | Recorded reason bounded and rune-safely truncated | AU-3 | P1 |
+| UT-AF-2749-012/013/014 | Read-audit payload: typed payload persists; not_found persists as failure; partial (paged) persists as success | CC7.2 | P0 |
+| UT-AF-2749-015 | Missing DS pagination metadata: events -> `unavailable`; none -> fail-closed `not_found` | BR-AUDIT-005 | P0 |
+| UT-AF-2749-016 | Cursor charset enforced (`^[0-9]+$`) | SI-10 | P1 |
+| UT-AF-2749-017 | Wire resource columns backfill related-resource identity | BR-AUDIT-005 | P1 |
+| UT-AF-2749-018 | Foreign case ref on an earlier page fails a cursor-page read (whole-correlation scan) | AU-9 | P0 |
+| UT-AF-2749-019 | `case_id` identical on every page, incl. past-end empty pages | BR-AUDIT-005 | P0 |
+| UT-AF-2749-020 | Scan bound decoupled from client limit (limit=1 on a 150-event correlation stays readable) | BR-AUDIT-005 | P0 |
+| UT-AF-2749-021 | Scan failure persists its actual `unavailable` state with the served page's total | CC7.2 | P0 |
 
 ## Integration tests (pkg/apifrontend/handler — IT-AF-2749)
 

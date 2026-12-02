@@ -51,7 +51,10 @@ type stubSource struct {
 func (s *stubSource) QueryCorrelationAuditEvents(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
 	s.calls++
 	s.query = opts
-	if s.failFromCall > 0 && s.calls >= s.failFromCall {
+	// failFromCall arms the error only from that 1-based call onward; calls
+	// below the threshold succeed even when err is armed (#2749 review
+	// loop 3, finding 1: the stub must fail the scan, not the served query).
+	if s.err != nil && (s.failFromCall == 0 || s.calls >= s.failFromCall) {
 		return ds.CorrelationAuditPage{}, s.err
 	}
 	result := s.page
@@ -67,7 +70,9 @@ func (s *stubSource) QueryCorrelationAuditEvents(_ context.Context, opts ds.Corr
 	if !s.rawPagination {
 		result.PaginationKnown = true
 	}
-	return result, s.err
+	// Below the failFromCall threshold the armed error is suppressed for
+	// this call (the early return above is the only error path).
+	return result, nil
 }
 
 type recordingAuditor struct{ events []*audit.Event }
@@ -419,8 +424,10 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 
 		_, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
 		Expect(auditlifecycle.StateOf(err)).To(Equal(inventory.StateUnavailable))
+		Expect(source.calls).To(BeNumerically(">=", 2), "the served query succeeds and the scan fails")
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal(string(inventory.StateUnavailable)), "the persisted read event must not claim not_found for an unavailable outcome")
+		Expect(auditor.events[0].Detail["total_events"]).To(Equal("2"), "the scan-failure path emits the served page's total, distinguishing it from a query failure")
 	})
 
 	It("UT-AF-2749-017 [BR-AUDIT-005]: wire resource columns backfill the related resource identity", func() {

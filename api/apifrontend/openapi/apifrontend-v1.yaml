@@ -594,7 +594,11 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
         "503":
-          description: Required source is unavailable or the authorization check failed (fail-closed)
+          description: >-
+            Required source is unavailable, the authorization check failed
+            (fail-closed), or the correlation exceeds the 20,000-event
+            case-uniqueness scan bound (reads of such correlations fail
+            closed on every page).
           content:
             application/json:
               schema:

@@ -56,6 +56,18 @@ GET /api/v1/console/audit/lifecycle?correlation_id=<required>&limit=<1-200, defa
    correlation-spans-multiple-cases both map to a state-only `404 not_found`;
    the read never returns another record's events or a partial set.
 
+   Case uniqueness is resolved for the **whole** correlation, not just the
+   served page: every read scans the correlation from offset 0 at a fixed
+   200-event page size (bounded at 100 scan pages = 20,000 events), so a
+   foreign case reference on any page fails the read on every page, and the
+   derived `case_id` is identical on every page. A correlation exceeding the
+   bound fails closed to `503 unavailable` on every page. Cost trade-off:
+   each served page costs `1 + ceil(total/200)` DataStorage queries (a
+   10,000-event correlation walked at limit 50 issues ~51 DS queries per
+   page); correctness of the fail-closed guarantee was chosen over per-page
+   cost. A short-TTL case-resolution cache is a possible follow-up if DS
+   load becomes a problem.
+
 5. **Read-only surface (AU-9)** — GET is the only routable method (Go 1.22
    method-pattern mux); no delete/clear/export path exists in the contract.
 

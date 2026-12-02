@@ -12,6 +12,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/lifecyclephase"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -325,6 +326,8 @@ func relatedResource(source ds.CorrelationAuditEvent) string {
 
 // emitRead records the console audit read itself (CC7.2). The correlation ID
 // is fingerprinted, never echoed raw, mirroring the policyread read events.
+// The middleware-supplied request ID is carried for HTTP-response
+// correlation (#2749 review loop 3, finding 2).
 func (s *Service) emitRead(ctx context.Context, user, correlationID string, state inventory.State, total int, truncated bool) {
 	if s.deps.Auditor == nil {
 		return
@@ -332,6 +335,7 @@ func (s *Service) emitRead(ctx context.Context, user, correlationID string, stat
 	s.deps.Auditor.Emit(ctx, &audit.Event{
 		Type:          audit.EventConsoleAuditLifecycleRead,
 		CorrelationID: correlationID,
+		RequestID:     requestid.FromContext(ctx),
 		UserID:        user,
 		Detail: map[string]string{
 			"result_state":            string(state),
