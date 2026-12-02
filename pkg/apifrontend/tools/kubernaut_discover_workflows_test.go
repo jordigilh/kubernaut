@@ -34,7 +34,9 @@ var _ = Describe("kubernaut_discover_workflows", func() {
 				Expect(err).NotTo(HaveOccurred())
 				kaResult, err := ka.ParseDiscoverWorkflowsResponse(raw)
 				Expect(err).NotTo(HaveOccurred())
-				mockMCP := &ka.MockMCPClient{DiscoverWorkflowsFn: func(context.Context, ka.DiscoverWorkflowsArgs) (*ka.DiscoverWorkflowsResult, error) { return kaResult, nil }}
+				mockMCP := &ka.MockMCPClient{DiscoverWorkflowsFn: func(context.Context, ka.DiscoverWorkflowsArgs) (*ka.DiscoverWorkflowsResult, error) {
+					return kaResult, nil
+				}}
 				result, err := tools.HandleDiscoverWorkflows(ctx, mockMCP, tools.DiscoverWorkflowsArgs{})
 				Expect(err).NotTo(HaveOccurred())
 				wire, err := json.Marshal(result)

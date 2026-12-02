@@ -47,8 +47,8 @@ func (e *emptyState) All() iter.Seq2[string, any] {
 // PhaseGuardToolSets exports the phase guard tool classification sets for
 // consistency testing against tools.SessionDependentTools (#1366 F6).
 var (
-	ExportedMCPDependentTools   = mcpDependentTools
-	ExportedDriverEntryTools    = driverEntryTools
+	ExportedMCPDependentTools    = mcpDependentTools
+	ExportedDriverEntryTools     = driverEntryTools
 	ExportedSessionTerminalTools = sessionTerminalTools
 )
 

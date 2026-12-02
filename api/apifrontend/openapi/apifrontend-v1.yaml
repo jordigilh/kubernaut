@@ -628,6 +628,108 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
+  /api/v1/console/audit/lifecycle:
+    get:
+      operationId: getConsoleAuditLifecycle
+      summary: Read the sanitized remediation lifecycle audit trail by correlation ID
+      description: |
+        Returns one bounded, newest-first page of the typed, sanitized,
+        redacted projection of correlation-scoped audit events (BR-AUDIT-005
+        lifecycle reconstruction; Issue #2749). Strictly read-only (FedRAMP
+        AU-9): GET is the only method; no delete, clear, edit or export path
+        exists anywhere on this contract. Authorization is the narrow
+        `kubernaut_get_audit_trail` SAR grant (the l3-audit persona via the
+        kubernaut-tool-audit ClusterRole, AC-6) — not a general audit
+        entitlement. Ordering is pinned server-side: `event_timestamp DESC,
+        event_id DESC` (newest first, stable event-id tie-break), and
+        `next_cursor` is the only forward mechanism (it encodes the next page
+        offset; `offset` is informational). An invalid, expired or
+        non-forward cursor is a 400, never silent data loss. Per-event human
+        attribution (AU-3): `actor.kind=human` means `actor.name` is the real
+        acting user identity; `acting_user` (payload lineage:
+        acting_user/created_by/delegated_user) takes precedence when both are
+        present and is additionally set for service actors acting on a human's
+        behalf (delegation). `state=stale` is never emitted by this read:
+        audit events are immutable historical records with no source
+        freshness semantics. The projection is an allowlist
+        (`additionalProperties: false` on every schema): no raw event_data,
+        actor IP, error message or chain hash is ever returned.
+        Pages are not snapshots: audit events appended between page requests
+        can shift the content of subsequent offset pages (skips or repeats
+        with no error). Clients detecting drift should restart paging from
+        the first page; `total` changing across pages is the drift signal.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: correlation_id
+          in: query
+          required: true
+          description: Remediation correlation ID (remediation_id / RR name) the lifecycle is reconstructed for
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[A-Za-z0-9._-]+$"
+        - name: limit
+          in: query
+          required: false
+          description: Bounded event page size; defaults to 50 and cannot exceed 200
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque forward continuation token returned by a previous page
+          schema:
+            type: string
+            maxLength: 32
+            pattern: "^[0-9]+$"
+      responses:
+        "200":
+          description: One bounded lifecycle page, including an empty page when the offset is past the end of a resolvable correlation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLifecyclePage"
+        "400":
+          description: Invalid, duplicated or unsupported query parameter, including an invalid forward cursor
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Audit lifecycle read capability (narrow l3-audit grant) denied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Correlation ID is unresolvable, out of scope, or spans multiple remediation cases (fail-closed; never another record's events)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: >-
+            Required source is unavailable, the authorization check failed
+            (fail-closed), or the correlation exceeds the 20,000-event
+            case-uniqueness scan bound (reads of such correlations fail
+            closed on every page).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -891,6 +993,165 @@ components:
         message:
           type: string
           description: Safe generic message without source or target details
+
+    AuditLifecycleActor:
+      type: object
+      required: [kind, name]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [service, human]
+          description: >-
+            human means name is the real acting user identity (actor_type
+            user); service is any service identity.
+        name:
+          type: string
+          description: actor_id (service identity or acting user identity)
+
+    AuditLifecycleEvent:
+      type: object
+      required: [id, version, time, phase, category, type, action, outcome, actor, legal_hold]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Event UUID (ADR-034 event_id)
+        version:
+          type: string
+          description: Schema version of the source audit event
+        time:
+          type: string
+          format: date-time
+          description: Event timestamp, RFC3339 UTC
+        phase:
+          type: string
+          enum: [Signal Processing, Triage, RR Creation, Investigation, Workflow Discovery, Approval, Execution, Effectiveness, Other]
+          description: Lifecycle phase from the canonical audit phase vocabulary
+        category:
+          type: string
+          description: Domain-level event category (ADR-034)
+        type:
+          type: string
+          description: Event type identifier (e.g. gateway.signal.received)
+        action:
+          type: string
+          description: Action performed (ADR-034)
+        outcome:
+          type: string
+          description: Event outcome (success/failure/...)
+        actor:
+          $ref: "#/components/schemas/AuditLifecycleActor"
+        acting_user:
+          type: string
+          description: >-
+            Per-event human attribution (AU-3) from typed payload lineage
+            (acting_user/created_by/delegated_user); empty when the event has
+            no recorded acting human.
+        initiator:
+          type: string
+          description: Identity that initiated the recorded flow, when recorded
+        reviewer:
+          type: string
+          description: Human a delegated decision was made on behalf of, when recorded
+        reason:
+          type: string
+          maxLength: 524
+          description: >-
+            Sanitized recorded decision/failure rationale; truncated with an
+            explicit marker when longer than 512 characters.
+        policy_ref:
+          type: string
+          maxLength: 524
+          description: Sanitized policy provenance reference (e.g. approval policy hash)
+        resource:
+          type: string
+          description: Related resource identity (kind/name) when recorded
+        severity:
+          type: string
+        cluster_id:
+          type: string
+        namespace:
+          type: string
+        legal_hold:
+          type: boolean
+          description: Event is under legal hold (AU-9)
+        retention_days:
+          type: integer
+          minimum: 1
+          description: Per-event retention override in days (AU-11)
+
+    AuditLifecycleRetention:
+      type: object
+      required: [has_legal_hold]
+      additionalProperties: false
+      properties:
+        min_retention_days:
+          type: integer
+          minimum: 1
+          description: Minimum per-event retention across the returned page (AU-11)
+        has_legal_hold:
+          type: boolean
+          description: Any event on the returned page is under legal hold
+
+    AuditLifecyclePaging:
+      type: object
+      required: [total, limit, offset, has_more]
+      additionalProperties: false
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          description: Total events matching the correlation query
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+        offset:
+          type: integer
+          minimum: 0
+          description: Informational; next_cursor is the only forward mechanism
+        has_more:
+          type: boolean
+          description: More pages exist beyond this one
+        next_cursor:
+          type: string
+          description: Opaque forward continuation token; empty on the last page
+
+    AuditLifecyclePage:
+      type: object
+      required: [apiVersion, kind, state, correlation_id, case_id, completeness, truncated, retention, paging, events]
+      additionalProperties: false
+      properties:
+        apiVersion:
+          type: string
+          const: console.kubernaut.ai/v1
+        kind:
+          type: string
+          const: AuditLifecycleList
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        correlation_id:
+          type: string
+          description: The correlation ID this read was scoped to, echoed for verification
+        case_id:
+          type: string
+          description: Derived remediation case ID (defaults to the correlation ID)
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: partial while more pages exist — a single page never implies completeness
+        truncated:
+          type: boolean
+          description: True when this page was truncated by the paging limit
+        retention:
+          $ref: "#/components/schemas/AuditLifecycleRetention"
+        paging:
+          $ref: "#/components/schemas/AuditLifecyclePaging"
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLifecycleEvent"
 
     ManagedScope:
       type: object

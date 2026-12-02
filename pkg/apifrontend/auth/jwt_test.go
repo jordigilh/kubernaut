@@ -1098,10 +1098,10 @@ var _ = Describe("Auth", func() {
 
 			claims := map[string]interface{}{
 				"iss":                "https://unknown-issuer.example.com",
-				"sub":               "alice",
-				"aud":               []string{"test"},
-				"exp":               time.Now().Add(time.Hour).Unix(),
-				"iat":               time.Now().Unix(),
+				"sub":                "alice",
+				"aud":                []string{"test"},
+				"exp":                time.Now().Add(time.Hour).Unix(),
+				"iat":                time.Now().Unix(),
 				"preferred_username": "alice",
 			}
 			token := kp.signToken(claims)

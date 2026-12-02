@@ -348,8 +348,8 @@ var _ = Describe("InvokeAction (G3: Args + Identity)", func() {
 			client = ka.NewSDKMCPClient(ts.URL+"/mcp", httpClient, nil, logr.Discard())
 
 			_, err := client.InvokeAction(withIdentityCtx("dev@kubernaut.ai", []string{"dev-team", "viewers"}), ka.InvokeActionArgs{
-				RRID:   "prod/rr-crash-789",
-				Action: "message",
+				RRID:    "prod/rr-crash-789",
+				Action:  "message",
 				Message: "Can you check the recent deployment?",
 			})
 			Expect(err).NotTo(HaveOccurred())

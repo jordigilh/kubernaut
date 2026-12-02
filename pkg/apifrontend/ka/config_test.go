@@ -18,7 +18,7 @@ var _ = Describe("ParseDiscoverWorkflowsResponse — name mapping", func() {
 			}
 			payload := map[string]any{key: map[string]any{
 				idKey: "catalog-id-2496", "workflow_name": "increase-memory", "workflow_selection_confidence": 0.,
-				"repeat_justification": map[string]any{"evidence_basis": "Current limit", "prior_outcome_relevance": "Prior Full zero", "expected_mechanism": "Increase limit"},
+				"repeat_justification":   map[string]any{"evidence_basis": "Current limit", "prior_outcome_relevance": "Prior Full zero", "expected_mechanism": "Increase limit"},
 				"prior_remediation_uids": []any{"private-prior-2496"}, "parameters": map[string]any{"PASSWORD": "private-parameter-2496"},
 			}}
 			if envelope {

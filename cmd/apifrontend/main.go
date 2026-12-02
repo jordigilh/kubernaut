@@ -24,6 +24,7 @@ import (
 	"github.com/jordigilh/kubernaut/internal/version"
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
@@ -812,6 +813,11 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return handler.RouterConfig{}, nil, err
 	}
 
+	consoleAuditLifecycleHandler, err := newConsoleAuditLifecycleHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -821,22 +827,47 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 			AgentCardHandler: p.AgentCardHandler,
 			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
 		},
-		AuthMiddleware:             p.AuthMiddleware,
-		PreAuthMiddleware:          p.PreAuthMW,
-		PostAuthMiddleware:         p.PostAuthMW,
-		ReadyChecker:               handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
-		SSETracker:                 buildSSETracker(cfg, metricsReg),
-		StatusHandler:              statusHandler,
-		ConsoleAccessHandler:       consoleAccessHandler,
-		ConsolePolicyReadHandler:   consolePolicyReadHandler,
-		ConsoleWorkflowReadHandler: consoleWorkflowReadHandler,
-		Draining:                   p.Draining,
+		AuthMiddleware:               p.AuthMiddleware,
+		PreAuthMiddleware:            p.PreAuthMW,
+		PostAuthMiddleware:           p.PostAuthMW,
+		ReadyChecker:                 handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		SSETracker:                   buildSSETracker(cfg, metricsReg),
+		StatusHandler:                statusHandler,
+		ConsoleAccessHandler:         consoleAccessHandler,
+		ConsolePolicyReadHandler:     consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler:   consoleWorkflowReadHandler,
+		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
+		Draining:                     p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
 	if err != nil {
 		return routerCfg, nil, err
 	}
 	return routerCfg, router, nil
+}
+
+// newConsoleAuditLifecycleHandler constructs the #2749 Console correlation-ID
+// lifecycle audit read handler. Built from the production DS client and the
+// per-tool SAR authorizer (narrow kubernaut_get_audit_trail grant, AC-6);
+// degrades to a nil handler (route not registered, state-only unavailable)
+// when the DS client is unavailable. Extracted from buildRouterConfig during
+// the #2751/#2749 merge to keep the funlen budget; the construction-failure
+// path still fails startup, unchanged from #2749.
+func newConsoleAuditLifecycleHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var consoleAuditLifecycleHandler http.Handler
+	if p.HDeps.Backends != nil && p.HDeps.Backends.DSClient != nil {
+		auditLifecycleService, err := auditlifecycle.NewService(auditlifecycle.Dependencies{
+			Source:     p.HDeps.Backends.DSClient,
+			Authorizer: p.HDeps.Authorizer,
+			Auditor:    p.HDeps.Auditor,
+			Logger:     logger,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create Console audit lifecycle service: %w", err)
+		}
+		consoleAuditLifecycleHandler = handler.NewConsoleAuditLifecycleHandler(auditLifecycleService, logger)
+	}
+	return consoleAuditLifecycleHandler, nil
 }
 
 // newConsoleWorkflowReadHandler constructs the #2751 Console workflow-catalog

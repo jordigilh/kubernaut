@@ -70,9 +70,9 @@ func newUnstructuredEndpoints(ns, name string, addresses []interface{}) *unstruc
 }
 
 var kubectlGVRs = map[schema.GroupVersionResource]string{
-	{Group: "", Version: "v1", Resource: "services"}:  "ServiceList",
-	{Group: "", Version: "v1", Resource: "secrets"}:   "SecretList",
-	{Group: "", Version: "v1", Resource: "endpoints"}: "EndpointsList",
+	{Group: "", Version: "v1", Resource: "services"}:        "ServiceList",
+	{Group: "", Version: "v1", Resource: "secrets"}:         "SecretList",
+	{Group: "", Version: "v1", Resource: "endpoints"}:       "EndpointsList",
 	{Group: "apps", Version: "v1", Resource: "deployments"}: "DeploymentList",
 }
 

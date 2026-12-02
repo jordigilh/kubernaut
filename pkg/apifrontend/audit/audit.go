@@ -93,6 +93,10 @@ const (
 	EventConsoleManagedResourceGetRead  EventType = "console.managed_resource_get_read"
 	EventConsoleWorkflowListRead        EventType = "console.workflow_list_read"
 	EventConsoleWorkflowGetRead         EventType = "console.workflow_get_read"
+
+	// Authenticated, read-only Console correlation-ID lifecycle audit read
+	// (Issue #2749, BR-AUDIT-005 reconstruction, AU-2/AU-3/AU-9, AC-6).
+	EventConsoleAuditLifecycleRead EventType = "console.audit_lifecycle_read"
 )
 
 // Event represents a SOC2-compatible audit event.
