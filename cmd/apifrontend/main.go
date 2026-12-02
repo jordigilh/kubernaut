@@ -35,6 +35,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/streaming"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 )
@@ -806,6 +807,11 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	}
 	consolePolicyReadHandler := handler.NewConsolePolicyReadHandler(projectionService, logger)
 
+	consoleWorkflowReadHandler, err := newConsoleWorkflowReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -815,21 +821,45 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 			AgentCardHandler: p.AgentCardHandler,
 			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
 		},
-		AuthMiddleware:           p.AuthMiddleware,
-		PreAuthMiddleware:        p.PreAuthMW,
-		PostAuthMiddleware:       p.PostAuthMW,
-		ReadyChecker:             handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
-		SSETracker:               buildSSETracker(cfg, metricsReg),
-		StatusHandler:            statusHandler,
-		ConsoleAccessHandler:     consoleAccessHandler,
-		ConsolePolicyReadHandler: consolePolicyReadHandler,
-		Draining:                 p.Draining,
+		AuthMiddleware:             p.AuthMiddleware,
+		PreAuthMiddleware:          p.PreAuthMW,
+		PostAuthMiddleware:         p.PostAuthMW,
+		ReadyChecker:               handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		SSETracker:                 buildSSETracker(cfg, metricsReg),
+		StatusHandler:              statusHandler,
+		ConsoleAccessHandler:       consoleAccessHandler,
+		ConsolePolicyReadHandler:   consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler: consoleWorkflowReadHandler,
+		Draining:                   p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
 	if err != nil {
 		return routerCfg, nil, err
 	}
 	return routerCfg, router, nil
+}
+
+// newConsoleWorkflowReadHandler constructs the #2751 Console workflow-catalog
+// read handler. The service is always constructed; a nil source or missing
+// authorizer fails every read closed (unavailable/forbidden) rather than
+// widening the projection.
+func newConsoleWorkflowReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var deps workflowread.Dependencies
+	if p.HDeps.Backends != nil {
+		deps = workflowread.Dependencies{
+			Source:  p.HDeps.Backends.WorkflowCatalogSource,
+			Auditor: p.HDeps.Auditor,
+			Logger:  logger,
+		}
+		if readAuthorizer, ok := p.HDeps.Authorizer.(workflowread.Authorizer); ok {
+			deps.Authorizer = readAuthorizer
+		}
+	}
+	workflowService, err := workflowread.NewService(workflowread.Config{}, deps)
+	if err != nil {
+		return nil, fmt.Errorf("create Console workflow-read service: %w", err)
+	}
+	return handler.NewConsoleWorkflowReadHandler(workflowService, logger), nil
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

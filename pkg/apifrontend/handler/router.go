@@ -35,7 +35,11 @@ type RouterConfig struct {
 	// ConsolePolicyReadHandler serves the authenticated policy/scope and
 	// managed-resource projections. Registered only when non-nil.
 	ConsolePolicyReadHandler http.Handler
-	Draining                 *atomic.Bool
+	// ConsoleWorkflowReadHandler serves the authenticated workflow-catalog
+	// list and exact-version detail reads (#2751). Registered only when
+	// non-nil, same authenticated middleware tier as the policy reads.
+	ConsoleWorkflowReadHandler http.Handler
+	Draining                   *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -163,6 +167,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) { //nolint:gocritic // hu
 	}
 
 	registerConsolePolicyReadRoutes(mux, &cfg, maxBytes)
+	registerConsoleWorkflowReadRoutes(mux, &cfg, maxBytes)
 
 	recoverLogger := cfg.Logger
 	if recoverLogger.GetSink() == nil {
@@ -187,6 +192,22 @@ func registerConsolePolicyReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxB
 	mux.Handle("GET /api/v1/console/policies/scope", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources/{resourceID}", consoleReadChain)
+}
+
+func registerConsoleWorkflowReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleWorkflowReadHandler == nil {
+		return
+	}
+	innerConsoleRead := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleWorkflowReadHandler))
+	if cfg.PostAuthMiddleware != nil {
+		innerConsoleRead = cfg.PostAuthMiddleware(innerConsoleRead)
+	}
+	consoleReadChain := cfg.AuthMiddleware(innerConsoleRead)
+	if cfg.PreAuthMiddleware != nil {
+		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
+	}
+	mux.Handle("GET /api/v1/console/workflows", consoleReadChain)
+	mux.Handle("GET /api/v1/console/workflows/{workflowID}", consoleReadChain)
 }
 
 // maxBodyMiddleware limits request body size to prevent resource exhaustion.

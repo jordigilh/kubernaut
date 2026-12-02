@@ -1,0 +1,87 @@
+# Test Plan: AF Console Workflow Catalog Read Projection
+
+**Issue**: [#2751](https://github.com/jordigilh/kubernaut/issues/2751)
+**Console consumer**: [kubernaut-console#113](https://github.com/jordigilh/kubernaut-console/issues/113) (draft PR kubernaut-console#211)
+**Pattern authority**: DD-AF-018 / #2584 / #2604 (authenticated AF Console read projections)
+**Contract of record**: [issue #2751 comment](https://github.com/jordigilh/kubernaut/issues/2751#issuecomment-7334033954); OpenAPI spec `api/apifrontend/openapi/apifrontend-v1.yaml` is the single source of truth.
+
+## 1. Scope
+
+Read-only Console workflow catalog list/detail over the etcd
+`RemediationWorkflow`/`ActionType` CRDs (DD-WORKFLOW-018 sole source of truth;
+the retired DataStorage workflow REST API and the agent-session-scoped
+`list_workflows` MCP tool are explicitly not used).
+
+Tested:
+
+- `pkg/apifrontend/workflowread` (new): projection service, authorization,
+  filters, paging, exact-version detail semantics, audit emission.
+- `pkg/apifrontend/handler`: authenticated REST handlers, router registration,
+  wire states, OpenAPI schema conformance.
+- `pkg/apifrontend/audit`: typed event union entries and payload mapping.
+- `cmd/apifrontend`: production dependency wiring and typed-scheme coverage.
+- `api/apifrontend/openapi/apifrontend-v1.yaml`, `api/openapi/data-storage-v1.yaml`
+  (regenerated artifacts included).
+
+## 2. Read-source spike decision
+
+DS-fronting-CRDs is retired (BR-STORAGE-038..042; DD-WORKFLOW-018/019).
+Decision: AF-owned sanitized typed projection reading the CRDs directly
+through AF's bounded typed Kubernetes client. Exact id+version lookup is
+native (`status.workflowId` + `spec.version` are stored fields).
+
+## 3. Contract decisions
+
+| Decision | Contract |
+|---|---|
+| Routes | `GET /api/v1/console/workflows`, `GET /api/v1/console/workflows/{workflowId}?version=` |
+| Detail semantics | Exact id+version pair only; absent/unknown/mismatched version = `404 not_found`, never latest/first-record |
+| Fields | Stored only; absent = omitted. `id`, `version`, `name`, `description` (what), `applicability` (whenToUse), `actionType` `{name, description?}` (singular; description from ActionType CR), `status` (catalogStatus), `createdAt`, `registeredAt`, detail adds `whenNotToUse`, `preconditions` |
+| Status vocabulary | CRD enum: Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded |
+| Filters (v1) | `status`, `actionType` (server-side, validated); `limit`/`cursor` paging; unknown params = 400 |
+| Capabilities | `kubernaut_list_workflows`, `kubernaut_get_workflow` (SAR, like #2604); service accounts rejected |
+| Errors | 401 unauthenticated · 403 denied/SA · 404 missing/unknown-version (indistinguishable) · 400 invalid request (RFC 7807) · 503 unavailable (fail-closed) |
+| Completeness | Records without a resolvable identity are skipped and reported `completeness=partial`; ActionType read failure omits descriptions but keeps the page complete |
+
+## 4. Control objectives
+
+- **FedRAMP AU-2/AU-3**: one typed audit event for every authenticated read
+  (success, empty, forbidden, not_found, unavailable), actor attribution,
+  fingerprint-only payloads.
+- **FedRAMP AC-6 / SOC2**: distinct named capability SARs; deny-by-default;
+  service-account rejection; no catalog read implied by other rights.
+- **FedRAMP SI-10 / OWASP ASVS 5.2 (V5 Validation)**: query parameters
+  validated against canonical vocabularies; OpenAPI schema conformance tests
+  prove served responses match the versioned contract with
+  `additionalProperties: false`.
+- **Fail-closed (ASVS 7.5 error handling)**: source failures, authorizer
+  failures, and cursor overrun return state-only unavailable responses; no
+  partial success, no synthesized fields, no existence oracle (authorization
+  precedes id classification on detail reads).
+
+## 5. Implemented test additions
+
+| Location | Evidence | Control objective |
+|---|---|---|
+| `pkg/apifrontend/workflowread/service_2751_test.go` | UT-AF-2751-AUTH-001..005, LIST-001..008, GET-001..005, AUDIT-001..002 | AC-6, AU-2/AU-3, BR-WORKFLOW-006/007 |
+| `pkg/apifrontend/handler/console_workflowread_router_2751_test.go` | IT-AF-2751-ROUTE-001, HTTP-001..006, AUDIT-001 | wiring, wire states, audit |
+| `pkg/apifrontend/handler/console_workflowread_openapi_2751_test.go` | IT-AF-2751-OPENAPI-001..004 | SI-10, BR-API-001 |
+| `pkg/apifrontend/audit/store_adapter_2751_test.go` | IT-AF-2751-AUDIT (table), UT-AF-2751-AUDIT-UNION-001 | AU-2/AU-3, CC7.2 |
+| `cmd/apifrontend/workflowread_wiring_2751_test.go` | IT-AF-2751-WIRING-001..003 | CHECKPOINT W wiring proof |
+
+## 6. Wiring manifest (CHECKPOINT W)
+
+| Component | Production entry point | Wiring code location | IT test |
+|---|---|---|---|
+| `workflowread.KubernetesSource` | `buildWorkflowReadDeps` from `buildBackendDeps` | `cmd/apifrontend/backend_deps.go` | IT-AF-2751-WIRING-001/002 |
+| `workflowread.Service` + `ConsoleWorkflowReadHandler` | `buildRouterConfig` | `cmd/apifrontend/main.go` (`ConsoleWorkflowReadHandler`), `pkg/apifrontend/handler/router.go` (`registerConsoleWorkflowReadRoutes`) | IT-AF-2751-ROUTE-001 |
+| Typed audit events | `pkg/apifrontend/audit` union → DataStorage | `store_adapter.go` payload builders + regenerated ogen client | IT-AF-2751-AUDIT |
+
+## 7. Out of scope / follow-ups
+
+- Operator-repo: add `actiontypes` read to AF's trusted workflow-catalog grant
+  (descriptions degrade to omitted without it) and the
+  `kubernaut_list_workflows`/`kubernaut_get_workflow` capability
+  resourceNames on `kubernaut-console-reader` (persona mapping, operator#662).
+- E2E against a live cluster rides the existing AF E2E lanes (routes are
+  registered behind the same authenticated middleware tier).

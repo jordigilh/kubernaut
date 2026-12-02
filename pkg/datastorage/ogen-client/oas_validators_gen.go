@@ -4484,6 +4484,307 @@ func (s ApifrontendConsolePolicyScopeReadPayloadResultState) Validate() error {
 	}
 }
 
+func (s *ApifrontendConsoleWorkflowGetReadPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.ClusterID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     1,
+					MinLengthSet:  true,
+					MaxLength:     253,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "cluster_id",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := s.ResultState.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "result_state",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := (validate.String{
+			MinLength:     1,
+			MinLengthSet:  true,
+			MaxLength:     128,
+			MaxLengthSet:  true,
+			Email:         false,
+			Hostname:      false,
+			Regex:         nil,
+			MinNumeric:    0,
+			MinNumericSet: false,
+			MaxNumeric:    0,
+			MaxNumericSet: false,
+		}).Validate(string(s.ResourceFingerprint)); err != nil {
+			return errors.Wrap(err, "string")
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "resource_fingerprint",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RequestID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     255,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "request_id",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendConsoleWorkflowGetReadPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.console.workflow_get_read":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s ApifrontendConsoleWorkflowGetReadPayloadResultState) Validate() error {
+	switch s {
+	case "success":
+		return nil
+	case "empty":
+		return nil
+	case "partial":
+		return nil
+	case "stale":
+		return nil
+	case "unavailable":
+		return nil
+	case "forbidden":
+		return nil
+	case "not_found":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendConsoleWorkflowListReadPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.ClusterID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     1,
+					MinLengthSet:  true,
+					MaxLength:     253,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "cluster_id",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := s.ResultState.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "result_state",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.FilterFingerprint.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     128,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "filter_fingerprint",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RequestID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     255,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "request_id",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendConsoleWorkflowListReadPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.console.workflow_list_read":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s ApifrontendConsoleWorkflowListReadPayloadResultState) Validate() error {
+	switch s {
+	case "success":
+		return nil
+	case "empty":
+		return nil
+	case "partial":
+		return nil
+	case "stale":
+		return nil
+	case "unavailable":
+		return nil
+	case "forbidden":
+		return nil
+	case "not_found":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
 func (s *ApifrontendImpersonationCreatedPayload) Validate() error {
 	if s == nil {
 		return validate.ErrNilPointer
@@ -6324,6 +6625,16 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleWorkflowListReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleWorkflowGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
 		if err := s.DatastorageRatelimitDeniedPayload.Validate(); err != nil {
 			return err
@@ -7132,6 +7443,16 @@ func (s AuditEventRequestEventData) Validate() error {
 		return nil
 	case ApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleManagedResourceGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleWorkflowListReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleWorkflowGetReadPayload.Validate(); err != nil {
 			return err
 		}
 		return nil

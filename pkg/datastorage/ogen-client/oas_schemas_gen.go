@@ -7985,6 +7985,362 @@ func (s *ApifrontendConsolePolicyScopeReadPayloadResultState) UnmarshalText(data
 	}
 }
 
+// Authenticated Console workflow-catalog exact-version read result (BR-AUDIT-005, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleWorkflowGetReadPayload
+type ApifrontendConsoleWorkflowGetReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleWorkflowGetReadPayloadEventType `json:"event_type"`
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected
+	// before a cluster identity could be validated.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleWorkflowGetReadPayloadResultState `json:"result_state"`
+	// Opaque exact id+version fingerprint, never a returned object or raw target.
+	ResourceFingerprint string `json:"resource_fingerprint"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) GetEventType() ApifrontendConsoleWorkflowGetReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) GetResultState() ApifrontendConsoleWorkflowGetReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetResourceFingerprint returns the value of ResourceFingerprint.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) GetResourceFingerprint() string {
+	return s.ResourceFingerprint
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) SetEventType(val ApifrontendConsoleWorkflowGetReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) SetResultState(val ApifrontendConsoleWorkflowGetReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetResourceFingerprint sets the value of ResourceFingerprint.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) SetResourceFingerprint(val string) {
+	s.ResourceFingerprint = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleWorkflowGetReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleWorkflowGetReadPayloadEventType string
+
+const (
+	ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead ApifrontendConsoleWorkflowGetReadPayloadEventType = "apifrontend.console.workflow_get_read"
+)
+
+// AllValues returns all ApifrontendConsoleWorkflowGetReadPayloadEventType values.
+func (ApifrontendConsoleWorkflowGetReadPayloadEventType) AllValues() []ApifrontendConsoleWorkflowGetReadPayloadEventType {
+	return []ApifrontendConsoleWorkflowGetReadPayloadEventType{
+		ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleWorkflowGetReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleWorkflowGetReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleWorkflowGetReadPayloadEventType(data) {
+	case ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleWorkflowGetReadPayloadResultState string
+
+const (
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateSuccess     ApifrontendConsoleWorkflowGetReadPayloadResultState = "success"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateEmpty       ApifrontendConsoleWorkflowGetReadPayloadResultState = "empty"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStatePartial     ApifrontendConsoleWorkflowGetReadPayloadResultState = "partial"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateStale       ApifrontendConsoleWorkflowGetReadPayloadResultState = "stale"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateUnavailable ApifrontendConsoleWorkflowGetReadPayloadResultState = "unavailable"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateForbidden   ApifrontendConsoleWorkflowGetReadPayloadResultState = "forbidden"
+	ApifrontendConsoleWorkflowGetReadPayloadResultStateNotFound    ApifrontendConsoleWorkflowGetReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleWorkflowGetReadPayloadResultState values.
+func (ApifrontendConsoleWorkflowGetReadPayloadResultState) AllValues() []ApifrontendConsoleWorkflowGetReadPayloadResultState {
+	return []ApifrontendConsoleWorkflowGetReadPayloadResultState{
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateSuccess,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateEmpty,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStatePartial,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateStale,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateUnavailable,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateForbidden,
+		ApifrontendConsoleWorkflowGetReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleWorkflowGetReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleWorkflowGetReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleWorkflowGetReadPayloadResultState(data) {
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateStale:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleWorkflowGetReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleWorkflowGetReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Authenticated Console workflow-catalog list read result (BR-AUDIT-005, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleWorkflowListReadPayload
+type ApifrontendConsoleWorkflowListReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleWorkflowListReadPayloadEventType `json:"event_type"`
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected
+	// before a cluster identity could be validated.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleWorkflowListReadPayloadResultState `json:"result_state"`
+	// Opaque normalized filter fingerprint, never raw query values.
+	FilterFingerprint OptString `json:"filter_fingerprint"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleWorkflowListReadPayload) GetEventType() ApifrontendConsoleWorkflowListReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsoleWorkflowListReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleWorkflowListReadPayload) GetResultState() ApifrontendConsoleWorkflowListReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetFilterFingerprint returns the value of FilterFingerprint.
+func (s *ApifrontendConsoleWorkflowListReadPayload) GetFilterFingerprint() OptString {
+	return s.FilterFingerprint
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleWorkflowListReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleWorkflowListReadPayload) SetEventType(val ApifrontendConsoleWorkflowListReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsoleWorkflowListReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleWorkflowListReadPayload) SetResultState(val ApifrontendConsoleWorkflowListReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetFilterFingerprint sets the value of FilterFingerprint.
+func (s *ApifrontendConsoleWorkflowListReadPayload) SetFilterFingerprint(val OptString) {
+	s.FilterFingerprint = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleWorkflowListReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleWorkflowListReadPayloadEventType string
+
+const (
+	ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead ApifrontendConsoleWorkflowListReadPayloadEventType = "apifrontend.console.workflow_list_read"
+)
+
+// AllValues returns all ApifrontendConsoleWorkflowListReadPayloadEventType values.
+func (ApifrontendConsoleWorkflowListReadPayloadEventType) AllValues() []ApifrontendConsoleWorkflowListReadPayloadEventType {
+	return []ApifrontendConsoleWorkflowListReadPayloadEventType{
+		ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleWorkflowListReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleWorkflowListReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleWorkflowListReadPayloadEventType(data) {
+	case ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead:
+		*s = ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleWorkflowListReadPayloadResultState string
+
+const (
+	ApifrontendConsoleWorkflowListReadPayloadResultStateSuccess     ApifrontendConsoleWorkflowListReadPayloadResultState = "success"
+	ApifrontendConsoleWorkflowListReadPayloadResultStateEmpty       ApifrontendConsoleWorkflowListReadPayloadResultState = "empty"
+	ApifrontendConsoleWorkflowListReadPayloadResultStatePartial     ApifrontendConsoleWorkflowListReadPayloadResultState = "partial"
+	ApifrontendConsoleWorkflowListReadPayloadResultStateStale       ApifrontendConsoleWorkflowListReadPayloadResultState = "stale"
+	ApifrontendConsoleWorkflowListReadPayloadResultStateUnavailable ApifrontendConsoleWorkflowListReadPayloadResultState = "unavailable"
+	ApifrontendConsoleWorkflowListReadPayloadResultStateForbidden   ApifrontendConsoleWorkflowListReadPayloadResultState = "forbidden"
+	ApifrontendConsoleWorkflowListReadPayloadResultStateNotFound    ApifrontendConsoleWorkflowListReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleWorkflowListReadPayloadResultState values.
+func (ApifrontendConsoleWorkflowListReadPayloadResultState) AllValues() []ApifrontendConsoleWorkflowListReadPayloadResultState {
+	return []ApifrontendConsoleWorkflowListReadPayloadResultState{
+		ApifrontendConsoleWorkflowListReadPayloadResultStateSuccess,
+		ApifrontendConsoleWorkflowListReadPayloadResultStateEmpty,
+		ApifrontendConsoleWorkflowListReadPayloadResultStatePartial,
+		ApifrontendConsoleWorkflowListReadPayloadResultStateStale,
+		ApifrontendConsoleWorkflowListReadPayloadResultStateUnavailable,
+		ApifrontendConsoleWorkflowListReadPayloadResultStateForbidden,
+		ApifrontendConsoleWorkflowListReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleWorkflowListReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleWorkflowListReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleWorkflowListReadPayloadResultState(data) {
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateStale:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleWorkflowListReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleWorkflowListReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // K8s impersonation created event payload (apifrontend.impersonation.created) — impersonated
 // client created for user (SOC2 CC6.1, Issue.
 // Ref: #/components/schemas/ApifrontendImpersonationCreatedPayload
@@ -11740,6 +12096,8 @@ type AuditEventEventData struct {
 	ApifrontendConsolePolicyScopeReadPayload         ApifrontendConsolePolicyScopeReadPayload
 	ApifrontendConsoleManagedResourceListReadPayload ApifrontendConsoleManagedResourceListReadPayload
 	ApifrontendConsoleManagedResourceGetReadPayload  ApifrontendConsoleManagedResourceGetReadPayload
+	ApifrontendConsoleWorkflowListReadPayload        ApifrontendConsoleWorkflowListReadPayload
+	ApifrontendConsoleWorkflowGetReadPayload         ApifrontendConsoleWorkflowGetReadPayload
 	DatastorageRatelimitDeniedPayload                DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                     GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                     GatewayConfigRejectedPayload
@@ -11916,6 +12274,8 @@ const (
 	ApifrontendConsolePolicyScopeReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.policy_scope_read"
 	ApifrontendConsoleManagedResourceListReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.managed_resource_list_read"
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventEventData               AuditEventEventDataType = "apifrontend.console.managed_resource_get_read"
+	ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.console.workflow_list_read"
+	ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.workflow_get_read"
 	DatastorageRatelimitDeniedPayloadAuditEventEventData                             AuditEventEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.rejected"
@@ -12502,6 +12862,16 @@ func (s AuditEventEventData) IsApifrontendConsoleManagedResourceListReadPayload(
 // IsApifrontendConsoleManagedResourceGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleManagedResourceGetReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleManagedResourceGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleManagedResourceGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleWorkflowListReadPayload reports whether AuditEventEventData is ApifrontendConsoleWorkflowListReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleWorkflowListReadPayload() bool {
+	return s.Type == ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleWorkflowGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleWorkflowGetReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleWorkflowGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventEventData is DatastorageRatelimitDeniedPayload.
@@ -15107,6 +15477,48 @@ func NewApifrontendConsoleManagedResourceGetReadPayloadAuditEventEventData(v Api
 	return s
 }
 
+// SetApifrontendConsoleWorkflowListReadPayload sets AuditEventEventData to ApifrontendConsoleWorkflowListReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleWorkflowListReadPayload(v ApifrontendConsoleWorkflowListReadPayload) {
+	s.Type = ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData
+	s.ApifrontendConsoleWorkflowListReadPayload = v
+}
+
+// GetApifrontendConsoleWorkflowListReadPayload returns ApifrontendConsoleWorkflowListReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleWorkflowListReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleWorkflowListReadPayload() (v ApifrontendConsoleWorkflowListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleWorkflowListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleWorkflowListReadPayload, true
+}
+
+// NewApifrontendConsoleWorkflowListReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleWorkflowListReadPayload.
+func NewApifrontendConsoleWorkflowListReadPayloadAuditEventEventData(v ApifrontendConsoleWorkflowListReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleWorkflowListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleWorkflowGetReadPayload sets AuditEventEventData to ApifrontendConsoleWorkflowGetReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleWorkflowGetReadPayload(v ApifrontendConsoleWorkflowGetReadPayload) {
+	s.Type = ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData
+	s.ApifrontendConsoleWorkflowGetReadPayload = v
+}
+
+// GetApifrontendConsoleWorkflowGetReadPayload returns ApifrontendConsoleWorkflowGetReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleWorkflowGetReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleWorkflowGetReadPayload() (v ApifrontendConsoleWorkflowGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleWorkflowGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleWorkflowGetReadPayload, true
+}
+
+// NewApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleWorkflowGetReadPayload.
+func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData(v ApifrontendConsoleWorkflowGetReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleWorkflowGetReadPayload(v)
+	return s
+}
+
 // SetDatastorageRatelimitDeniedPayload sets AuditEventEventData to DatastorageRatelimitDeniedPayload.
 func (s *AuditEventEventData) SetDatastorageRatelimitDeniedPayload(v DatastorageRatelimitDeniedPayload) {
 	s.Type = DatastorageRatelimitDeniedPayloadAuditEventEventData
@@ -16157,6 +16569,8 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsolePolicyScopeReadPayload         ApifrontendConsolePolicyScopeReadPayload
 	ApifrontendConsoleManagedResourceListReadPayload ApifrontendConsoleManagedResourceListReadPayload
 	ApifrontendConsoleManagedResourceGetReadPayload  ApifrontendConsoleManagedResourceGetReadPayload
+	ApifrontendConsoleWorkflowListReadPayload        ApifrontendConsoleWorkflowListReadPayload
+	ApifrontendConsoleWorkflowGetReadPayload         ApifrontendConsoleWorkflowGetReadPayload
 	DatastorageRatelimitDeniedPayload                DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                     GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                     GatewayConfigRejectedPayload
@@ -16333,6 +16747,8 @@ const (
 	ApifrontendConsolePolicyScopeReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.policy_scope_read"
 	ApifrontendConsoleManagedResourceListReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.managed_resource_list_read"
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData                      AuditEventRequestEventDataType = "apifrontend.console.managed_resource_get_read"
+	ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.console.workflow_list_read"
+	ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.workflow_get_read"
 	DatastorageRatelimitDeniedPayloadAuditEventRequestEventData                                    AuditEventRequestEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.rejected"
@@ -16919,6 +17335,16 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleManagedResourceListReadP
 // IsApifrontendConsoleManagedResourceGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleManagedResourceGetReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleManagedResourceGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleWorkflowListReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleWorkflowListReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleWorkflowListReadPayload() bool {
+	return s.Type == ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleWorkflowGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleWorkflowGetReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleWorkflowGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventRequestEventData is DatastorageRatelimitDeniedPayload.
@@ -19521,6 +19947,48 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleManagedResourceGetReadP
 func NewApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleManagedResourceGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleManagedResourceGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleWorkflowListReadPayload sets AuditEventRequestEventData to ApifrontendConsoleWorkflowListReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleWorkflowListReadPayload(v ApifrontendConsoleWorkflowListReadPayload) {
+	s.Type = ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleWorkflowListReadPayload = v
+}
+
+// GetApifrontendConsoleWorkflowListReadPayload returns ApifrontendConsoleWorkflowListReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleWorkflowListReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleWorkflowListReadPayload() (v ApifrontendConsoleWorkflowListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleWorkflowListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleWorkflowListReadPayload, true
+}
+
+// NewApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleWorkflowListReadPayload.
+func NewApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData(v ApifrontendConsoleWorkflowListReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleWorkflowListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleWorkflowGetReadPayload sets AuditEventRequestEventData to ApifrontendConsoleWorkflowGetReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleWorkflowGetReadPayload(v ApifrontendConsoleWorkflowGetReadPayload) {
+	s.Type = ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleWorkflowGetReadPayload = v
+}
+
+// GetApifrontendConsoleWorkflowGetReadPayload returns ApifrontendConsoleWorkflowGetReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleWorkflowGetReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleWorkflowGetReadPayload() (v ApifrontendConsoleWorkflowGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleWorkflowGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleWorkflowGetReadPayload, true
+}
+
+// NewApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleWorkflowGetReadPayload.
+func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleWorkflowGetReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleWorkflowGetReadPayload(v)
 	return s
 }
 

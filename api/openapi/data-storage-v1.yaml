@@ -2062,6 +2062,8 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsolePolicyScopeReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleManagedResourceListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleManagedResourceGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleWorkflowListReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleWorkflowGetReadPayload'
             - $ref: '#/components/schemas/DatastorageRatelimitDeniedPayload'
             - $ref: '#/components/schemas/GatewayConfigReloadedPayload'
             - $ref: '#/components/schemas/GatewayConfigRejectedPayload'
@@ -2240,6 +2242,8 @@ components:
               'apifrontend.console.policy_scope_read': '#/components/schemas/ApifrontendConsolePolicyScopeReadPayload'
               'apifrontend.console.managed_resource_list_read': '#/components/schemas/ApifrontendConsoleManagedResourceListReadPayload'
               'apifrontend.console.managed_resource_get_read': '#/components/schemas/ApifrontendConsoleManagedResourceGetReadPayload'
+              'apifrontend.console.workflow_list_read': '#/components/schemas/ApifrontendConsoleWorkflowListReadPayload'
+              'apifrontend.console.workflow_get_read': '#/components/schemas/ApifrontendConsoleWorkflowGetReadPayload'
               # Issue #2285: CA hot-reload audit-trail parity (GAP-11 onReload
               # callback wired into the 8 remaining StartCAFileWatcher callers;
               # gateway.config.{reloaded,rejected} and
@@ -8453,6 +8457,65 @@ components:
           minLength: 1
           maxLength: 128
           description: Opaque exact-resource fingerprint, never a returned object or raw target
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleWorkflowListReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, cluster_id, result_state]
+      description: Authenticated Console workflow-catalog list read result (BR-AUDIT-005, AU-2/AU-3, Issue #2751)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.workflow_list_read']
+          description: Event type for discriminator (matches parent event_type)
+        cluster_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        filter_fingerprint:
+          type: string
+          maxLength: 128
+          description: Opaque normalized filter fingerprint, never raw query values
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleWorkflowGetReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, cluster_id, result_state, resource_fingerprint]
+      description: Authenticated Console workflow-catalog exact-version read result (BR-AUDIT-005, AU-2/AU-3, Issue #2751)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.workflow_get_read']
+          description: Event type for discriminator (matches parent event_type)
+        cluster_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        resource_fingerprint:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Opaque exact id+version fingerprint, never a returned object or raw target
         request_id:
           type: string
           maxLength: 255

@@ -91,6 +91,8 @@ const (
 	EventConsolePolicyScopeRead         EventType = "console.policy_scope_read"
 	EventConsoleManagedResourceListRead EventType = "console.managed_resource_list_read"
 	EventConsoleManagedResourceGetRead  EventType = "console.managed_resource_get_read"
+	EventConsoleWorkflowListRead        EventType = "console.workflow_list_read"
+	EventConsoleWorkflowGetRead         EventType = "console.workflow_get_read"
 )
 
 // Event represents a SOC2-compatible audit event.

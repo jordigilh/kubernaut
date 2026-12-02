@@ -502,6 +502,132 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
+  /api/v1/console/workflows:
+    get:
+      operationId: listConsoleWorkflows
+      summary: List the sanitized workflow catalog
+      description: |
+        Returns the authenticated, read-only Console projection of the workflow
+        catalog, read directly from the etcd RemediationWorkflow/ActionType CRDs
+        (DD-WORKFLOW-018; the retired DataStorage workflow REST API is never
+        consulted). Each item is one stored workflow version record: only
+        stored fields are projected and absent optional fields are omitted,
+        never synthesized. Requires the `kubernaut_list_workflows` capability
+        SAR; service-account identities are rejected on the Console surface.
+        The catalog is hub-global: there is no cluster dimension. A source
+        record without a resolvable identity (status.workflowId or
+        spec.version absent) is skipped and reported through
+        `completeness=partial` rather than silently shrinking the catalog.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ConsoleWorkflowStatus"
+        - $ref: "#/components/parameters/ConsoleWorkflowActionType"
+        - $ref: "#/components/parameters/ConsoleWorkflowLimit"
+        - $ref: "#/components/parameters/ConsoleCursor"
+      responses:
+        "200":
+          description: Complete catalog page, including an empty page when no records match
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowCatalogPage"
+        "400":
+          description: Invalid, duplicated, or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Capability SAR denied or service-account identity rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Catalog source is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/workflows/{workflowId}:
+    get:
+      operationId: getConsoleWorkflow
+      summary: Read one exact stored workflow version
+      description: |
+        Resolves a workflow by the exact id+version pair. `version` is
+        required: an absent, unknown, or mismatched version returns `404`
+        not_found — never a latest or first-record fallback (#2751 fail-closed
+        detail semantics). Requires the `kubernaut_get_workflow` capability
+        SAR; service-account identities are rejected on the Console surface.
+        Only stored fields are returned.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          description: Deterministic content-hash UUID (RemediationWorkflow status.workflowId)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[0-9A-Fa-f-]+$"
+        - name: version
+          in: query
+          required: true
+          description: Exact semantic version (RemediationWorkflow spec.version); absent or unknown returns 404
+          schema:
+            type: string
+            maxLength: 50
+            pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+      responses:
+        "200":
+          description: Exact stored workflow version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowDetailPage"
+        "400":
+          description: Invalid or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Capability SAR denied or service-account identity rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Workflow id/version pair is absent or does not match
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Catalog source is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -606,6 +732,33 @@ components:
         type: string
         maxLength: 512
         pattern: "^[A-Za-z0-9._~-]+$"
+    ConsoleWorkflowStatus:
+      name: status
+      in: query
+      required: false
+      description: Canonical RemediationWorkflow publication/lifecycle label (status.catalogStatus)
+      schema:
+        type: string
+        enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+    ConsoleWorkflowActionType:
+      name: actionType
+      in: query
+      required: false
+      description: PascalCase action type name matching the CRD contract (spec.actionType)
+      schema:
+        type: string
+        maxLength: 255
+        pattern: "^[A-Z][A-Za-z0-9]*$"
+    ConsoleWorkflowLimit:
+      name: limit
+      in: query
+      required: false
+      description: Bounded catalog page size; defaults to 100 and cannot exceed 500
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
 
   schemas:
     AgentCard:
@@ -818,6 +971,129 @@ components:
         kind:
           type: string
           const: rego-approval
+
+    WorkflowActionTypeRef:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: The workflow's single action type; description is resolved from the ActionType CR when present
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          pattern: "^[A-Z][A-Za-z0-9]*$"
+        description:
+          type: string
+          description: ActionType spec.description.what; omitted when absent, never synthesized
+
+    WorkflowSummary:
+      type: object
+      required: [id, version, name, actionType]
+      additionalProperties: false
+      description: One stored workflow version record; only stored fields, absent optionals omitted (#2751)
+      properties:
+        id:
+          type: string
+          description: Deterministic content-hash UUID (status.workflowId)
+          maxLength: 64
+        version:
+          type: string
+          description: Exact semantic version (spec.version)
+          maxLength: 50
+        name:
+          type: string
+          description: CRD metadata.name
+        description:
+          type: string
+          description: spec.description.what
+        applicability:
+          type: string
+          description: spec.description.whenToUse
+        actionType:
+          $ref: "#/components/schemas/WorkflowActionTypeRef"
+        status:
+          type: string
+          description: Authoritative publication/lifecycle label (status.catalogStatus), not health
+          enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+        createdAt:
+          type: string
+          format: date-time
+          description: metadata.creationTimestamp; immutable for a given id because content changes produce a new id
+        registeredAt:
+          type: string
+          format: date-time
+          description: status.registeredAt
+
+    WorkflowDetail:
+      type: object
+      required: [id, version, name, actionType]
+      additionalProperties: false
+      description: Exact stored workflow version with the remaining stored description fields
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        version:
+          type: string
+          maxLength: 50
+        name:
+          type: string
+        description:
+          type: string
+        applicability:
+          type: string
+        actionType:
+          $ref: "#/components/schemas/WorkflowActionTypeRef"
+        status:
+          type: string
+          enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+        createdAt:
+          type: string
+          format: date-time
+        registeredAt:
+          type: string
+          format: date-time
+        whenNotToUse:
+          type: string
+          description: spec.description.whenNotToUse
+        preconditions:
+          type: string
+          description: spec.description.preconditions
+
+    WorkflowCatalogPage:
+      type: object
+      required: [state, observedAt, completeness]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        observedAt:
+          type: string
+          format: date-time
+          description: Authoritative time at which this page was observed by the backend read
+        completeness:
+          type: string
+          enum: [complete, partial]
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowSummary"
+        nextCursor:
+          type: string
+          description: Opaque continuation token present when more records remain
+
+    WorkflowDetailPage:
+      type: object
+      required: [state, observedAt]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        observedAt:
+          type: string
+          format: date-time
+        workflow:
+          $ref: "#/components/schemas/WorkflowDetail"
 
     PolicyMetadata:
       type: object

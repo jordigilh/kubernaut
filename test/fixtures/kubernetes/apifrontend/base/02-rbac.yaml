@@ -82,6 +82,13 @@ rules:
   - apiGroups: ["kubernaut.ai"]
     resources: ["effectivenessassessments"]
     verbs: ["get", "list", "watch"]
+  # #2751: Console workflow-catalog read projection — read-only access to the
+  # etcd RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018 sole source of
+  # truth). The operator-managed manifests/apifrontend/apifrontend.yaml
+  # carries the equivalent production grant.
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationworkflows", "actiontypes"]
+    verbs: ["get", "list", "watch"]
   # SubjectAccessReview: SAR-based tool authorization (ADR-021)
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]

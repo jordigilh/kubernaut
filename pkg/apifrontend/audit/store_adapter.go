@@ -176,6 +176,8 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsolePolicyScopeRead:         true,
 	EventConsoleManagedResourceListRead: true,
 	EventConsoleManagedResourceGetRead:  true,
+	EventConsoleWorkflowListRead:        true,
+	EventConsoleWorkflowGetRead:         true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -214,7 +216,8 @@ func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
 
 func isConsoleReadFailure(e *Event) bool {
 	switch e.Type {
-	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead:
+	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
+		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead:
 		return consoleResultState(e) != "success" && consoleResultState(e) != "empty"
 	default:
 		return false
@@ -260,6 +263,8 @@ var actionMap = map[EventType]string{
 	EventConsolePolicyScopeRead:         "read",
 	EventConsoleManagedResourceListRead: "read",
 	EventConsoleManagedResourceGetRead:  "read",
+	EventConsoleWorkflowListRead:        "read",
+	EventConsoleWorkflowGetRead:         "read",
 }
 
 func eventAction(t EventType) string {
@@ -311,6 +316,8 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsolePolicyScopeRead:         buildConsolePolicyScopeReadPayload,
 	EventConsoleManagedResourceListRead: buildConsoleManagedResourceListReadPayload,
 	EventConsoleManagedResourceGetRead:  buildConsoleManagedResourceGetReadPayload,
+	EventConsoleWorkflowListRead:        buildConsoleWorkflowListReadPayload,
+	EventConsoleWorkflowGetRead:         buildConsoleWorkflowGetReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -515,6 +522,30 @@ func buildInteractiveSignalFailedPayload(e *Event) ogenclient.AuditEventRequestE
 		RrID:      detailStr(d, "rr_id"),
 		Error:     detailStr(d, "error"),
 	})
+}
+
+func buildConsoleWorkflowListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleWorkflowListReadPayload{
+			EventType:         ogenclient.ApifrontendConsoleWorkflowListReadPayloadEventTypeApifrontendConsoleWorkflowListRead,
+			ClusterID:         optionalConsoleClusterID(e),
+			ResultState:       ogenclient.ApifrontendConsoleWorkflowListReadPayloadResultState(consoleResultState(e)),
+			FilterFingerprint: optionalOpaqueFingerprint(detailStr(e.Detail, "filter_fingerprint")),
+			RequestID:         ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleWorkflowGetReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleWorkflowGetReadPayload{
+			EventType:           ogenclient.ApifrontendConsoleWorkflowGetReadPayloadEventTypeApifrontendConsoleWorkflowGetRead,
+			ClusterID:           optionalConsoleClusterID(e),
+			ResultState:         ogenclient.ApifrontendConsoleWorkflowGetReadPayloadResultState(consoleResultState(e)),
+			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
+			RequestID:           ogenclient.NewOptString(e.RequestID),
+		},
+	)
 }
 
 func buildConsolePolicyScopeReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
