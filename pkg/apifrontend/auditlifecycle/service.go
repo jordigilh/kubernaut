@@ -339,14 +339,18 @@ func (s *Service) EmitInvalidRead(ctx context.Context, user, correlationID strin
 // emitRead records the console audit read itself (CC7.2). The correlation ID
 // is fingerprinted, never echoed raw, mirroring the policyread read events.
 // The middleware-supplied request ID is carried for HTTP-response
-// correlation (#2749 review loop 3, finding 2).
+// correlation (#2749 review loop 3, finding 2). The event's own
+// correlation_id is the REQUEST id (policyread convention): a read-audit
+// event must never join the business correlation's audit stream, otherwise
+// reading a correlation would append events to it and an unknown correlation
+// would become "resolvable" from its own read events (CodeRabbit re-review).
 func (s *Service) emitRead(ctx context.Context, user, correlationID string, state inventory.State, total int, truncated bool) {
 	if s.deps.Auditor == nil {
 		return
 	}
 	s.deps.Auditor.Emit(ctx, &audit.Event{
 		Type:          audit.EventConsoleAuditLifecycleRead,
-		CorrelationID: correlationID,
+		CorrelationID: requestid.FromContext(ctx),
 		RequestID:     requestid.FromContext(ctx),
 		UserID:        user,
 		Detail: map[string]string{

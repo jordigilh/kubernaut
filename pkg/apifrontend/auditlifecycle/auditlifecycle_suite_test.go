@@ -486,7 +486,7 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(auditor.events).To(HaveLen(1))
 		emitted := auditor.events[0]
 		Expect(emitted.Type).To(Equal(audit.EventConsoleAuditLifecycleRead))
-		Expect(emitted.CorrelationID).To(Equal("rr-123"))
+		Expect(emitted.CorrelationID).To(BeEmpty(), "the read event must never join the business correlation's audit stream (an unknown correlation must not become resolvable from its own read events)")
 		Expect(emitted.UserID).To(Equal("auditor@corp"))
 		Expect(emitted.Detail["result_state"]).To(Equal(string(inventory.StatePartial)))
 		Expect(emitted.Detail["total_events"]).To(Equal(strconv.Itoa(120)))

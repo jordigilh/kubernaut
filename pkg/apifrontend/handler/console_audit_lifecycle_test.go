@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -135,8 +136,19 @@ var _ = Describe("IT-AF-2749: Console audit lifecycle read route", func() {
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
 		Expect(auditor.events).To(HaveLen(1), "the rejected attempt is audited exactly once (handler-side only)")
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleAuditLifecycleRead))
-		Expect(auditor.events[0].CorrelationID).To(Equal("rr-123"))
+		Expect(auditor.events[0].CorrelationID).NotTo(Equal("rr-123"), "the read event must never join the business correlation's audit stream (the request middleware's generated id is used)")
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("unavailable"))
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(HavePrefix("sha256:"))
+
+		By("auditing an oversized correlation id without emitting it raw")
+		oversized := "rr-" + strings.Repeat("a", 300)
+		auditor.events = nil
+		recorder = httptest.NewRecorder()
+		read.ServeHTTP(recorder, auditLifecycleGet("/api/v1/console/audit/lifecycle?correlation_id="+oversized))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+		Expect(auditor.events).To(HaveLen(1), "an oversized correlation id still leaves a bounded audit event")
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(HavePrefix("sha256:"))
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(HaveLen(71), "the fingerprint is fixed-length regardless of the raw input")
 	})
 
 	It("IT-AF-2749-004 [BR-API-001, SI-10]: the served page satisfies the versioned OpenAPI schema and rejects undocumented fields", func() {
@@ -197,7 +209,8 @@ var _ = Describe("IT-AF-2749: Console audit lifecycle read route", func() {
 		Expect(recorder.Code).To(Equal(http.StatusOK))
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleAuditLifecycleRead))
-		Expect(auditor.events[0].CorrelationID).To(Equal("rr-123"))
+		Expect(auditor.events[0].CorrelationID).To(Equal("req-2749-read"), "the read event correlates by request id, never the business correlation")
 		Expect(auditor.events[0].RequestID).To(Equal("req-2749-read"), "the persisted read event carries the middleware request id for HTTP-response correlation")
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(HavePrefix("sha256:"))
 	})
 })

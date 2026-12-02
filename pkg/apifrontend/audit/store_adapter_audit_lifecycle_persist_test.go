@@ -40,7 +40,7 @@ var _ = Describe("IT-AF-2749-022 [BR-AUDIT-005, CC7.2]: the console audit lifecy
 
 		adapter.Emit(context.Background(), &Event{
 			Type:          EventConsoleAuditLifecycleRead,
-			CorrelationID: "rr-2749",
+			CorrelationID: "req-2749",
 			RequestID:     "req-2749",
 			UserID:        "auditor@corp",
 			Detail: map[string]string{
@@ -53,6 +53,7 @@ var _ = Describe("IT-AF-2749-022 [BR-AUDIT-005, CC7.2]: the console audit lifecy
 
 		Expect(store.stored).To(HaveLen(1), "the read-audit event must be persisted, not dropped by validation")
 		Expect(store.stored[0].EventType).To(Equal("apifrontend.console.audit_lifecycle_read"))
+		Expect(store.stored[0].CorrelationID).To(Equal("req-2749"), "the persisted read event correlates by request id, never the business correlation")
 		Expect(store.stored[0].EventOutcome).To(Equal(ogenclient.AuditEventRequestEventOutcomeSuccess), "partial (paged) reads persist as success")
 	})
 })
