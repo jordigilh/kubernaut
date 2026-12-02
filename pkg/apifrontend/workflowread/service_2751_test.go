@@ -1,10 +1,13 @@
 package workflowread_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"testing"
 
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -307,7 +310,11 @@ var _ = Describe("BR-WORKFLOW-006 / BR-WORKFLOW-007: Console workflow catalog pr
 			workflows:      []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")},
 			actionTypesErr: errors.New("actiontypes forbidden"),
 		}
-		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
+		logBuffer := &bytes.Buffer{}
+		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{
+			Source: source, Authorizer: &capabilityAuthorizer{allowed: true},
+			Logger: logr.FromSlogHandler(slog.NewTextHandler(logBuffer, nil)),
+		})
 		Expect(err).NotTo(HaveOccurred())
 
 		page, err := svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{})
@@ -316,6 +323,9 @@ var _ = Describe("BR-WORKFLOW-006 / BR-WORKFLOW-007: Console workflow catalog pr
 		Expect(page.Items[0].ActionType.Name).To(Equal("RestartPod"))
 		Expect(page.Items[0].ActionType.Description).To(BeEmpty(), "the failed ActionType dimension must degrade to omitted descriptions")
 		Expect(page.Completeness).To(Equal(inventory.CompletenessComplete))
+		// GA dimension 12 (no silent failures): the degradation must be
+		// observable, not just behaviorally implied.
+		Expect(logBuffer.String()).To(ContainSubstring("ActionType dimension unavailable for Console workflow catalog"))
 	})
 
 	It("UT-AF-2751-LIST-009 [BR-WORKFLOW-006]: a cursor at the exact end of the catalog returns a success empty page without a next cursor", func() {

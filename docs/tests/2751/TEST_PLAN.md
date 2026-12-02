@@ -57,7 +57,11 @@ native (`status.workflowId` + `spec.version` are stored fields).
 - **Audit state for malformed requests**: a 400 invalid-filter read audits
   `result_state: unavailable`, conflation inherited from the #2584 pattern
   (shared state vocabulary has no `invalid` wire state). Documented here
-  rather than diverging from the established Console read contract.
+  rather than diverging from the established Console read contract. Likewise,
+  a malformed exact-read request (unknown/duplicated query parameter)
+  fingerprints as `(id, "")` — the refused query content is intentionally not
+  fingerprinted because raw query values are excluded from audit payloads by
+  policy; only `result_state` distinguishes it.
 - **Operator RBAC**: the operator's trustedWorkflowCatalogGrants gives AF
   `remediationworkflows get/list` but not `actiontypes` yet — until that
   operator change lands (tracked with operator#662's capability work),

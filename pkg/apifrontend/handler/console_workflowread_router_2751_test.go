@@ -205,6 +205,10 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		recorder = httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?limit=-5", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+
+		recorder = httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?limit=501", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "limit above the documented maximum of 500 must be rejected")
 	})
 
 	It("IT-AF-2751-HTTP-007 [BR-WORKFLOW-006]: exact reads reject unknown or duplicated query parameters", func() {

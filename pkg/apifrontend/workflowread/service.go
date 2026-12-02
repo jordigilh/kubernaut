@@ -97,6 +97,9 @@ func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, fi
 	if offset > len(items) {
 		return stateOnlyList(inventory.StateUnavailable), stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog"))
 	}
+	// The HTTP surface validates the explicit limit against the published
+	// minimum of 1; a zero Limit here means "absent, use the default", which
+	// only in-process zero-value Filters can produce.
 	limit := filters.Limit
 	if limit <= 0 {
 		limit = s.config.Limit
@@ -223,6 +226,10 @@ func validateFilters(filters Filters) error {
 		return fmt.Errorf("%w: actionType must be a PascalCase action type name", ErrInvalidFilter)
 	}
 	if filters.Limit < 0 || filters.Limit > MaxLimit {
+		// Limit 0 means "absent, use the default" for in-process callers
+		// using a zero-value Filters struct; the HTTP surface additionally
+		// rejects an explicitly requested limit below 1 (published contract:
+		// minimum 1), so explicit zeros cannot reach the service from HTTP.
 		return fmt.Errorf("%w: limit must be between 0 and %d", ErrInvalidFilter, MaxLimit)
 	}
 	if _, err := decodeCursor(filters.Cursor); err != nil {
