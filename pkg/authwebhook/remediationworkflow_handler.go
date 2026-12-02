@@ -43,25 +43,11 @@ import (
 // goconst and gives the four call sites a single source of truth.
 const operationUpdate = "UPDATE"
 
-// WorkflowCatalogClient is now an empty marker interface. #1661 Change 8c
-// removed both of its methods (CreateWorkflowInline, DisableWorkflow) --
-// registerWorkflow/handleDelete compute and patch everything locally with
-// zero DS round-trips. The dsClient field/constructor param below are kept
-// (rather than removed outright) to avoid an unrelated, high-blast-radius
-// signature change across every test call site and cmd/authwebhook/main.go
-// in this REFACTOR pass; full removal is deferred to Phase 55 alongside the
-// DS-side mutation handler deletion, once WorkflowCatalogClient has zero
-// remaining implementers to migrate.
-type WorkflowCatalogClient interface{}
-
-// ActionTypeWorkflowCounter is now an empty marker interface. #1661 Change 8d
-// removed its only method (GetActiveWorkflowCount) -- refreshActionTypeWorkflowCount
-// below counts live RemediationWorkflow CRDs directly via listDependentWorkflowNames,
-// zero DS round-trips. The atCounter field/WithActionTypeWorkflowCounter option are
-// kept (rather than removed outright) to avoid an unrelated, high-blast-radius
-// signature change across every test call site in this GREEN pass; full removal is
-// deferred to Phase 27 REFACTOR.
-type ActionTypeWorkflowCounter interface{}
+// #1715: the WorkflowCatalogClient and ActionTypeWorkflowCounter marker
+// interfaces (emptied by #1661 Change 8c/8d), the dsClient/atCounter fields,
+// and the RWHandlerOption/WithActionTypeWorkflowCounter option were removed
+// -- nothing read them since registerWorkflow/handleDelete and
+// refreshActionTypeWorkflowCount went fully local (DD-WORKFLOW-018).
 
 // RemediationWorkflowHandler handles admission requests for RemediationWorkflow CRD
 // CREATE, UPDATE, and DELETE operations. #1661 Change 8c: CRD lifecycle is no
@@ -73,41 +59,21 @@ type ActionTypeWorkflowCounter interface{}
 // authenticate → validate → patch CRD .status asynchronously.
 // DELETE: audit who deleted it; no DS notification (etcd removal is terminal).
 type RemediationWorkflowHandler struct {
-	dsClient      WorkflowCatalogClient // vestigial; see WorkflowCatalogClient doc
 	auditStore    audit.AuditStore
 	k8sClient     client.Client
 	authenticator *Authenticator
-	atCounter     ActionTypeWorkflowCounter // nullable; nil skips cross-update
-}
-
-// RWHandlerOption configures optional dependencies on RemediationWorkflowHandler.
-type RWHandlerOption func(*RemediationWorkflowHandler)
-
-// WithActionTypeWorkflowCounter enables best-effort cross-update of ActionType
-// CRD status.activeWorkflowCount after RW CREATE/DELETE (Phase 3c, BR-WORKFLOW-007).
-func WithActionTypeWorkflowCounter(counter ActionTypeWorkflowCounter) RWHandlerOption {
-	return func(h *RemediationWorkflowHandler) {
-		h.atCounter = counter
-	}
 }
 
 // NewRemediationWorkflowHandler creates a handler for RemediationWorkflow admission.
 func NewRemediationWorkflowHandler(
-	dsClient WorkflowCatalogClient,
 	auditStore audit.AuditStore,
 	k8sClient client.Client,
-	opts ...RWHandlerOption,
 ) *RemediationWorkflowHandler {
-	h := &RemediationWorkflowHandler{
-		dsClient:      dsClient,
+	return &RemediationWorkflowHandler{
 		auditStore:    auditStore,
 		k8sClient:     k8sClient,
 		authenticator: NewAuthenticator(),
 	}
-	for _, opt := range opts {
-		opt(h)
-	}
-	return h
 }
 
 // Handle processes admission requests for RemediationWorkflow CRD.

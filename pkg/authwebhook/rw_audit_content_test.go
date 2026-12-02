@@ -43,18 +43,16 @@ var _ = Describe("RemediationWorkflow Audit Content Enrichment (#1661)", func() 
 	var (
 		ctx       context.Context
 		handler   *authwebhook.RemediationWorkflowHandler
-		mockDS    *mockWorkflowCatalogClient
 		mockAudit *MockAuditStoreRW
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		mockDS = &mockWorkflowCatalogClient{}
 		mockAudit = &MockAuditStoreRW{}
 		// k8sClient is nil: validateActionTypeExists best-effort-skips (matches
 		// the existing UT-AW-299-* precedent in remediationworkflow_handler_test.go),
 		// keeping these tests focused purely on audit content threading.
-		handler = authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, nil)
+		handler = authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 	})
 
 	// ========================================

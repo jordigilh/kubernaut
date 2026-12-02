@@ -34,17 +34,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 )
 
-// integrationMockDS is a placeholder passed to StartupReconciler.DSWorkflow
-// during integration tests. #1661 Phase 55c: CreateActionType was removed
-// once DS's ActionType REST endpoints were deleted (DD-WORKFLOW-018) and
-// StartupReconciler.DSActionType was removed alongside them --
-// syncActionTypeCRD already computed/patched CRD status locally with zero
-// DS calls since Change 8d. WorkflowDSClient is still an empty marker
-// interface (interface{}), so this type needs zero methods to satisfy it --
-// it exists only to give DSWorkflow a distinguishable non-nil value,
-// pending the equivalent DSWorkflow field removal in Phase B.
-type integrationMockDS struct{}
-
 var _ = Describe("StartupReconciler Integration (#548)", Ordered, ContinueOnFailure, func() {
 
 	// ========================================
@@ -123,13 +112,10 @@ var _ = Describe("StartupReconciler Integration (#548)", Ordered, ContinueOnFail
 		})
 
 		It("should sync CRDs locally and update CRD statuses with zero DS calls (#1661 Change 8c/8d)", func() {
-			mockDS := &integrationMockDS{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("it-startup-548"),
-				Timeout:    30 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("it-startup-548"),
+				Timeout:   30 * time.Second,
 			}
 
 			testCtx, testCancel := context.WithTimeout(ctx, 30*time.Second)
@@ -172,6 +158,3 @@ var _ = Describe("StartupReconciler Integration (#548)", Ordered, ContinueOnFail
 	// see startup_graceful_test.go (deleted) for the unit-test-level
 	// precedent of this same removal.
 })
-
-// Compile-time interface compliance check
-var _ authwebhook.WorkflowDSClient = (*integrationMockDS)(nil)

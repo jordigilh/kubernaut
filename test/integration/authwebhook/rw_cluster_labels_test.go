@@ -35,7 +35,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -60,9 +59,7 @@ var _ = Describe("IT-AW-1511-001: RemediationWorkflow cluster label round-trip (
 	)
 
 	BeforeEach(func() {
-		logger := ctrl.Log.WithName("rw-cluster-it")
-		rwDSClient := authwebhook.NewDSClientAdapterFromClient(dsClient, logger.WithName("rw-ds"))
-		rwHandler = authwebhook.NewRemediationWorkflowHandler(rwDSClient, auditStore, k8sClient)
+		rwHandler = authwebhook.NewRemediationWorkflowHandler(auditStore, k8sClient)
 		atHandler = authwebhook.NewActionTypeHandler(auditStore, k8sClient)
 	})
 

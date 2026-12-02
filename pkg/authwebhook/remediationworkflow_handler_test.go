@@ -19,7 +19,6 @@ package authwebhook_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -44,31 +43,6 @@ import (
 // ========================================
 // Mocks
 // ========================================
-
-// mockWorkflowCatalogClient is a WorkflowCatalogClient-shaped test double.
-// #1661 Change 8c emptied the WorkflowCatalogClient interface (see its doc
-// comment in remediationworkflow_handler.go) -- CreateWorkflowInline/
-// DisableWorkflow below are no longer required by any interface and are no
-// longer reachable through h.dsClient, but are kept so existing "zero DS
-// calls" tests continue to prove that these hooks are never invoked.
-type mockWorkflowCatalogClient struct {
-	createFn  func(ctx context.Context, content, source, registeredBy string) error
-	disableFn func(ctx context.Context, workflowID, reason, updatedBy string) error
-}
-
-func (m *mockWorkflowCatalogClient) CreateWorkflowInline(ctx context.Context, content, source, registeredBy string) error {
-	if m.createFn != nil {
-		return m.createFn(ctx, content, source, registeredBy)
-	}
-	return nil
-}
-
-func (m *mockWorkflowCatalogClient) DisableWorkflow(ctx context.Context, workflowID, reason, updatedBy string) error {
-	if m.disableFn != nil {
-		return m.disableFn(ctx, workflowID, reason, updatedBy)
-	}
-	return nil
-}
 
 // MockAuditStoreRW captures audit events for validation.
 // Named with RW suffix to avoid collision with MockAuditStore in other test files.
@@ -269,15 +243,13 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 	var (
 		ctx       context.Context
 		handler   *authwebhook.RemediationWorkflowHandler
-		mockDS    *mockWorkflowCatalogClient
 		mockAudit *MockAuditStoreRW
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		mockDS = &mockWorkflowCatalogClient{}
 		mockAudit = &MockAuditStoreRW{}
-		handler = authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, nil)
+		handler = authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 	})
 
 	// ========================================
@@ -287,11 +259,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 		It("should return Allowed without calling DS", func() {
 			// Arrange
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
 
 			admReq := buildCreateAdmissionRequest(rw)
 
@@ -301,8 +268,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			// Assert
 			Expect(resp.Allowed).To(BeTrue(),
 				"CREATE should be Allowed")
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called -- registration is a pure local computation")
 		})
 	})
 
@@ -313,11 +278,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 		It("should return Allowed without calling DS", func() {
 			// Arrange
 			rw := buildRemediationWorkflowWithStatus("scale-memory", "550e8400-e29b-41d4-a716-446655440000")
-			dsCalled := false
-			mockDS.disableFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
 
 			admReq := buildDeleteAdmissionRequest(rw)
 
@@ -327,8 +287,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			// Assert
 			Expect(resp.Allowed).To(BeTrue(),
 				"DELETE should be Allowed")
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called on DELETE -- the etcd removal is itself the terminal state")
 		})
 	})
 
@@ -338,10 +296,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 	Describe("UT-AW-299-004: CREATE re-enables previously deleted workflow", func() {
 		It("should return Allowed when DS indicates re-enable", func() {
 			// Arrange
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				return nil
-			}
-
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 			admReq := buildCreateAdmissionRequest(rw)
 
@@ -464,18 +418,10 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 			admReq := buildUpdateAdmissionRequest(rw)
 
-			createCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				createCalled = true
-				return nil
-			}
-
 			resp := handler.Handle(ctx, admReq)
 
 			Expect(resp.Allowed).To(BeTrue(),
 				"UPDATE should be Allowed")
-			Expect(createCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called for UPDATE -- registration is a pure local computation")
 		})
 	})
 
@@ -495,17 +441,9 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			// UT-AW-321-002), which now (correctly) skips audit emission.
 			admReq := buildUpdateAdmissionRequestDiff(oldRW, rw)
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
 			resp := handler.Handle(ctx, admReq)
 
 			Expect(resp.Allowed).To(BeTrue())
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called -- registration is a pure local computation")
 
 			Expect(mockAudit.StoredEvents).To(HaveLen(1))
 			payload, ok := mockAudit.StoredEvents[0].EventData.GetRemediationWorkflowWebhookAuditPayload()
@@ -524,10 +462,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 		It("should return Allowed with PreviouslyExisted=true from DS", func() {
 			rw := buildRemediationWorkflow("git-revert-v1", "kubernaut-system")
 			admReq := buildUpdateAdmissionRequest(rw)
-
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				return nil
-			}
 
 			resp := handler.Handle(ctx, admReq)
 
@@ -639,19 +573,11 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			now := metav1.Now()
 			rw.DeletionTimestamp = &now
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return fmt.Errorf("should not be called")
-			}
-
 			admReq := buildUpdateAdmissionRequest(rw)
 			resp := handler.Handle(ctx, admReq)
 
 			Expect(resp.Allowed).To(BeTrue(),
 				"UPDATE during deletion should be Allowed (skip registration)")
-			Expect(dsCalled).To(BeFalse(),
-				"DS CreateWorkflowInline should NOT be called during deletion")
 			Expect(mockAudit.StoredEvents).To(BeEmpty(),
 				"No audit event should be emitted for skipped deletion updates")
 		})
@@ -663,10 +589,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 	Describe("UT-AW-299-010: DELETE always allowed even if DS disable fails", func() {
 		It("should return Allowed even when DS disable returns error", func() {
 			// Arrange
-			mockDS.disableFn = func(_ context.Context, _, _, _ string) error {
-				return fmt.Errorf("connection refused: data storage unavailable")
-			}
-
 			rw := buildRemediationWorkflowWithStatus("scale-memory", "550e8400-e29b-41d4-a716-446655440000")
 			admReq := buildDeleteAdmissionRequest(rw)
 
@@ -689,13 +611,7 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			// straight to .status by updateCRDStatus (see UT-AW-299-013).
 			rw := buildRemediationWorkflow("scale-memory-src", "kubernaut-system")
 			fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
-			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
-
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
+			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			admReq := buildCreateAdmissionRequest(rw)
 
@@ -704,8 +620,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 
 			// Assert
 			Expect(resp.Allowed).To(BeTrue())
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called -- registration is a pure local computation")
 
 			Eventually(func() string {
 				updated := &rwv1alpha1.RemediationWorkflow{}
@@ -727,17 +641,7 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			rw := buildRemediationWorkflow("integrity-supersede", "kubernaut-system")
 			fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
 
-			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
-
-			// #1661 Change 8a: DS's reported WorkflowID/SupersededID are no
-			// longer authoritative for .status.workflowId -- AW computes its
-			// own deterministic UUID locally regardless of what DS's
-			// (still-Postgres-backed, until Change 8c) supersede logic
-			// reports. Deliberately implausible strings prove AW ignores
-			// them entirely.
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				return nil
-			}
+			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			admReq := buildCreateAdmissionRequest(rw)
 			resp := handlerWithK8s.Handle(ctx, admReq)
@@ -766,19 +670,11 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			rw := buildRemediationWorkflow("integrity-reenable", "kubernaut-system")
 			fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
 
-			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
-
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
+			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			admReq := buildCreateAdmissionRequest(rw)
 			resp := handlerWithK8s.Handle(ctx, admReq)
 			Expect(resp.Allowed).To(BeTrue())
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called -- registration is a pure local computation")
 
 			expectedID := expectedLocalWorkflowID(mockAudit)
 			Eventually(func() string {
@@ -807,11 +703,6 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 		It("should allow DELETE and skip DS disable when WorkflowID is empty", func() {
 			rw := buildRemediationWorkflow("test-rw", "kubernaut-system")
 
-			mockDS.disableFn = func(_ context.Context, _, _, _ string) error {
-				Fail("DisableWorkflow should NOT be called when WorkflowID is empty")
-				return nil
-			}
-
 			admReq := buildDeleteAdmissionRequest(rw)
 
 			resp := handler.Handle(ctx, admReq)
@@ -836,14 +727,7 @@ var _ = Describe("RemediationWorkflow Admission Handler (#299)", func() {
 			rw := buildRemediationWorkflow("scale-memory-status", "kubernaut-system")
 			fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
 
-			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
-
-			// #1661 Change 8a: DS's reported WorkflowID is deliberately
-			// implausible -- AW's .status.workflowId write is sourced from
-			// its own local deterministic computation, not this value.
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				return nil
-			}
+			handlerWithK8s := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			admReq := buildCreateAdmissionRequest(rw)
 			resp := handlerWithK8s.Handle(ctx, admReq)

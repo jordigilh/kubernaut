@@ -339,29 +339,19 @@ func registerAuthWebhookCRUDHandlers(mgr ctrl.Manager, auditStore audit.AuditSto
 func registerAuthWebhookWorkflowHandlers(mgr ctrl.Manager, cfg *awconfig.Config, auditStore audit.AuditStore) {
 	webhookServer := mgr.GetWebhookServer()
 
-	rwDSClient, err := authwebhook.NewDSClientAdapter(
-		cfg.DataStorage.URL,
-		cfg.DataStorage.Timeout,
-		ctrl.Log.WithName("rw-ds-client"),
-	)
-	if err != nil {
-		setupLog.Error(err, "failed to create DS client adapter for RemediationWorkflow handler")
-		os.Exit(1)
-	}
-	rwHandler := authwebhook.NewRemediationWorkflowHandler(
-		rwDSClient, auditStore, mgr.GetClient(),
-		authwebhook.WithActionTypeWorkflowCounter(rwDSClient),
-	)
+	// #1715: no DS client -- RemediationWorkflow admission, the finalizer
+	// reconciler, and the startup reconciler are all fully local since #1661
+	// (DD-WORKFLOW-018).
+	rwHandler := authwebhook.NewRemediationWorkflowHandler(auditStore, mgr.GetClient())
 	webhookServer.Register("/validate-remediationworkflow", &webhook.Admission{Handler: rwHandler})
-	setupLog.Info("Registered RemediationWorkflow webhook handler with DS client and audit store")
+	setupLog.Info("Registered RemediationWorkflow webhook handler with audit store")
 
-	// Issue #418: Finalizer-based reconciler guarantees DS catalog consistency
-	// on RW deletion (replaces fire-and-forget goroutines for the DELETE path).
+	// Issue #418: Finalizer-based reconciler guarantees the parent ActionType's
+	// activeWorkflowCount refresh on RW deletion (replaces fire-and-forget
+	// goroutines for the DELETE path).
 	rwReconciler := &authwebhook.RemediationWorkflowReconciler{
-		Client:    mgr.GetClient(),
-		Log:       ctrl.Log.WithName("rw-reconciler"),
-		DSClient:  rwDSClient,
-		ATCounter: rwDSClient,
+		Client: mgr.GetClient(),
+		Log:    ctrl.Log.WithName("rw-reconciler"),
 	}
 	if err := rwReconciler.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create RemediationWorkflow reconciler")
@@ -388,7 +378,6 @@ func registerAuthWebhookWorkflowHandlers(mgr ctrl.Manager, cfg *awconfig.Config,
 	// Issue #1246: Graceful degradation — individual RW failures don't crash the pod.
 	startupReconciler := &authwebhook.StartupReconciler{
 		K8sClient:     mgr.GetClient(),
-		DSWorkflow:    rwDSClient,
 		Logger:        ctrl.Log.WithName("startup-reconciler"),
 		Timeout:       cfg.DataStorage.Timeout,
 		EventRecorder: mgr.GetEventRecorderFor("authwebhook-startup"),
