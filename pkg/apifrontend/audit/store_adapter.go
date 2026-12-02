@@ -177,6 +177,8 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleManagedResourceListRead: true,
 	EventConsoleManagedResourceGetRead:  true,
 	EventConsoleAuditLifecycleRead:      true,
+	EventConsoleClusterListRead:         true,
+	EventConsoleClusterGetRead:          true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -226,7 +228,8 @@ const (
 func isConsoleReadFailure(e *Event) bool {
 	state := consoleResultState(e)
 	switch e.Type {
-	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead:
+	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
+		EventConsoleClusterListRead, EventConsoleClusterGetRead:
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
 		// #2749 review finding 2: a partial page (has_more=true) is normal
@@ -278,6 +281,8 @@ var actionMap = map[EventType]string{
 	EventConsoleManagedResourceListRead: "read",
 	EventConsoleManagedResourceGetRead:  "read",
 	EventConsoleAuditLifecycleRead:      "read",
+	EventConsoleClusterListRead:         "read",
+	EventConsoleClusterGetRead:          "read",
 }
 
 func eventAction(t EventType) string {
@@ -330,6 +335,8 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleManagedResourceListRead: buildConsoleManagedResourceListReadPayload,
 	EventConsoleManagedResourceGetRead:  buildConsoleManagedResourceGetReadPayload,
 	EventConsoleAuditLifecycleRead:      buildConsoleAuditLifecycleReadPayload,
+	EventConsoleClusterListRead:         buildConsoleClusterListReadPayload,
+	EventConsoleClusterGetRead:          buildConsoleClusterGetReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -589,6 +596,28 @@ func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventReques
 		payload.CorrelationFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
 	}
 	return ogenclient.NewApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData(payload)
+}
+
+func buildConsoleClusterListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleClusterListReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleClusterListReadPayload{
+			EventType:   ogenclient.ApifrontendConsoleClusterListReadPayloadEventTypeApifrontendConsoleClusterListRead,
+			ClusterID:   optionalConsoleClusterID(e),
+			ResultState: ogenclient.ApifrontendConsoleClusterListReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleClusterGetReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleClusterGetReadPayload{
+			EventType:   ogenclient.ApifrontendConsoleClusterGetReadPayloadEventTypeApifrontendConsoleClusterGetRead,
+			ClusterID:   optionalConsoleClusterID(e),
+			ResultState: ogenclient.ApifrontendConsoleClusterGetReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
 }
 
 func consoleClusterID(e *Event) string {
