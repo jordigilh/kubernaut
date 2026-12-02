@@ -56,8 +56,9 @@ including the version per the 2026-12-02 maintainer contract change).
 - **Scaling**: each read traverses the full catalog through paged Kubernetes
   list calls (500-item pages, more than two calls when the catalog spans
   multiple pages, each response bounded to 16 MiB by the client with
-  adaptive-restart on overflow) and pages in memory; only the serialized
-  response is bounded (2 MiB). A short-TTL cache is the follow-up if the
+  adaptive-restart on overflow) and pages in memory; the serialized Console
+  response is bounded (2 MiB). Neither per-response bound caps the full
+  catalog accumulated in memory. A short-TTL cache is the follow-up if the
   catalog grows beyond operator-scale sizes.
 - **Audit state for malformed requests**: a 400 invalid-filter read audits
   `result_state: unavailable`, conflation inherited from the #2584 pattern
