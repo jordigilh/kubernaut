@@ -2934,13 +2934,19 @@ const operatorOAuth2ProxyFloorImage = "quay.io/oauth2-proxy/oauth2-proxy@sha256:
 // a values.yaml that is unreadable, malformed, or lacks
 // relatedImages.OAUTH2_PROXY is an error, not a silent floor fallback — the
 // floor is reserved for lanes with no local chart (no chart configured, or
-// an oci:// reference). Source-root checkouts are validated for dirtiness
-// and pinned SHA by OperatorChartPathsFromEnvironment before their chart
-// path reaches this function.
+// an oci:// reference). Packaged chart archives (.tgz) are rejected with an
+// explicit error because only an unpacked chart directory can be read here;
+// helm itself installs archives, so lanes must unpack them first. Source-root
+// checkouts are validated for dirtiness and pinned SHA by
+// OperatorChartPathsFromEnvironment before their chart path reaches this
+// function.
 func operatorOAuth2ProxyImageDefault(operatorChartPath string) (string, error) {
 	chartPath := strings.TrimSpace(operatorChartPath)
 	if chartPath == "" || strings.HasPrefix(chartPath, "oci://") {
 		return operatorOAuth2ProxyFloorImage, nil
+	}
+	if info, err := os.Stat(chartPath); err == nil && !info.IsDir() {
+		return "", fmt.Errorf("operator chart path %s is a packaged chart archive, not an unpacked chart directory; unpack the chart and configure its directory", chartPath)
 	}
 	valuesPath := filepath.Join(chartPath, "values.yaml")
 	data, err := os.ReadFile(valuesPath)

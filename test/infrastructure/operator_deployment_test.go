@@ -909,6 +909,15 @@ var _ = Describe("operator operand oauth2-proxy image resolution (#2729)", func(
 		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault"))
 	})
 
+	It("UT-2729-010 [BR-PLATFORM-014]: rejects a packaged chart archive instead of failing on values.yaml", func() {
+		archive := filepath.Join(GinkgoT().TempDir(), "kubernaut-operator-1.6.0.tgz")
+		Expect(os.WriteFile(archive, []byte("packaged chart archive"), 0o600)).To(Succeed())
+
+		_, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), archive)
+
+		Expect(err).To(MatchError(ContainSubstring("packaged chart archive")))
+	})
+
 	It("UT-2729-009 [BR-PLATFORM-014]: wires the demo lane's resolved chart into the operand map", func() {
 		// This exercises the helper the demo lane calls with its resolved
 		// chart (buildDemoOperatorDeploymentConfig → operatorOperandImagesForDemo);
