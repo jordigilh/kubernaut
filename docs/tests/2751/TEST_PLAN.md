@@ -15,7 +15,7 @@ the retired DataStorage workflow REST API and the agent-session-scoped
 Tested:
 
 - `pkg/apifrontend/workflowread` (new): projection service, authorization,
-  filters, paging, exact-version detail semantics, audit emission.
+  filters, paging, exact-id detail semantics, audit emission.
 - `pkg/apifrontend/handler`: authenticated REST handlers, router registration,
   wire states, OpenAPI schema conformance.
 - `pkg/apifrontend/audit`: typed event union entries and payload mapping.
@@ -27,8 +27,9 @@ Tested:
 
 DS-fronting-CRDs is retired (BR-STORAGE-038..042; DD-WORKFLOW-018/019).
 Decision: AF-owned sanitized typed projection reading the CRDs directly
-through AF's bounded typed Kubernetes client. Exact id+version lookup is
-native (`status.workflowId` + `spec.version` are stored fields).
+through AF's bounded typed Kubernetes client. Exact-id lookup is native
+(`status.workflowId` is a stored field, 1:1 with the stored content
+including the version per the 2026-12-02 maintainer contract change).
 
 ## 3. Contract decisions
 
@@ -40,7 +41,7 @@ native (`status.workflowId` + `spec.version` are stored fields).
 | Status vocabulary | CRD enum: Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded |
 | Filters (v1) | `status`, `actionType` (server-side, validated); `limit`/`cursor` paging; unknown params = 400 |
 | Capabilities | `kubernaut_list_workflows`, `kubernaut_get_workflow` (SAR, like #2604); service accounts rejected |
-| Errors | 401 unauthenticated · 403 denied/SA · 404 missing/unknown-version (indistinguishable) · 400 invalid request (RFC 7807) · 503 unavailable (fail-closed) |
+| Errors | 401 unauthenticated · 403 denied/SA · 404 missing/unknown id (indistinguishable) · 400 invalid request, including any query parameter on the detail route (RFC 7807) · 503 unavailable (fail-closed) |
 | Completeness | Records without a resolvable identity are skipped and reported `completeness=partial`; ActionType read failure omits descriptions (logged, never silent) but keeps the page complete |
 
 ## 3.1 Known, documented trade-offs (review round 1)
@@ -52,10 +53,12 @@ native (`status.workflowId` + `spec.version` are stored fields).
   returns an empty success page — paging drift is neither an outage nor a
   malformed request. Keyset paging is a follow-up if the console needs
   churn-stable paging.
-- **Scaling**: each read lists the full catalog (two etcd list calls) and
-  pages in memory; only the serialized response is bounded (2 MiB). A
-  short-TTL cache or server-side Limit/Continue listing is the follow-up if
-  the catalog grows beyond operator-scale sizes.
+- **Scaling**: each read traverses the full catalog through paged Kubernetes
+  list calls (500-item pages, more than two calls when the catalog spans
+  multiple pages, each response bounded to 16 MiB by the client with
+  adaptive-restart on overflow) and pages in memory; only the serialized
+  response is bounded (2 MiB). A short-TTL cache is the follow-up if the
+  catalog grows beyond operator-scale sizes.
 - **Audit state for malformed requests**: a 400 invalid-filter read audits
   `result_state: unavailable`, conflation inherited from the #2584 pattern
   (shared state vocabulary has no `invalid` wire state). Documented here
@@ -85,10 +88,11 @@ native (`status.workflowId` + `spec.version` are stored fields).
   validated against canonical vocabularies; OpenAPI schema conformance tests
   prove served responses match the versioned contract with
   `additionalProperties: false`.
-- **Fail-closed (ASVS 7.5 error handling)**: source failures, authorizer
-  failures, and cursor overrun return state-only unavailable responses; no
-  partial success, no synthesized fields, no existence oracle (authorization
-  precedes id classification on detail reads).
+- **Fail-closed (ASVS 7.5 error handling)**: source failures and authorizer
+  failures return state-only unavailable responses; a cursor offset at or
+  past the end of the current catalog returns an empty success page (paging
+  drift, see §3.1); no partial success, no synthesized fields, no existence
+  oracle (authorization precedes id classification on detail reads).
 
 ## 5. Implemented test additions
 
