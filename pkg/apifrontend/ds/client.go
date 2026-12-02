@@ -143,13 +143,17 @@ type CorrelationAuditPage struct {
 	Limit   int
 	Offset  int
 	HasMore bool
+	// PaginationKnown reports whether DS returned pagination metadata. When
+	// false, Total and HasMore are not trustworthy and callers must not
+	// classify the read from them (fail-closed #2749 review finding 4).
+	PaginationKnown bool
 }
 
 // MockClient is a test double for the DS Client interface.
 type MockClient struct {
-	GetRemediationHistoryFn func(ctx context.Context, opts HistoryOpts) ([]HistoricalRemediation, error)
-	GetEffectivenessFn      func(ctx context.Context, opts EffectivenessOpts) (*EffectivenessReport, error)
-	GetAuditTrailFn         func(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error)
+	GetRemediationHistoryFn       func(ctx context.Context, opts HistoryOpts) ([]HistoricalRemediation, error)
+	GetEffectivenessFn            func(ctx context.Context, opts EffectivenessOpts) (*EffectivenessReport, error)
+	GetAuditTrailFn               func(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error)
 	QueryCorrelationAuditEventsFn func(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error)
 }
 

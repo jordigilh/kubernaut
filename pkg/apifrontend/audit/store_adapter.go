@@ -213,10 +213,26 @@ func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
 	return ogenclient.AuditEventRequestEventOutcomeSuccess
 }
 
+const (
+	// consoleReadSuccessState, consoleReadEmptyState and
+	// consoleReadPartialState are the bounded Console result states that are
+	// not read failures (partial = normal paging for the audit lifecycle
+	// read).
+	consoleReadSuccessState = "success"
+	consoleReadEmptyState   = "empty"
+	consoleReadPartialState = "partial"
+)
+
 func isConsoleReadFailure(e *Event) bool {
+	state := consoleResultState(e)
 	switch e.Type {
-	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead, EventConsoleAuditLifecycleRead:
-		return consoleResultState(e) != "success" && consoleResultState(e) != "empty"
+	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead:
+		return state != consoleReadSuccessState && state != consoleReadEmptyState
+	case EventConsoleAuditLifecycleRead:
+		// #2749 review finding 2: a partial page (has_more=true) is normal
+		// paging behavior, not a failed read -- persisting it as failure
+		// would corrupt the CC7.2 monitoring signal on every paged read.
+		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
 	default:
 		return false
 	}

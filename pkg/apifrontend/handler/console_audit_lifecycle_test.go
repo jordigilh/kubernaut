@@ -27,6 +27,8 @@ type auditLifecycleSourceStub struct {
 }
 
 func (s *auditLifecycleSourceStub) QueryCorrelationAuditEvents(_ context.Context, _ ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
+	// The stub models a DS that always returns pagination metadata.
+	s.page.PaginationKnown = true
 	return s.page, s.err
 }
 

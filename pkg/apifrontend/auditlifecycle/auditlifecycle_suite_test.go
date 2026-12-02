@@ -17,10 +17,10 @@ import (
 
 // stubAuthorizer records the checked capability and answers allow.
 type stubAuthorizer struct {
-	allow     bool
-	err       error
+	allow      bool
+	err        error
 	capability string
-	user        string
+	user       string
 }
 
 func (a *stubAuthorizer) Check(_ context.Context, user string, _ []string, capability string) (bool, error) {
@@ -29,18 +29,35 @@ func (a *stubAuthorizer) Check(_ context.Context, user string, _ []string, capab
 	return a.allow, a.err
 }
 
-// stubSource records the query and answers a canned page.
+// stubSource records the queries and answers canned pages. With pages set,
+// sequential calls receive sequential pages (the last repeats); otherwise
+// every call receives page. Returned pages model a DS that always sends
+// pagination metadata unless rawPagination is set (the unknown-pagination
+// path).
 type stubSource struct {
-	page ds.CorrelationAuditPage
-	err  error
-	query ds.CorrelationAuditQuery
-	calls int
+	page          ds.CorrelationAuditPage
+	pages         []ds.CorrelationAuditPage
+	rawPagination bool
+	err           error
+	query         ds.CorrelationAuditQuery
+	calls         int
 }
 
 func (s *stubSource) QueryCorrelationAuditEvents(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
 	s.calls++
 	s.query = opts
-	return s.page, s.err
+	result := s.page
+	if len(s.pages) > 0 {
+		if s.calls > len(s.pages) {
+			result = s.pages[len(s.pages)-1]
+		} else {
+			result = s.pages[s.calls-1]
+		}
+	}
+	if !s.rawPagination {
+		result.PaginationKnown = true
+	}
+	return result, s.err
 }
 
 type recordingAuditor struct{ events []*audit.Event }
@@ -73,10 +90,10 @@ func event(id, eventType, actorID string, timestamp time.Time) ds.CorrelationAud
 
 var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", func() {
 	var (
-		source    *stubSource
+		source     *stubSource
 		authorizer *stubAuthorizer
-		auditor   *recordingAuditor
-		svc       *auditlifecycle.Service
+		auditor    *recordingAuditor
+		svc        *auditlifecycle.Service
 	)
 
 	BeforeEach(func() {
@@ -118,7 +135,7 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		e := page.Events[0]
 		Expect(e.ID).To(Equal("evt-1"))
 		Expect(e.Version).To(Equal("1.0"))
-		Expect(e.Time).To(Equal(ts.Format(time.RFC3339)))
+		Expect(e.Time).To(Equal(ts.UTC().Format(time.RFC3339Nano)))
 		Expect(e.Phase).To(Equal("Approval"))
 		Expect(e.Category).To(Equal("approval"))
 		Expect(e.Type).To(Equal("orchestrator.approval.decided"))
@@ -185,7 +202,10 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 	})
 
 	It("UT-AF-2749-005 [BR-AUDIT-005, CC7.2]: a truncated page is honestly partial with a forward cursor", func() {
-		source.page = ds.CorrelationAuditPage{Total: 120, HasMore: true, Events: make([]ds.CorrelationAuditEvent, 50)}
+		source.pages = []ds.CorrelationAuditPage{
+			{Total: 120, HasMore: true, Events: make([]ds.CorrelationAuditEvent, 50)},
+			{Total: 120, HasMore: false, Events: make([]ds.CorrelationAuditEvent, 20)},
+		}
 
 		page, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
 		Expect(err).NotTo(HaveOccurred())
@@ -194,9 +214,10 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(page.Truncated).To(BeTrue())
 		Expect(page.Paging.HasMore).To(BeTrue())
 		Expect(page.Paging.NextCursor).To(Equal("50"))
+		// The case-uniqueness scan walks the remaining page(s) once.
+		Expect(source.calls).To(Equal(2))
 
 		By("following the cursor to the last page")
-		source.page = ds.CorrelationAuditPage{Total: 120, HasMore: false, Events: make([]ds.CorrelationAuditEvent, 20)}
 		page, err = svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123", Cursor: "50"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(source.query.Offset).To(Equal(50))
@@ -253,7 +274,7 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		source.err = nil
 		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
 		e1 := event("evt-6", "orchestrator.lifecycle.created", "orchestrator", ts)
-		e1.Attribution.CaseRef = "case-a"
+		e1.Attribution.CaseRef = CASE_A
 		e2 := event("evt-7", "aiagent.session.started", "kubernaut-agent", ts)
 		e2.Attribution.CaseRef = "case-b"
 		source.page = ds.CorrelationAuditPage{Total: 2, Events: []ds.CorrelationAuditEvent{e1, e2}}
@@ -262,11 +283,67 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 
 		By("deriving the single non-self case reference as case_id")
 		e1.Attribution.CaseRef = "rr-123"
-		e2.Attribution.CaseRef = "case-a"
+		e2.Attribution.CaseRef = CASE_A
 		source.page = ds.CorrelationAuditPage{Total: 2, Events: []ds.CorrelationAuditEvent{e1, e2}}
 		page, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(page.CaseID).To(Equal("case-a"))
+		Expect(page.CaseID).To(Equal(CASE_A))
+	})
+
+	It("UT-AF-2749-014 [BR-AUDIT-005, AU-9]: a foreign case ref on a later page fails the read on every page", func() {
+		// Review finding 1: the spanning check must cover the whole
+		// correlation, not just the served page. Two distinct non-self case
+		// refs across pages is a spanning correlation.
+		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		page1 := event("evt-20", "orchestrator.lifecycle.created", "orchestrator", ts)
+		page1.Attribution.CaseRef = CASE_A
+		page2 := event("evt-21", "aiagent.session.started", "kubernaut-agent", ts)
+		page2.Attribution.CaseRef = "case-b"
+		source.pages = []ds.CorrelationAuditPage{
+			{Total: 2, HasMore: true, Events: []ds.CorrelationAuditEvent{page1}},
+			{Total: 2, HasMore: false, Events: []ds.CorrelationAuditEvent{page2}},
+		}
+
+		_, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
+		Expect(auditlifecycle.StateOf(err)).To(Equal(inventory.StateNotFound), "page 1 must fail closed when page 2 carries the second case ref")
+		Expect(source.calls).To(Equal(2), "the scan must reach the page carrying the second case ref")
+	})
+
+	It("UT-AF-2749-015 [fail-open safety]: missing DS pagination metadata cannot be classified as a match", func() {
+		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		source.rawPagination = true
+
+		By("events without pagination metadata map to unavailable")
+		source.page = ds.CorrelationAuditPage{Events: []ds.CorrelationAuditEvent{event("evt-22", "gateway.signal.received", "gateway", ts)}}
+		_, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
+		Expect(auditlifecycle.StateOf(err)).To(Equal(inventory.StateUnavailable))
+
+		By("no events and no pagination metadata fail closed to not_found")
+		source.page = ds.CorrelationAuditPage{}
+		_, err = svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-unknown"})
+		Expect(auditlifecycle.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2749-016 [SI-10]: cursors outside the documented digit pattern are rejected", func() {
+		for _, cursor := range []string{"+5", "-1", "5 ", "0x10"} {
+			_, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123", Cursor: cursor})
+			ExpectWithOffset(1, errors.Is(err, auditlifecycle.ErrInvalidQuery)).To(BeTrue(), "cursor %q", cursor)
+		}
+		Expect(source.calls).To(BeZero())
+	})
+
+	It("UT-AF-2749-017 [BR-AUDIT-005]: wire resource columns backfill the related resource identity", func() {
+		// Review finding 3: resource_type/resource_id must render as
+		// "kind/name", not just the kind.
+		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+		e := event("evt-23", "gateway.signal.received", "gateway", ts)
+		e.ResourceType = "Deployment"
+		e.ResourceID = "nginx"
+		source.page = ds.CorrelationAuditPage{Total: 1, Events: []ds.CorrelationAuditEvent{e}}
+
+		page, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Events[0].Resource).To(Equal("Deployment/nginx"))
 	})
 
 	It("UT-AF-2749-008 [AC-6]: the narrow audit read grant gates access and fails closed", func() {
@@ -293,7 +370,10 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 
 	It("UT-AF-2749-010 [CC7.2]: every read outcome emits the console audit read event with a fingerprinted correlation", func() {
 		ts := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
-		source.page = ds.CorrelationAuditPage{Total: 1, HasMore: true, Events: []ds.CorrelationAuditEvent{event("evt-8", "gateway.signal.received", "gateway", ts)}}
+		source.pages = []ds.CorrelationAuditPage{
+			{Total: 120, HasMore: true, Events: []ds.CorrelationAuditEvent{event("evt-8", "gateway.signal.received", "gateway", ts)}},
+			{Total: 120, HasMore: false, Events: make([]ds.CorrelationAuditEvent, 20)},
+		}
 
 		_, err := svc.Read(context.Background(), "auditor@corp", nil, auditlifecycle.Query{CorrelationID: "rr-123"})
 		Expect(err).NotTo(HaveOccurred())
@@ -303,7 +383,7 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(emitted.CorrelationID).To(Equal("rr-123"))
 		Expect(emitted.UserID).To(Equal("auditor@corp"))
 		Expect(emitted.Detail["result_state"]).To(Equal(string(inventory.StatePartial)))
-		Expect(emitted.Detail["total_events"]).To(Equal(strconv.Itoa(1)))
+		Expect(emitted.Detail["total_events"]).To(Equal(strconv.Itoa(120)))
 		Expect(emitted.Detail["truncated"]).To(Equal("true"))
 		Expect(emitted.Detail["correlation_fingerprint"]).To(HavePrefix("sha256:"))
 		Expect(emitted.Detail["correlation_fingerprint"]).NotTo(ContainSubstring("rr-123"), "the fingerprint never echoes the raw correlation id")
@@ -321,6 +401,8 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(page.Events[0].Reason).To(HaveSuffix("…[truncated]"))
 	})
 })
+
+const CASE_A = "case-a"
 
 func longReason(n int) string {
 	reason := make([]byte, n)

@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"unicode/utf8"
 
 	"github.com/go-logr/logr"
 
@@ -103,26 +104,26 @@ type Actor struct {
 // Event is the typed, sanitized, redacted per-event projection. It carries
 // no raw event_data, actor IP, error message or chain hash (AU-9/ASVS 7.x).
 type Event struct {
-	ID          string `json:"id"`
-	Version     string `json:"version"`
-	Time        string `json:"time"`
-	Phase       string `json:"phase"`
-	Category    string `json:"category"`
-	Type        string `json:"type"`
-	Action      string `json:"action"`
-	Outcome     string `json:"outcome"`
-	Actor       Actor  `json:"actor"`
-	ActingUser  string `json:"acting_user,omitempty"`
-	Initiator   string `json:"initiator,omitempty"`
-	Reviewer    string `json:"reviewer,omitempty"`
-	Reason      string `json:"reason,omitempty"`
-	PolicyRef   string `json:"policy_ref,omitempty"`
-	Resource    string `json:"resource,omitempty"`
-	Severity    string `json:"severity,omitempty"`
-	ClusterID   string `json:"cluster_id,omitempty"`
-	Namespace   string `json:"namespace,omitempty"`
-	LegalHold   bool   `json:"legal_hold"`
-	RetentionDays *int  `json:"retention_days,omitempty"`
+	ID            string `json:"id"`
+	Version       string `json:"version"`
+	Time          string `json:"time"`
+	Phase         string `json:"phase"`
+	Category      string `json:"category"`
+	Type          string `json:"type"`
+	Action        string `json:"action"`
+	Outcome       string `json:"outcome"`
+	Actor         Actor  `json:"actor"`
+	ActingUser    string `json:"acting_user,omitempty"`
+	Initiator     string `json:"initiator,omitempty"`
+	Reviewer      string `json:"reviewer,omitempty"`
+	Reason        string `json:"reason,omitempty"`
+	PolicyRef     string `json:"policy_ref,omitempty"`
+	Resource      string `json:"resource,omitempty"`
+	Severity      string `json:"severity,omitempty"`
+	ClusterID     string `json:"cluster_id,omitempty"`
+	Namespace     string `json:"namespace,omitempty"`
+	LegalHold     bool   `json:"legal_hold"`
+	RetentionDays *int   `json:"retention_days,omitempty"`
 }
 
 // Paging carries the honest completeness signals: total, whether more pages
@@ -144,16 +145,16 @@ type Retention struct {
 
 // Page is the Console audit lifecycle response envelope.
 type Page struct {
-	APIVersion     string               `json:"apiVersion"`
-	Kind           string               `json:"kind"`
-	State          inventory.State      `json:"state"`
-	CorrelationID  string               `json:"correlation_id"`
-	CaseID         string               `json:"case_id"`
-	Completeness   inventory.CompletenessState `json:"completeness"`
-	Truncated      bool                 `json:"truncated"`
-	Retention      Retention            `json:"retention"`
-	Paging         Paging               `json:"paging"`
-	Events         []Event              `json:"events"`
+	APIVersion    string                      `json:"apiVersion"`
+	Kind          string                      `json:"kind"`
+	State         inventory.State             `json:"state"`
+	CorrelationID string                      `json:"correlation_id"`
+	CaseID        string                      `json:"case_id"`
+	Completeness  inventory.CompletenessState `json:"completeness"`
+	Truncated     bool                        `json:"truncated"`
+	Retention     Retention                   `json:"retention"`
+	Paging        Paging                      `json:"paging"`
+	Events        []Event                     `json:"events"`
 }
 
 // StateError carries a safe wire state while retaining an internal cause for
@@ -195,12 +196,17 @@ func stateError(state inventory.State, err error) error {
 
 // maxReasonChars bounds the sanitized reason/policy_ref projection values;
 // longer recorded rationales are truncated with an explicit marker so the
-// console never renders them as complete.
+// console never renders them as complete. The cut lands on a UTF-8 rune
+// boundary (#2749 review finding 5).
 const maxReasonChars = 512
 
 func sanitizeReason(value string) string {
 	if len(value) <= maxReasonChars {
 		return value
 	}
-	return value[:maxReasonChars] + "…[truncated]"
+	cut := value[:maxReasonChars]
+	for len(cut) > 0 && !utf8.ValidString(cut[len(cut)-1:]) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "…[truncated]"
 }

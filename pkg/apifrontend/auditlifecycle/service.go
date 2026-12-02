@@ -22,6 +22,22 @@ const correlationIDAllowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWX
 
 const maxCorrelationIDLength = 253
 
+// validateCursor rejects anything outside the documented opaque-cursor wire
+// pattern ^[0-9]+$ (SI-10 / #2749 review finding 6: strconv.Atoi alone also
+// accepts forms like "+5").
+func validateCursor(cursor string) (int, error) {
+	for i := 0; i < len(cursor); i++ {
+		if cursor[i] < '0' || cursor[i] > '9' {
+			return 0, fmt.Errorf("%w: cursor is not a valid forward cursor", ErrInvalidQuery)
+		}
+	}
+	parsed, err := strconv.Atoi(cursor)
+	if err != nil || parsed < 0 {
+		return 0, fmt.Errorf("%w: cursor is not a valid forward cursor", ErrInvalidQuery)
+	}
+	return parsed, nil
+}
+
 // ValidateQuery checks the client query (SI-10): correlation ID required and
 // bounded, limit within 1-200 (default 50), cursor a well-formed opaque
 // forward cursor.
@@ -46,14 +62,21 @@ func ValidateQuery(query Query) (offset int, limit int, err error) {
 
 	offset = 0
 	if query.Cursor != "" {
-		parsed, parseErr := strconv.Atoi(query.Cursor)
-		if parseErr != nil || parsed < 0 {
-			return 0, 0, fmt.Errorf("%w: cursor is not a valid forward cursor", ErrInvalidQuery)
+		offset, err = validateCursor(query.Cursor)
+		if err != nil {
+			return 0, 0, err
 		}
-		offset = parsed
 	}
 	return offset, limit, nil
 }
+
+// MaxCaseScanPages bounds the full-correlation case-uniqueness scan (finding
+// 1, #2749 review): when a page has more events, the remaining pages are
+// scanned for foreign case references before serving, so a correlation that
+// spans cases fails closed on every page, not just the one carrying the
+// foreign ref. 100 pages x 200 events = 20,000 events; a correlation whose
+// scan cannot complete within the bound fails closed to unavailable.
+const MaxCaseScanPages = 100
 
 // Read serves one bounded lifecycle page for the correlation ID. Fail-closed
 // order: validate (SI-10), authorize (AC-6), query, then classify. A
@@ -70,9 +93,8 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	if err != nil {
 		// Fail closed on authorizer errors: an authorization infrastructure
 		// failure must never degrade into an allowed or ambiguous read.
-		result := Page{}
 		s.emitRead(ctx, user, query.CorrelationID, inventory.StateUnavailable, 0, false)
-		return result, stateError(inventory.StateUnavailable, fmt.Errorf("audit read authorization check failed: %w", err))
+		return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("audit read authorization check failed: %w", err))
 	}
 	if !allowed {
 		s.emitRead(ctx, user, query.CorrelationID, inventory.StateForbidden, 0, false)
@@ -89,7 +111,20 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle query failed: %w", err))
 	}
 
-	if page.Total == 0 {
+	// Pagination metadata is optional on the DS wire: when absent, total and
+	// has_more are not trustworthy, so the read cannot be classified
+	// honestly. Events present -> unavailable; no events -> fail closed to
+	// not_found (never another record's events).
+	if !page.PaginationKnown {
+		if len(page.Events) > 0 {
+			s.emitRead(ctx, user, query.CorrelationID, inventory.StateUnavailable, 0, false)
+			return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle pagination metadata missing"))
+		}
+		s.emitRead(ctx, user, query.CorrelationID, inventory.StateNotFound, 0, false)
+		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
+	}
+
+	if page.Total == 0 && len(page.Events) == 0 {
 		// Zero matching events: the correlation is unresolvable from audit
 		// traces. Fail closed to not_found; never fall back to a broader
 		// query and never return another record's events.
@@ -97,12 +132,10 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
 	}
 
-	caseID, ok := deriveCaseID(query.CorrelationID, page.Events)
-	if !ok {
-		// The correlation spans multiple remediation cases: fail closed to
-		// not_found rather than return a mixed or partial set.
+	caseID, err := s.resolveCase(ctx, query.CorrelationID, page, limit)
+	if err != nil {
 		s.emitRead(ctx, user, query.CorrelationID, inventory.StateNotFound, page.Total, false)
-		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
+		return Page{}, err
 	}
 
 	result := projectPage(query.CorrelationID, caseID, page, offset, limit)
@@ -111,30 +144,55 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	return result, nil
 }
 
-// deriveCaseID resolves the single remediation case the correlation's events
-// belong to. Payload case refs (rr_name / incident_id) that equal the
-// correlation ID are "self" references (DD-AUDIT-CORRELATION-002). More than
-// one distinct non-self case ref means the correlation spans cases: the
-// caller must fail closed. Events without a case ref inherit the derived
-// case.
-func deriveCaseID(correlationID string, events []ds.CorrelationAuditEvent) (string, bool) {
+// resolveCase derives the single remediation case for the whole correlation
+// and fails closed when it spans cases (finding 1, #2749 review). Case refs
+// are resolved across every page of the correlation, not just the served
+// one: the first page's refs seed the set, and when more pages exist the
+// remaining pages are scanned (bounded by MaxCaseScanPages) so a foreign
+// case ref on any page fails the read on every page.
+func (s *Service) resolveCase(ctx context.Context, correlationID string, first ds.CorrelationAuditPage, limit int) (string, error) {
 	refs := map[string]struct{}{}
-	for _, event := range events {
-		if ref := event.Attribution.CaseRef; ref != "" && ref != correlationID {
-			refs[ref] = struct{}{}
+	collectRefs := func(events []ds.CorrelationAuditEvent) {
+		for _, event := range events {
+			if ref := event.Attribution.CaseRef; ref != "" && ref != correlationID {
+				refs[ref] = struct{}{}
+			}
 		}
 	}
-	switch len(refs) {
-	case 0:
-		return correlationID, true
-	case 1:
+
+	collectRefs(first.Events)
+	if len(refs) > 1 {
+		return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
+	}
+
+	hasMore, offset := first.HasMore, first.Offset+limit
+	for scanned := 1; hasMore && scanned < MaxCaseScanPages; scanned++ {
+		next, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
+			CorrelationID: correlationID,
+			Limit:         limit,
+			Offset:        offset,
+		})
+		if err != nil {
+			return "", stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle case scan failed: %w", err))
+		}
+		collectRefs(next.Events)
+		if len(refs) > 1 {
+			return "", stateError(inventory.StateNotFound, fmt.Errorf("correlation id spans multiple remediation cases"))
+		}
+		hasMore, offset = next.HasMore, offset+limit
+	}
+	if hasMore {
+		// The bounded scan could not verify case uniqueness for the whole
+		// correlation: fail closed rather than serve an unverified page.
+		return "", stateError(inventory.StateUnavailable, fmt.Errorf("correlation exceeds the case-uniqueness scan bound"))
+	}
+
+	if len(refs) == 1 {
 		for ref := range refs {
-			return ref, true
+			return ref, nil
 		}
-		return correlationID, true
-	default:
-		return "", false
 	}
+	return correlationID, nil
 }
 
 // projectPage builds the sanitized, redacted projection with honest paging,
@@ -209,7 +267,7 @@ func projectEvent(source ds.CorrelationAuditEvent) Event {
 	return Event{
 		ID:            source.EventID,
 		Version:       source.Version,
-		Time:          source.Timestamp.UTC().Format(time.RFC3339),
+		Time:          source.Timestamp.UTC().Format(time.RFC3339Nano),
 		Phase:         lifecyclephase.Resolve(source.EventType),
 		Category:      source.Category,
 		Type:          source.EventType,
@@ -231,11 +289,16 @@ func projectEvent(source ds.CorrelationAuditEvent) Event {
 }
 
 // relatedResource renders the related-resource identity: the typed payload's
-// kind/name when present, otherwise the wire resource columns.
+// kind/name when present, otherwise the wire resource_type/resource_id
+// columns (#2749 review finding 3: the wire resource_id backfills the name,
+// not just the kind).
 func relatedResource(source ds.CorrelationAuditEvent) string {
 	kind, name := source.ResourceKind, source.ResourceName
-	if kind == "" && name == "" {
-		kind, name = source.ResourceType, source.ResourceID
+	if kind == "" {
+		kind = source.ResourceType
+	}
+	if name == "" {
+		name = source.ResourceID
 	}
 	switch {
 	case kind != "" && name != "":
@@ -258,10 +321,10 @@ func (s *Service) emitRead(ctx context.Context, user, correlationID string, stat
 		CorrelationID: correlationID,
 		UserID:        user,
 		Detail: map[string]string{
-			"result_state":           string(state),
+			"result_state":            string(state),
 			"correlation_fingerprint": correlationFingerprint(correlationID),
-			"total_events":           strconv.Itoa(total),
-			"truncated":              strconv.FormatBool(truncated),
+			"total_events":            strconv.Itoa(total),
+			"truncated":               strconv.FormatBool(truncated),
 		},
 	})
 }

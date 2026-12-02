@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
+
+	"github.com/go-logr/logr"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/ogenx"
@@ -17,6 +20,7 @@ import (
 // injected via the http.Client passed at construction time.
 type OgenClient struct {
 	client *ogenclient.Client
+	logger logr.Logger
 }
 
 // OgenClientConfig holds configuration for the ogen DS client adapter.
@@ -24,6 +28,9 @@ type OgenClientConfig struct {
 	BaseURL   string
 	Transport http.RoundTripper
 	Timeout   time.Duration
+	// Logger receives bounded warning-level diagnostics (e.g. per-event
+	// attribution decode failures). Defaults to discard.
+	Logger logr.Logger
 }
 
 // NewOgenClient creates a new DS client backed by the ogen-generated API client.
@@ -34,6 +41,10 @@ func NewOgenClient(cfg OgenClientConfig) (*OgenClient, error) {
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
+	}
+	logger := cfg.Logger
+	if logger.GetSink() == nil {
+		logger = logr.Discard()
 	}
 
 	transport := cfg.Transport
@@ -51,7 +62,7 @@ func NewOgenClient(cfg OgenClientConfig) (*OgenClient, error) {
 		return nil, fmt.Errorf("ds: create ogen client: %w", err)
 	}
 
-	return &OgenClient{client: client}, nil
+	return &OgenClient{client: client, logger: logger.WithName("ds-ogen")}, nil
 }
 
 // GetRemediationHistory queries the DS for remediation history.
@@ -195,6 +206,7 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 		Offset: offset,
 	}
 	if resp.Pagination.Set {
+		page.PaginationKnown = true
 		if resp.Pagination.Value.Total.Set {
 			page.Total = resp.Pagination.Value.Total.Value
 		}
@@ -202,8 +214,22 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 			page.HasMore = resp.Pagination.Value.HasMore.Value
 		}
 	}
+	attributionFailures := 0
 	for i := range resp.Data {
-		page.Events = append(page.Events, projectCorrelationAuditEvent(&resp.Data[i]))
+		projected, attributionErr := projectCorrelationAuditEvent(&resp.Data[i])
+		if attributionErr != nil {
+			attributionFailures++
+			// Fail-open safety (#2749 review finding 7): attribution decode
+			// failures must be observable, never silent -- the event is
+			// still projected with empty attribution.
+			c.logger.Error(attributionErr, "audit event attribution extraction failed",
+				"event_type", resp.Data[i].EventType)
+		}
+		page.Events = append(page.Events, projected)
+	}
+	if attributionFailures > 0 {
+		c.logger.Info("audit event attribution extraction degraded for page",
+			"failed_events", attributionFailures, "page_events", len(resp.Data))
 	}
 	return page, nil
 }
@@ -212,41 +238,49 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 // via a JSON round-trip. Only these keys leave the ds layer (AU-3 attribution,
 // #2749 redaction): the raw payload is never surfaced.
 type attributionFields struct {
-	ActingUser       string `json:"acting_user"`
-	CreatedBy        string `json:"created_by"`
-	DelegatedUser    string `json:"delegated_user"`
-	RrName           string `json:"rr_name"`
-	IncidentID       string `json:"incident_id"`
-	DecisionMessage  string `json:"decision_message"`
+	ActingUser        string `json:"acting_user"`
+	CreatedBy         string `json:"created_by"`
+	DelegatedUser     string `json:"delegated_user"`
+	RrName            string `json:"rr_name"`
+	IncidentID        string `json:"incident_id"`
+	DecisionMessage   string `json:"decision_message"`
 	OverrideRationale string `json:"override_rationale"`
-	Reason           string `json:"reason"`
-	PolicyHash       string `json:"policy_hash"`
-	ResourceKind     string `json:"resource_kind"`
-	ResourceName     string `json:"resource_name"`
+	Reason            string `json:"reason"`
+	PolicyHash        string `json:"policy_hash"`
+	ResourceKind      string `json:"resource_kind"`
+	ResourceName      string `json:"resource_name"`
 }
 
 // maxAttributionValueBytes bounds each extracted attribution value so a
 // hostile or malformed payload cannot blow up the projection.
 const maxAttributionValueBytes = 2048
 
+// boundedAttributionValue truncates on a UTF-8 rune boundary so the
+// projection never carries invalid UTF-8 that JSON encoding would silently
+// coerce to U+FFFD (#2749 review finding 5).
 func boundedAttributionValue(value string) string {
-	if len(value) > maxAttributionValueBytes {
-		return value[:maxAttributionValueBytes]
+	if len(value) <= maxAttributionValueBytes {
+		return value
 	}
-	return value
+	cut := value[:maxAttributionValueBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut[len(cut)-1:]) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
 }
 
 // extractAttribution decodes the allowlisted attribution keys from one typed
-// event_data payload. A decode failure yields empty attribution (the event is
-// still projected; attribution is best-effort per-field, never fabricated).
-func extractAttribution(data ogenclient.AuditEventEventData) AuditAttribution {
+// event_data payload. A decode failure is returned so the caller can make
+// the degradation observable; the event is still projected with empty
+// attribution (never fabricated).
+func extractAttribution(data ogenclient.AuditEventEventData) (AuditAttribution, error) {
 	raw, err := json.Marshal(data)
 	if err != nil {
-		return AuditAttribution{}
+		return AuditAttribution{}, fmt.Errorf("marshal typed event payload: %w", err)
 	}
 	var fields attributionFields
 	if err := json.Unmarshal(raw, &fields); err != nil {
-		return AuditAttribution{}
+		return AuditAttribution{}, fmt.Errorf("decode attribution allowlist: %w", err)
 	}
 
 	attribution := AuditAttribution{
@@ -279,13 +313,14 @@ func extractAttribution(data ogenclient.AuditEventEventData) AuditAttribution {
 	if fields.IncidentID != "" {
 		attribution.CaseRef = boundedAttributionValue(fields.IncidentID)
 	}
-	return attribution
+	return attribution, nil
 }
 
 // projectCorrelationAuditEvent maps one DS wire event onto the typed,
 // redacted projection source. event_data, actor_ip, error_message and chain
 // hashes are deliberately dropped (AU-9/ASVS 7.x redaction).
-func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) CorrelationAuditEvent {
+func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEvent, error) {
+	attribution, attributionErr := extractAttribution(e.EventData)
 	projected := CorrelationAuditEvent{
 		Version:       e.Version,
 		Timestamp:     e.EventTimestamp.UTC(),
@@ -299,7 +334,7 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) CorrelationAuditEven
 		Namespace:     optNilStringValue(e.Namespace),
 		ClusterID:     optNilStringValue(e.ClusterID),
 		Severity:      optNilStringValue(e.Severity),
-		Attribution:   extractAttribution(e.EventData),
+		Attribution:   attribution,
 	}
 	if id, ok := e.EventID.Get(); ok {
 		projected.EventID = id.String()
@@ -308,11 +343,14 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) CorrelationAuditEven
 	projected.ActorID = optStringValue(e.ActorID)
 	// Resource identity: the typed payload carries kind/name for signal-side
 	// events; the wire resource_type/resource_id columns cover the rest.
-	projected.ResourceKind = boundedAttributionValue(projected.Attribution.ResourceKind)
+	projected.ResourceKind = boundedAttributionValue(attribution.ResourceKind)
 	if projected.ResourceKind == "" {
 		projected.ResourceKind = projected.ResourceType
 	}
-	projected.ResourceName = boundedAttributionValue(projected.Attribution.ResourceName)
+	projected.ResourceName = boundedAttributionValue(attribution.ResourceName)
+	if projected.ResourceName == "" {
+		projected.ResourceName = boundedAttributionValue(projected.ResourceID)
+	}
 	if e.RetentionDays.Set && !e.RetentionDays.Null {
 		days := e.RetentionDays.Value
 		projected.RetentionDays = &days
@@ -320,7 +358,7 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) CorrelationAuditEven
 	if e.LegalHold.Set && !e.LegalHold.Null && e.LegalHold.Value {
 		projected.LegalHold = true
 	}
-	return projected
+	return projected, attributionErr
 }
 
 func optStringValue(v ogenclient.OptString) string {

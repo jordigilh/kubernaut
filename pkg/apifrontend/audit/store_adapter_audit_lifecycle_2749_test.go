@@ -35,7 +35,7 @@ var _ = Describe("BR-AUDIT-005: console audit lifecycle read payload (#2749)", f
 		Expect(json.Unmarshal(encoder.Bytes(), &fields)).To(Succeed())
 		Expect(string(fields["event_type"])).To(MatchJSON(`"apifrontend.console.audit_lifecycle_read"`))
 		Expect(string(fields["result_state"])).To(MatchJSON(`"partial"`))
-		Expect(string(fields["correlation_fingerprint"])).To(MatchJSON(`"sha256:`+repeatHex(64)+`"`))
+		Expect(string(fields["correlation_fingerprint"])).To(MatchJSON(`"sha256:` + repeatHex(64) + `"`))
 		Expect(string(fields["total_events"])).To(MatchJSON(`120`))
 		Expect(string(fields["truncated"])).To(MatchJSON(`true`))
 		Expect(string(fields["request_id"])).To(MatchJSON(`"req-2749"`))
@@ -49,6 +49,18 @@ var _ = Describe("BR-AUDIT-005: console audit lifecycle read payload (#2749)", f
 			Detail:        map[string]string{"result_state": "not_found"},
 		}
 		Expect(eventOutcome(event)).To(Equal(ogenclient.AuditEventRequestEventOutcomeFailure))
+	})
+
+	It("UT-AF-2749-014: a partial (paged) read outcome is persisted as a success outcome (CC7.2)", func() {
+		// Review finding 2: a truncated page is normal paging behavior; a
+		// failure outcome here would fire failure alerting on every paged
+		// console audit read.
+		event := &Event{
+			Type:          EventConsoleAuditLifecycleRead,
+			CorrelationID: "rr-2749",
+			Detail:        map[string]string{"result_state": "partial", "total_events": "120", "truncated": "true"},
+		}
+		Expect(eventOutcome(event)).To(Equal(ogenclient.AuditEventRequestEventOutcomeSuccess))
 	})
 })
 
