@@ -261,6 +261,14 @@ func (inv *Investigator) enforceVerifiedWorkflowTarget(ctx context.Context, resu
 	if TargetAPIVersionValidationMatches(result, clusterID) {
 		return
 	}
+	// #2742: capture why verification failed before the selection is cleared,
+	// so the log names the mismatch instead of only the outcome.
+	workflowID := result.WorkflowID
+	reason := targetValidationMismatchReason(result, clusterID)
+	validationClusterID := ""
+	if result.APIVersionValidation != nil {
+		validationClusterID = result.APIVersionValidation.ClusterID
+	}
 	ClearWorkflowSelectionFields(result)
 	result.HumanReviewNeeded = true
 	if result.HumanReviewReason == "" {
@@ -271,8 +279,35 @@ func (inv *Investigator) enforceVerifiedWorkflowTarget(ctx context.Context, resu
 	inv.logger.Info("workflow selection cleared after target provenance validation failed",
 		"correlation_id", correlationID,
 		"cluster_id", clusterID,
+		"validation_cluster_id", validationClusterID,
+		"reason", reason,
+		"workflow_id", workflowID,
 		"target_kind", result.RemediationTarget.Kind,
+		"target_name", result.RemediationTarget.Name,
+		"target_namespace", result.RemediationTarget.Namespace,
 		"target_api_version", result.RemediationTarget.APIVersion)
+}
+
+// targetValidationMismatchReason names the first check that makes
+// TargetAPIVersionValidationMatches fail, for diagnostics only (#2742).
+func targetValidationMismatchReason(result *katypes.InvestigationResult, clusterID string) string {
+	validation := result.APIVersionValidation
+	target := result.RemediationTarget
+	switch {
+	case !target.APIVersionValidated || validation == nil:
+		return "target_not_verified"
+	case validation.ClusterID != clusterID:
+		return "cluster_mismatch"
+	case !strings.EqualFold(validation.Kind, target.Kind) ||
+		validation.Name != target.Name ||
+		validation.Namespace != target.Namespace ||
+		validation.APIVersion != target.APIVersion:
+		return "target_mismatch"
+	case validation.Source == "":
+		return "missing_source"
+	default:
+		return "unknown"
+	}
 }
 
 // injectFinalizedRemediationTarget carries a validated RCA API version into
