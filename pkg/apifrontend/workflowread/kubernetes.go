@@ -16,14 +16,16 @@ import (
 // page limit or a catalog total cap.
 //
 // Response-budget guarantee: the bounded policy-read client caps each
-// decrypted response at 16 MiB (policyread.DefaultInventoryBackendResponseBytes),
+// decrypted response at 16 MiB (policyread.DefaultInventoryBackendBytes),
 // and the CRD description fields have no per-record byte bound, so an
-// item-count hint alone cannot keep a page under that budget. collectPaged
-// therefore halves the page size and retries the same continuation point
-// whenever the client rejects a response with
-// policyread.ErrResponseBodyLimitExceeded, down to a single record. A single
-// record larger than the response budget fails the read closed — it cannot
-// be projected through this client at any page size (CodeRabbit #2752).
+// item-count hint alone cannot keep a page under that budget. When the
+// client rejects an oversized response with
+// policyread.ErrResponseBodyLimitExceeded, collectPaged restarts the whole
+// traversal with a halved, constant page size (the Kubernetes ListOptions
+// contract forbids changing limit while reusing a continuation token), down
+// to a single record. A single record larger than the response budget fails
+// the read closed — it cannot be projected through this client at any page
+// size (CodeRabbit #2752).
 const backendListPageLimit int64 = 500
 
 // KubernetesSource reads the workflow catalog from the etcd
@@ -50,6 +52,7 @@ func (s *KubernetesSource) ListWorkflows(ctx context.Context) ([]rwv1alpha1.Reme
 	err := collectPaged(ctx, s.reader,
 		func() *rwv1alpha1.RemediationWorkflowList { return &rwv1alpha1.RemediationWorkflowList{} },
 		func(page *rwv1alpha1.RemediationWorkflowList) { collected = append(collected, page.Items...) },
+		func() { collected = collected[:0] },
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list RemediationWorkflows: %w", err)
@@ -64,6 +67,7 @@ func (s *KubernetesSource) ListActionTypes(ctx context.Context) ([]atv1alpha1.Ac
 	err := collectPaged(ctx, s.reader,
 		func() *atv1alpha1.ActionTypeList { return &atv1alpha1.ActionTypeList{} },
 		func(page *atv1alpha1.ActionTypeList) { collected = append(collected, page.Items...) },
+		func() { collected = collected[:0] },
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list ActionTypes: %w", err)
@@ -73,20 +77,33 @@ func (s *KubernetesSource) ListActionTypes(ctx context.Context) ([]atv1alpha1.Ac
 
 // collectPaged traverses one typed collection using the API-server
 // continuation token. When the bounded client rejects an oversized response,
-// the page size is halved and the same continuation point is retried; the
-// continue token is a server-side bookmark independent of the page size, so
-// the smaller retry resumes exactly where the aborted response began. At a
-// page size of one, an oversized record fails the traversal closed.
-func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T)) error {
+// the whole traversal restarts from the first page with a smaller constant
+// limit, discarding previously collected pages: the Kubernetes ListOptions
+// contract requires identical query parameters when reusing a continuation
+// token (except continue itself), so halving the limit while holding a token
+// is outside the contract and a server may reject it (CodeRabbit #2752). At
+// a page size of one, an oversized record fails the traversal closed.
+func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), reset func()) error {
 	limit := backendListPageLimit
+	for {
+		err := traverseOnce(ctx, reader, newList, collect, limit)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, policyread.ErrResponseBodyLimitExceeded) || limit <= 1 {
+			return err
+		}
+		limit /= 2
+		reset()
+	}
+}
+
+// traverseOnce is one full pass over the collection at a constant page size.
+func traverseOnce[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), limit int64) error {
 	continueToken := ""
 	for {
 		page := newList()
 		if err := reader.List(ctx, page, &client.ListOptions{Limit: limit, Continue: continueToken}); err != nil {
-			if errors.Is(err, policyread.ErrResponseBodyLimitExceeded) && limit > 1 {
-				limit /= 2
-				continue
-			}
 			return err
 		}
 		collect(page)

@@ -2,7 +2,13 @@ package workflowread_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -10,19 +16,93 @@ import (
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// stubRESTMapper resolves only the RemediationWorkflow kind, so the typed
+// client can list against the API-server stub without discovery.
+type stubRESTMapper struct{}
+
+// remediationWorkflowsPlural is the CRD's plural resource name.
+const remediationWorkflowsPlural = "remediationworkflows"
+
+func (*stubRESTMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*meta.RESTMapping, error) {
+	if gk.Kind == "RemediationWorkflow" {
+		gvk := rwv1alpha1.GroupVersion.WithKind("RemediationWorkflow")
+		return &meta.RESTMapping{
+			Resource:         schema.GroupVersionResource{Group: gvk.Group, Version: gvk.Version, Resource: remediationWorkflowsPlural},
+			GroupVersionKind: gvk,
+			Scope:            meta.RESTScopeRoot,
+		}, nil
+	}
+	return nil, &meta.NoKindMatchError{SearchedVersions: versions}
+}
+
+func (*stubRESTMapper) RESTMappings(gk schema.GroupKind, versions ...string) ([]*meta.RESTMapping, error) {
+	mapping, err := (*stubRESTMapper)(nil).RESTMapping(gk, versions...)
+	if err != nil {
+		return nil, err
+	}
+	return []*meta.RESTMapping{mapping}, nil
+}
+
+func (*stubRESTMapper) KindFor(input schema.GroupVersionResource) (schema.GroupVersionKind, error) {
+	if input.Resource == remediationWorkflowsPlural {
+		return rwv1alpha1.GroupVersion.WithKind("RemediationWorkflow"), nil
+	}
+	return schema.GroupVersionKind{}, &meta.NoResourceMatchError{PartialResource: input}
+}
+
+func (*stubRESTMapper) KindsFor(input schema.GroupVersionResource) ([]schema.GroupVersionKind, error) {
+	gvk, err := (*stubRESTMapper)(nil).KindFor(input)
+	if err != nil {
+		return nil, err
+	}
+	return []schema.GroupVersionKind{gvk}, nil
+}
+
+func (*stubRESTMapper) ResourceFor(input schema.GroupVersionResource) (schema.GroupVersionResource, error) {
+	if input.Resource == remediationWorkflowsPlural {
+		return schema.GroupVersionResource{Group: rwv1alpha1.GroupVersion.Group, Version: rwv1alpha1.GroupVersion.Version, Resource: remediationWorkflowsPlural}, nil
+	}
+	return schema.GroupVersionResource{}, &meta.NoResourceMatchError{PartialResource: input}
+}
+
+func (*stubRESTMapper) ResourcesFor(input schema.GroupVersionResource) ([]schema.GroupVersionResource, error) {
+	gvr, err := (*stubRESTMapper)(nil).ResourceFor(input)
+	if err != nil {
+		return nil, err
+	}
+	return []schema.GroupVersionResource{gvr}, nil
+}
+
+func (*stubRESTMapper) ResourceSingularFor(input schema.GroupVersionResource) (string, error) {
+	if input.Resource == remediationWorkflowsPlural {
+		return "remediationworkflow", nil
+	}
+	return "", &meta.NoResourceMatchError{PartialResource: input}
+}
+
+func (*stubRESTMapper) ResourceSingularizer(resource string) (string, error) {
+	if resource == remediationWorkflowsPlural {
+		return "remediationworkflow", nil
+	}
+	return resource, &meta.NoResourceMatchError{PartialResource: schema.GroupVersionResource{Resource: resource}}
+}
+
 // budgetLimitReader simulates the bounded policy-read client: every List
 // whose page would exceed the simulated response budget fails with
-// policyread.ErrResponseBodyLimitExceeded. recordsPerBudgetByte models the
-// worst case where a page of `overLimitAt` records crosses the budget.
+// policyread.ErrResponseBodyLimitExceeded.
 type budgetLimitReader struct {
-	list          *rwv1alpha1.RemediationWorkflowList
-	overLimitAt   int64
-	listedLimits  []int64
-	listedContIns []string
+	list        *rwv1alpha1.RemediationWorkflowList
+	overLimitAt int64
+	mu          sync.Mutex
+	requests    [][2]interface{}
 }
 
 func (r *budgetLimitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -34,8 +114,9 @@ func (r *budgetLimitReader) List(_ context.Context, obj client.ObjectList, opts 
 	for _, opt := range opts {
 		opt.ApplyToList(options)
 	}
-	r.listedLimits = append(r.listedLimits, options.Limit)
-	r.listedContIns = append(r.listedContIns, options.Continue)
+	r.mu.Lock()
+	r.requests = append(r.requests, [2]interface{}{options.Limit, options.Continue})
+	r.mu.Unlock()
 	if options.Limit > r.overLimitAt {
 		return policyread.ErrResponseBodyLimitExceeded
 	}
@@ -53,11 +134,11 @@ func budgetWorkflow(id string) rwv1alpha1.RemediationWorkflow {
 	}
 }
 
-var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeRabbit round 4)", func() {
-	It("UT-AF-2751-SOURCE-001 [BR-WORKFLOW-006]: halves the page size and retries when a response exceeds the client budget", func() {
+var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeRabbit rounds 4-5)", func() {
+	It("UT-AF-2751-SOURCE-001 [BR-WORKFLOW-006]: restarts the traversal with a smaller constant limit when a response exceeds the client budget", func() {
 		reader := &budgetLimitReader{
 			list:        &rwv1alpha1.RemediationWorkflowList{Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a1"), budgetWorkflow("a2")}},
-			overLimitAt: 2, // a 500-record page (and any page > 2) is over budget
+			overLimitAt: 2, // any page above 2 records is over the simulated budget
 		}
 		source, err := workflowread.NewKubernetesSource(reader)
 		Expect(err).NotTo(HaveOccurred())
@@ -65,12 +146,15 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 		workflows, err := source.ListWorkflows(context.Background())
 		Expect(err).NotTo(HaveOccurred(), "the traversal must adapt below the budget instead of failing")
 		Expect(workflows).To(HaveLen(2))
-		// 500 -> 250 -> ... -> 3 -> 1: strictly halving retries of the same
-		// continuation point, then success at the page size that fits.
-		Expect(reader.listedLimits).To(Equal([]int64{500, 250, 125, 62, 31, 15, 7, 3, 1}))
-		for _, token := range reader.listedContIns {
-			Expect(token).To(BeEmpty(), "every retry must resume the same continuation point")
+		// Each traversal attempt keeps its limit constant; only whole
+		// traversals are retried with halved limits (the ListOptions
+		// contract forbids changing limit while reusing a continue token).
+		var limits []int64
+		for _, req := range reader.requests {
+			limits = append(limits, req[0].(int64))
+			Expect(req[1]).To(BeEmpty(), "every request starts a fresh traversal from the first page")
 		}
+		Expect(limits).To(Equal([]int64{500, 250, 125, 62, 31, 15, 7, 3, 1}))
 	})
 
 	It("UT-AF-2751-SOURCE-002 [BR-WORKFLOW-006]: fails closed when a single record alone exceeds the budget", func() {
@@ -95,7 +179,99 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 		Expect(err).To(MatchError(ContainSubstring("etcd unavailable")))
 		Expect(reader.calls).To(Equal(1), "only budget errors are retried with a smaller page")
 	})
+
+	It("UT-AF-2751-SOURCE-004 [BR-WORKFLOW-006]: an over-budget response after a successful page restarts the traversal through the real bounded client", func() {
+		// Real bounded client (production budget: 16 MiB) against an
+		// API-server stub. Page 1 always fits; page 2 exceeds the 16 MiB
+		// budget at every limit above 62, so the traversal must restart
+		// whole — never retry page 2 with the same continue token at a
+		// changed limit, which the ListOptions contract forbids.
+		const oversizeThreshold int64 = 62
+		type pageRequest struct {
+			limit int64
+			token string
+		}
+		var mu sync.Mutex
+		var requests []pageRequest
+		firstPage := rwv1alpha1.RemediationWorkflowList{
+			ListMeta: metav1.ListMeta{Continue: "tok-1"},
+			Items:    []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a1")},
+		}
+		lastPage := rwv1alpha1.RemediationWorkflowList{
+			Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a2")},
+		}
+		// One record whose serialized size pushes the page past 16 MiB.
+		oversized := rwv1alpha1.RemediationWorkflowList{
+			Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("big")},
+		}
+		oversized.Items[0].Spec.Description.What = string(make([]byte, int(policyread.DefaultInventoryBackendResponseBytes)))
+
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer GinkgoRecover()
+			mu.Lock()
+			requests = append(requests, pageRequest{parseInt64Default(r.URL.Query().Get("limit"), 500), r.URL.Query().Get("continue")})
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			var response any
+			if r.URL.Query().Get("continue") == "" {
+				response = firstPage
+			} else if parseInt64Default(r.URL.Query().Get("limit"), 500) > oversizeThreshold {
+				response = oversized
+			} else {
+				response = lastPage
+			}
+			// The client aborts the connection once the bounded transport
+			// exhausts its budget mid-body; that reset is the mechanism
+			// under test, not a handler failure, so write errors on the
+			// oversized path are intentionally ignored.
+			_ = json.NewEncoder(w).Encode(response)
+		}))
+		DeferCleanup(server.Close)
+
+		scheme := runtime.NewScheme()
+		Expect(rwv1alpha1.AddToScheme(scheme)).To(Succeed())
+		boundedCfg := policyread.WithResponseBodyLimit(&rest.Config{Host: server.URL}, policyread.DefaultInventoryBackendResponseBytes)
+		reader, err := client.New(boundedCfg, client.Options{Scheme: scheme, Mapper: &stubRESTMapper{}})
+		Expect(err).NotTo(HaveOccurred())
+		source, err := workflowread.NewKubernetesSource(reader)
+		Expect(err).NotTo(HaveOccurred())
+
+		workflows, err := source.ListWorkflows(context.Background())
+		Expect(err).NotTo(HaveOccurred(), "the traversal must restart below the budget and finish")
+		Expect(workflows).To(HaveLen(2), "discarded restart pages must not duplicate records")
+		Expect(workflows[0].Status.WorkflowID).To(Equal("a1"))
+		Expect(workflows[1].Status.WorkflowID).To(Equal("a2"))
+
+		// Every request carries the first-page token only at a constant
+		// limit per traversal: 500 -> 250 -> 125 -> 62, with the token
+		// appearing exactly once per traversal.
+		var sequence []string
+		for _, req := range requests {
+			token := "first"
+			if req.token == "tok-1" {
+				token = "token"
+			}
+			sequence = append(sequence, fmt.Sprintf("%d:%s", req.limit, token))
+		}
+		Expect(sequence).To(Equal([]string{
+			"500:first", "500:token",
+			"250:first", "250:token",
+			"125:first", "125:token",
+			"62:first", "62:token",
+		}), "each traversal keeps a constant limit; only whole traversals are retried smaller")
+	})
 })
+
+func parseInt64Default(value string, fallback int64) int64 {
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.ParseInt(value, 10, 64)
+	if err != nil {
+		return fallback
+	}
+	return parsed
+}
 
 type failingReader struct {
 	err   error
