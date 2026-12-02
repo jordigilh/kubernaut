@@ -35,7 +35,11 @@ type RouterConfig struct {
 	// ConsolePolicyReadHandler serves the authenticated policy/scope and
 	// managed-resource projections. Registered only when non-nil.
 	ConsolePolicyReadHandler http.Handler
-	Draining                 *atomic.Bool
+	// ConsoleAuditLifecycleHandler serves the authenticated, read-only
+	// correlation-ID lifecycle audit read (#2749). Registered only when
+	// non-nil.
+	ConsoleAuditLifecycleHandler http.Handler
+	Draining                    *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -163,6 +167,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) { //nolint:gocritic // hu
 	}
 
 	registerConsolePolicyReadRoutes(mux, &cfg, maxBytes)
+	registerConsoleAuditLifecycleRoute(mux, &cfg, maxBytes)
 
 	recoverLogger := cfg.Logger
 	if recoverLogger.GetSink() == nil {
@@ -187,6 +192,25 @@ func registerConsolePolicyReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxB
 	mux.Handle("GET /api/v1/console/policies/scope", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources/{resourceID}", consoleReadChain)
+}
+
+// registerConsoleAuditLifecycleRoute registers the #2749 Console correlation-
+// ID lifecycle audit read on the same authenticated chain as the other
+// Console reads. GET only (AU-9): the Go 1.22 method-pattern mux rejects
+// every other method with 405 before the handler runs.
+func registerConsoleAuditLifecycleRoute(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleAuditLifecycleHandler == nil {
+		return
+	}
+	inner := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleAuditLifecycleHandler))
+	if cfg.PostAuthMiddleware != nil {
+		inner = cfg.PostAuthMiddleware(inner)
+	}
+	chain := cfg.AuthMiddleware(inner)
+	if cfg.PreAuthMiddleware != nil {
+		chain = cfg.PreAuthMiddleware(chain)
+	}
+	mux.Handle("GET "+consoleAuditLifecyclePath, chain)
 }
 
 // maxBodyMiddleware limits request body size to prevent resource exhaustion.

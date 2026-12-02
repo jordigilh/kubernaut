@@ -3,6 +3,7 @@ package ds
 
 import (
 	"context"
+	"time"
 )
 
 // Client defines the interface for Data Store operations.
@@ -15,6 +16,11 @@ type Client interface {
 	GetRemediationHistory(ctx context.Context, opts HistoryOpts) ([]HistoricalRemediation, error)
 	GetEffectiveness(ctx context.Context, opts EffectivenessOpts) (*EffectivenessReport, error)
 	GetAuditTrail(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error)
+	// QueryCorrelationAuditEvents returns one bounded page of correlation-
+	// scoped audit events with pagination metadata (#2749). Implementations
+	// MUST fail closed on an empty CorrelationID: an unfiltered query must
+	// never be issued (BR-AUDIT-005).
+	QueryCorrelationAuditEvents(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error)
 }
 
 // HistoryOpts are the query options for remediation history.
@@ -67,11 +73,84 @@ type AuditEvent struct {
 	Detail    string `json:"detail,omitempty"`
 }
 
+// CorrelationAuditQuery is the bounded query for correlation-scoped audit
+// events (#2749). CorrelationID is required: the implementation must never
+// issue an unfiltered query (fail-closed, BR-AUDIT-005).
+type CorrelationAuditQuery struct {
+	CorrelationID string
+	Limit         int
+	Offset        int
+}
+
+// AuditAttribution carries the allowlisted per-event human-attribution fields
+// extracted from typed event_data payloads (AU-3, BR-INTERACTIVE-005). Raw
+// payloads are never surfaced; only these named fields leave the ds layer.
+type AuditAttribution struct {
+	// ActingUser is the real acting human (acting_user, created_by or
+	// delegated_user payload fields, WithActingUser lineage).
+	ActingUser string
+	// Initiator is the identity that initiated the flow (created_by).
+	Initiator string
+	// Reviewer is the human a decision was delegated to (delegated_user).
+	Reviewer string
+	// Reason is a bounded decision/failure rationale (decision_message,
+	// override_rationale, reason).
+	Reason string
+	// Policy is a policy provenance hash (policy_hash).
+	Policy string
+	// ResourceKind and ResourceName carry the payload-declared related
+	// resource identity (resource_kind/resource_name) for signal-side
+	// events that have no wire resource columns set.
+	ResourceKind string
+	ResourceName string
+	// CaseRef is the remediation case reference carried by the payload
+	// (rr_name or incident_id), used for the spanning-cases fail-closed rule.
+	CaseRef string
+}
+
+// CorrelationAuditEvent is the typed projection source for one audit event.
+// It intentionally excludes event_data, actor_ip, error_message and chain
+// hashes: the Console lifecycle read is a redacted projection (AU-9/ASVS 7.x).
+type CorrelationAuditEvent struct {
+	EventID       string
+	Version       string
+	Timestamp     time.Time
+	EventType     string
+	Category      string
+	Action        string
+	Outcome       string
+	ActorType     string
+	ActorID       string
+	ResourceType  string
+	ResourceID    string
+	ResourceKind  string
+	ResourceName  string
+	CorrelationID string
+	Namespace     string
+	ClusterID     string
+	Severity      string
+	RetentionDays *int
+	LegalHold     bool
+	Attribution   AuditAttribution
+}
+
+// CorrelationAuditPage is one bounded page of correlation-scoped events with
+// the DS pagination metadata the Console needs for honest completeness
+// signals (#2749: a single page must never imply completeness).
+type CorrelationAuditPage struct {
+	Events  []CorrelationAuditEvent
+	Total   int
+	Limit   int
+	Offset  int
+	HasMore bool
+}
+
 // MockClient is a test double for the DS Client interface.
 type MockClient struct {
 	GetRemediationHistoryFn func(ctx context.Context, opts HistoryOpts) ([]HistoricalRemediation, error)
 	GetEffectivenessFn      func(ctx context.Context, opts EffectivenessOpts) (*EffectivenessReport, error)
 	GetAuditTrailFn         func(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error)
+	QueryCorrelationAuditEventsFn func(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error)
 }
 
 // GetRemediationHistory delegates to the mock function.
@@ -87,6 +166,11 @@ func (m *MockClient) GetEffectiveness(ctx context.Context, opts EffectivenessOpt
 // GetAuditTrail delegates to the mock function.
 func (m *MockClient) GetAuditTrail(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error) {
 	return m.GetAuditTrailFn(ctx, opts)
+}
+
+// QueryCorrelationAuditEvents delegates to the mock function.
+func (m *MockClient) QueryCorrelationAuditEvents(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error) {
+	return m.QueryCorrelationAuditEventsFn(ctx, opts)
 }
 
 // Compile-time interface check.

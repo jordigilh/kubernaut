@@ -176,6 +176,7 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsolePolicyScopeRead:         true,
 	EventConsoleManagedResourceListRead: true,
 	EventConsoleManagedResourceGetRead:  true,
+	EventConsoleAuditLifecycleRead:      true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -214,7 +215,7 @@ func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
 
 func isConsoleReadFailure(e *Event) bool {
 	switch e.Type {
-	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead:
+	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead, EventConsoleAuditLifecycleRead:
 		return consoleResultState(e) != "success" && consoleResultState(e) != "empty"
 	default:
 		return false
@@ -260,6 +261,7 @@ var actionMap = map[EventType]string{
 	EventConsolePolicyScopeRead:         "read",
 	EventConsoleManagedResourceListRead: "read",
 	EventConsoleManagedResourceGetRead:  "read",
+	EventConsoleAuditLifecycleRead:      "read",
 }
 
 func eventAction(t EventType) string {
@@ -311,6 +313,7 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsolePolicyScopeRead:         buildConsolePolicyScopeReadPayload,
 	EventConsoleManagedResourceListRead: buildConsoleManagedResourceListReadPayload,
 	EventConsoleManagedResourceGetRead:  buildConsoleManagedResourceGetReadPayload,
+	EventConsoleAuditLifecycleRead:      buildConsoleAuditLifecycleReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -551,6 +554,25 @@ func buildConsoleManagedResourceGetReadPayload(e *Event) ogenclient.AuditEventRe
 			RequestID:           ogenclient.NewOptString(e.RequestID),
 		},
 	)
+}
+
+// buildConsoleAuditLifecycleReadPayload renders the #2749 console audit
+// lifecycle read result. The queried correlation ID is fingerprinted, never
+// echoed raw (CC7.2 read-event parity with the policyread payloads).
+func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	payload := ogenclient.ApifrontendConsoleAuditLifecycleReadPayload{
+		EventType:   ogenclient.ApifrontendConsoleAuditLifecycleReadPayloadEventTypeApifrontendConsoleAuditLifecycleRead,
+		ResultState: ogenclient.ApifrontendConsoleAuditLifecycleReadPayloadResultState(consoleResultState(e)),
+		Truncated:   ogenclient.NewOptBool(detailStr(e.Detail, "truncated") == "true"),
+		RequestID:   ogenclient.NewOptString(e.RequestID),
+	}
+	if total := detailInt(e.Detail, "total_events"); total > 0 {
+		payload.TotalEvents = ogenclient.NewOptInt64(int64(total))
+	}
+	if fingerprint := detailStr(e.Detail, "correlation_fingerprint"); fingerprint != "" {
+		payload.CorrelationFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
+	}
+	return ogenclient.NewApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData(payload)
 }
 
 func consoleClusterID(e *Event) string {

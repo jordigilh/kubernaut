@@ -1,0 +1,178 @@
+package handler
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+
+	"github.com/go-logr/logr"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
+	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+)
+
+const consoleAuditLifecyclePath = "/api/v1/console/audit/lifecycle"
+
+// maxAuditLifecycleResponseBytes is the serialized-response safety guard for
+// the audit lifecycle page (bounded paging keeps pages well under this; the
+// guard prevents a malformed upstream page from becoming an oversized 200).
+const maxAuditLifecycleResponseBytes int64 = 2 << 20
+
+// ConsoleAuditLifecycleHandler serves the authenticated, read-only Console
+// correlation-ID lifecycle audit read (#2749). GET only (AU-9): no mutation,
+// delete, clear or export surface exists on this path.
+type ConsoleAuditLifecycleHandler struct {
+	service *auditlifecycle.Service
+	logger  logr.Logger
+}
+
+// NewConsoleAuditLifecycleHandler constructs the Console audit lifecycle
+// read handler.
+func NewConsoleAuditLifecycleHandler(service *auditlifecycle.Service, logger logr.Logger) http.Handler {
+	if logger.GetSink() == nil {
+		logger = logr.Discard()
+	}
+	return &ConsoleAuditLifecycleHandler{service: service, logger: logger.WithName("console-audit-lifecycle")}
+}
+
+func (h *ConsoleAuditLifecycleHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		h.writeProblem(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", "the audit lifecycle read is read-only")
+		return
+	}
+	user := auth.UserIdentityFromContext(r.Context())
+	if user == nil {
+		h.writeProblem(w, r, http.StatusUnauthorized, "Unauthorized", "authentication required")
+		return
+	}
+	if h.service == nil {
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+
+	query, err := parseAuditLifecycleQuery(r)
+	if err != nil {
+		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid audit lifecycle query")
+		return
+	}
+
+	result, err := h.service.Read(r.Context(), user.Username, user.Groups, query)
+	if err != nil {
+		h.writeReadError(w, r, err)
+		return
+	}
+	h.writePage(w, r, result)
+}
+
+// parseAuditLifecycleQuery validates the bounded query surface (SI-10):
+// exactly correlation_id, limit and cursor are accepted, each at most once.
+func parseAuditLifecycleQuery(r *http.Request) (auditlifecycle.Query, error) {
+	values := r.URL.Query()
+	allowed := map[string]bool{"correlation_id": true, "limit": true, "cursor": true}
+	for key, items := range values {
+		if !allowed[key] || len(items) != 1 {
+			return auditlifecycle.Query{}, fmt.Errorf("%w: unsupported or duplicated query parameter %q", auditlifecycle.ErrInvalidQuery, key)
+		}
+	}
+	query := auditlifecycle.Query{
+		CorrelationID: values.Get("correlation_id"),
+		Cursor:        values.Get("cursor"),
+	}
+	if rawLimit := values.Get("limit"); rawLimit != "" {
+		limit, err := strconv.Atoi(rawLimit)
+		if err != nil {
+			return auditlifecycle.Query{}, fmt.Errorf("%w: limit must be an integer", auditlifecycle.ErrInvalidQuery)
+		}
+		// An explicitly supplied limit must be within the wire bounds; the
+		// service treats an unset (zero) limit as the default, so the bound
+		// check for the explicit value happens here (SI-10).
+		if limit < 1 || limit > auditlifecycle.MaxPageLimit {
+			return auditlifecycle.Query{}, fmt.Errorf("%w: limit must be between 1 and %d", auditlifecycle.ErrInvalidQuery, auditlifecycle.MaxPageLimit)
+		}
+		query.Limit = limit
+	}
+	// Full validation (bounds, charset, cursor form) lives in the service so
+	// every caller shares one contract.
+	if _, _, err := auditlifecycle.ValidateQuery(query); err != nil {
+		return auditlifecycle.Query{}, err
+	}
+	return query, nil
+}
+
+func (h *ConsoleAuditLifecycleHandler) writeReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, auditlifecycle.ErrInvalidQuery) {
+		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid audit lifecycle query")
+		return
+	}
+	switch auditlifecycle.StateOf(err) {
+	case inventory.StateForbidden:
+		h.writeState(w, r, inventory.StateForbidden)
+	case inventory.StateNotFound:
+		// Fail-closed not-found: unresolvable, out-of-scope or
+		// correlation-spans-cases. Never another record's events.
+		h.writeState(w, r, inventory.StateNotFound)
+	default:
+		if h.logger.GetSink() != nil {
+			h.logger.Error(err, "Console audit lifecycle read failed")
+		}
+		h.writeState(w, r, inventory.StateUnavailable)
+	}
+}
+
+func (h *ConsoleAuditLifecycleHandler) writePage(w http.ResponseWriter, r *http.Request, page auditlifecycle.Page) {
+	body, err := json.Marshal(page)
+	if err != nil {
+		h.logger.Error(err, "encode Console audit lifecycle response")
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+	if int64(len(body)) > maxAuditLifecycleResponseBytes {
+		h.logger.Error(fmt.Errorf("serialized Console audit lifecycle response exceeds provisional response budget"), "reject Console audit lifecycle response", "bytes", len(body))
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(body); err != nil {
+		h.logger.Error(err, "write Console audit lifecycle response")
+	}
+}
+
+func (h *ConsoleAuditLifecycleHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
+	status := http.StatusServiceUnavailable
+	message := "Console audit lifecycle read unavailable"
+	//nolint:exhaustive // the unhandled states share the fail-safe 503 default
+	switch state {
+	case inventory.StateForbidden:
+		status = http.StatusForbidden
+		message = "audit lifecycle read capability denied"
+	case inventory.StateNotFound:
+		status = http.StatusNotFound
+		message = "no audit lifecycle found for the correlation id"
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	body, err := json.Marshal(consoleStateEnvelope{
+		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
+	})
+	if err != nil {
+		return
+	}
+	_, _ = w.Write(body)
+}
+
+func (h *ConsoleAuditLifecycleHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
+	httpProblem := &httputil.ProblemDetail{
+		Type:      "about:blank",
+		Title:     title,
+		Status:    status,
+		Detail:    detail,
+		RequestID: requestid.FromContext(r.Context()),
+	}
+	httputil.WriteProblemFull(w, httpProblem)
+}

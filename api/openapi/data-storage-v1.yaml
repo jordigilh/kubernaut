@@ -2062,6 +2062,7 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsolePolicyScopeReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleManagedResourceListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleManagedResourceGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleAuditLifecycleReadPayload'
             - $ref: '#/components/schemas/DatastorageRatelimitDeniedPayload'
             - $ref: '#/components/schemas/GatewayConfigReloadedPayload'
             - $ref: '#/components/schemas/GatewayConfigRejectedPayload'
@@ -2240,6 +2241,7 @@ components:
               'apifrontend.console.policy_scope_read': '#/components/schemas/ApifrontendConsolePolicyScopeReadPayload'
               'apifrontend.console.managed_resource_list_read': '#/components/schemas/ApifrontendConsoleManagedResourceListReadPayload'
               'apifrontend.console.managed_resource_get_read': '#/components/schemas/ApifrontendConsoleManagedResourceGetReadPayload'
+              'apifrontend.console.audit_lifecycle_read': '#/components/schemas/ApifrontendConsoleAuditLifecycleReadPayload'
               # Issue #2285: CA hot-reload audit-trail parity (GAP-11 onReload
               # callback wired into the 8 remaining StartCAFileWatcher callers;
               # gateway.config.{reloaded,rejected} and
@@ -8453,6 +8455,42 @@ components:
           minLength: 1
           maxLength: 128
           description: Opaque exact-resource fingerprint, never a returned object or raw target
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleAuditLifecycleReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, result_state]
+      description: >-
+        Authenticated Console correlation-ID lifecycle audit read result
+        (BR-AUDIT-005 reconstruction, AU-2/AU-3/AU-9, AC-6, Issue #2749).
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.audit_lifecycle_read']
+          description: Event type for discriminator (matches parent event_type)
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: >-
+            Bounded Console result state; loading is client-only. not_found
+            covers unresolvable, out-of-scope and correlation-spans-cases
+            fail-closed outcomes (never another record's events).
+        correlation_fingerprint:
+          type: string
+          maxLength: 128
+          description: Opaque fingerprint of the queried correlation ID, never raw query values
+        total_events:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Total events matching the correlation query (paging honesty signal)
+        truncated:
+          type: boolean
+          description: True when the served page was truncated by the paging limit
         request_id:
           type: string
           maxLength: 255

@@ -2,6 +2,7 @@ package ds
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -149,3 +150,189 @@ func (c *OgenClient) GetAuditTrail(ctx context.Context, opts AuditTrailOpts) ([]
 
 // Compile-time interface check.
 var _ Client = (*OgenClient)(nil)
+
+// DefaultCorrelationAuditLimit is the page size sent to DS when the caller
+// does not bound the query (#2749: bounded paging, honest completeness).
+const DefaultCorrelationAuditLimit = 50
+
+// QueryCorrelationAuditEvents returns one bounded, newest-first page of
+// correlation-scoped audit events with pagination metadata. DS orders by
+// event_timestamp DESC, event_id DESC (audit_events_builder.go), which this
+// contract pins across pages. Fail-closed: an empty correlation ID is
+// rejected before any request is issued (BR-AUDIT-005 -- an unfiltered
+// query must never run).
+func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error) {
+	if opts.CorrelationID == "" {
+		return CorrelationAuditPage{}, fmt.Errorf("ds: correlation id is required for a correlation audit query")
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = DefaultCorrelationAuditLimit
+	}
+	if limit > 1000 {
+		limit = 1000 // DS hard maximum (page size 1-1000)
+	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	params := ogenclient.QueryAuditEventsParams{
+		CorrelationID: ogenclient.NewOptString(opts.CorrelationID),
+		Limit:         ogenclient.NewOptInt(limit),
+		Offset:        ogenclient.NewOptInt(offset),
+	}
+
+	resp, err := c.client.QueryAuditEvents(ctx, params)
+	err = ogenx.ToError(resp, err)
+	if err != nil {
+		return CorrelationAuditPage{}, fmt.Errorf("ds: query correlation audit events: %w", err)
+	}
+
+	page := CorrelationAuditPage{
+		Events: make([]CorrelationAuditEvent, 0, len(resp.Data)),
+		Limit:  limit,
+		Offset: offset,
+	}
+	if resp.Pagination.Set {
+		if resp.Pagination.Value.Total.Set {
+			page.Total = resp.Pagination.Value.Total.Value
+		}
+		if resp.Pagination.Value.HasMore.Set {
+			page.HasMore = resp.Pagination.Value.HasMore.Value
+		}
+	}
+	for i := range resp.Data {
+		page.Events = append(page.Events, projectCorrelationAuditEvent(&resp.Data[i]))
+	}
+	return page, nil
+}
+
+// attributionFields is the allowlist extracted from typed event_data payloads
+// via a JSON round-trip. Only these keys leave the ds layer (AU-3 attribution,
+// #2749 redaction): the raw payload is never surfaced.
+type attributionFields struct {
+	ActingUser       string `json:"acting_user"`
+	CreatedBy        string `json:"created_by"`
+	DelegatedUser    string `json:"delegated_user"`
+	RrName           string `json:"rr_name"`
+	IncidentID       string `json:"incident_id"`
+	DecisionMessage  string `json:"decision_message"`
+	OverrideRationale string `json:"override_rationale"`
+	Reason           string `json:"reason"`
+	PolicyHash       string `json:"policy_hash"`
+	ResourceKind     string `json:"resource_kind"`
+	ResourceName     string `json:"resource_name"`
+}
+
+// maxAttributionValueBytes bounds each extracted attribution value so a
+// hostile or malformed payload cannot blow up the projection.
+const maxAttributionValueBytes = 2048
+
+func boundedAttributionValue(value string) string {
+	if len(value) > maxAttributionValueBytes {
+		return value[:maxAttributionValueBytes]
+	}
+	return value
+}
+
+// extractAttribution decodes the allowlisted attribution keys from one typed
+// event_data payload. A decode failure yields empty attribution (the event is
+// still projected; attribution is best-effort per-field, never fabricated).
+func extractAttribution(data ogenclient.AuditEventEventData) AuditAttribution {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return AuditAttribution{}
+	}
+	var fields attributionFields
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return AuditAttribution{}
+	}
+
+	attribution := AuditAttribution{
+		Initiator: boundedAttributionValue(fields.CreatedBy),
+		Reviewer:  boundedAttributionValue(fields.DelegatedUser),
+	}
+	switch {
+	case fields.ActingUser != "":
+		attribution.ActingUser = boundedAttributionValue(fields.ActingUser)
+	case fields.CreatedBy != "":
+		attribution.ActingUser = boundedAttributionValue(fields.CreatedBy)
+	case fields.DelegatedUser != "":
+		attribution.ActingUser = boundedAttributionValue(fields.DelegatedUser)
+	}
+	switch {
+	case fields.DecisionMessage != "":
+		attribution.Reason = boundedAttributionValue(fields.DecisionMessage)
+	case fields.OverrideRationale != "":
+		attribution.Reason = boundedAttributionValue(fields.OverrideRationale)
+	case fields.Reason != "":
+		attribution.Reason = boundedAttributionValue(fields.Reason)
+	}
+	attribution.Policy = boundedAttributionValue(fields.PolicyHash)
+	attribution.ResourceKind = boundedAttributionValue(fields.ResourceKind)
+	attribution.ResourceName = boundedAttributionValue(fields.ResourceName)
+	// CaseRef: rr_name and incident_id both reference the remediation case
+	// (DD-AUDIT-CORRELATION-002); incident_id wins as the explicit
+	// remediation_id reference.
+	attribution.CaseRef = boundedAttributionValue(fields.RrName)
+	if fields.IncidentID != "" {
+		attribution.CaseRef = boundedAttributionValue(fields.IncidentID)
+	}
+	return attribution
+}
+
+// projectCorrelationAuditEvent maps one DS wire event onto the typed,
+// redacted projection source. event_data, actor_ip, error_message and chain
+// hashes are deliberately dropped (AU-9/ASVS 7.x redaction).
+func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) CorrelationAuditEvent {
+	projected := CorrelationAuditEvent{
+		Version:       e.Version,
+		Timestamp:     e.EventTimestamp.UTC(),
+		EventType:     e.EventType,
+		Category:      string(e.EventCategory),
+		Action:        e.EventAction,
+		Outcome:       string(e.EventOutcome),
+		CorrelationID: e.CorrelationID,
+		ResourceType:  optStringValue(e.ResourceType),
+		ResourceID:    optStringValue(e.ResourceID),
+		Namespace:     optNilStringValue(e.Namespace),
+		ClusterID:     optNilStringValue(e.ClusterID),
+		Severity:      optNilStringValue(e.Severity),
+		Attribution:   extractAttribution(e.EventData),
+	}
+	if id, ok := e.EventID.Get(); ok {
+		projected.EventID = id.String()
+	}
+	projected.ActorType = optStringValue(e.ActorType)
+	projected.ActorID = optStringValue(e.ActorID)
+	// Resource identity: the typed payload carries kind/name for signal-side
+	// events; the wire resource_type/resource_id columns cover the rest.
+	projected.ResourceKind = boundedAttributionValue(projected.Attribution.ResourceKind)
+	if projected.ResourceKind == "" {
+		projected.ResourceKind = projected.ResourceType
+	}
+	projected.ResourceName = boundedAttributionValue(projected.Attribution.ResourceName)
+	if e.RetentionDays.Set && !e.RetentionDays.Null {
+		days := e.RetentionDays.Value
+		projected.RetentionDays = &days
+	}
+	if e.LegalHold.Set && !e.LegalHold.Null && e.LegalHold.Value {
+		projected.LegalHold = true
+	}
+	return projected
+}
+
+func optStringValue(v ogenclient.OptString) string {
+	if v.Set {
+		return v.Value
+	}
+	return ""
+}
+
+func optNilStringValue(v ogenclient.OptNilString) string {
+	if v.Set && !v.Null {
+		return v.Value
+	}
+	return ""
+}
