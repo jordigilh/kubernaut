@@ -37,6 +37,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/streaming"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 )
@@ -769,7 +770,6 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	if p.HDeps.Backends.TypedClient() != nil {
 		statusHandler = handler.NewStatusHandler(p.HDeps.Backends.TypedClient(), cfg.Session.Namespace, logger)
 	}
-
 	// #1919: GET /a2a/access is only registered when the configured
 	// Authorizer also implements ConsoleAuthorizer. Production always
 	// constructs either *auth.SARChecker or, in auth-only mode (#2148),
@@ -782,31 +782,15 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		consoleAccessHandler = handler.NewConsoleAccessHandler(ca, p.HDeps.Auditor, logger)
 	}
 
-	var projectionDeps policyread.Dependencies
-	if p.HDeps.Backends != nil {
-		projectionDeps = policyread.Dependencies{
-			LocalInventory:  p.HDeps.Backends.LocalInventory,
-			RemoteInventory: p.HDeps.Backends.RemoteInventory,
-			Policies:        p.HDeps.Backends.PolicySource,
-			CurrentPolicies: p.HDeps.Backends.CurrentPolicySource,
-			History:         p.HDeps.Backends.HistorySource,
-			ScopeChecker:    p.HDeps.Backends.ScopeChecker,
-			ReadGuard:       p.HDeps.Backends.ReadGuard,
-			Auditor:         p.HDeps.Auditor,
-			Logger:          logger,
-		}
-		if readAuthorizer, ok := p.HDeps.Authorizer.(policyread.Authorizer); ok {
-			projectionDeps.Authorizer = readAuthorizer
-		}
-	}
-	projectionService, err := policyread.NewService(policyread.Config{
-		Namespace: cfg.Session.Namespace,
-		BasePath:  "/api/v1/console",
-	}, projectionDeps)
+	consolePolicyReadHandler, err := newConsolePolicyReadHandler(p, cfg, logger)
 	if err != nil {
-		return handler.RouterConfig{}, nil, fmt.Errorf("create Console policy-read service: %w", err)
+		return handler.RouterConfig{}, nil, err
 	}
-	consolePolicyReadHandler := handler.NewConsolePolicyReadHandler(projectionService, logger)
+
+	consoleWorkflowReadHandler, err := newConsoleWorkflowReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
 
 	// #2749: Console correlation-ID lifecycle audit read. Built from the
 	// production DS client and the per-tool SAR authorizer (narrow
@@ -844,6 +828,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		StatusHandler:                statusHandler,
 		ConsoleAccessHandler:         consoleAccessHandler,
 		ConsolePolicyReadHandler:     consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler:   consoleWorkflowReadHandler,
 		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
 		ConsoleClusterReadHandler:    consoleClusterReadHandler,
 		Draining:                     p.Draining,
@@ -853,6 +838,67 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return routerCfg, nil, err
 	}
 	return routerCfg, router, nil
+}
+
+// newConsolePolicyReadHandler constructs the #2584/#2604 Console policy and
+// managed-resource projection handler from the wired projection sources.
+// Extracted from buildRouterConfig during the #2751/#2753 merge to keep the
+// funlen budget; semantics unchanged.
+func newConsolePolicyReadHandler(p routerBuildParams, cfg *config.Config, logger logr.Logger) (http.Handler, error) {
+	var projectionDeps policyread.Dependencies
+	if p.HDeps.Backends != nil {
+		projectionDeps = policyread.Dependencies{
+			LocalInventory:  p.HDeps.Backends.LocalInventory,
+			RemoteInventory: p.HDeps.Backends.RemoteInventory,
+			Policies:        p.HDeps.Backends.PolicySource,
+			CurrentPolicies: p.HDeps.Backends.CurrentPolicySource,
+			History:         p.HDeps.Backends.HistorySource,
+			ScopeChecker:    p.HDeps.Backends.ScopeChecker,
+			ReadGuard:       p.HDeps.Backends.ReadGuard,
+			Auditor:         p.HDeps.Auditor,
+			Logger:          logger,
+		}
+		if readAuthorizer, ok := p.HDeps.Authorizer.(policyread.Authorizer); ok {
+			projectionDeps.Authorizer = readAuthorizer
+		}
+	}
+	projectionService, err := policyread.NewService(policyread.Config{
+		Namespace: cfg.Session.Namespace,
+		BasePath:  "/api/v1/console",
+	}, projectionDeps)
+	if err != nil {
+		return nil, fmt.Errorf("create Console policy-read service: %w", err)
+	}
+	return handler.NewConsolePolicyReadHandler(projectionService, logger), nil
+}
+
+// newConsoleWorkflowReadHandler constructs the #2751 Console workflow-catalog
+// read handler. The service is always constructed; a nil source or missing
+// authorizer fails every read closed (unavailable/forbidden) rather than
+// widening the projection.
+func newConsoleWorkflowReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var deps workflowread.Dependencies
+	if p.HDeps.Backends != nil {
+		deps = workflowread.Dependencies{
+			Auditor: p.HDeps.Auditor,
+			Logger:  logger,
+		}
+		// Assign the Source interface only for a non-nil concrete pointer:
+		// a nil *KubernetesSource boxed in the interface defeats the
+		// service's nil-source guard and panics on the first read instead of
+		// failing closed unavailable (CodeRabbit #2752).
+		if p.HDeps.Backends.WorkflowCatalogSource != nil {
+			deps.Source = p.HDeps.Backends.WorkflowCatalogSource
+		}
+		if readAuthorizer, ok := p.HDeps.Authorizer.(workflowread.Authorizer); ok {
+			deps.Authorizer = readAuthorizer
+		}
+	}
+	workflowService, err := workflowread.NewService(workflowread.Config{}, deps)
+	if err != nil {
+		return nil, fmt.Errorf("create Console workflow-read service: %w", err)
+	}
+	return handler.NewConsoleWorkflowReadHandler(workflowService, logger), nil
 }
 
 // buildConsoleAuditLifecycleHandler constructs the #2749 Console
