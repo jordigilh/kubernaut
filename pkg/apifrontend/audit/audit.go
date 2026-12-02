@@ -91,6 +91,10 @@ const (
 	EventConsolePolicyScopeRead         EventType = "console.policy_scope_read"
 	EventConsoleManagedResourceListRead EventType = "console.managed_resource_list_read"
 	EventConsoleManagedResourceGetRead  EventType = "console.managed_resource_get_read"
+
+	// Authenticated, read-only Console correlation-ID lifecycle audit read
+	// (Issue #2749, BR-AUDIT-005 reconstruction, AU-2/AU-3/AU-9, AC-6).
+	EventConsoleAuditLifecycleRead EventType = "console.audit_lifecycle_read"
 )
 
 // Event represents a SOC2-compatible audit event.
