@@ -24,6 +24,7 @@ import (
 	"github.com/jordigilh/kubernaut/internal/version"
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
@@ -806,6 +807,25 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	}
 	consolePolicyReadHandler := handler.NewConsolePolicyReadHandler(projectionService, logger)
 
+	// #2749: Console correlation-ID lifecycle audit read. Built from the
+	// production DS client and the per-tool SAR authorizer (narrow
+	// kubernaut_get_audit_trail grant, AC-6); degrades to a nil handler
+	// (route not registered, state-only unavailable) when the DS client is
+	// unavailable.
+	var consoleAuditLifecycleHandler http.Handler
+	if p.HDeps.Backends != nil && p.HDeps.Backends.DSClient != nil {
+		auditLifecycleService, svcErr := auditlifecycle.NewService(auditlifecycle.Dependencies{
+			Source:     p.HDeps.Backends.DSClient,
+			Authorizer: p.HDeps.Authorizer,
+			Auditor:    p.HDeps.Auditor,
+			Logger:     logger,
+		})
+		if svcErr != nil {
+			return handler.RouterConfig{}, nil, fmt.Errorf("create Console audit lifecycle service: %w", svcErr)
+		}
+		consoleAuditLifecycleHandler = handler.NewConsoleAuditLifecycleHandler(auditLifecycleService, logger)
+	}
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -823,6 +843,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		StatusHandler:            statusHandler,
 		ConsoleAccessHandler:     consoleAccessHandler,
 		ConsolePolicyReadHandler: consolePolicyReadHandler,
+		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
 		Draining:                 p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
