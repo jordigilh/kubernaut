@@ -26,6 +26,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/clusterread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
@@ -812,18 +813,18 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	// kubernaut_get_audit_trail grant, AC-6); degrades to a nil handler
 	// (route not registered, state-only unavailable) when the DS client is
 	// unavailable.
-	var consoleAuditLifecycleHandler http.Handler
-	if p.HDeps.Backends != nil && p.HDeps.Backends.DSClient != nil {
-		auditLifecycleService, svcErr := auditlifecycle.NewService(auditlifecycle.Dependencies{
-			Source:     p.HDeps.Backends.DSClient,
-			Authorizer: p.HDeps.Authorizer,
-			Auditor:    p.HDeps.Auditor,
-			Logger:     logger,
-		})
-		if svcErr != nil {
-			return handler.RouterConfig{}, nil, fmt.Errorf("create Console audit lifecycle service: %w", svcErr)
-		}
-		consoleAuditLifecycleHandler = handler.NewConsoleAuditLifecycleHandler(auditLifecycleService, logger)
+	consoleAuditLifecycleHandler, err := buildConsoleAuditLifecycleHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
+	// #2750 (DD-AF-020): the Console fleet-registry cluster projection
+	// reuses the same authorizer/auditor seams. A nil registry (fleet
+	// disabled or gateway endpoint unconfigured) is a valid construction —
+	// reads fail closed state-only unavailable, never a local fallback.
+	consoleClusterReadHandler, err := buildConsoleClusterReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
 	}
 
 	routerCfg := handler.RouterConfig{
@@ -835,22 +836,80 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 			AgentCardHandler: p.AgentCardHandler,
 			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
 		},
-		AuthMiddleware:           p.AuthMiddleware,
-		PreAuthMiddleware:        p.PreAuthMW,
-		PostAuthMiddleware:       p.PostAuthMW,
-		ReadyChecker:             handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
-		SSETracker:               buildSSETracker(cfg, metricsReg),
-		StatusHandler:            statusHandler,
-		ConsoleAccessHandler:     consoleAccessHandler,
-		ConsolePolicyReadHandler: consolePolicyReadHandler,
+		AuthMiddleware:               p.AuthMiddleware,
+		PreAuthMiddleware:            p.PreAuthMW,
+		PostAuthMiddleware:           p.PostAuthMW,
+		ReadyChecker:                 handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		SSETracker:                   buildSSETracker(cfg, metricsReg),
+		StatusHandler:                statusHandler,
+		ConsoleAccessHandler:         consoleAccessHandler,
+		ConsolePolicyReadHandler:     consolePolicyReadHandler,
 		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
-		Draining:                 p.Draining,
+		ConsoleClusterReadHandler:    consoleClusterReadHandler,
+		Draining:                     p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
 	if err != nil {
 		return routerCfg, nil, err
 	}
 	return routerCfg, router, nil
+}
+
+// buildConsoleAuditLifecycleHandler constructs the #2749 Console
+// correlation-ID lifecycle audit read handler, or nil (route not
+// registered, state-only unavailable) when the DS client is unavailable.
+func buildConsoleAuditLifecycleHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	if p.HDeps.Backends == nil || p.HDeps.Backends.DSClient == nil {
+		// A nil handler is the deliberate "route not registered, state-only
+		// unavailable" degradation for a DS-less deployment (#2749), not an
+		// error.
+		return nil, nil //nolint:nilnil // nil handler is a valid construction, see comment
+	}
+	auditLifecycleService, err := auditlifecycle.NewService(auditlifecycle.Dependencies{
+		Source:     p.HDeps.Backends.DSClient,
+		Authorizer: p.HDeps.Authorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create Console audit lifecycle service: %w", err)
+	}
+	return handler.NewConsoleAuditLifecycleHandler(auditLifecycleService, logger), nil
+}
+
+// buildConsoleClusterReadHandler constructs the Console fleet-registry
+// cluster projection handler (#2750, DD-AF-020). The capability assertion is
+// clusterread.Authorizer (Check only) rather than policyread.Authorizer
+// (Check+CheckTarget): cluster reads carry no local target surface, and a
+// Check-only production authorizer must still reach the service instead of
+// silently degrading to fail-closed unavailable.
+func buildConsoleClusterReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var clusterAuthorizer clusterread.Authorizer
+	if capabilityAuthorizer, ok := p.HDeps.Authorizer.(clusterread.Authorizer); ok {
+		clusterAuthorizer = capabilityAuthorizer
+	}
+	clusterService, err := clusterread.NewService(clusterread.Dependencies{
+		Registry:   clusterreadRegistry(p.HDeps.Backends),
+		Authorizer: clusterAuthorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create Console cluster-read service: %w", err)
+	}
+	return handler.NewConsoleClusterReadHandler(clusterService, logger), nil
+}
+
+// clusterreadRegistry narrows the AF-owned fleet cluster registry into the
+// Console cluster projection seam (#2750). A nil backend or nil registry
+// (fleet disabled, or gateway endpoint unconfigured) deliberately returns
+// nil so every Console cluster read fails closed state-only unavailable —
+// never a local fallback (DD-AF-020).
+func clusterreadRegistry(backends *backendDeps) clusterread.RegistrySource {
+	if backends == nil || backends.FleetClusterRegistry == nil {
+		return nil
+	}
+	return backends.FleetClusterRegistry
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

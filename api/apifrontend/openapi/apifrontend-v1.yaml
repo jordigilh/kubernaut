@@ -603,6 +603,121 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
+  /api/v1/console/clusters:
+    get:
+      operationId: listConsoleClusters
+      summary: List sanitized fleet-registry cluster identities
+      description: |
+        Returns the permission-scoped fleet-registry cluster identity and
+        classification projection for the Console Clusters screen (Issue
+        #2750, DD-AF-020). Registry identity and classification only — no
+        health inference, provider, Kubernetes version, node count,
+        last-seen or remediation state is exposed or inferred, and internal
+        registry fields (MCP endpoints, tool prefixes, registration
+        namespace) are never returned. The list is parameterless; any query
+        parameter is rejected. The registry snapshot is all-or-nothing:
+        fleet-disabled deployments and a registry that has not completed
+        sync fail closed state-only `unavailable` — never a local fallback,
+        never an empty page. Authorized by the
+        `kubernaut_list_fleet_clusters` capability SAR; service accounts
+        are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Complete registry projection, including an empty page when no clusters are registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleClusterListPage"
+        "400":
+          description: Any query parameter on a parameterless read
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Cluster-list capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Fleet topology unwired, registry not ready, or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/clusters/{clusterID}:
+    get:
+      operationId: getConsoleCluster
+      summary: Read one sanitized fleet-registry cluster identity
+      description: |
+        Returns the exact registry identity/classification for one
+        referenced cluster. Unknown or out-of-scope references fail closed
+        with a typed `not_found` state envelope and never fall back to
+        another record or the list; a registry that cannot answer fails
+        closed `unavailable`. Authorized by the
+        `kubernaut_get_fleet_cluster` capability SAR; service accounts are
+        rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: clusterID
+          in: path
+          required: true
+          description: Exact registry cluster ID (no name, partial or latest resolution)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: Exact registry identity/classification record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleClusterDetail"
+        "400":
+          description: Malformed cluster reference
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Cluster-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown or out-of-scope cluster reference (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Fleet topology unwired, registry not ready, or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
 
 components:
   securitySchemes:
@@ -1063,6 +1178,89 @@ components:
             $ref: "#/components/schemas/ManagedResource"
         next_cursor:
           type: string
+
+    ConsoleClusterRecord:
+      type: object
+      required: [cluster_id, classification, missing_fields]
+      additionalProperties: false
+      description: |
+        Registry identity and classification only (Issue #2750, DD-AF-020).
+        Operational health, provider, Kubernetes version, node count,
+        last-seen and remediation state are never exposed or inferred; they
+        are listed as explicitly unassessed in missing_fields. Internal
+        registry fields (MCP endpoints, tool prefixes, registration
+        namespace, arbitrary labels) are never returned.
+      properties:
+        cluster_id:
+          type: string
+          minLength: 1
+          maxLength: 253
+        classification:
+          type: [string, "null"]
+          maxLength: 253
+          description: Cluster business classification from the registry's environment label; null (and listed in missing_fields) when the label is absent — never coerced to a default
+        missing_fields:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items:
+            type: string
+            enum: [classification, provider, kubernetes_version, node_count, last_seen, health]
+          description: Explicitly absent or unassessed fields; the detail read always records the out-of-scope operational set as unassessed
+
+    ConsoleClusterListPage:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, topology]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        source:
+          type: string
+          const: fleet-cluster-registry
+          description: Provenance string rendered verbatim by the Console
+        observed_at:
+          type: string
+          format: date-time
+          description: Time at which this projection was observed by the backend read
+        freshness:
+          $ref: "#/components/schemas/ConsoleFreshness"
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: The registry snapshot is all-or-nothing; a registry that has not completed sync fails closed and is never served as partial or empty
+        topology:
+          type: string
+          const: fleet
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleClusterRecord"
+
+    ConsoleClusterDetail:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, topology, cluster]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        source:
+          type: string
+          const: fleet-cluster-registry
+        observed_at:
+          type: string
+          format: date-time
+        freshness:
+          $ref: "#/components/schemas/ConsoleFreshness"
+        completeness:
+          type: string
+          enum: [complete, partial]
+        topology:
+          type: string
+          const: fleet
+        cluster:
+          $ref: "#/components/schemas/ConsoleClusterRecord"
 
     PolicyThreshold:
       type: object
