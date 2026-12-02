@@ -90,10 +90,14 @@ including the version per the 2026-12-02 maintainer contract change).
   prove served responses match the versioned contract with
   `additionalProperties: false`.
 - **Fail-closed (ASVS 7.5 error handling)**: source failures and authorizer
-  failures return state-only unavailable responses; a cursor offset at or
-  past the end of the current catalog returns an empty success page (paging
-  drift, see §3.1); no partial success, no synthesized fields, no existence
-  oracle (authorization precedes id classification on detail reads).
+  failures return state-only unavailable responses, except the documented
+  ActionType-dimension degradation (§3.1/§3 completeness row: descriptions
+  omitted, logged, page stays complete); a cursor offset at or past the end
+  of the current catalog returns an empty success page (paging drift, see
+  §3.1); no partial success except the permitted `completeness=partial`
+  marker for source records without a resolvable identity; no synthesized
+  fields, no existence oracle (authorization precedes id classification on
+  detail reads).
 
 ## 5. Implemented test additions
 
