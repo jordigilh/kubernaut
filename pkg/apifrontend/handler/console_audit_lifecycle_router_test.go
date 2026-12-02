@@ -21,8 +21,8 @@ var _ = Describe("IT-AF-2749-009: Console audit lifecycle router wiring", func()
 				AgentCardHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 				BackendContract:  handler.BackendContractConfig{Incarnation: testBackendIncarnation},
 			},
-			AuthMiddleware:              authMiddleware,
-			ReadyChecker:                func() bool { return true },
+			AuthMiddleware:               authMiddleware,
+			ReadyChecker:                 func() bool { return true },
 			ConsoleAuditLifecycleHandler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
 		})
 		ExpectWithOffset(1, err).NotTo(HaveOccurred())

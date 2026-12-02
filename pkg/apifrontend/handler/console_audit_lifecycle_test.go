@@ -113,9 +113,9 @@ var _ = Describe("IT-AF-2749: Console audit lifecycle read route", func() {
 
 	It("IT-AF-2749-003 [SI-10]: invalid, duplicated and unsupported parameters get a 400 problem envelope", func() {
 		for _, query := range []string{
-			"",                             // missing correlation_id
-			"correlation_id=",              // empty correlation_id
-			"correlation_id=rr%20123",      // unsupported characters
+			"",                        // missing correlation_id
+			"correlation_id=",         // empty correlation_id
+			"correlation_id=rr%20123", // unsupported characters
 			"correlation_id=rr-123&limit=0",
 			"correlation_id=rr-123&limit=999",
 			"correlation_id=rr-123&cursor=abc",

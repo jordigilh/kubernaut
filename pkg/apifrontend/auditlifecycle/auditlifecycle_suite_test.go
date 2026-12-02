@@ -309,7 +309,7 @@ var _ = Describe("BR-AUDIT-005: Console correlation-ID lifecycle audit read", fu
 		Expect(page.CaseID).To(Equal(CASE_A))
 	})
 
-	It("UT-AF-2749-014 [BR-AUDIT-005, AU-9]: a foreign case ref on a later page fails the read on every page", func() {
+	It("UT-AF-2749-023 [BR-AUDIT-005, AU-9]: a foreign case ref on a later page fails the read on every page", func() {
 		// Review finding 1: the spanning check must cover the whole
 		// correlation, not just the served page. Two distinct non-self case
 		// refs across scan pages is a spanning correlation.

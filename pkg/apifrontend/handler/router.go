@@ -39,7 +39,7 @@ type RouterConfig struct {
 	// correlation-ID lifecycle audit read (#2749). Registered only when
 	// non-nil.
 	ConsoleAuditLifecycleHandler http.Handler
-	Draining                    *atomic.Bool
+	Draining                     *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
