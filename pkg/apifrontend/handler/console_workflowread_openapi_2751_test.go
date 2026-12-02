@@ -42,7 +42,7 @@ func (*workflowOpenAPISource) ListWorkflows(context.Context) ([]rwv1alpha1.Remed
 			},
 		},
 		Status: rwv1alpha1.RemediationWorkflowStatus{
-			WorkflowID:    "e68cd334be72507bbb814ac21dd7bc01",
+			WorkflowID:    "e68cd334-be72-507b-bb81-4ac21dd7bc01",
 			CatalogStatus: "Active",
 			RegisteredAt:  &registeredAt,
 		},
@@ -117,7 +117,7 @@ var _ = Describe("IT-AF-2751-OPENAPI: Console workflow read OpenAPI contract", f
 		doc := loadConsoleOpenAPI()
 		readHandler := newWorkflowReadRouter()
 
-		recorder := doWorkflowRead(readHandler, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=1.0.0")
+		recorder := doWorkflowRead(readHandler, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0")
 		Expect(recorder.Code).To(Equal(http.StatusOK))
 
 		schema := consoleResponseSchema(doc, "/api/v1/console/workflows/{workflowId}", "application/json", http.StatusOK)
@@ -147,7 +147,7 @@ var _ = Describe("IT-AF-2751-OPENAPI: Console workflow read OpenAPI contract", f
 		doc := loadConsoleOpenAPI()
 		readHandler := newWorkflowReadRouter()
 
-		recorder := doWorkflowRead(readHandler, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=2.0.0")
+		recorder := doWorkflowRead(readHandler, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=2.0.0")
 		Expect(recorder.Code).To(Equal(http.StatusNotFound))
 
 		schema := consoleResponseSchema(doc, "/api/v1/console/workflows/{workflowId}", "application/json", http.StatusNotFound)

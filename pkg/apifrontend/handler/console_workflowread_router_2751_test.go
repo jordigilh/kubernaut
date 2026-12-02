@@ -73,7 +73,7 @@ func workflowReadRouter(authorizer *workflowAuthorizerStub, source *workflowSour
 				next.ServeHTTP(w, r.WithContext(auth.WithUserIdentity(r.Context(), identity)))
 			})
 		},
-		ReadyChecker:                func() bool { return true },
+		ReadyChecker:               func() bool { return true },
 		ConsoleWorkflowReadHandler: handler.NewConsoleWorkflowReadHandler(service, logrDiscard()),
 	})
 	Expect(err).NotTo(HaveOccurred())
@@ -91,7 +91,7 @@ func workflowReadFixture() rwv1alpha1.RemediationWorkflow {
 				WhenNotToUse: "maintenance", Preconditions: "controller managed",
 			},
 		},
-		Status: rwv1alpha1.RemediationWorkflowStatus{WorkflowID: "e68cd334be72507bbb814ac21dd7bc01", CatalogStatus: "Active"},
+		Status: rwv1alpha1.RemediationWorkflowStatus{WorkflowID: "e68cd334-be72-507b-bb81-4ac21dd7bc01", CatalogStatus: "Active"},
 	}
 }
 
@@ -103,7 +103,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		router, authCalls := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
 		for _, path := range []string{
 			"/api/v1/console/workflows",
-			"/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=1.0.0",
+			"/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0",
 		} {
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, http.NoBody))
@@ -133,10 +133,10 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 			ObservedAt   string `json:"observedAt"`
 			Completeness string `json:"completeness"`
 			Items        []struct {
-				ID          string `json:"id"`
-				Version     string `json:"version"`
-				Name        string `json:"name"`
-				ActionType  struct {
+				ID         string `json:"id"`
+				Version    string `json:"version"`
+				Name       string `json:"name"`
+				ActionType struct {
 					Name string `json:"name"`
 				} `json:"actionType"`
 				Status string `json:"status"`
@@ -147,7 +147,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(page.Completeness).To(Equal("complete"))
 		Expect(page.ObservedAt).ToNot(BeEmpty())
 		Expect(page.Items).To(HaveLen(1))
-		Expect(page.Items[0].ID).To(Equal("e68cd334be72507bbb814ac21dd7bc01"))
+		Expect(page.Items[0].ID).To(Equal("e68cd334-be72-507b-bb81-4ac21dd7bc01"))
 		Expect(page.Items[0].Version).To(Equal("1.0.0"))
 		Expect(page.Items[0].ActionType.Name).To(Equal("RestartPod"))
 		Expect(page.Items[0].Status).To(Equal("Active"))
@@ -158,7 +158,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
 
 		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=1.0.0", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusOK))
 		var detail struct {
 			State    string `json:"state"`
@@ -171,11 +171,11 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(detail.Workflow.WhenNotToUse).To(Equal("maintenance"))
 
 		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=2.0.0", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=2.0.0", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusNotFound))
 
 		recorder = httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusNotFound), "absent version must never fall back to latest")
 	})
 
@@ -197,6 +197,27 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		recorder = httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?category=pods", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "unknown query parameters must be rejected")
+
+		recorder = httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?limit=0", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "an explicit limit below the documented minimum of 1 must be rejected")
+
+		recorder = httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?limit=-5", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+	})
+
+	It("IT-AF-2751-HTTP-007 [BR-WORKFLOW-006]: exact reads reject unknown or duplicated query parameters", func() {
+		source := &workflowSourceStub{workflows: []rwv1alpha1.RemediationWorkflow{workflowReadFixture()}}
+		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, &workflowAuditRecorder{}, alice)
+
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0&category=pods", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "unknown query parameters must be rejected on exact reads too")
+
+		recorder = httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=1.0.0&version=2.0.0", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "duplicated version parameters must be rejected")
 	})
 
 	It("IT-AF-2751-HTTP-006 [BR-WORKFLOW-006]: fails closed unavailable when the catalog source errors", func() {
@@ -212,7 +233,7 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, source, recorder, alice)
 
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows", http.NoBody))
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334be72507bbb814ac21dd7bc01?version=2.0.0", http.NoBody))
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows/e68cd334-be72-507b-bb81-4ac21dd7bc01?version=2.0.0", http.NoBody))
 		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?status=Healthy", http.NoBody))
 
 		Expect(recorder.events).To(HaveLen(3))

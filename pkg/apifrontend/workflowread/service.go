@@ -6,10 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/go-logr/logr"
 
 	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
@@ -92,7 +95,7 @@ func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, fi
 		return stateOnlyList(inventory.StateUnavailable), err
 	}
 	if offset > len(items) {
-		return stateOnlyList(inventory.StateUnavailable), stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog page"))
+		return stateOnlyList(inventory.StateUnavailable), stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog"))
 	}
 	limit := filters.Limit
 	if limit <= 0 {
@@ -197,9 +200,16 @@ func (s *Service) readCatalog(ctx context.Context) ([]rwv1alpha1.RemediationWork
 	}
 	actionTypes, err := s.dependencies.Source.ListActionTypes(ctx)
 	if err != nil {
-		// The ActionType dimension carries only optional descriptions; a
-		// failed read must not fail the whole catalog closed, so descriptions
-		// are omitted and the page stays complete.
+		// The ActionType dimension carries only optional descriptions, so a
+		// failed read must not fail the whole catalog closed: descriptions
+		// are omitted and the page stays complete. The degradation is logged
+		// (never silent) because it is also the observable symptom of the AF
+		// service account lacking the actiontypes RBAC grant.
+		logger := s.dependencies.Logger
+		if logger.GetSink() == nil {
+			logger = logr.Discard()
+		}
+		logger.Error(err, "ActionType dimension unavailable for Console workflow catalog; action-type descriptions will be omitted")
 		actionTypes = nil
 	}
 	return workflows, actionTypes, nil
@@ -261,25 +271,16 @@ func validWorkflowID(id string) bool {
 	return true
 }
 
+// semverCorePattern mirrors the RemediationWorkflow CRD's spec.version
+// pattern (semver-core with optional pre-release and build suffixes, semver.org
+// §9-10). The detail read must accept every version the CRD can store, or a
+// legally stored pre-release version would be unreachable (#2751 review).
+const semverCorePattern = `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`
+
+var semverCore = regexp.MustCompile(semverCorePattern)
+
 func validVersion(version string) bool {
-	if version == "" || len(version) > 50 {
-		return false
-	}
-	parts := strings.SplitN(version, ".", 3)
-	if len(parts) != 3 {
-		return false
-	}
-	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-		for _, r := range part {
-			if r < '0' || r > '9' {
-				return false
-			}
-		}
-	}
-	return true
+	return version != "" && len(version) <= 50 && semverCore.MatchString(version)
 }
 
 // projectWorkflows maps stored CRD records onto the sanitized projection.

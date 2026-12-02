@@ -74,7 +74,11 @@ func (h *ConsoleWorkflowReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	version = r.URL.Query().Get("version")
+	version, err := parseWorkflowDetailVersion(r)
+	if err != nil {
+		state = h.writeInvalidFilter(w, r)
+		return
+	}
 	state = h.serveWorkflowGet(w, r, user, workflowID, version)
 }
 
@@ -116,9 +120,27 @@ func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
 		if err != nil {
 			return workflowread.Filters{}, fmt.Errorf("%w: limit must be an integer", workflowread.ErrInvalidFilter)
 		}
+		if limit < 1 || limit > workflowread.MaxLimit {
+			// An explicitly requested limit of zero or a negative value is a
+			// malformed request, not "use the default": the published contract
+			// declares minimum 1 (SI-10).
+			return workflowread.Filters{}, fmt.Errorf("%w: limit must be between 1 and %d", workflowread.ErrInvalidFilter, workflowread.MaxLimit)
+		}
 		filters.Limit = limit
 	}
 	return filters, nil
+}
+
+// parseWorkflowDetailVersion accepts only the single required version
+// parameter, mirroring the list route's closed parameter set.
+func parseWorkflowDetailVersion(r *http.Request) (string, error) {
+	values := r.URL.Query()
+	for key, items := range values {
+		if key != "version" || len(items) != 1 {
+			return "", fmt.Errorf("%w: exact workflow reads accept only a single version parameter", workflowread.ErrInvalidFilter)
+		}
+	}
+	return values.Get("version"), nil
 }
 
 func (h *ConsoleWorkflowReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {

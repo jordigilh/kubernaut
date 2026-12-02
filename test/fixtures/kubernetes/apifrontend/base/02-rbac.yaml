@@ -84,8 +84,12 @@ rules:
     verbs: ["get", "list", "watch"]
   # #2751: Console workflow-catalog read projection — read-only access to the
   # etcd RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018 sole source of
-  # truth). The operator-managed manifests/apifrontend/apifrontend.yaml
-  # carries the equivalent production grant.
+  # truth). The operator's trustedWorkflowCatalogGrants (kubernaut-operator
+  # internal/resources/rbac.go) already grants AF remediationworkflows
+  # get/list but NOT actiontypes yet: until the operator adds it (tracked with
+  # operator#662's console-read capability work), production AF omits
+  # action-type descriptions (logged degradation, page stays complete); this
+  # fixture grants both so the AF-only E2E path exercises the full projection.
   - apiGroups: ["kubernaut.ai"]
     resources: ["remediationworkflows", "actiontypes"]
     verbs: ["get", "list", "watch"]

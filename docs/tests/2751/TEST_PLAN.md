@@ -41,7 +41,28 @@ native (`status.workflowId` + `spec.version` are stored fields).
 | Filters (v1) | `status`, `actionType` (server-side, validated); `limit`/`cursor` paging; unknown params = 400 |
 | Capabilities | `kubernaut_list_workflows`, `kubernaut_get_workflow` (SAR, like #2604); service accounts rejected |
 | Errors | 401 unauthenticated · 403 denied/SA · 404 missing/unknown-version (indistinguishable) · 400 invalid request (RFC 7807) · 503 unavailable (fail-closed) |
-| Completeness | Records without a resolvable identity are skipped and reported `completeness=partial`; ActionType read failure omits descriptions but keeps the page complete |
+| Completeness | Records without a resolvable identity are skipped and reported `completeness=partial`; ActionType read failure omits descriptions (logged, never silent) but keeps the page complete |
+
+## 3.1 Known, documented trade-offs (review round 1)
+
+- **Cursor semantics**: the v1 cursor is an opaque offset into a freshly
+  re-listed, re-filtered, re-sorted catalog; insertions/deletions between
+  pages can shift offsets (duplicate/skip), and changing filters between
+  pages can exceed the catalog (`503`). Keyset paging is a follow-up if the
+  console needs churn-stable paging.
+- **Scaling**: each read lists the full catalog (two etcd list calls) and
+  pages in memory; only the serialized response is bounded (2 MiB). A
+  short-TTL cache or server-side Limit/Continue listing is the follow-up if
+  the catalog grows beyond operator-scale sizes.
+- **Audit state for malformed requests**: a 400 invalid-filter read audits
+  `result_state: unavailable`, conflation inherited from the #2584 pattern
+  (shared state vocabulary has no `invalid` wire state). Documented here
+  rather than diverging from the established Console read contract.
+- **Operator RBAC**: the operator's trustedWorkflowCatalogGrants gives AF
+  `remediationworkflows get/list` but not `actiontypes` yet — until that
+  operator change lands (tracked with operator#662's capability work),
+  production AF serves description-less action types with a logged
+  degradation; the E2E fixture grants both.
 
 ## 4. Control objectives
 
@@ -63,8 +84,8 @@ native (`status.workflowId` + `spec.version` are stored fields).
 
 | Location | Evidence | Control objective |
 |---|---|---|
-| `pkg/apifrontend/workflowread/service_2751_test.go` | UT-AF-2751-AUTH-001..005, LIST-001..008, GET-001..005, AUDIT-001..002 | AC-6, AU-2/AU-3, BR-WORKFLOW-006/007 |
-| `pkg/apifrontend/handler/console_workflowread_router_2751_test.go` | IT-AF-2751-ROUTE-001, HTTP-001..006, AUDIT-001 | wiring, wire states, audit |
+| `pkg/apifrontend/workflowread/service_2751_test.go` | UT-AF-2751-AUTH-001..005, LIST-001..010, GET-001..006, AUDIT-001..002 | AC-6, AU-2/AU-3, BR-WORKFLOW-006/007 |
+| `pkg/apifrontend/handler/console_workflowread_router_2751_test.go` | IT-AF-2751-ROUTE-001, HTTP-001..007, AUDIT-001 | wiring, wire states, audit |
 | `pkg/apifrontend/handler/console_workflowread_openapi_2751_test.go` | IT-AF-2751-OPENAPI-001..004 | SI-10, BR-API-001 |
 | `pkg/apifrontend/audit/store_adapter_2751_test.go` | IT-AF-2751-AUDIT (table), UT-AF-2751-AUDIT-UNION-001 | AU-2/AU-3, CC7.2 |
 | `cmd/apifrontend/workflowread_wiring_2751_test.go` | IT-AF-2751-WIRING-001..003 | CHECKPOINT W wiring proof |

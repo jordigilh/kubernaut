@@ -31,9 +31,10 @@ func TestWorkflowRead(t *testing.T) {
 // --- test doubles -----------------------------------------------------------
 
 type fakeSource struct {
-	workflows   []rwv1alpha1.RemediationWorkflow
-	actionTypes []atv1alpha1.ActionType
-	listErr     error
+	workflows      []rwv1alpha1.RemediationWorkflow
+	actionTypes    []atv1alpha1.ActionType
+	listErr        error
+	actionTypesErr error
 }
 
 func (s *fakeSource) ListWorkflows(_ context.Context) ([]rwv1alpha1.RemediationWorkflow, error) {
@@ -41,6 +42,9 @@ func (s *fakeSource) ListWorkflows(_ context.Context) ([]rwv1alpha1.RemediationW
 }
 
 func (s *fakeSource) ListActionTypes(_ context.Context) ([]atv1alpha1.ActionType, error) {
+	if s.actionTypesErr != nil {
+		return nil, s.actionTypesErr
+	}
 	return s.actionTypes, nil
 }
 
@@ -110,9 +114,11 @@ func ptrTime(value string) *metav1.Time {
 	return &parsed
 }
 
-// workflowUUID returns a realistic hex content-hash UUID for test identity.
+// workflowUUID returns a realistic 8-4-4-4-12 content-hash UUID for test
+// identity, matching the DeterministicUUID shape stored in
+// status.workflowId (fixture ground-truth fidelity).
 func workflowUUID(suffix string) string {
-	return "e68cd334-be72-507b-bb81-4ac21dd7bc" + suffix
+	return "e68cd334-be72-507b-bb81-4ac21dd7bc0" + suffix
 }
 
 // --- scenarios --------------------------------------------------------------
@@ -297,13 +303,48 @@ var _ = Describe("BR-WORKFLOW-006 / BR-WORKFLOW-007: Console workflow catalog pr
 	})
 
 	It("UT-AF-2751-LIST-008 [BR-WORKFLOW-006]: omits action-type descriptions but keeps the page complete when the ActionType read fails", func() {
-		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")}}
+		source := &fakeSource{
+			workflows:      []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active")},
+			actionTypesErr: errors.New("actiontypes forbidden"),
+		}
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
 		Expect(err).NotTo(HaveOccurred())
 
 		page, err := svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Items).To(HaveLen(1))
+		Expect(page.Items[0].ActionType.Name).To(Equal("RestartPod"))
+		Expect(page.Items[0].ActionType.Description).To(BeEmpty(), "the failed ActionType dimension must degrade to omitted descriptions")
 		Expect(page.Completeness).To(Equal(inventory.CompletenessComplete))
+	})
+
+	It("UT-AF-2751-LIST-009 [BR-WORKFLOW-006]: a cursor at the exact end of the catalog returns a success empty page without a next cursor", func() {
+		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{
+			workflow(workflowUUID("1"), "1.0.0", "a", "RestartPod", "Active"),
+		}}
+		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
+		Expect(err).NotTo(HaveOccurred())
+
+		page, err := svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Cursor: "v1:1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.State).To(Equal(inventory.StateSuccess))
+		Expect(page.Items).To(BeEmpty())
+		Expect(page.NextCursor).To(BeEmpty())
+	})
+
+	It("UT-AF-2751-LIST-010 [BR-WORKFLOW-006]: a filtered-empty page over skipped records stays success with partial completeness", func() {
+		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{
+			workflow(workflowUUID("1"), "1.0.0", "restart-pod", "RestartPod", "Active"),
+			workflow("", "1.0.0", "broken", "RestartPod", "Active"),
+		}}
+		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
+		Expect(err).NotTo(HaveOccurred())
+
+		page, err := svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Status: "Deprecated"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.State).To(Equal(inventory.StateSuccess), "a filtered-empty page is a successful empty result, not the empty catalog state")
+		Expect(page.Items).To(BeEmpty())
+		Expect(page.Completeness).To(Equal(inventory.CompletenessPartial), "skipped records keep the partial marker even when the filtered page is empty")
 	})
 })
 
@@ -320,6 +361,17 @@ var _ = Describe("BR-WORKFLOW-006: exact-version detail semantics (#2751)", func
 		Expect(page.Workflow.WhenNotToUse).To(Equal("during maintenance windows"))
 		Expect(page.Workflow.Preconditions).To(Equal("pod is managed by a controller"))
 		Expect(page.Workflow.RegisteredAt).NotTo(BeNil())
+	})
+
+	It("UT-AF-2751-GET-006 [BR-WORKFLOW-006]: resolves a legally stored semver pre-release version", func() {
+		source := &fakeSource{workflows: []rwv1alpha1.RemediationWorkflow{workflow(workflowUUID("1"), "1.0.0-rc1+build.2", "restart-pod", "RestartPod", "Active")}}
+		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}})
+		Expect(err).NotTo(HaveOccurred())
+
+		page, err := svc.GetWorkflow(context.Background(), user("alice", false), workflowUUID("1"), "1.0.0-rc1+build.2")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.State).To(Equal(inventory.StateSuccess))
+		Expect(page.Workflow.Version).To(Equal("1.0.0-rc1+build.2"))
 	})
 
 	It("UT-AF-2751-GET-002 [BR-WORKFLOW-006]: an unknown version is not_found, never latest or first record", func() {
