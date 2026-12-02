@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -787,6 +788,163 @@ var _ = Describe("issue #2492 operator deployment contracts", func() {
 		Expect(cleanup).To(ConsistOf("delete service/gateway-e2e-nodeport", "helm uninstall kubernaut-development-dependencies"))
 	})
 })
+
+// operatorOAuth2ProxyResolutionEnvName is the only environment input that
+// controls oauth2-proxy operand resolution; the chart default comes from the
+// operatorChartPath argument, which production lanes resolve through
+// OperatorChartPathsFromEnvironment / resolveDemoOperatorDeploymentInputs.
+const operatorOAuth2ProxyResolutionEnvName = "KUBERNAUT_OAUTH2_PROXY_IMAGE"
+
+// writeOperatorChartValues writes a minimal operator chart values.yaml whose
+// relatedImages carry the supplied OAUTH2_PROXY image, mirroring the wire
+// shape of charts/kubernaut-operator/values.yaml in the operator checkout.
+// It returns the operator source root; the chart itself lives at
+// <root>/charts/kubernaut-operator, matching OperatorChartPathsFromEnvironment.
+func writeOperatorChartValues(oauth2ProxyImage string) string {
+	root := GinkgoT().TempDir()
+	chartDir := filepath.Join(root, "charts", "kubernaut-operator")
+	if err := os.MkdirAll(chartDir, 0o755); err != nil {
+		Fail(err.Error())
+	}
+	values := fmt.Sprintf("relatedImages:\n  OAUTH2_PROXY: %s\n", oauth2ProxyImage)
+	if err := os.WriteFile(filepath.Join(chartDir, "values.yaml"), []byte(values), 0o600); err != nil {
+		Fail(err.Error())
+	}
+	return root
+}
+
+// operatorChartValuesPath returns the chart directory writeOperatorChartValues
+// created under the supplied operator source root.
+func operatorChartValuesPath(root string) string {
+	return filepath.Join(root, "charts", "kubernaut-operator")
+}
+
+// The specs below mutate a process-wide environment variable; the
+// BeforeEach/DeferCleanup save-and-restore is safe only because the suite
+// runs as a single TestInfrastructure process (no Ginkgo -p).
+var _ = Describe("operator operand oauth2-proxy image resolution (#2729)", func() {
+	BeforeEach(func() {
+		original, existed := os.LookupEnv(operatorOAuth2ProxyResolutionEnvName)
+		Expect(os.Unsetenv(operatorOAuth2ProxyResolutionEnvName)).To(Succeed())
+		DeferCleanup(func() {
+			restoreEnvironment(operatorOAuth2ProxyResolutionEnvName, original, existed)
+		})
+		// UT-2729-009 asserts the default demo repository, so the optional
+		// repository override must not leak in from a developer shell.
+		repoOriginal, repoExisted := os.LookupEnv("KUBERNAUT_IMAGE_REPOSITORY")
+		Expect(os.Unsetenv("KUBERNAUT_IMAGE_REPOSITORY")).To(Succeed())
+		DeferCleanup(func() {
+			restoreEnvironment("KUBERNAUT_IMAGE_REPOSITORY", repoOriginal, repoExisted)
+		})
+	})
+
+	It("UT-2729-001 [BR-PLATFORM-014]: falls back to the pinned operator chart default digest when no chart is configured", func() {
+		images, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"))
+	})
+
+	It("UT-2729-002 [BR-PLATFORM-014]: lets the qualification environment override the oauth2-proxy operand", func() {
+		Expect(os.Setenv(operatorOAuth2ProxyResolutionEnvName, "localhost/oauth2-proxy:qualification")).To(Succeed())
+		root := writeOperatorChartValues("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault")
+
+		images, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), operatorChartValuesPath(root))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("localhost/oauth2-proxy:qualification"))
+	})
+
+	It("UT-2729-003 [BR-PLATFORM-014]: derives the default from the operator chart under qualification", func() {
+		root := writeOperatorChartValues("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault")
+
+		images, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), operatorChartValuesPath(root))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault"))
+	})
+
+	It("UT-2729-004 [BR-PLATFORM-014]: keeps the pinned default for oci chart references", func() {
+		images, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), "oci://quay.io/kubernaut-ai/kubernaut-operator@sha256:8c28efdef6c2f13650146487e1254df8cf6dafc579046ac73d9d24da64987814")
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:8498b0d0ef0a7b29686414000a08aee467f02d0299c9ed1e006a8f33fc017916"))
+	})
+
+	It("UT-2729-005 [BR-PLATFORM-014]: fails closed when the configured chart has no values.yaml", func() {
+		chartDir := filepath.Join(GinkgoT().TempDir(), "kubernaut-operator")
+		Expect(os.MkdirAll(chartDir, 0o755)).To(Succeed())
+
+		_, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), chartDir)
+
+		Expect(err).To(MatchError(ContainSubstring("read operator chart values")))
+	})
+
+	It("UT-2729-006 [BR-PLATFORM-014]: fails closed when the chart omits the OAUTH2_PROXY default", func() {
+		chartDir := filepath.Join(GinkgoT().TempDir(), "kubernaut-operator")
+		Expect(os.MkdirAll(chartDir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(chartDir, "values.yaml"), []byte("relatedImages:\n  CONSOLE: quay.io/kubernaut-ai/kubernaut-console@sha256:console\n"), 0o600)).To(Succeed())
+
+		_, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), chartDir)
+
+		Expect(err).To(MatchError(ContainSubstring("does not define relatedImages.OAUTH2_PROXY")))
+	})
+
+	It("UT-2729-007 [BR-PLATFORM-014]: fails closed on malformed chart values", func() {
+		chartDir := filepath.Join(GinkgoT().TempDir(), "kubernaut-operator")
+		Expect(os.MkdirAll(chartDir, 0o755)).To(Succeed())
+		Expect(os.WriteFile(filepath.Join(chartDir, "values.yaml"), []byte("relatedImages: [not-a-map\n"), 0o600)).To(Succeed())
+
+		_, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), chartDir)
+
+		Expect(err).To(MatchError(ContainSubstring("parse operator chart values")))
+	})
+
+	It("UT-2729-008 [BR-PLATFORM-014]: treats a whitespace-only override as unset", func() {
+		Expect(os.Setenv(operatorOAuth2ProxyResolutionEnvName, "   ")).To(Succeed())
+		root := writeOperatorChartValues("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault")
+
+		images, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), operatorChartValuesPath(root))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:chartdefault"))
+	})
+
+	It("UT-2729-010 [BR-PLATFORM-014]: rejects a packaged chart archive instead of failing on values.yaml", func() {
+		archive := filepath.Join(GinkgoT().TempDir(), "kubernaut-operator-1.6.0.tgz")
+		Expect(os.WriteFile(archive, []byte("packaged chart archive"), 0o600)).To(Succeed())
+
+		_, err := OperatorOperandImagesFromBuiltImages(testOperatorOperandBuiltImages(), archive)
+
+		Expect(err).To(MatchError(ContainSubstring("packaged chart archive")))
+	})
+
+	It("UT-2729-009 [BR-PLATFORM-014]: wires the demo lane's resolved chart into the operand map", func() {
+		// This exercises the helper the demo lane calls with its resolved
+		// chart (buildDemoOperatorDeploymentConfig → operatorOperandImagesForDemo);
+		// an explicit local chart must contribute its own oauth2-proxy default
+		// rather than the floor.
+		root := writeOperatorChartValues("quay.io/oauth2-proxy/oauth2-proxy@sha256:demochart")
+		built := testOperatorOperandBuiltImages()
+		built["gateway"] = "localhost/gateway:demo-tag"
+
+		images, err := operatorOperandImagesForDemo(DemoHelmOptions{}, "demo-tag", operatorChartValuesPath(root))
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(images["oauth2-proxy"]).To(Equal("quay.io/oauth2-proxy/oauth2-proxy@sha256:demochart"))
+		Expect(images["gateway"]).To(Equal("quay.io/kubernaut-ai/gateway:demo-tag"))
+	})
+})
+
+// testOperatorOperandBuiltImages carries the stage-matched image artifacts
+// every lane supplies; console, init-ubi-minimal and oauth2-proxy are the
+// immutable profile inputs resolved by OperatorOperandImagesFromBuiltImages.
+func testOperatorOperandBuiltImages() map[string]string {
+	images := testOperatorOperandImages()
+	delete(images, "console")
+	delete(images, "init-ubi-minimal")
+	delete(images, "oauth2-proxy")
+	return images
+}
 
 func testOperatorOperandImages() map[string]string {
 	return map[string]string{

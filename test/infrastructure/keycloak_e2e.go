@@ -53,6 +53,8 @@ const keycloakImage = "quay.io/keycloak/keycloak:26.6.4"
 // validated empirically against oauth2-proxy v7.15.3's source
 // (provider_verifier.go: SkipDiscovery bypasses the discovery HTTP call
 // entirely, so there's no issuer-mismatch risk between the two hostnames).
+// That validation predates the 7.15.5-era digest the operator chart now
+// pins (#2729); skipDiscovery's bypass semantics are unchanged there.
 // Touching the shared Ginkgo-suite code path for this would need dedicated
 // CI validation the user didn't want to risk right now.
 const idpNamespace = "idp"
