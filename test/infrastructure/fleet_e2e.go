@@ -1291,6 +1291,14 @@ func deployFleetGatewayPhase(ctx context.Context, state fleetGatewayPhaseState, 
 	if err := applyExchangedIdentityRBAC(ctx, kubeconfigPath, writer); err != nil {
 		return nil, fmt.Errorf("fleet exchanged-identity RBAC creation failed: %w", err)
 	}
+	// #2750 (DD-AF-020): the Console cluster-read capabilities are not yet
+	// carried by the operator-rendered console-reader bundle, so the fleet
+	// lane applies its own harness-owned qualification grant (same model as
+	// the persona roles, #2702). Without it every fleet-lane E2E of the
+	// Console cluster read would fail closed forbidden.
+	if err := BindConsoleClusterReaderRBAC(ctx, kubeconfigPath, "sre", writer); err != nil {
+		return nil, fmt.Errorf("console cluster reader RBAC binding failed: %w", err)
+	}
 	if err := applyFleetHubWriteRBAC(ctx, kubeconfigPath, state.HubClusterID, writer); err != nil {
 		return nil, err
 	}

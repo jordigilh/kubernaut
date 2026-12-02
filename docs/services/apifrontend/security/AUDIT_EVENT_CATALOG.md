@@ -157,6 +157,22 @@ Events are delivered through the `audit.Emitter` interface. Two implementations 
 
 ---
 
+## Console Read Projections
+
+Authenticated, read-only Console REST projections. One event per completed HTTP read, emitted by the handler after response serialization (the service-level deferred emission is suppressed via the audit boundary). SOC2 CC7.2; typed DataStorage payloads per event (DD-AF-018 for #2584, DD-AF-020 for #2750).
+
+| Event Type | Constant | NIST Control | Trigger | Detail Fields |
+|-----------|----------|-------------|---------|---------------|
+| `console.policy_scope_read` | `EventConsolePolicyScopeRead` | AU-2, AU-3 | Console policy/scope projection read completes (#2584) | `result_state`, `cluster_id`, `filter_fingerprint`, `operation` |
+| `console.managed_resource_list_read` | `EventConsoleManagedResourceListRead` | AU-2, AU-3 | Console inventory list read completes (#2584) | `result_state`, `cluster_id`, `filter_fingerprint`, `operation` |
+| `console.managed_resource_get_read` | `EventConsoleManagedResourceGetRead` | AU-2, AU-3 | Console inventory exact read completes (#2584) | `result_state`, `cluster_id`, `resource_fingerprint`, `operation` |
+| `console.cluster_list_read` | `EventConsoleClusterListRead` | AU-2, AU-3, AC-6 | Console fleet-registry cluster list read completes (#2750, BR-API-021) | `result_state`, `cluster_id`, `operation` |
+| `console.cluster_get_read` | `EventConsoleClusterGetRead` | AU-2, AU-3, AC-6 | Console fleet-registry cluster exact read completes (#2750, BR-API-021) | `result_state`, `cluster_id`, `operation` |
+
+`result_state` is the bounded Console read state (`success`/`empty`/`partial`/`stale`/`unavailable`/`forbidden`/`not_found`); failures (any state other than success/empty) map to `EventOutcome=failure`. Raw filters, returned records and label values are never copied into payloads. A malformed cluster reference (SI-10 permanent caller defect, HTTP 400) is recorded as `result_state: unavailable` with no `cluster_id` — the bounded state union deliberately carries no `invalid` value, so forensic reconstruction reads it as "request rejected before a projection could answer"; an overlong reference is recorded without the cluster identity so the DS payload bound never drops the event.
+
+---
+
 ## Adding New Events
 
 1. Define the `EventType` constant in `pkg/apifrontend/audit/audit.go`

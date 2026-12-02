@@ -694,6 +694,19 @@ func WithRequestID(ctx context.Context, requestID string) context.Context {
 	return context.WithValue(ctx, requestIDContextKey{}, requestID)
 }
 
+// RequestIDFromContext returns the request ID carried by WithRequestID, or
+// "". Clusterread shares the same request-attribution seam (AU-3).
+func RequestIDFromContext(ctx context.Context) string {
+	return requestIDFromContext(ctx)
+}
+
+// AuditBoundaryRequested reports whether WithAuditBoundary marked the
+// context handler-audited. Clusterread shares the same single-event
+// boundary discipline.
+func AuditBoundaryRequested(ctx context.Context) bool {
+	return auditBoundaryRequested(ctx)
+}
+
 type auditBoundaryContextKey struct{}
 
 // WithAuditBoundary marks a request as handler-audited. Service methods skip
