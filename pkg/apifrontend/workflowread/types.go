@@ -107,12 +107,15 @@ type ActionTypeRef struct {
 	Description string `json:"description,omitempty"`
 }
 
-// WorkflowListPage is the typed, sanitized catalog list response.
+// WorkflowListPage is the typed, sanitized catalog list response. Items is
+// always emitted (empty array for an empty page): the console's fail-closed
+// adapter requires the items array to be present and classifies its absence
+// as a contract mismatch, not an empty catalog (#2751/console #211).
 type WorkflowListPage struct {
 	State        inventory.State             `json:"state"`
 	ObservedAt   time.Time                   `json:"observedAt"`
 	Completeness inventory.CompletenessState `json:"completeness"`
-	Items        []WorkflowSummary           `json:"items,omitempty"`
+	Items        []WorkflowSummary           `json:"items"`
 	NextCursor   string                      `json:"nextCursor,omitempty"`
 }
 

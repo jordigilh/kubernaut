@@ -90,16 +90,28 @@ func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, fi
 		// shrinking the catalog.
 		page.Completeness = inventory.CompletenessPartial
 	}
+	if err := s.applyPaging(&page, items, filters); err != nil {
+		state = StateOf(err)
+		return stateOnlyList(state), err
+	}
+	if len(page.Items) == 0 && firstPage(filters.Cursor) && skipped == 0 {
+		page.State = inventory.StateEmpty
+	}
+	state = page.State
+	return page, nil
+}
+
+// applyPaging slices the ordered catalog into the requested page. Items is
+// always a non-nil array on the wire: the console's fail-closed adapter
+// classifies an absent items key as a contract mismatch, not an empty page.
+func (s *Service) applyPaging(page *WorkflowListPage, items []WorkflowSummary, filters Filters) error {
 	offset, err := decodeCursor(filters.Cursor)
 	if err != nil {
-		return stateOnlyList(inventory.StateUnavailable), err
+		return stateError(inventory.StateUnavailable, err)
 	}
 	if offset > len(items) {
-		return stateOnlyList(inventory.StateUnavailable), stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog"))
+		return stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog"))
 	}
-	// The HTTP surface validates the explicit limit against the published
-	// minimum of 1; a zero Limit here means "absent, use the default", which
-	// only in-process zero-value Filters can produce.
 	limit := filters.Limit
 	if limit <= 0 {
 		limit = s.config.Limit
@@ -112,14 +124,17 @@ func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, fi
 		end = len(items)
 	}
 	page.Items = items[offset:end]
+	if page.Items == nil {
+		page.Items = []WorkflowSummary{}
+	}
 	if end < len(items) {
 		page.NextCursor = encodeCursor(end)
 	}
-	if len(page.Items) == 0 && offset == 0 && skipped == 0 {
-		page.State = inventory.StateEmpty
-	}
-	state = page.State
-	return page, nil
+	return nil
+}
+
+func firstPage(cursor string) bool {
+	return cursor == ""
 }
 
 // GetWorkflow returns one exact stored workflow version. Absent or unknown

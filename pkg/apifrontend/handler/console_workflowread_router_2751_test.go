@@ -231,6 +231,18 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
 	})
 
+	It("IT-AF-2751-HTTP-008 [BR-WORKFLOW-006]: an empty catalog page always carries an empty items array", func() {
+		// Console #211's fail-closed adapter requires envelope.items to be an
+		// array; an omitted key is classified as a contract mismatch, not an
+		// empty catalog. The wire must therefore always emit items.
+		router, _ := workflowReadRouter(&workflowAuthorizerStub{allowed: true}, &workflowSourceStub{}, &workflowAuditRecorder{}, alice)
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusOK))
+		Expect(recorder.Body.String()).To(ContainSubstring(`"items":[]`))
+		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"empty"`))
+	})
+
 	It("IT-AF-2751-AUDIT-001 [BR-AUDIT-005, AU-2, AU-3]: emits one typed audit event per HTTP catalog read", func() {
 		recorder := &workflowAuditRecorder{}
 		source := &workflowSourceStub{workflows: []rwv1alpha1.RemediationWorkflow{workflowReadFixture()}}

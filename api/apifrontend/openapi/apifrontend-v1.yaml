@@ -1062,8 +1062,9 @@ components:
 
     WorkflowCatalogPage:
       type: object
-      required: [state, observedAt, completeness]
+      required: [state, observedAt, completeness, items]
       additionalProperties: false
+      description: Complete catalog page; items is always present (empty array when no records match) because the console's fail-closed adapter treats its absence as a contract mismatch
       properties:
         state:
           $ref: "#/components/schemas/ConsoleReadState"
