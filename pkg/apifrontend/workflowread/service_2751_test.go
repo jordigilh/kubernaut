@@ -281,8 +281,12 @@ var _ = Describe("BR-WORKFLOW-006 / BR-WORKFLOW-007: Console workflow catalog pr
 		Expect(next.Items[0].ID).To(Equal(workflowUUID("3")))
 		Expect(next.NextCursor).To(BeEmpty())
 
-		_, err = svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Cursor: "v1:99"})
-		Expect(workflowread.StateOf(err)).To(Equal(inventory.StateUnavailable))
+		drift, err := svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Cursor: "v1:99"})
+		Expect(err).NotTo(HaveOccurred(), "an offset past the catalog is paging drift, returned as an empty success page")
+		Expect(drift.State).To(Equal(inventory.StateSuccess))
+		Expect(drift.Items).To(BeEmpty())
+		Expect(drift.NextCursor).To(BeEmpty())
+
 		_, err = svc.ListWorkflows(context.Background(), user("alice", false), workflowread.Filters{Cursor: "garbage"})
 		Expect(errors.Is(err, workflowread.ErrInvalidFilter)).To(BeTrue())
 	})

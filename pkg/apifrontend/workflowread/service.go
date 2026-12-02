@@ -104,13 +104,14 @@ func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, fi
 // applyPaging slices the ordered catalog into the requested page. Items is
 // always a non-nil array on the wire: the console's fail-closed adapter
 // classifies an absent items key as a contract mismatch, not an empty page.
+// An offset at or past the end of the (re-listed, re-filtered) catalog is
+// paging drift — e.g. deletions between pages — and returns an empty success
+// page, not an error: it is neither an outage nor a malformed request
+// (CodeRabbit #2752 round 3).
 func (s *Service) applyPaging(page *WorkflowListPage, items []WorkflowSummary, filters Filters) error {
 	offset, err := decodeCursor(filters.Cursor)
 	if err != nil {
 		return stateError(inventory.StateUnavailable, err)
-	}
-	if offset > len(items) {
-		return stateError(inventory.StateUnavailable, errors.New("cursor offset beyond catalog"))
 	}
 	limit := filters.Limit
 	if limit <= 0 {
@@ -122,6 +123,12 @@ func (s *Service) applyPaging(page *WorkflowListPage, items []WorkflowSummary, f
 	end := offset + limit
 	if end > len(items) {
 		end = len(items)
+	}
+	if offset >= end {
+		// At or past the end of the current catalog: an empty success page,
+		// never a slice error (paging drift, see the method comment).
+		page.Items = []WorkflowSummary{}
+		return nil
 	}
 	page.Items = items[offset:end]
 	if page.Items == nil {

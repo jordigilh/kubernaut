@@ -47,9 +47,11 @@ native (`status.workflowId` + `spec.version` are stored fields).
 
 - **Cursor semantics**: the v1 cursor is an opaque offset into a freshly
   re-listed, re-filtered, re-sorted catalog; insertions/deletions between
-  pages can shift offsets (duplicate/skip), and changing filters between
-  pages can exceed the catalog (`503`). Keyset paging is a follow-up if the
-  console needs churn-stable paging.
+  pages can shift offsets (duplicate/skip). An offset at or past the end of
+  the current catalog (including after a filter change between pages)
+  returns an empty success page — paging drift is neither an outage nor a
+  malformed request. Keyset paging is a follow-up if the console needs
+  churn-stable paging.
 - **Scaling**: each read lists the full catalog (two etcd list calls) and
   pages in memory; only the serialized response is bounded (2 MiB). A
   short-TTL cache or server-side Limit/Continue listing is the follow-up if
