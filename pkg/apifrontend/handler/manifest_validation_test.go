@@ -181,7 +181,7 @@ var _ = Describe("RBAC tool name alignment", func() {
 		// nil (mcp_bridge.go, DD-AF-005). Since #2713 unified the alert tool
 		// name, this is also the A2A registration name -- one authorization
 		// identity per capability on both surfaces.
-		"kubernaut_list_alerts":             true,
+		"kubernaut_list_alerts": true,
 	}
 
 	// A2A-only internal tools registered in pkg/apifrontend/agent/root.go.

@@ -82,3 +82,31 @@ func TestStatusRecorderUnwrap_AuditEventDeliveryPath(t *testing.T) {
 		t.Fatalf("AU-12: expected deadline %v, got %v", target, inner.deadline)
 	}
 }
+
+// UT-AF-2749-024 [CC7.2, monitoring safety]: console read paths map to
+// bounded, fixed metric labels; arbitrary paths under the console prefix
+// (unauthenticated label-minting) and the parameterized exact-read route
+// collapse instead of producing one series per value.
+func TestNormalizePath_ConsoleRoutes_BoundedCardinality(t *testing.T) {
+	fixed := map[string]string{
+		consoleAuditLifecyclePath:                       consoleAuditLifecyclePath,
+		consolePolicyScopePath:                          consolePolicyScopePath,
+		consoleInventoryListPath:                        consoleInventoryListPath,
+		consoleInventoryListPath + "/r-opaque-resource": consoleInventoryListPath + "/{resourceID}",
+	}
+	for path, want := range fixed {
+		if got := normalizePath(path); got != want {
+			t.Errorf("normalizePath(%q) = %q, want %q", path, got, want)
+		}
+	}
+	for _, path := range []string{
+		"/api/v1/console/",
+		"/api/v1/console/attacker-minted-label",
+		"/api/v1/console/audit/lifecycle/extra/segments",
+		"/api/v1/console/policies/scope/other",
+	} {
+		if got := normalizePath(path); got != "unknown" {
+			t.Errorf("normalizePath(%q) = %q, want unknown (unbounded label values must collapse)", path, got)
+		}
+	}
+}

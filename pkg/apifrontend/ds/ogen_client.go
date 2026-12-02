@@ -2,9 +2,13 @@ package ds
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
+	"unicode/utf8"
+
+	"github.com/go-logr/logr"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/ogenx"
@@ -16,6 +20,7 @@ import (
 // injected via the http.Client passed at construction time.
 type OgenClient struct {
 	client *ogenclient.Client
+	logger logr.Logger
 }
 
 // OgenClientConfig holds configuration for the ogen DS client adapter.
@@ -23,6 +28,9 @@ type OgenClientConfig struct {
 	BaseURL   string
 	Transport http.RoundTripper
 	Timeout   time.Duration
+	// Logger receives bounded warning-level diagnostics (e.g. per-event
+	// attribution decode failures). Defaults to discard.
+	Logger logr.Logger
 }
 
 // NewOgenClient creates a new DS client backed by the ogen-generated API client.
@@ -33,6 +41,10 @@ func NewOgenClient(cfg OgenClientConfig) (*OgenClient, error) {
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 10 * time.Second
+	}
+	logger := cfg.Logger
+	if logger.GetSink() == nil {
+		logger = logr.Discard()
 	}
 
 	transport := cfg.Transport
@@ -50,7 +62,7 @@ func NewOgenClient(cfg OgenClientConfig) (*OgenClient, error) {
 		return nil, fmt.Errorf("ds: create ogen client: %w", err)
 	}
 
-	return &OgenClient{client: client}, nil
+	return &OgenClient{client: client, logger: logger.WithName("ds-ogen")}, nil
 }
 
 // GetRemediationHistory queries the DS for remediation history.
@@ -149,3 +161,216 @@ func (c *OgenClient) GetAuditTrail(ctx context.Context, opts AuditTrailOpts) ([]
 
 // Compile-time interface check.
 var _ Client = (*OgenClient)(nil)
+
+// DefaultCorrelationAuditLimit is the page size sent to DS when the caller
+// does not bound the query (#2749: bounded paging, honest completeness).
+const DefaultCorrelationAuditLimit = 50
+
+// QueryCorrelationAuditEvents returns one bounded, newest-first page of
+// correlation-scoped audit events with pagination metadata. DS orders by
+// event_timestamp DESC, event_id DESC (audit_events_builder.go), which this
+// contract pins across pages. Fail-closed: an empty correlation ID is
+// rejected before any request is issued (BR-AUDIT-005 -- an unfiltered
+// query must never run).
+func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts CorrelationAuditQuery) (CorrelationAuditPage, error) {
+	if opts.CorrelationID == "" {
+		return CorrelationAuditPage{}, fmt.Errorf("ds: correlation id is required for a correlation audit query")
+	}
+	limit := opts.Limit
+	if limit <= 0 {
+		limit = DefaultCorrelationAuditLimit
+	}
+	if limit > 1000 {
+		limit = 1000 // DS hard maximum (page size 1-1000)
+	}
+	offset := opts.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	params := ogenclient.QueryAuditEventsParams{
+		CorrelationID: ogenclient.NewOptString(opts.CorrelationID),
+		Limit:         ogenclient.NewOptInt(limit),
+		Offset:        ogenclient.NewOptInt(offset),
+	}
+
+	resp, err := c.client.QueryAuditEvents(ctx, params)
+	err = ogenx.ToError(resp, err)
+	if err != nil {
+		return CorrelationAuditPage{}, fmt.Errorf("ds: query correlation audit events: %w", err)
+	}
+
+	page := CorrelationAuditPage{
+		Events: make([]CorrelationAuditEvent, 0, len(resp.Data)),
+		Limit:  limit,
+		Offset: offset,
+	}
+	if resp.Pagination.Set && resp.Pagination.Value.Total.Set && resp.Pagination.Value.HasMore.Set {
+		// All pagination members must be present before Total/HasMore are
+		// trustworthy: a partially populated block must not be classified
+		// from (#2749 review loop 2, finding 5).
+		page.PaginationKnown = true
+		page.Total = resp.Pagination.Value.Total.Value
+		page.HasMore = resp.Pagination.Value.HasMore.Value
+	}
+	attributionFailures := 0
+	for i := range resp.Data {
+		projected, attributionErr := projectCorrelationAuditEvent(&resp.Data[i])
+		if attributionErr != nil {
+			attributionFailures++
+			// Fail-open safety (#2749 review finding 7): attribution decode
+			// failures must be observable, never silent -- the event is
+			// still projected with empty attribution.
+			c.logger.Error(attributionErr, "audit event attribution extraction failed",
+				"event_type", resp.Data[i].EventType)
+		}
+		page.Events = append(page.Events, projected)
+	}
+	if attributionFailures > 0 {
+		c.logger.Info("audit event attribution extraction degraded for page",
+			"failed_events", attributionFailures, "page_events", len(resp.Data))
+	}
+	return page, nil
+}
+
+// attributionFields is the allowlist extracted from typed event_data payloads
+// via a JSON round-trip. Only these keys leave the ds layer (AU-3 attribution,
+// #2749 redaction): the raw payload is never surfaced.
+type attributionFields struct {
+	ActingUser        string `json:"acting_user"`
+	CreatedBy         string `json:"created_by"`
+	DelegatedUser     string `json:"delegated_user"`
+	RrName            string `json:"rr_name"`
+	IncidentID        string `json:"incident_id"`
+	DecisionMessage   string `json:"decision_message"`
+	OverrideRationale string `json:"override_rationale"`
+	Reason            string `json:"reason"`
+	PolicyHash        string `json:"policy_hash"`
+	ResourceKind      string `json:"resource_kind"`
+	ResourceName      string `json:"resource_name"`
+}
+
+// maxAttributionValueBytes bounds each extracted attribution value so a
+// hostile or malformed payload cannot blow up the projection.
+const maxAttributionValueBytes = 2048
+
+// boundedAttributionValue truncates on a UTF-8 rune boundary so the
+// projection never carries invalid UTF-8 that JSON encoding would silently
+// coerce to U+FFFD (#2749 review findings). The whole prefix is validated:
+// trailing bytes are removed only while the prefix itself is invalid.
+func boundedAttributionValue(value string) string {
+	if len(value) <= maxAttributionValueBytes {
+		return value
+	}
+	cut := value[:maxAttributionValueBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut
+}
+
+// extractAttribution decodes the allowlisted attribution keys from one typed
+// event_data payload. A decode failure is returned so the caller can make
+// the degradation observable; the event is still projected with empty
+// attribution (never fabricated).
+func extractAttribution(data ogenclient.AuditEventEventData) (AuditAttribution, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return AuditAttribution{}, fmt.Errorf("marshal typed event payload: %w", err)
+	}
+	var fields attributionFields
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return AuditAttribution{}, fmt.Errorf("decode attribution allowlist: %w", err)
+	}
+
+	attribution := AuditAttribution{
+		Initiator: boundedAttributionValue(fields.CreatedBy),
+		Reviewer:  boundedAttributionValue(fields.DelegatedUser),
+	}
+	switch {
+	case fields.ActingUser != "":
+		attribution.ActingUser = boundedAttributionValue(fields.ActingUser)
+	case fields.CreatedBy != "":
+		attribution.ActingUser = boundedAttributionValue(fields.CreatedBy)
+	case fields.DelegatedUser != "":
+		attribution.ActingUser = boundedAttributionValue(fields.DelegatedUser)
+	}
+	switch {
+	case fields.DecisionMessage != "":
+		attribution.Reason = boundedAttributionValue(fields.DecisionMessage)
+	case fields.OverrideRationale != "":
+		attribution.Reason = boundedAttributionValue(fields.OverrideRationale)
+	case fields.Reason != "":
+		attribution.Reason = boundedAttributionValue(fields.Reason)
+	}
+	attribution.Policy = boundedAttributionValue(fields.PolicyHash)
+	attribution.ResourceKind = boundedAttributionValue(fields.ResourceKind)
+	attribution.ResourceName = boundedAttributionValue(fields.ResourceName)
+	// CaseRef: rr_name and incident_id both reference the remediation case
+	// (DD-AUDIT-CORRELATION-002); incident_id wins as the explicit
+	// remediation_id reference.
+	attribution.CaseRef = boundedAttributionValue(fields.RrName)
+	if fields.IncidentID != "" {
+		attribution.CaseRef = boundedAttributionValue(fields.IncidentID)
+	}
+	return attribution, nil
+}
+
+// projectCorrelationAuditEvent maps one DS wire event onto the typed,
+// redacted projection source. event_data, actor_ip, error_message and chain
+// hashes are deliberately dropped (AU-9/ASVS 7.x redaction).
+func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEvent, error) {
+	attribution, attributionErr := extractAttribution(e.EventData)
+	projected := CorrelationAuditEvent{
+		Version:       e.Version,
+		Timestamp:     e.EventTimestamp.UTC(),
+		EventType:     e.EventType,
+		Category:      string(e.EventCategory),
+		Action:        e.EventAction,
+		Outcome:       string(e.EventOutcome),
+		CorrelationID: e.CorrelationID,
+		ResourceType:  optStringValue(e.ResourceType),
+		ResourceID:    optStringValue(e.ResourceID),
+		Namespace:     optNilStringValue(e.Namespace),
+		ClusterID:     optNilStringValue(e.ClusterID),
+		Severity:      optNilStringValue(e.Severity),
+		Attribution:   attribution,
+	}
+	if id, ok := e.EventID.Get(); ok {
+		projected.EventID = id.String()
+	}
+	projected.ActorType = optStringValue(e.ActorType)
+	projected.ActorID = optStringValue(e.ActorID)
+	// Resource identity: the typed payload carries kind/name for signal-side
+	// events; the wire resource_type/resource_id columns cover the rest.
+	projected.ResourceKind = boundedAttributionValue(attribution.ResourceKind)
+	if projected.ResourceKind == "" {
+		projected.ResourceKind = projected.ResourceType
+	}
+	projected.ResourceName = boundedAttributionValue(attribution.ResourceName)
+	if projected.ResourceName == "" {
+		projected.ResourceName = boundedAttributionValue(projected.ResourceID)
+	}
+	if e.RetentionDays.Set && !e.RetentionDays.Null {
+		days := e.RetentionDays.Value
+		projected.RetentionDays = &days
+	}
+	if e.LegalHold.Set && !e.LegalHold.Null && e.LegalHold.Value {
+		projected.LegalHold = true
+	}
+	return projected, attributionErr
+}
+
+func optStringValue(v ogenclient.OptString) string {
+	if v.Set {
+		return v.Value
+	}
+	return ""
+}
+
+func optNilStringValue(v ogenclient.OptNilString) string {
+	if v.Set && !v.Null {
+		return v.Value
+	}
+	return ""
+}

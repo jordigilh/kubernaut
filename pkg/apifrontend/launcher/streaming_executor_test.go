@@ -5,11 +5,11 @@ import (
 	"context"
 	"errors"
 
-	"github.com/go-logr/logr"
-	"github.com/go-logr/logr/funcr"
 	"github.com/a2aproject/a2a-go/a2a"
 	"github.com/a2aproject/a2a-go/a2asrv"
 	"github.com/a2aproject/a2a-go/a2asrv/eventqueue"
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -506,4 +506,3 @@ var _ = Describe("LLM Semaphore Wiring (SC-5)", func() {
 // own Run() iterator (issue #1776 fix) rather than as a StreamingExecutor
 // post-hoc loop over Execute(). See UT-AF-REINV-002/003 in
 // reinvoking_runner_test.go for the current coverage of that decision logic.
-

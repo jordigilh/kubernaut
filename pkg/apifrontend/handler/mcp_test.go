@@ -109,9 +109,9 @@ var _ = Describe("MCP Handler", func() {
 
 	It("UT-AF-1366-031: stub path registers only stateless tools when InteractiveEnabled=false", func() {
 		h, err := handler.NewMCPHandler(handler.MCPConfig{
-			ServerName:    "kubernaut-apifrontend",
-			ServerVersion: "v0.1.0-test",
-			Enabled:       true,
+			ServerName:         "kubernaut-apifrontend",
+			ServerVersion:      "v0.1.0-test",
+			Enabled:            true,
 			InteractiveEnabled: false,
 		})
 		Expect(err).NotTo(HaveOccurred())
