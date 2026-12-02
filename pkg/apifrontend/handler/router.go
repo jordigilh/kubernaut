@@ -39,7 +39,11 @@ type RouterConfig struct {
 	// correlation-ID lifecycle audit read (#2749). Registered only when
 	// non-nil.
 	ConsoleAuditLifecycleHandler http.Handler
-	Draining                     *atomic.Bool
+	// ConsoleClusterReadHandler serves the authenticated fleet-registry
+	// cluster identity/classification projection (DD-AF-020, #2750).
+	// Registered only when non-nil.
+	ConsoleClusterReadHandler http.Handler
+	Draining                  *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -168,6 +172,7 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) { //nolint:gocritic // hu
 
 	registerConsolePolicyReadRoutes(mux, &cfg, maxBytes)
 	registerConsoleAuditLifecycleRoute(mux, &cfg, maxBytes)
+	registerConsoleClusterReadRoutes(mux, &cfg, maxBytes)
 
 	recoverLogger := cfg.Logger
 	if recoverLogger.GetSink() == nil {
@@ -211,6 +216,25 @@ func registerConsoleAuditLifecycleRoute(mux *http.ServeMux, cfg *RouterConfig, m
 		chain = cfg.PreAuthMiddleware(chain)
 	}
 	mux.Handle("GET "+consoleAuditLifecyclePath, chain)
+}
+
+// registerConsoleClusterReadRoutes registers the DD-AF-020 (#2750) Console
+// fleet-registry cluster reads on the same middleware tier (auth, optional
+// pre/post auth, body and deadline bounds) as the other Console reads.
+func registerConsoleClusterReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleClusterReadHandler == nil {
+		return
+	}
+	innerConsoleRead := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleClusterReadHandler))
+	if cfg.PostAuthMiddleware != nil {
+		innerConsoleRead = cfg.PostAuthMiddleware(innerConsoleRead)
+	}
+	consoleReadChain := cfg.AuthMiddleware(innerConsoleRead)
+	if cfg.PreAuthMiddleware != nil {
+		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
+	}
+	mux.Handle("GET /api/v1/console/clusters", consoleReadChain)
+	mux.Handle("GET /api/v1/console/clusters/{clusterID}", consoleReadChain)
 }
 
 // maxBodyMiddleware limits request body size to prevent resource exhaustion.

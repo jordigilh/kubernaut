@@ -107,6 +107,9 @@ The API Server Services layer provides high-performance, secure, and scalable HT
 - **BR-API-019**: MUST provide security and compliance reporting endpoints
 - **BR-API-020**: MUST support system configuration and management operations
 
+#### 3.1.5 Console Read API
+- **BR-API-021** (Issue #2750, DD-AF-020): MUST provide a permission-scoped, fleet-only Console fleet-registry cluster read (list and exact detail) projecting registry identity and classification only, with explicit observedAt/freshness/completeness provenance, explicit missing-field surfacing (never coerced to defaults), fail-closed typed errors for unknown/out-of-scope references, capability-denied and non-fleet topologies, and typed audit attribution. Operational health, provider, Kubernetes version, node count, last-seen and remediation state are explicitly out of scope for this read and MUST NOT be inferred from registry identity.
+
 ---
 
 ## 4. API Security & Authentication
