@@ -41,6 +41,7 @@ mutation of any kind (AU-9).
 | UT-AF-2749-021 | Scan failure persists its actual `unavailable` state with the served page's total | CC7.2 | P0 |
 | UT-AF-2749-023 | Foreign case ref on a later scan page fails the read on every page (whole-correlation scan) | AU-9 | P0 |
 | IT-AF-2749-022 | The read-audit event passes the embedded-spec validation the BufferedAuditStore applies (persist path) | BR-AUDIT-005, CC7.2 | P0 |
+| UT-AF-2749-024 | Console read paths map to bounded fixed metric labels; arbitrary prefix paths collapse to unknown (cardinality DoS guard) | CC7.2 | P0 |
 
 ## Integration tests (pkg/apifrontend/handler — IT-AF-2749)
 

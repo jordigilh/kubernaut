@@ -49,11 +49,15 @@ func normalizePath(p string) string {
 		return "/.well-known/agent-card.json"
 	case p == backendContractPath:
 		return backendContractPath
-	case strings.HasPrefix(p, "/api/v1/console/"):
-		// Four fixed console read routes (#2584, #2749): bounded
-		// cardinality, and CC7.2 monitoring can distinguish console read
-		// traffic (including the audit lifecycle read) from unknown paths.
+	case p == consoleAuditLifecyclePath, p == consolePolicyScopePath, p == consoleInventoryListPath:
+		// Fixed console read routes (#2584, #2749): real path labels for
+		// CC7.2 monitoring with bounded cardinality. The parameterized
+		// exact-read route collapses to its template; every other path
+		// under the prefix (unregistered, arbitrary junk) stays "unknown"
+		// so an unauthenticated client cannot mint label values.
 		return p
+	case strings.HasPrefix(p, consoleInventoryListPath+"/"):
+		return consoleInventoryListPath + "/{resourceID}"
 	default:
 		return "unknown"
 	}
