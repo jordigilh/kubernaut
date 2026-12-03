@@ -74,6 +74,8 @@ operator built from main.
 | UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` (with the mandatory explicit image) | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
 | UT-2758-DEMO-004 | Demo wiring path, source checkout pinned to a post-#647 SHA | UT (wiring chain, in-process) | CR omits `scopeCheck` | PASS |
 | UT-2758-DEMO-005 | Demo wiring path, explicit chart override with the default RC27 image | UT (wiring chain, in-process) | CR omits `scopeCheck` — the CRD ships with the chart | PASS |
+| UT-2758-DEMO-006 | Demo wiring path, explicit artifacts chart overriding the source checkout | UT (wiring chain, in-process) | CR omits `scopeCheck` — the artifacts chart wins the deployment | PASS |
+| UT-2758-DEMO-007 | Demo wiring path, unvalidated non-pinned checkout (`ALLOW_NON_PINNED_DEV=true`) | UT (wiring chain, in-process) | CR omits `scopeCheck` — CRD generation unknown, fail-closed | PASS |
 | UT-2758-CR-STATIC-001 | Checked-in fleet fixture (CI lanes, operator main) | UT | Fixture omits `scopeCheck` (strict-decoding safe) | PASS |
 
 ## 4. Wiring manifest
@@ -85,9 +87,9 @@ operator built from main.
 
 ## 5. Coverage assessment
 
-Rendering/fixture scenarios: 10/10 defined in-scope scenarios passing (100%)
-— the five renderer/fixture contracts above plus the five demo wiring
-scenarios (UT-2758-DEMO-001/002/003/004/005). These specs prove rendering and
+Rendering/fixture scenarios: 12/12 defined in-scope scenarios passing (100%)
+— the five renderer/fixture contracts above plus the seven demo wiring
+scenarios (UT-2758-DEMO-001 through 007). These specs prove rendering and
 fixture behavior — the field is rendered, omitted, or rejected exactly as
 each operator-generation contract specifies — not operator acceptance,
 which only the live journeys in §6 can prove. Critical scenarios

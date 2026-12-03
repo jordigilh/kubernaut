@@ -585,6 +585,60 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
 	})
 
+	It("UT-2758-DEMO-006 [BR-PLATFORM-014]: fleet demo CR with an explicit artifacts chart overrides the source checkout and omits scopeCheck", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_CHART_PATH"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		// resolveDemoOperatorDeploymentInputs: an explicit artifacts chart
+		// wins over the source checkout, so the CRD comes from that chart —
+		// not from the pinned checkout revision.
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1", OperatorArtifacts: DemoArtifactOverrides{OperatorChart: "oci://example/kubernaut-operator:post-647"}}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
+	})
+
+	It("UT-2758-DEMO-007 [BR-PLATFORM-014]: fleet demo CR from an unvalidated non-pinned checkout omits scopeCheck", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		// ALLOW_NON_PINNED_DEV disables pin enforcement, so an unreadable
+		// checkout revision cannot be assumed to match the expected SHA.
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator-does-not-exist")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV", "true")).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
+	})
+
 	It("UT-2758-DEMO-005 [BR-PLATFORM-014]: fleet demo CR with an explicit chart override omits scopeCheck even with the default RC27 image", func() {
 		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_CHART_PATH"} {
 			original, existed := os.LookupEnv(name)
