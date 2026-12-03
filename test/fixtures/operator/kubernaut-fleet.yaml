@@ -88,8 +88,6 @@ spec:
         fleetmetadatacache: fleetmetadatacache-tls
   fleet:
     enabled: true
-    scopeCheck:
-      backend: fleetmetadatacache
     mcpGateway:
       endpoint: https://mcp-gateway.envoy-gateway-system.svc.cluster.local:8080/mcp
       type: eaigw

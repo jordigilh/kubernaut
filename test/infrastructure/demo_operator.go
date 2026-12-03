@@ -87,6 +87,12 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 	}
 	if fleetOpts != nil {
 		crOptions.Fleet = operatorFleetOptionsFromDeploy(fleetOpts)
+		// #2758: the pinned operator (ad80481, pre-kubernaut-operator#647)
+		// requires spec.fleet.scopeCheck.backend when fleet is enabled.
+		// kubernaut-operator#647 (fb8a3f0) removed the field from the CRD,
+		// so CI lanes running an operator past fb8a3f0 must not carry it —
+		// drop this assignment when operatorRevision moves past fb8a3f0.
+		crOptions.Fleet.ScopeBackend = operatorFleetScopeBackendFMC
 		crOptions.DataStorage = OperatorDataStorageOptions{AuditSigningCertificateSecretName: operatorDataStorageSigningSecret}
 		crOptions.Monitoring.PrometheusURL = "https://thanos-querier-svc." + monitoringNamespace + ".svc.cluster.local:9090"
 	}
