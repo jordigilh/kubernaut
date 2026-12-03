@@ -109,9 +109,10 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 // operator image override, non-pinned dev checkout, other release versions)
 // omits the field, fail-closed toward the post-#647 CRD contract.
 func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
-	if hasOperatorImageOverride(opts.OperatorArtifacts) || strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_IMAGE")) != "" {
-		return ""
-	}
+	// Source checkout: the CRD comes from the checked-out source, so the
+	// pinned revision decides. The explicit image this path requires
+	// (resolveDemoOperatorDeploymentInputs errors without one) says nothing
+	// about the CRD generation and must not veto the selection.
 	if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")) != "" {
 		expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
 		if expectedSHA == "" {
@@ -123,6 +124,16 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 		if expectedSHA == operatorRevision {
 			return operatorFleetScopeBackendFMC
 		}
+		return ""
+	}
+	// Release-profile lanes: only the untouched default is qualified as
+	// pre-#647 — the CRD ships with the chart, so an explicit chart
+	// override vetoes even when the image stays the RC27 default.
+	if hasOperatorImageOverride(opts.OperatorArtifacts) ||
+		strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_IMAGE")) != "" ||
+		strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) != "" ||
+		strings.TrimSpace(opts.OperatorArtifacts.OperatorChartDigest) != "" ||
+		strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_CHART_PATH")) != "" {
 		return ""
 	}
 	version := resolveDemoReleaseVersion(DemoArtifactResolutionInput{ReleaseLine: os.Getenv("KUBERNAUT_RELEASE_LINE"), Explicit: opts.OperatorArtifacts})

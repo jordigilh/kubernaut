@@ -537,6 +537,10 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 			Expect(os.Unsetenv(name)).To(Succeed())
 			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
 		}
+		// The source-checkout path requires an explicit operator image
+		// (resolveDemoOperatorDeploymentInputs errors without one); it must
+		// not veto the backend selection — the CRD comes from the checkout.
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:ad80481-dev")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
 		fleet := &FleetDeployOptions{
@@ -554,6 +558,56 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
 		Expect(renderedCR.Spec.Fleet.ScopeCheck).NotTo(BeNil())
 		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal(operatorFleetScopeBackendFMC))
+	})
+
+	It("UT-2758-DEMO-004 [BR-PLATFORM-014]: fleet demo CR from a non-pinned operator source checkout omits scopeCheck", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:816d59d-dev")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", "816d59ddc62fe67bc8044bc820db528e9b87c569")).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
+	})
+
+	It("UT-2758-DEMO-005 [BR-PLATFORM-014]: fleet demo CR with an explicit chart override omits scopeCheck even with the default RC27 image", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_CHART_PATH"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		// The CRD ships with the chart: a post-#647 chart with the default
+		// RC27 image must not inherit the RC27 image's pre-#647 contract.
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_CHART_PATH", "/tmp/kubernaut-operator/charts/kubernaut-operator")).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
 	})
 
 	It("UT-INFRA-2602-DATASTORAGE-005 [BR-PLATFORM-014]: fleet demo CR references the cert-manager signing Secret", func() {

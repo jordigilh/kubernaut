@@ -71,7 +71,9 @@ operator built from main.
 | UT-2758-004 | Non-fleet CR | UT | No `spec.fleet` block, no `scopeCheck` | PASS |
 | UT-2758-DEMO-001 | Demo wiring path, default RC27 release profile | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
 | UT-2758-DEMO-002 | Demo wiring path, explicit operator image override | UT (wiring chain, in-process) | CR omits `scopeCheck` (post-#647 contract, fail-closed) | PASS |
-| UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
+| UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` (with the mandatory explicit image) | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
+| UT-2758-DEMO-004 | Demo wiring path, source checkout pinned to a post-#647 SHA | UT (wiring chain, in-process) | CR omits `scopeCheck` | PASS |
+| UT-2758-DEMO-005 | Demo wiring path, explicit chart override with the default RC27 image | UT (wiring chain, in-process) | CR omits `scopeCheck` — the CRD ships with the chart | PASS |
 | UT-2758-CR-STATIC-001 | Checked-in fleet fixture (CI lanes, operator main) | UT | Fixture omits `scopeCheck` (strict-decoding safe) | PASS |
 
 ## 4. Wiring manifest
@@ -83,9 +85,9 @@ operator built from main.
 
 ## 5. Coverage assessment
 
-Rendering/fixture scenarios: 8/8 defined in-scope scenarios passing (100%)
-— the five renderer/fixture contracts above plus the three demo wiring
-scenarios (UT-2758-DEMO-001/002/003). These specs prove rendering and
+Rendering/fixture scenarios: 10/10 defined in-scope scenarios passing (100%)
+— the five renderer/fixture contracts above plus the five demo wiring
+scenarios (UT-2758-DEMO-001/002/003/004/005). These specs prove rendering and
 fixture behavior — the field is rendered, omitted, or rejected exactly as
 each operator-generation contract specifies — not operator acceptance,
 which only the live journeys in §6 can prove. Critical scenarios
