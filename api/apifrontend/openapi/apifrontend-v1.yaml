@@ -502,6 +502,345 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
+  /api/v1/console/workflows:
+    get:
+      operationId: listConsoleWorkflows
+      summary: List the sanitized workflow catalog
+      description: |
+        Returns the authenticated, read-only Console projection of the workflow
+        catalog, read directly from the etcd RemediationWorkflow/ActionType CRDs
+        (DD-WORKFLOW-018; the retired DataStorage workflow REST API is never
+        consulted). Each item is one stored workflow version record: only
+        stored fields are projected and absent optional fields are omitted,
+        never synthesized. Requires the `kubernaut_list_workflows` capability
+        SAR; service-account identities are rejected on the Console surface.
+        The catalog is hub-global: there is no cluster dimension. A source
+        record without a resolvable identity (status.workflowId or
+        spec.version absent) is skipped and reported through
+        `completeness=partial` rather than silently shrinking the catalog.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/ConsoleWorkflowStatus"
+        - $ref: "#/components/parameters/ConsoleWorkflowActionType"
+        - $ref: "#/components/parameters/ConsoleWorkflowLimit"
+        - $ref: "#/components/parameters/ConsoleWorkflowCursor"
+      responses:
+        "200":
+          description: Complete catalog page, including an empty page when no records match
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowCatalogPage"
+        "400":
+          description: Invalid, duplicated, or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Capability SAR denied or service-account identity rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Catalog source is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/workflows/{workflowId}:
+    get:
+      operationId: getConsoleWorkflow
+      summary: Read one exact stored workflow version by content-hash id
+      description: |
+        Resolves a workflow by its exact deterministic content-hash id
+        (status.workflowId). The id is 1:1 with the stored content, including
+        the version, so no version parameter is accepted: the version is
+        served from the resolved record, never supplied by the caller
+        (maintainer contract change, 2026-12-02, recorded on issue #2751).
+        An unknown id returns `404` not_found. The route rejects every query
+        parameter (closed parameter set): legacy `?version=` links fail with
+        `400` — there is deliberately no back-compat surface. Requires the
+        `kubernaut_get_workflow` capability SAR; service-account identities
+        are rejected on the Console surface. Only stored fields are returned.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          description: Deterministic content-hash UUID (RemediationWorkflow status.workflowId)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[0-9A-Fa-f-]+$"
+      responses:
+        "200":
+          description: Exact stored workflow version
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowDetailPage"
+        "400":
+          description: Invalid or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Capability SAR denied or service-account identity rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Workflow id/version pair is absent or does not match
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Catalog source is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/audit/lifecycle:
+    get:
+      operationId: getConsoleAuditLifecycle
+      summary: Read the sanitized remediation lifecycle audit trail by correlation ID
+      description: |
+        Returns one bounded, newest-first page of the typed, sanitized,
+        redacted projection of correlation-scoped audit events (BR-AUDIT-005
+        lifecycle reconstruction; Issue #2749). Strictly read-only (FedRAMP
+        AU-9): GET is the only method; no delete, clear, edit or export path
+        exists anywhere on this contract. Authorization is the narrow
+        `kubernaut_get_audit_trail` SAR grant (the l3-audit persona via the
+        kubernaut-tool-audit ClusterRole, AC-6) — not a general audit
+        entitlement. Ordering is pinned server-side: `event_timestamp DESC,
+        event_id DESC` (newest first, stable event-id tie-break), and
+        `next_cursor` is the only forward mechanism (it encodes the next page
+        offset; `offset` is informational). An invalid, expired or
+        non-forward cursor is a 400, never silent data loss. Per-event human
+        attribution (AU-3): `actor.kind=human` means `actor.name` is the real
+        acting user identity; `acting_user` (payload lineage:
+        acting_user/created_by/delegated_user) takes precedence when both are
+        present and is additionally set for service actors acting on a human's
+        behalf (delegation). `state=stale` is never emitted by this read:
+        audit events are immutable historical records with no source
+        freshness semantics. The projection is an allowlist
+        (`additionalProperties: false` on every schema): no raw event_data,
+        actor IP, error message or chain hash is ever returned.
+        Pages are not snapshots: audit events appended between page requests
+        can shift the content of subsequent offset pages (skips or repeats
+        with no error). Clients detecting drift should restart paging from
+        the first page; `total` changing across pages is the drift signal.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: correlation_id
+          in: query
+          required: true
+          description: Remediation correlation ID (remediation_id / RR name) the lifecycle is reconstructed for
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[A-Za-z0-9._-]+$"
+        - name: limit
+          in: query
+          required: false
+          description: Bounded event page size; defaults to 50 and cannot exceed 200
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque forward continuation token returned by a previous page
+          schema:
+            type: string
+            maxLength: 32
+            pattern: "^[0-9]+$"
+      responses:
+        "200":
+          description: One bounded lifecycle page, including an empty page when the offset is past the end of a resolvable correlation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuditLifecyclePage"
+        "400":
+          description: Invalid, duplicated or unsupported query parameter, including an invalid forward cursor
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Audit lifecycle read capability (narrow l3-audit grant) denied
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Correlation ID is unresolvable, out of scope, or spans multiple remediation cases (fail-closed; never another record's events)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: >-
+            Required source is unavailable, the authorization check failed
+            (fail-closed), or the correlation exceeds the 20,000-event
+            case-uniqueness scan bound (reads of such correlations fail
+            closed on every page).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+  /api/v1/console/clusters:
+    get:
+      operationId: listConsoleClusters
+      summary: List sanitized fleet-registry cluster identities
+      description: |
+        Returns the permission-scoped fleet-registry cluster identity and
+        classification projection for the Console Clusters screen (Issue
+        #2750, DD-AF-020). Registry identity and classification only — no
+        health inference, provider, Kubernetes version, node count,
+        last-seen or remediation state is exposed or inferred, and internal
+        registry fields (MCP endpoints, tool prefixes, registration
+        namespace) are never returned. The list is parameterless; any query
+        parameter is rejected. The registry snapshot is all-or-nothing:
+        fleet-disabled deployments and a registry that has not completed
+        sync fail closed state-only `unavailable` — never a local fallback,
+        never an empty page. Authorized by the
+        `kubernaut_list_fleet_clusters` capability SAR; service accounts
+        are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Complete registry projection, including an empty page when no clusters are registered
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleClusterListPage"
+        "400":
+          description: Any query parameter on a parameterless read
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Cluster-list capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Fleet topology unwired, registry not ready, or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/clusters/{clusterID}:
+    get:
+      operationId: getConsoleCluster
+      summary: Read one sanitized fleet-registry cluster identity
+      description: |
+        Returns the exact registry identity/classification for one
+        referenced cluster. Unknown or out-of-scope references fail closed
+        with a typed `not_found` state envelope and never fall back to
+        another record or the list; a registry that cannot answer fails
+        closed `unavailable`. Authorized by the
+        `kubernaut_get_fleet_cluster` capability SAR; service accounts are
+        rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: clusterID
+          in: path
+          required: true
+          description: Exact registry cluster ID (no name, partial or latest resolution)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: Exact registry identity/classification record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleClusterDetail"
+        "400":
+          description: Malformed cluster reference
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Cluster-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown or out-of-scope cluster reference (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Fleet topology unwired, registry not ready, or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -606,6 +945,42 @@ components:
         type: string
         maxLength: 512
         pattern: "^[A-Za-z0-9._~-]+$"
+    ConsoleWorkflowStatus:
+      name: status
+      in: query
+      required: false
+      description: Canonical RemediationWorkflow publication/lifecycle label (status.catalogStatus)
+      schema:
+        type: string
+        enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+    ConsoleWorkflowCursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque continuation token exactly as returned by a previous catalog page (nextCursor)
+      schema:
+        type: string
+        maxLength: 32
+        pattern: "^v1:[0-9]+$"
+    ConsoleWorkflowActionType:
+      name: actionType
+      in: query
+      required: false
+      description: PascalCase action type name matching the CRD contract (spec.actionType)
+      schema:
+        type: string
+        maxLength: 255
+        pattern: "^[A-Z][A-Za-z0-9]*$"
+    ConsoleWorkflowLimit:
+      name: limit
+      in: query
+      required: false
+      description: Bounded catalog page size; defaults to 100 and cannot exceed 500
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 500
+        default: 100
 
   schemas:
     AgentCard:
@@ -739,6 +1114,165 @@ components:
           type: string
           description: Safe generic message without source or target details
 
+    AuditLifecycleActor:
+      type: object
+      required: [kind, name]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          enum: [service, human]
+          description: >-
+            human means name is the real acting user identity (actor_type
+            user); service is any service identity.
+        name:
+          type: string
+          description: actor_id (service identity or acting user identity)
+
+    AuditLifecycleEvent:
+      type: object
+      required: [id, version, time, phase, category, type, action, outcome, actor, legal_hold]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: Event UUID (ADR-034 event_id)
+        version:
+          type: string
+          description: Schema version of the source audit event
+        time:
+          type: string
+          format: date-time
+          description: Event timestamp, RFC3339 UTC
+        phase:
+          type: string
+          enum: [Signal Processing, Triage, RR Creation, Investigation, Workflow Discovery, Approval, Execution, Effectiveness, Other]
+          description: Lifecycle phase from the canonical audit phase vocabulary
+        category:
+          type: string
+          description: Domain-level event category (ADR-034)
+        type:
+          type: string
+          description: Event type identifier (e.g. gateway.signal.received)
+        action:
+          type: string
+          description: Action performed (ADR-034)
+        outcome:
+          type: string
+          description: Event outcome (success/failure/...)
+        actor:
+          $ref: "#/components/schemas/AuditLifecycleActor"
+        acting_user:
+          type: string
+          description: >-
+            Per-event human attribution (AU-3) from typed payload lineage
+            (acting_user/created_by/delegated_user); empty when the event has
+            no recorded acting human.
+        initiator:
+          type: string
+          description: Identity that initiated the recorded flow, when recorded
+        reviewer:
+          type: string
+          description: Human a delegated decision was made on behalf of, when recorded
+        reason:
+          type: string
+          maxLength: 524
+          description: >-
+            Sanitized recorded decision/failure rationale; truncated with an
+            explicit marker when longer than 512 characters.
+        policy_ref:
+          type: string
+          maxLength: 524
+          description: Sanitized policy provenance reference (e.g. approval policy hash)
+        resource:
+          type: string
+          description: Related resource identity (kind/name) when recorded
+        severity:
+          type: string
+        cluster_id:
+          type: string
+        namespace:
+          type: string
+        legal_hold:
+          type: boolean
+          description: Event is under legal hold (AU-9)
+        retention_days:
+          type: integer
+          minimum: 1
+          description: Per-event retention override in days (AU-11)
+
+    AuditLifecycleRetention:
+      type: object
+      required: [has_legal_hold]
+      additionalProperties: false
+      properties:
+        min_retention_days:
+          type: integer
+          minimum: 1
+          description: Minimum per-event retention across the returned page (AU-11)
+        has_legal_hold:
+          type: boolean
+          description: Any event on the returned page is under legal hold
+
+    AuditLifecyclePaging:
+      type: object
+      required: [total, limit, offset, has_more]
+      additionalProperties: false
+      properties:
+        total:
+          type: integer
+          minimum: 0
+          description: Total events matching the correlation query
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+        offset:
+          type: integer
+          minimum: 0
+          description: Informational; next_cursor is the only forward mechanism
+        has_more:
+          type: boolean
+          description: More pages exist beyond this one
+        next_cursor:
+          type: string
+          description: Opaque forward continuation token; empty on the last page
+
+    AuditLifecyclePage:
+      type: object
+      required: [apiVersion, kind, state, correlation_id, case_id, completeness, truncated, retention, paging, events]
+      additionalProperties: false
+      properties:
+        apiVersion:
+          type: string
+          const: console.kubernaut.ai/v1
+        kind:
+          type: string
+          const: AuditLifecycleList
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        correlation_id:
+          type: string
+          description: The correlation ID this read was scoped to, echoed for verification
+        case_id:
+          type: string
+          description: Derived remediation case ID (defaults to the correlation ID)
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: partial while more pages exist — a single page never implies completeness
+        truncated:
+          type: boolean
+          description: True when this page was truncated by the paging limit
+        retention:
+          $ref: "#/components/schemas/AuditLifecycleRetention"
+        paging:
+          $ref: "#/components/schemas/AuditLifecyclePaging"
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/AuditLifecycleEvent"
+
     ManagedScope:
       type: object
       required: [included, resource_label, namespace_label, source, cluster_scoped]
@@ -803,6 +1337,89 @@ components:
         next_cursor:
           type: string
 
+    ConsoleClusterRecord:
+      type: object
+      required: [cluster_id, classification, missing_fields]
+      additionalProperties: false
+      description: |
+        Registry identity and classification only (Issue #2750, DD-AF-020).
+        Operational health, provider, Kubernetes version, node count,
+        last-seen and remediation state are never exposed or inferred; they
+        are listed as explicitly unassessed in missing_fields. Internal
+        registry fields (MCP endpoints, tool prefixes, registration
+        namespace, arbitrary labels) are never returned.
+      properties:
+        cluster_id:
+          type: string
+          minLength: 1
+          maxLength: 253
+        classification:
+          type: [string, "null"]
+          maxLength: 253
+          description: Cluster business classification from the registry's environment label; null (and listed in missing_fields) when the label is absent — never coerced to a default
+        missing_fields:
+          type: array
+          minItems: 1
+          maxItems: 16
+          uniqueItems: true
+          items:
+            type: string
+            enum: [classification, provider, kubernetes_version, node_count, last_seen, health]
+          description: Explicitly absent or unassessed fields; the detail read always records the out-of-scope operational set as unassessed
+
+    ConsoleClusterListPage:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, topology]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        source:
+          type: string
+          const: fleet-cluster-registry
+          description: Provenance string rendered verbatim by the Console
+        observed_at:
+          type: string
+          format: date-time
+          description: Time at which this projection was observed by the backend read
+        freshness:
+          $ref: "#/components/schemas/ConsoleFreshness"
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: The registry snapshot is all-or-nothing; a registry that has not completed sync fails closed and is never served as partial or empty
+        topology:
+          type: string
+          const: fleet
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleClusterRecord"
+
+    ConsoleClusterDetail:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, topology, cluster]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        source:
+          type: string
+          const: fleet-cluster-registry
+        observed_at:
+          type: string
+          format: date-time
+        freshness:
+          $ref: "#/components/schemas/ConsoleFreshness"
+        completeness:
+          type: string
+          enum: [complete, partial]
+        topology:
+          type: string
+          const: fleet
+        cluster:
+          $ref: "#/components/schemas/ConsoleClusterRecord"
+
     PolicyThreshold:
       type: object
       required: [value, source, kind]
@@ -818,6 +1435,130 @@ components:
         kind:
           type: string
           const: rego-approval
+
+    WorkflowActionTypeRef:
+      type: object
+      required: [name]
+      additionalProperties: false
+      description: The workflow's single action type; description is resolved from the ActionType CR when present
+      properties:
+        name:
+          type: string
+          maxLength: 255
+          pattern: "^[A-Z][A-Za-z0-9]*$"
+        description:
+          type: string
+          description: ActionType spec.description.what; omitted when absent, never synthesized
+
+    WorkflowSummary:
+      type: object
+      required: [id, version, name, actionType]
+      additionalProperties: false
+      description: One stored workflow version record; only stored fields, absent optionals omitted (#2751)
+      properties:
+        id:
+          type: string
+          description: Deterministic content-hash UUID (status.workflowId)
+          maxLength: 64
+        version:
+          type: string
+          description: Exact semantic version (spec.version)
+          maxLength: 50
+        name:
+          type: string
+          description: CRD metadata.name
+        description:
+          type: string
+          description: spec.description.what
+        applicability:
+          type: string
+          description: spec.description.whenToUse
+        actionType:
+          $ref: "#/components/schemas/WorkflowActionTypeRef"
+        status:
+          type: string
+          description: Authoritative publication/lifecycle label (status.catalogStatus), not health
+          enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+        createdAt:
+          type: string
+          format: date-time
+          description: metadata.creationTimestamp; immutable for a given id because content changes produce a new id
+        registeredAt:
+          type: string
+          format: date-time
+          description: status.registeredAt
+
+    WorkflowDetail:
+      type: object
+      required: [id, version, name, actionType]
+      additionalProperties: false
+      description: Exact stored workflow version with the remaining stored description fields
+      properties:
+        id:
+          type: string
+          maxLength: 64
+        version:
+          type: string
+          maxLength: 50
+        name:
+          type: string
+        description:
+          type: string
+        applicability:
+          type: string
+        actionType:
+          $ref: "#/components/schemas/WorkflowActionTypeRef"
+        status:
+          type: string
+          enum: [Active, Invalid, Pending, Deprecated, Archived, Disabled, Superseded]
+        createdAt:
+          type: string
+          format: date-time
+        registeredAt:
+          type: string
+          format: date-time
+        whenNotToUse:
+          type: string
+          description: spec.description.whenNotToUse
+        preconditions:
+          type: string
+          description: spec.description.preconditions
+
+    WorkflowCatalogPage:
+      type: object
+      required: [state, observedAt, completeness, items]
+      additionalProperties: false
+      description: Complete catalog page; items is always present (empty array when no records match) because the console's fail-closed adapter treats its absence as a contract mismatch
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        observedAt:
+          type: string
+          format: date-time
+          description: Authoritative time at which this page was observed by the backend read
+        completeness:
+          type: string
+          enum: [complete, partial]
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowSummary"
+        nextCursor:
+          type: string
+          description: Opaque continuation token present when more records remain
+
+    WorkflowDetailPage:
+      type: object
+      required: [state, observedAt]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        observedAt:
+          type: string
+          format: date-time
+        workflow:
+          $ref: "#/components/schemas/WorkflowDetail"
 
     PolicyMetadata:
       type: object

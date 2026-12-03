@@ -24,7 +24,9 @@ import (
 	"github.com/jordigilh/kubernaut/internal/version"
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/clusterread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
@@ -35,6 +37,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/streaming"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 )
@@ -767,7 +770,6 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	if p.HDeps.Backends.TypedClient() != nil {
 		statusHandler = handler.NewStatusHandler(p.HDeps.Backends.TypedClient(), cfg.Session.Namespace, logger)
 	}
-
 	// #1919: GET /a2a/access is only registered when the configured
 	// Authorizer also implements ConsoleAuthorizer. Production always
 	// constructs either *auth.SARChecker or, in auth-only mode (#2148),
@@ -780,6 +782,69 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		consoleAccessHandler = handler.NewConsoleAccessHandler(ca, p.HDeps.Auditor, logger)
 	}
 
+	consolePolicyReadHandler, err := newConsolePolicyReadHandler(p, cfg, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
+	consoleWorkflowReadHandler, err := newConsoleWorkflowReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
+	// #2749: Console correlation-ID lifecycle audit read. Built from the
+	// production DS client and the per-tool SAR authorizer (narrow
+	// kubernaut_get_audit_trail grant, AC-6); degrades to a nil handler
+	// (route not registered, state-only unavailable) when the DS client is
+	// unavailable.
+	consoleAuditLifecycleHandler, err := buildConsoleAuditLifecycleHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
+	// #2750 (DD-AF-020): the Console fleet-registry cluster projection
+	// reuses the same authorizer/auditor seams. A nil registry (fleet
+	// disabled or gateway endpoint unconfigured) is a valid construction —
+	// reads fail closed state-only unavailable, never a local fallback.
+	consoleClusterReadHandler, err := buildConsoleClusterReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
+	routerCfg := handler.RouterConfig{
+		MetricsRegistry: metricsReg,
+		Logger:          logger,
+		A2AHandler:      p.A2AHandler,
+		MCPHandler:      p.MCPHandler,
+		PublicRoutes: handler.PublicRouteConfig{
+			AgentCardHandler: p.AgentCardHandler,
+			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
+		},
+		AuthMiddleware:               p.AuthMiddleware,
+		PreAuthMiddleware:            p.PreAuthMW,
+		PostAuthMiddleware:           p.PostAuthMW,
+		ReadyChecker:                 handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		SSETracker:                   buildSSETracker(cfg, metricsReg),
+		StatusHandler:                statusHandler,
+		ConsoleAccessHandler:         consoleAccessHandler,
+		ConsolePolicyReadHandler:     consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler:   consoleWorkflowReadHandler,
+		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
+		ConsoleClusterReadHandler:    consoleClusterReadHandler,
+		Draining:                     p.Draining,
+	}
+	router, err := handler.NewRouter(routerCfg)
+	if err != nil {
+		return routerCfg, nil, err
+	}
+	return routerCfg, router, nil
+}
+
+// newConsolePolicyReadHandler constructs the #2584/#2604 Console policy and
+// managed-resource projection handler from the wired projection sources.
+// Extracted from buildRouterConfig during the #2751/#2753 merge to keep the
+// funlen budget; semantics unchanged.
+func newConsolePolicyReadHandler(p routerBuildParams, cfg *config.Config, logger logr.Logger) (http.Handler, error) {
 	var projectionDeps policyread.Dependencies
 	if p.HDeps.Backends != nil {
 		projectionDeps = policyread.Dependencies{
@@ -802,34 +867,95 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		BasePath:  "/api/v1/console",
 	}, projectionDeps)
 	if err != nil {
-		return handler.RouterConfig{}, nil, fmt.Errorf("create Console policy-read service: %w", err)
+		return nil, fmt.Errorf("create Console policy-read service: %w", err)
 	}
-	consolePolicyReadHandler := handler.NewConsolePolicyReadHandler(projectionService, logger)
+	return handler.NewConsolePolicyReadHandler(projectionService, logger), nil
+}
 
-	routerCfg := handler.RouterConfig{
-		MetricsRegistry: metricsReg,
-		Logger:          logger,
-		A2AHandler:      p.A2AHandler,
-		MCPHandler:      p.MCPHandler,
-		PublicRoutes: handler.PublicRouteConfig{
-			AgentCardHandler: p.AgentCardHandler,
-			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
-		},
-		AuthMiddleware:           p.AuthMiddleware,
-		PreAuthMiddleware:        p.PreAuthMW,
-		PostAuthMiddleware:       p.PostAuthMW,
-		ReadyChecker:             handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
-		SSETracker:               buildSSETracker(cfg, metricsReg),
-		StatusHandler:            statusHandler,
-		ConsoleAccessHandler:     consoleAccessHandler,
-		ConsolePolicyReadHandler: consolePolicyReadHandler,
-		Draining:                 p.Draining,
+// newConsoleWorkflowReadHandler constructs the #2751 Console workflow-catalog
+// read handler. The service is always constructed; a nil source or missing
+// authorizer fails every read closed (unavailable/forbidden) rather than
+// widening the projection.
+func newConsoleWorkflowReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var deps workflowread.Dependencies
+	if p.HDeps.Backends != nil {
+		deps = workflowread.Dependencies{
+			Auditor: p.HDeps.Auditor,
+			Logger:  logger,
+		}
+		// Assign the Source interface only for a non-nil concrete pointer:
+		// a nil *KubernetesSource boxed in the interface defeats the
+		// service's nil-source guard and panics on the first read instead of
+		// failing closed unavailable (CodeRabbit #2752).
+		if p.HDeps.Backends.WorkflowCatalogSource != nil {
+			deps.Source = p.HDeps.Backends.WorkflowCatalogSource
+		}
+		if readAuthorizer, ok := p.HDeps.Authorizer.(workflowread.Authorizer); ok {
+			deps.Authorizer = readAuthorizer
+		}
 	}
-	router, err := handler.NewRouter(routerCfg)
+	workflowService, err := workflowread.NewService(workflowread.Config{}, deps)
 	if err != nil {
-		return routerCfg, nil, err
+		return nil, fmt.Errorf("create Console workflow-read service: %w", err)
 	}
-	return routerCfg, router, nil
+	return handler.NewConsoleWorkflowReadHandler(workflowService, logger), nil
+}
+
+// buildConsoleAuditLifecycleHandler constructs the #2749 Console
+// correlation-ID lifecycle audit read handler, or nil (route not
+// registered, state-only unavailable) when the DS client is unavailable.
+func buildConsoleAuditLifecycleHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	if p.HDeps.Backends == nil || p.HDeps.Backends.DSClient == nil {
+		// A nil handler is the deliberate "route not registered, state-only
+		// unavailable" degradation for a DS-less deployment (#2749), not an
+		// error.
+		return nil, nil //nolint:nilnil // nil handler is a valid construction, see comment
+	}
+	auditLifecycleService, err := auditlifecycle.NewService(auditlifecycle.Dependencies{
+		Source:     p.HDeps.Backends.DSClient,
+		Authorizer: p.HDeps.Authorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create Console audit lifecycle service: %w", err)
+	}
+	return handler.NewConsoleAuditLifecycleHandler(auditLifecycleService, logger), nil
+}
+
+// buildConsoleClusterReadHandler constructs the Console fleet-registry
+// cluster projection handler (#2750, DD-AF-020). The capability assertion is
+// clusterread.Authorizer (Check only) rather than policyread.Authorizer
+// (Check+CheckTarget): cluster reads carry no local target surface, and a
+// Check-only production authorizer must still reach the service instead of
+// silently degrading to fail-closed unavailable.
+func buildConsoleClusterReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var clusterAuthorizer clusterread.Authorizer
+	if capabilityAuthorizer, ok := p.HDeps.Authorizer.(clusterread.Authorizer); ok {
+		clusterAuthorizer = capabilityAuthorizer
+	}
+	clusterService, err := clusterread.NewService(clusterread.Dependencies{
+		Registry:   clusterreadRegistry(p.HDeps.Backends),
+		Authorizer: clusterAuthorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create Console cluster-read service: %w", err)
+	}
+	return handler.NewConsoleClusterReadHandler(clusterService, logger), nil
+}
+
+// clusterreadRegistry narrows the AF-owned fleet cluster registry into the
+// Console cluster projection seam (#2750). A nil backend or nil registry
+// (fleet disabled, or gateway endpoint unconfigured) deliberately returns
+// nil so every Console cluster read fails closed state-only unavailable —
+// never a local fallback (DD-AF-020).
+func clusterreadRegistry(backends *backendDeps) clusterread.RegistrySource {
+	if backends == nil || backends.FleetClusterRegistry == nil {
+		return nil
+	}
+	return backends.FleetClusterRegistry
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

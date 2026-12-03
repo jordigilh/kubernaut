@@ -139,4 +139,3 @@ func TestOgenClient_NetworkFailure(t *testing.T) {
 		t.Fatal("GetRemediationHistory() expected error on network failure")
 	}
 }
-

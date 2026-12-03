@@ -161,8 +161,8 @@ func TestJWKSCache_GetKeys_RefetchesAfterTTLExpires(t *testing.T) {
 
 // spyFetchLimiter records AllowFetch calls and returns configurable results.
 type spyFetchLimiter struct {
-	allowed    bool
-	callCount  atomic.Int32
+	allowed   bool
+	callCount atomic.Int32
 }
 
 func (s *spyFetchLimiter) AllowFetch(_ string) bool {

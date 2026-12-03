@@ -148,7 +148,7 @@ func buildDemoOperatorDeploymentConfig(ctx context.Context, kubeconfigPath, kind
 	if err != nil {
 		return OperatorDeploymentConfig{}, fmt.Errorf("resolve demo operator artifacts: %w", err)
 	}
-	relatedImages, err := operatorOperandImagesForDemo(opts, version)
+	relatedImages, err := operatorOperandImagesForDemo(opts, version, operatorChart)
 	if err != nil {
 		return OperatorDeploymentConfig{}, fmt.Errorf("resolve demo operand images: %w", err)
 	}

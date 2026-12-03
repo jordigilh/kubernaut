@@ -46,13 +46,13 @@ type stubExecutorContext struct {
 	context.Context
 }
 
-func (s *stubExecutorContext) SessionID() string                        { return "test-session" }
-func (s *stubExecutorContext) UserID() string                           { return "test-user" }
-func (s *stubExecutorContext) AgentName() string                        { return "kubernaut-apifrontend" }
-func (s *stubExecutorContext) ReadonlyState() session.ReadonlyState     { return emptyState{} }
-func (s *stubExecutorContext) Events() session.Events                   { return emptyEvents{} }
-func (s *stubExecutorContext) UserContent() *genai.Content              { return nil }
-func (s *stubExecutorContext) RequestContext() *a2asrv.RequestContext    { return nil }
+func (s *stubExecutorContext) SessionID() string                      { return "test-session" }
+func (s *stubExecutorContext) UserID() string                         { return "test-user" }
+func (s *stubExecutorContext) AgentName() string                      { return "kubernaut-apifrontend" }
+func (s *stubExecutorContext) ReadonlyState() session.ReadonlyState   { return emptyState{} }
+func (s *stubExecutorContext) Events() session.Events                 { return emptyEvents{} }
+func (s *stubExecutorContext) UserContent() *genai.Content            { return nil }
+func (s *stubExecutorContext) RequestContext() *a2asrv.RequestContext { return nil }
 
 type emptyState struct{}
 
@@ -63,7 +63,7 @@ func (emptyState) All() iter.Seq2[string, any] {
 
 type emptyEvents struct{}
 
-func (emptyEvents) At(int) *session.Event  { return nil }
+func (emptyEvents) At(int) *session.Event { return nil }
 func (emptyEvents) All() iter.Seq[*session.Event] {
 	return func(func(*session.Event) bool) {}
 }
