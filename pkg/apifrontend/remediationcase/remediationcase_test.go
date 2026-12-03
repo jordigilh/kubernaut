@@ -387,10 +387,17 @@ func nameFor(i int) string { return "rr-" + string(rune('a'+i)) + "-case" }
 var _ = Describe("BR-API-021: Console remediation-case query validation (SI-10)", func() {
 	It("UT-AF-2757-QUERY-001 [SI-10]: an invalid cursor is rejected with no data", func() {
 		svc := newService([]rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil)}, nil, nil, nil)
-		page, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Cursor: "not-a-cursor"})
-		Expect(err).To(MatchError(remediationcase.ErrInvalidQuery))
-		Expect(page.Cases).To(BeEmpty())
-		Expect(string(page.State)).To(Equal("unavailable"))
+		for _, cursor := range []string{"not-a-cursor", "v1:+1", "v1:-1", "v1:", "v1:abc", "v1:1.5"} {
+			page, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Cursor: cursor})
+			Expect(err).To(MatchError(remediationcase.ErrInvalidQuery), "cursor %q must be rejected", cursor)
+			Expect(page.Cases).To(BeEmpty())
+			Expect(string(page.State)).To(Equal("unavailable"))
+		}
+
+		By("A well-formed forward cursor still resolves")
+		page, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Cursor: "v1:1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(page.State)).To(SatisfyAny(Equal("success"), Equal("empty")))
 	})
 
 	It("UT-AF-2757-QUERY-002 [SI-10]: an unknown query value (invalid phase) is rejected server-side", func() {
@@ -510,6 +517,7 @@ var _ = Describe("BR-CRD-001/BR-AUTH-001: Console remediation-case read (Issue #
 		Expect(string(detail.State)).To(Equal("success"), "the primary K8s source fully served the read")
 		Expect(string(detail.Completeness)).To(Equal("complete"))
 		Expect(detail.Case.Attribution.AuditRecorded).To(BeNil())
+		Expect(detail.Case.Attribution.NotRecorded).To(ContainElement("audit_recorded"), "a nil-DS deployment carries an explicit marker for the omitted DS attribution surface")
 	})
 
 	It("UT-AF-2757-CASE-006 [BR-CRD-001]: the alert scope is never inferred from the target", func() {
@@ -573,9 +581,13 @@ var _ = Describe("BR-CRD-001/BR-AUTH-001: Console remediation-case read (Issue #
 		})
 		auditSource := &stubAuditSource{page: ds.CorrelationAuditPage{
 			Events: []ds.CorrelationAuditEvent{
-				{Attribution: ds.AuditAttribution{Initiator: "alice", ActingUser: "bob"}},
-				{Attribution: ds.AuditAttribution{ActingUser: "bob"}},
-				{Attribution: ds.AuditAttribution{ActingUser: "carol"}},
+				{Namespace: "kubernaut-system", Attribution: ds.AuditAttribution{Initiator: "alice", ActingUser: "bob"}},
+				{Namespace: "kubernaut-system", Attribution: ds.AuditAttribution{ActingUser: "bob"}},
+				{Namespace: "kubernaut-system", Attribution: ds.AuditAttribution{ActingUser: "carol"}},
+				// Same correlation name, different namespace: another RR's
+				// retained events — never attributed to this case (#2763
+				// review finding).
+				{Namespace: "other-tenant", Attribution: ds.AuditAttribution{Initiator: "mallory", ActingUser: "eve"}},
 			},
 			PaginationKnown: true,
 		}}
@@ -586,7 +598,7 @@ var _ = Describe("BR-CRD-001/BR-AUTH-001: Console remediation-case read (Issue #
 		Expect(string(detail.State)).To(Equal("success"))
 		Expect(detail.Case.Attribution.AuditRecorded).NotTo(BeNil())
 		Expect(detail.Case.Attribution.AuditRecorded.Initiator).To(Equal("alice"))
-		Expect(detail.Case.Attribution.AuditRecorded.ActingUsers).To(Equal([]string{"bob", "carol"}), "distinct acting users, deduped and ordered")
+		Expect(detail.Case.Attribution.AuditRecorded.ActingUsers).To(Equal([]string{"bob", "carol"}), "distinct acting users, deduped, ordered, and namespace-bound (mallory/eve excluded)")
 		Expect(detail.Case.Attribution.AuditRecorded.Truncated).To(BeFalse())
 		Expect(detail.Case.Attribution.OperatorAudit.LastModifiedBy).To(Equal("bob"), "operator_audit and audit_recorded coexist")
 		Expect(auditSource.queries).To(HaveLen(1))

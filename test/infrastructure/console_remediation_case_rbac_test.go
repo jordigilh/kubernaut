@@ -81,6 +81,46 @@ var _ = Describe("Console remediation-case RBAC manifests (UT-INFRA-2757-001)", 
 
 		Expect(manifest).To(ContainSubstring("name: remediation-approver"))
 		Expect(manifest).To(ContainSubstring("name: kubernaut-console-investigative-only-remediation-approver-binding"))
+
+		By("The built manifest's role surface verifies clean")
+		Expect(verifyInvestigativeOnlyRoleSurface(&roles[0])).To(Succeed())
+	})
+
+	It("rejects an unexpected rule shape, not just a missing grant (#2763 review finding 9)", func() {
+		By("A console-read rule with verbs [use, get] must fail verification, not be skipped")
+		extraVerbs := &rbacv1.ClusterRole{
+			Rules: append(decode(BuildConsoleInvestigativeOnlyRBACManifest("remediation-approver"))[0].Rules, rbacv1.PolicyRule{
+				APIGroups:     []string{"kubernaut.ai"},
+				Resources:     []string{"tools"},
+				Verbs:         []string{"use", "get"},
+				ResourceNames: []string{"kubernaut_list_remediation_cases"},
+			}),
+		}
+		err := verifyInvestigativeOnlyRoleSurface(extraVerbs)
+		Expect(err).To(MatchError(ContainSubstring("unexpected rule")), "an extra rule with a wider verb set must fail, not pass")
+
+		By("An extra grant on the expected surface still fails the exact-set check")
+		extraGrant := &rbacv1.ClusterRole{
+			Rules: append(decode(BuildConsoleInvestigativeOnlyRBACManifest("remediation-approver"))[0].Rules, rbacv1.PolicyRule{
+				APIGroups:     []string{"kubernaut.ai"},
+				Resources:     []string{"tools"},
+				Verbs:         []string{"use"},
+				ResourceNames: []string{"kubernaut_get_remediation_case"},
+			}),
+		}
+		err = verifyInvestigativeOnlyRoleSurface(extraGrant)
+		Expect(err).To(MatchError(ContainSubstring("console-read capability")), "an extra console-read grant must fail")
+
+		By("A rule on a different resource must fail too")
+		foreignResource := &rbacv1.ClusterRole{
+			Rules: append(decode(BuildConsoleInvestigativeOnlyRBACManifest("remediation-approver"))[0].Rules, rbacv1.PolicyRule{
+				APIGroups: []string{""},
+				Resources: []string{"pods"},
+				Verbs:     []string{"get"},
+			}),
+		}
+		err = verifyInvestigativeOnlyRoleSurface(foreignResource)
+		Expect(err).To(MatchError(ContainSubstring("unexpected rule")))
 	})
 })
 

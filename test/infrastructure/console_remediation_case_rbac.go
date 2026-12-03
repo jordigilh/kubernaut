@@ -231,24 +231,20 @@ func VerifyConsoleInvestigativeOnlyRBAC(ctx context.Context, kubeconfigPath, gro
 
 // verifyInvestigativeOnlyRoleSurface asserts the ClusterRole grants
 // exactly the three investigative tools on the kubernaut.ai/tools/use
-// surface and no console-read capability.
+// surface and no console-read capability. EVERY rule must match the
+// expected single-group/resource/verb shape — an unexpected rule (e.g. a
+// console-read grant with verbs [use, get]) fails verification rather
+// than being silently skipped (#2763 review finding 9).
 func verifyInvestigativeOnlyRoleSurface(role *rbacv1.ClusterRole) error {
 	granted := map[string]bool{}
 	for _, rule := range role.Rules {
-		if len(rule.APIGroups) == 1 && rule.APIGroups[0] == "kubernaut.ai" &&
-			len(rule.Resources) == 1 && rule.Resources[0] == "tools" &&
-			len(rule.Verbs) == 1 && rule.Verbs[0] == "use" {
-			for _, name := range rule.ResourceNames {
-				granted[name] = true
-			}
+		if len(rule.APIGroups) != 1 || rule.APIGroups[0] != "kubernaut.ai" ||
+			len(rule.Resources) != 1 || rule.Resources[0] != "tools" ||
+			len(rule.Verbs) != 1 || rule.Verbs[0] != "use" {
+			return fmt.Errorf("investigative-only role carries an unexpected rule (apiGroups %v, resources %v, verbs %v); only kubernaut.ai/tools/use grants are permitted", rule.APIGroups, rule.Resources, rule.Verbs)
 		}
-	}
-	if len(granted) != len(consoleInvestigativeOnlyCapabilities) {
-		return fmt.Errorf("investigative-only role grants %v, want exactly %v", granted, consoleInvestigativeOnlyCapabilities)
-	}
-	for _, capability := range consoleInvestigativeOnlyCapabilities {
-		if !granted[capability] {
-			return fmt.Errorf("investigative-only role is missing grant %q (granted: %v)", capability, granted)
+		for _, name := range rule.ResourceNames {
+			granted[name] = true
 		}
 	}
 	for _, consoleRead := range []string{
@@ -259,6 +255,14 @@ func verifyInvestigativeOnlyRoleSurface(role *rbacv1.ClusterRole) error {
 	} {
 		if granted[consoleRead] {
 			return fmt.Errorf("investigative-only role must not grant console-read capability %q", consoleRead)
+		}
+	}
+	if len(granted) != len(consoleInvestigativeOnlyCapabilities) {
+		return fmt.Errorf("investigative-only role grants %v, want exactly %v", granted, consoleInvestigativeOnlyCapabilities)
+	}
+	for _, capability := range consoleInvestigativeOnlyCapabilities {
+		if !granted[capability] {
+			return fmt.Errorf("investigative-only role is missing grant %q (granted: %v)", capability, granted)
 		}
 	}
 	return nil

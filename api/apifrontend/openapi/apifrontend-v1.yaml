@@ -1014,10 +1014,12 @@ paths:
         predicate (ownerReference GVK+Name+UID match against the RR, no
         Controller requirement). The envelope echoes the requested rr_id
         and exposes ONLY the session name, phase, creation time and the
-        verification outcome — never user identity or lease holder. A
-        unique verified candidate wins; otherwise a unique non-terminal
-        (Active/Disconnected) candidate wins disambiguation and is then
-        verified by the predicate; every other ambiguous, unverified or
+        verification outcome — never user identity or lease holder.
+        Disambiguation runs BEFORE verification: a single candidate
+        resolves directly; with multiple candidates exactly one
+        non-terminal (Active/Disconnected) session wins disambiguation
+        (the takeover shape) and the predicate then decides verified vs
+        unverified; every other multiple is ambiguous. Every unverified or
         missing outcome withholds all session data (AC-6). Authorized by
         the `kubernaut_get_remediation_case` capability SAR; service
         accounts are rejected.
@@ -1669,7 +1671,7 @@ components:
           maxLength: 50
         signal_type:
           type: string
-          maxLength: 63
+          description: No maxLength — spec.signalType carries no CRD limit
 
     ConsoleRemediationCaseSummary:
       type: object
@@ -1765,7 +1767,7 @@ components:
           maxLength: 50
         signal_type:
           type: string
-          maxLength: 63
+          description: No maxLength — spec.signalType carries no CRD limit
         signal_source:
           type: string
           maxLength: 63
@@ -1907,7 +1909,12 @@ components:
       type: object
       required: [acting_users, truncated]
       additionalProperties: false
-      description: Bounded DataStorage correlation enrichment projection (200-event cap)
+      description: |
+        Bounded DataStorage correlation enrichment projection (200-event
+        cap). The join is scoped by correlation id (the RR name) and the
+        RR's namespace: events carrying a different namespace are another
+        RR's and are excluded. DataStorage records no object UID on
+        events, so this projection never claims UID-level attribution.
       properties:
         initiator:
           type: string
@@ -1925,9 +1932,10 @@ components:
       additionalProperties: false
       properties:
         operator_audit:
-          type: [object, "null"]
-          description: Null is the explicit not-recorded marker (also listed in not_recorded)
-          nullable: true
+          oneOf:
+            - $ref: "#/components/schemas/ConsoleRemediationCaseOperatorAudit"
+            - type: "null"
+          description: The typed mutation-audit record, or null — the explicit not-recorded marker (also listed in not_recorded)
         audit_recorded:
           $ref: "#/components/schemas/ConsoleRemediationCaseAuditRecorded"
         not_recorded:
@@ -1935,7 +1943,8 @@ components:
           uniqueItems: true
           items:
             type: string
-            enum: [operator_audit]
+            enum: [operator_audit, audit_recorded]
+          description: Explicit not-recorded markers — operator_audit when no operator mutation is recorded; audit_recorded when the DataStorage attribution enrichment is not configured (nil-DS deployment)
 
     ConsoleRemediationCaseRecord:
       type: object

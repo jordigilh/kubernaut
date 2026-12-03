@@ -1305,6 +1305,14 @@ func deployFleetGatewayPhase(ctx context.Context, state fleetGatewayPhaseState, 
 	if err := BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "sre", writer); err != nil {
 		return nil, fmt.Errorf("console remediation case reader RBAC binding failed: %w", err)
 	}
+	// #2757 positive journey: the console-remediation-reader persona
+	// (keycloak-realm-demo.json's reader-user) holds ONLY the
+	// remediation-case reader grant — no agent tools, no other console
+	// read — so the E2E positive journey proves least-privilege console
+	// access rather than riding the sre persona's broader grants.
+	if err := BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "console-remediation-reader", writer); err != nil {
+		return nil, fmt.Errorf("console remediation case reader (least-privilege persona) RBAC binding failed: %w", err)
+	}
 	// #2757 denied journeys: the remediation-approver persona
 	// (keycloak-realm-demo.json's approver-user) gets investigative agent
 	// tools but no console-read capability, proving an investigative-only

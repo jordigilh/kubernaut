@@ -66,6 +66,10 @@ const (
 	// query used for attribution enrichment (auditlifecycle bound
 	// precedent, #2749).
 	auditEnrichmentEventCap = 200
+	// DefaultOperationTimeout bounds one backend read (K8s request
+	// source, session cache, DS enrichment) so a stalled upstream cannot
+	// hold a Console read open (workflowread/policyread pattern).
+	DefaultOperationTimeout = 15 * time.Second
 )
 
 // Verification outcomes for the workspace relationship.
@@ -139,6 +143,10 @@ type Dependencies struct {
 	Auditor    audit.Emitter
 	Logger     logr.Logger
 	Namespace  string
+	// OperationTimeout bounds one backend read (K8s request source,
+	// session cache, DS enrichment). Zero selects DefaultOperationTimeout
+	// (workflowread/policyread pattern).
+	OperationTimeout time.Duration
 }
 
 // Service owns the Console remediation-case projection boundary.
@@ -152,6 +160,9 @@ type Service struct {
 func NewService(deps Dependencies) (*Service, error) {
 	if deps.Logger.GetSink() == nil {
 		deps.Logger = logr.Discard()
+	}
+	if deps.OperationTimeout <= 0 {
+		deps.OperationTimeout = DefaultOperationTimeout
 	}
 	return &Service{dependencies: deps}, nil
 }
@@ -498,9 +509,15 @@ func (s *Service) GetCase(ctx context.Context, user *auth.UserIdentity, rrID str
 		Case:         caseRecordFor(rr),
 	}
 
-	auditRecorded, degraded := s.enrichAttribution(ctx, rrID)
+	auditRecorded, degraded := s.enrichAttribution(ctx, rr)
 	if auditRecorded != nil {
 		detail.Case.Attribution.AuditRecorded = auditRecorded
+	} else if s.dependencies.Audit == nil {
+		// Explicit not-recorded marker for the DS attribution surface in a
+		// nil-DS deployment (#2763 review finding): the primary K8s source
+		// fully served the read (success), and the enrichment is omitted —
+		// not failed (a runtime failure degrades to partial below).
+		detail.Case.Attribution.NotRecorded = append(detail.Case.Attribution.NotRecorded, "audit_recorded")
 	}
 	if degraded {
 		// completeness=partial only ever appears together with
@@ -513,26 +530,38 @@ func (s *Service) GetCase(ctx context.Context, user *auth.UserIdentity, rrID str
 }
 
 // enrichAttribution runs the single bounded DataStorage correlation query
-// (correlation_id = RR name, 200-event cap). A nil audit source is the
+// (correlation_id = RR name, 200-event cap), binding the joined events to
+// the current RR's namespace identity. A nil audit source is the
 // deliberate nil-DS deployment: the primary K8s source fully served the
-// read (success, not-recorded marker). A runtime failure or an untrust-
-// worthy pagination block degrades the read to partial with the
-// RR-recorded data intact.
-func (s *Service) enrichAttribution(ctx context.Context, rrName string) (*AuditRecordedRead, bool) {
+// read (success, explicit audit_recorded not-recorded marker). A runtime
+// failure or an untrustworthy pagination block degrades the read to
+// partial with the RR-recorded data intact.
+//
+// Identity binding (#2763 review finding): the correlation_id is the RR
+// NAME (the Gateway's correlation convention), and DS stores no object
+// UID on events, so the strongest available binding is name+namespace.
+// Events carrying a DIFFERENT namespace are provably another RR's (same
+// name, different namespace) and are excluded. Residual limitation,
+// documented here and on the wire schema: retained events from a
+// same-name recreated RR in the same namespace cannot be distinguished by
+// DS — the enrichment never claims UID-level attribution.
+func (s *Service) enrichAttribution(ctx context.Context, rr *rrv1alpha1.RemediationRequest) (*AuditRecordedRead, bool) {
 	if s.dependencies.Audit == nil {
 		return nil, false
 	}
-	page, err := s.dependencies.Audit.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
-		CorrelationID: rrName,
+	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
+	defer cancel()
+	page, err := s.dependencies.Audit.QueryCorrelationAuditEvents(operationCtx, ds.CorrelationAuditQuery{
+		CorrelationID: rr.Name,
 		Limit:         auditEnrichmentEventCap,
 		Offset:        0,
 	})
 	if err != nil {
-		s.dependencies.Logger.Error(err, "Console remediation-case attribution enrichment failed; serving RR-recorded attribution only", "rr_name", rrName)
+		s.dependencies.Logger.Error(err, "Console remediation-case attribution enrichment failed; serving RR-recorded attribution only", "rr_name", rr.Name)
 		return nil, true
 	}
 	if !page.PaginationKnown {
-		s.dependencies.Logger.Error(nil, "Console remediation-case attribution enrichment returned no pagination metadata; serving RR-recorded attribution only", "rr_name", rrName)
+		s.dependencies.Logger.Error(nil, "Console remediation-case attribution enrichment returned no pagination metadata; serving RR-recorded attribution only", "rr_name", rr.Name)
 		return nil, true
 	}
 	recorded := &AuditRecordedRead{
@@ -542,6 +571,11 @@ func (s *Service) enrichAttribution(ctx context.Context, rrName string) (*AuditR
 	acting := map[string]struct{}{}
 	for i := range page.Events {
 		event := &page.Events[i]
+		if event.Namespace != "" && event.Namespace != rr.Namespace {
+			// Same correlation name in another namespace: provably another
+			// RR's events — never attributed to this case.
+			continue
+		}
 		if recorded.Initiator == "" && event.Attribution.Initiator != "" {
 			recorded.Initiator = event.Attribution.Initiator
 		}
@@ -737,7 +771,9 @@ func (s *Service) listRequests(ctx context.Context) ([]rrv1alpha1.RemediationReq
 	if s.dependencies.Namespace == "" {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
 	}
-	requests, err := s.dependencies.Requests.ListRequests(ctx, s.dependencies.Namespace)
+	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
+	defer cancel()
+	requests, err := s.dependencies.Requests.ListRequests(operationCtx, s.dependencies.Namespace)
 	if err != nil {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list remediation requests: %w", err)}
 	}
@@ -751,7 +787,9 @@ func (s *Service) getRequest(ctx context.Context, rrID string) (*rrv1alpha1.Reme
 	if s.dependencies.Namespace == "" {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
 	}
-	rr, err := s.dependencies.Requests.GetRequest(ctx, s.dependencies.Namespace, rrID)
+	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
+	defer cancel()
+	rr, err := s.dependencies.Requests.GetRequest(operationCtx, s.dependencies.Namespace, rrID)
 	if err != nil {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get remediation request: %w", err)}
 	}
@@ -765,10 +803,15 @@ func (s *Service) listSessions(ctx context.Context, rrName string) ([]isv1alpha1
 	if s.dependencies.Namespace == "" {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session namespace unconfigured")}
 	}
-	if !s.dependencies.Sessions.Ready(ctx) {
+	// The readiness gate's fresh WaitForCacheSync attempt shares the
+	// operation deadline: a stalled cache sync fails the read closed
+	// rather than holding it open.
+	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
+	defer cancel()
+	if !s.dependencies.Sessions.Ready(operationCtx) {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session cache not ready")}
 	}
-	sessions, err := s.dependencies.Sessions.ListSessions(ctx, s.dependencies.Namespace, rrName)
+	sessions, err := s.dependencies.Sessions.ListSessions(operationCtx, s.dependencies.Namespace, rrName)
 	if err != nil {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list investigation sessions: %w", err)}
 	}
@@ -987,7 +1030,19 @@ func decodeCursor(cursor string) (int, error) {
 	if !strings.HasPrefix(cursor, "v1:") {
 		return 0, errors.New("cursor prefix is invalid")
 	}
-	offset, err := strconv.Atoi(strings.TrimPrefix(cursor, "v1:"))
+	// Require a nonempty ASCII-digits-only suffix before converting:
+	// strconv.Atoi alone also accepts signed offsets like "+1" and "-1"
+	// (#2763 review finding 6).
+	offsetDigits := strings.TrimPrefix(cursor, "v1:")
+	if offsetDigits == "" {
+		return 0, errors.New("cursor offset is empty")
+	}
+	for i := 0; i < len(offsetDigits); i++ {
+		if offsetDigits[i] < '0' || offsetDigits[i] > '9' {
+			return 0, errors.New("cursor offset is not a forward offset")
+		}
+	}
+	offset, err := strconv.Atoi(offsetDigits)
 	if err != nil || offset < 0 {
 		return 0, errors.New("cursor offset is invalid")
 	}

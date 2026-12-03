@@ -264,16 +264,20 @@ kubernaut-operator#691, implemented in #694):
 | ClusterRole | Grants |
 |---|---|
 | ` + "`kubernaut-console-access`" + ` | Passing the console login gate |
-| ` + "`kubernaut-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + `, ` + "`kubernaut_list_remediation_cases`" + `, ` + "`kubernaut_get_remediation_case`" + ` |
+| ` + "`kubernaut-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + ` (the ` + "`kubernaut_list_remediation_cases`" + ` / ` + "`kubernaut_get_remediation_case`" + ` grants below are pending) |
 | ` + "`kubernaut-console-inventory-reader`" + ` | Local-target ` + "`get`" + `/` + "`list`" + ` for the console inventory projection |
 
 The two remediation-case capabilities (Issue #2757) are console SAR
 capabilities, not agent tools: ` + "`kubernaut_list_remediation_cases`" + `
 authorizes the case list read and ` + "`kubernaut_get_remediation_case`" + `
 authorizes the exact case read and its workspace-relationship
-subresource. Like every console read capability they are granted via the
-` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` / ` + "`use`" + ` / resourceName SAR shape and are
-deny-by-default when unbound.
+subresource. **Pending cross-repo follow-up:** the operator's rendered
+` + "`kubernaut-console-reader`" + ` ClusterRole does not yet carry these two
+resourceNames; until the operator repo adds them, grant them manually
+with a ClusterRole whose single rule is ` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` /
+` + "`use`" + ` with both capability names in resourceNames (deny-by-default
+without it — the documented default). Like every console read capability
+they use the ` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` / ` + "`use`" + ` / resourceName SAR shape.
 
 ## Composing your own role
 

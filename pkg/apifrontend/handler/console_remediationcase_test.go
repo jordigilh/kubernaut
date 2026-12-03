@@ -259,6 +259,30 @@ var _ = Describe("BR-API-021: Console remediation-case dispatch (Issue #2757)", 
 		}
 	})
 
+	It("IT-AF-2757-ROUTER-CASE [SI-10, #2763 review]: a case literally named \"workspace\" dispatches to the case read, not the workspace route", func() {
+		requests := []rrv1alpha1.RemediationRequest{*rcRR("workspace")}
+		handlerHTTP := rcMux(newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, requests, nil, auditor))
+
+		response := rcGet(handlerHTTP, "/api/v1/console/remediation-cases/workspace")
+		Expect(response.Code).To(Equal(http.StatusOK))
+		var detail struct {
+			State string `json:"state"`
+			Case  struct {
+				ID string `json:"id"`
+			} `json:"case"`
+		}
+		Expect(json.Unmarshal(response.Body.Bytes(), &detail)).To(Succeed())
+		Expect(detail.State).To(Equal("success"))
+		Expect(detail.Case.ID).To(Equal("workspace"), "the exact case read must win over the workspace-route suffix")
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleRemediationCaseGetRead), "the audit trail must record a case read, not a workspace read")
+
+		By("The real workspace route still dispatches")
+		workspace := rcGet(handlerHTTP, "/api/v1/console/remediation-cases/workspace/workspace")
+		Expect(workspace.Code).To(Equal(http.StatusOK))
+		Expect(workspace.Body.String()).To(ContainSubstring(`"rr_id":"workspace"`))
+	})
+
 	It("returns 401 problem+json before any projection when unauthenticated", func() {
 		handlerHTTP := newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, nil, nil, auditor)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/remediation-cases", http.NoBody)

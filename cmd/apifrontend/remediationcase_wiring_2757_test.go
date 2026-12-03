@@ -164,9 +164,19 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 	})
 
 	It("IT-AF-2757-WIRING-WS [BR-CRD-001]: the session seam stays unwired when sessionInfra carries no cached reader", func() {
+		// The request source must resolve rr-wired so the read actually
+		// reaches the session-reader gate (an unwired request source would
+		// fail closed earlier and mask the seam under test — #2763 review
+		// finding 5).
+		rr, _ := rrWiringFixture()
+		scheme := rrWiringScheme()
+		rrClient := crfakebuilder.NewClientBuilder().WithScheme(scheme).WithObjects(rr).Build()
 		params := testRouterBuildParams(&dualToolConsoleAuthorizer{})
 		params.HDeps.Cfg = &config.Config{}
 		params.HDeps.Cfg.Session.Namespace = "kubernaut-system"
+		params.HDeps.Backends.k8sPolicyClient = rrClient
+		buildRemediationCaseDeps(params.HDeps.Backends, logr.Discard())
+		Expect(params.HDeps.Backends.RemediationCaseRequestSource).NotTo(BeNil(), "the request source must be wired so the read passes the request gate")
 		Expect(params.HDeps.SessInfra.CacheReader).To(BeNil(), "the test fixture models a seam-less session infra")
 
 		handlerHTTP, err := buildConsoleRemediationCaseHandler(params, logr.Discard())
@@ -177,6 +187,14 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		mux.Handle("GET /api/v1/console/remediation-cases/{rrID}", handlerHTTP)
 		mux.Handle("GET /api/v1/console/remediation-cases/{rrID}/workspace", handlerHTTP)
 
+		By("The case read succeeds through the wired request source")
+		caseReq := httptest.NewRequest(http.MethodGet, "/api/v1/console/remediation-cases/rr-wired", http.NoBody)
+		caseReq = caseReq.WithContext(auth.WithUserIdentity(caseReq.Context(), &auth.UserIdentity{Username: "alice"}))
+		caseRecorder := httptest.NewRecorder()
+		mux.ServeHTTP(caseRecorder, caseReq)
+		Expect(caseRecorder.Code).To(Equal(http.StatusOK), "the request gate passes: the RR resolves")
+
+		By("The workspace read fails closed at the session-reader gate")
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/remediation-cases/rr-wired/workspace", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
@@ -265,11 +283,21 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 		Expect(text).To(ContainSubstring("kubernaut_get_remediation_case"))
 
 		// The capabilities are Console SAR capabilities, not MCP tools:
-		// they must not appear in the generated roles matrix section
-		// (rbacdocs.FocusAreaCatalog parity, UT-INFRA-RBAC-003).
-		consoleRolesSection := text[textIndex(text, "## Operator-rendered console roles"):textIndex(text, "## Composing your own role")]
+		// they must appear only in the hand-written console-roles section
+		// and never in the generated roles matrix (rbacdocs.
+		// FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the absence
+		// checks are scoped to the generated section so a handwritten
+		// entry can never satisfy them (#2763 review finding).
+		consoleRolesMarker := "## Operator-rendered console roles"
+		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_remediation_cases"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_remediation_case"))
+
+		generatedMatrixSection := text[:textIndex(text, consoleRolesMarker)]
+		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_list_remediation_cases"),
+			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
+		Expect(generatedMatrixSection).NotTo(ContainSubstring("kubernaut_get_remediation_case"),
+			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
 	})
 })
 

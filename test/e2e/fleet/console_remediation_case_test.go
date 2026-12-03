@@ -18,14 +18,19 @@ package fleet
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
@@ -129,25 +134,32 @@ func waitForConsoleRemediationCaseList(token string) consoleRemediationCaseListP
 
 var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console remediation-case read contract (BR-API-021/BR-CRD-001)", Label("fleet"), func() {
 	It("E2E-AF-2757-JOURNEY-001: serves the recorded RR journey — list, exact case and workspace verification", func() {
-		token := getAFA2AToken()
+		// The positive journey authenticates as the least-privilege
+		// console-reader-only persona (reader-user /
+		// console-remediation-reader group, holding ONLY the
+		// remediation-case reader grant), not the sre persona whose
+		// broader grants would mask a capability regression (#2763
+		// review finding 7).
+		token := getAFConsoleReaderToken()
+
+		By("Seeding one known recorded RR in the operational namespace")
+		target := seedConsoleRemediationCaseRR()
 
 		page := waitForConsoleRemediationCaseList(token)
 		Expect(page.State).To(SatisfyAny(Equal("success"), Equal("empty")))
 		Expect(page.Source).To(Equal("remediation-request"))
 		Expect(page.Paging.HasMore).To(BeFalse(), "an empty-or-small fleet lane page is the last page")
 
-		if len(page.Cases) == 0 {
-			// No recorded RR in this lane run: the journey's fail-closed
-			// legs are still provable below (unknown reference, malformed
-			// reference, unauthenticated).
-			status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases/no-such-rr-2757", token)
-			Expect(status).To(Equal(http.StatusNotFound))
-			Expect(string(body)).To(ContainSubstring(`"state":"not_found"`))
-			return
+		By("Selecting the seeded RR from the list")
+		var seeded bool
+		for _, row := range page.Cases {
+			if row.ID == target {
+				seeded = true
+				Expect(row.Alert.SignalName).To(Equal("Console2757Journey"), "the alert scope is spec-sourced, never inferred")
+				break
+			}
 		}
-
-		target := page.Cases[0].ID
-		Expect(page.Cases[0].Alert.SignalName).NotTo(BeEmpty(), "the alert scope is spec-sourced, never inferred")
+		Expect(seeded).To(BeTrue(), "the seeded RR %s must appear in the list", target)
 
 		By("Exact case read")
 		status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases/"+target, token)
@@ -163,6 +175,11 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 		var workspace consoleRemediationWorkspaceDetail
 		Expect(json.Unmarshal(body, &workspace)).To(Succeed())
 		Expect(workspace.RRID).To(Equal(target))
+		// The seeded RR deliberately carries no InvestigationSession (the
+		// session controller owns IS lifecycle; a hand-created IS would be
+		// reconciled by the lane's cleanup/lease controllers), so the
+		// honest outcome is missing — the read is still fully exercised,
+		// including the rr_id echo and the always-emitted verification.
 		Expect(workspace.Verification.Outcome).To(SatisfyAny(Equal("verified"), Equal("unverified"), Equal("missing")))
 		if workspace.Verification.Outcome == "verified" {
 			Expect(workspace.Workspace).NotTo(BeNil())
@@ -171,6 +188,11 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 		} else {
 			Expect(workspace.Workspace).To(BeNil(), "unverified and missing withhold all session data")
 		}
+
+		By("A fail-closed leg stays provable: unknown reference")
+		status, _, body = consoleRemediationCaseGet("/api/v1/console/remediation-cases/no-such-rr-2757", token)
+		Expect(status).To(Equal(http.StatusNotFound))
+		Expect(string(body)).To(ContainSubstring(`"state":"not_found"`))
 	})
 
 	It("E2E-AF-2757-RBAC-001: fails closed for an unauthenticated identity and a malformed reference", func() {
@@ -253,3 +275,42 @@ func getAFApproverToken() string {
 }
 
 var afApproverToken string
+
+// getAFConsoleReaderToken fetches (and caches) a Keycloak password-grant
+// token for the demo realm's reader-user (console-remediation-reader
+// group): the least-privilege persona holding ONLY the remediation-case
+// reader grant (#2763 review finding 7).
+func getAFConsoleReaderToken() string {
+	if afConsoleReaderToken != "" {
+		return afConsoleReaderToken
+	}
+	cfg := infrastructure.DefaultKeycloakAFA2AConfig(30557, kubeconfigPath)
+	cfg.Username = "reader-user"
+	token, err := infrastructure.GetKeycloakPasswordToken(context.Background(), cfg)
+	Expect(err).NotTo(HaveOccurred(), "Keycloak token endpoint (reader-user)")
+	afConsoleReaderToken = token
+	return afConsoleReaderToken
+}
+
+var afConsoleReaderToken string
+
+// seedConsoleRemediationCaseRR creates one known recorded
+// RemediationRequest in the operational namespace (the
+// fleetHistoryRR2496 pattern) so the positive journey selects a
+// deterministic case instead of depending on whatever the lane has
+// recorded (#2763 review finding 8).
+func seedConsoleRemediationCaseRR() string {
+	GinkgoHelper()
+	name := "rr-console-2757-" + uuid.NewString()
+	now := metav1.Now()
+	rr := &remediationv1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec: remediationv1.RemediationRequestSpec{
+			SignalFingerprint: fmt.Sprintf("%x", sha256.Sum256([]byte(name))),
+			SignalName:        "Console2757Journey",
+			SignalType:        "alert", Severity: "high", TargetType: "kubernetes",
+			FiringTime: now, ReceivedTime: now,
+			TargetResource: remediationv1.ResourceIdentifier{APIVersion: "apps/v1", Kind: "Deployment", Name: "web-frontend", Namespace: "default"},
+		}}
+	Expect(k8sClient.Create(ctx, rr)).To(Succeed())
+	return name
+}

@@ -93,7 +93,7 @@ func (h *ConsoleRemediationCaseHandler) ServeHTTP(w http.ResponseWriter, r *http
 			return
 		}
 		state = h.serveCaseList(w, r, user, parsed)
-	case rrID != "" && isWorkspacePath(r.URL.Path):
+	case rrID != "" && isWorkspaceRoute(r.URL.Path, rrID):
 		if err := rejectAnyQueryParam(r); err != nil {
 			state = h.writeInvalidQuery(w, r)
 			return
@@ -267,7 +267,7 @@ func consoleRemediationCaseEventType(path, rrID string) audit.EventType {
 	switch {
 	case path == consoleRemediationCaseListPath:
 		return audit.EventConsoleRemediationCaseListRead
-	case rrID != "" && isWorkspacePath(path):
+	case rrID != "" && isWorkspaceRoute(path, rrID):
 		return audit.EventConsoleRemediationCaseWorkspaceRead
 	case rrID != "":
 		return audit.EventConsoleRemediationCaseGetRead
@@ -276,8 +276,13 @@ func consoleRemediationCaseEventType(path, rrID string) audit.EventType {
 	}
 }
 
-func isWorkspacePath(path string) bool {
-	return len(path) > len("/workspace") && path[len(path)-len("/workspace"):] == "/workspace"
+// isWorkspaceRoute matches ONLY the complete workspace-relationship route
+// shape /remediation-cases/{rrID}/workspace. A bare suffix match would
+// misroute an exact case read whose rr_id is literally "workspace"
+// (GET /remediation-cases/workspace) to the workspace read (#2763
+// review finding).
+func isWorkspaceRoute(path, rrID string) bool {
+	return rrID != "" && path == consoleRemediationCaseListPath+"/"+rrID+"/workspace"
 }
 
 func remediationCaseState(err error) inventory.State {

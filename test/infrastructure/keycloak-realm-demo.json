@@ -395,6 +395,10 @@
     {
       "name": "remediation-approver",
       "path": "/remediation-approver"
+    },
+    {
+      "name": "console-remediation-reader",
+      "path": "/console-remediation-reader"
     }
   ],
   "users": [
@@ -432,6 +436,24 @@
       ],
       "groups": [
         "/remediation-approver"
+      ]
+    },
+    {
+      "username": "reader-user",
+      "enabled": true,
+      "email": "reader-user@kubernaut.ai",
+      "emailVerified": true,
+      "firstName": "Reader",
+      "lastName": "Tester",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/console-remediation-reader"
       ]
     }
   ]
