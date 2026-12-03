@@ -311,7 +311,11 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case list (Issue #2
 	})
 
 	It("UT-AF-2757-LIST-008 [BR-CRD-001]: page drift stays best-effort — deterministic order, no fabricated totals, stale never emitted", func() {
-		requests := []rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil), *newRR("rr-beta", nil), *newRR("rr-gamma", nil)}
+		// Seeded deliberately UNSORTED: the deterministic namespace/name
+		// order is the service's job, so the fixture must not pre-sort it
+		// (#2763 re-review finding: unsorted snapshots into the
+		// deterministic-order test).
+		requests := []rrv1alpha1.RemediationRequest{*newRR("rr-gamma", nil), *newRR("rr-alpha", nil), *newRR("rr-beta", nil)}
 		source := &stubRequestSource{requests: requests}
 		svc, err := remediationcase.NewService(remediationcase.Dependencies{
 			Requests:   source,
@@ -326,8 +330,9 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case list (Issue #2
 		Expect(err).NotTo(HaveOccurred())
 		Expect([]string{first.Cases[0].Name, first.Cases[1].Name}).To(Equal([]string{"rr-alpha", "rr-beta"}))
 
-		// Retention deletes rr-beta and inserts rr-delta between pages.
-		source.requests = []rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil), *newRR("rr-delta", nil), *newRR("rr-gamma", nil)}
+		// Retention deletes rr-beta and inserts rr-delta between pages;
+		// the re-listed snapshot is again seeded unsorted.
+		source.requests = []rrv1alpha1.RemediationRequest{*newRR("rr-delta", nil), *newRR("rr-gamma", nil), *newRR("rr-alpha", nil)}
 		second, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Limit: 2, Cursor: first.Paging.NextCursor})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(second.State)).To(Equal("success"), "drift is best-effort, never stale")
