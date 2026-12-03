@@ -11,7 +11,7 @@
 # ============================================================================
 # Stage 1: Build (native cross-compile, no QEMU needed for Go)
 # ============================================================================
-FROM registry.access.redhat.com/ubi10/go-toolset:10.3@sha256:1b1b6d0a428218c617c43629240c42954beff44c48d47fe2ed25f1dfdc9dfa54 AS builder
+FROM registry.access.redhat.com/ubi10/go-toolset:10.3@sha256:80fa11f02344ce2a0b46785cd8e78bdc92bf22311004874f36d5c5cd7b0fa0a4 AS builder
 
 ARG TARGETARCH
 ARG GOOS=linux
