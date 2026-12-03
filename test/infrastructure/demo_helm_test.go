@@ -483,7 +483,12 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(cr).NotTo(ContainSubstring("oauth2CredentialsSecretRef: fleet-read"))
 	})
 
-	It("UT-2758-DEMO-001 [BR-PLATFORM-014]: fleet demo CR renders the scopeCheck backend the pinned operator requires", func() {
+	It("UT-2758-DEMO-001 [BR-PLATFORM-014]: default fleet demo CR renders the scopeCheck backend the RC27 release operator requires", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
 			MCPGatewayType:            "eaigw",
@@ -499,7 +504,56 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		var renderedCR operatorCRManifest
 		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
 		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
-		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal("fleetmetadatacache"))
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal(operatorFleetScopeBackendFMC))
+	})
+
+	It("UT-2758-DEMO-002 [BR-PLATFORM-014]: fleet demo CR with an explicit operator image override omits scopeCheck", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:816d59ddc62fe67bc8044bc820db528e9b87c569")).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
+	})
+
+	It("UT-2758-DEMO-003 [BR-PLATFORM-014]: fleet demo CR from the pinned operator source checkout renders scopeCheck", func() {
+		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
+			original, existed := os.LookupEnv(name)
+			Expect(os.Unsetenv(name)).To(Succeed())
+			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+		}
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal(operatorFleetScopeBackendFMC))
 	})
 
 	It("UT-INFRA-2602-DATASTORAGE-005 [BR-PLATFORM-014]: fleet demo CR references the cert-manager signing Secret", func() {

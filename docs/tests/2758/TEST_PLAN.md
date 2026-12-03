@@ -47,11 +47,14 @@ for operators that removed it.
 ### 1.4 Design decision
 
 `OperatorFleetOptions.ScopeBackend` is opt-in: empty renders no
-`scopeCheck` key (post-#647 contract, used by CI lanes via the checked-in
-fixture and rendered CRs); the demo path sets it explicitly to
-`fleetmetadatacache` because its pinned operator (ad80481) requires it.
-The demo assignment is annotated to be dropped when `operatorRevision`
-moves past fb8a3f0.
+`scopeCheck` key (post-#647 contract). The demo path selects the backend
+from the operator it will install (`demoFleetScopeBackendForOperator`):
+the default RC27 release profile and the source checkout pinned to
+`operatorRevision` (ad80481) predate #647 and require the field; every
+other target (explicit operator image override, non-pinned dev checkout,
+other release versions) omits it, fail-closed toward the post-#647 CRD.
+CI lanes apply the checked-in fixture (no `scopeCheck`) against the
+operator built from main.
 
 ## 2. Business requirement
 
@@ -66,7 +69,9 @@ moves past fb8a3f0.
 | UT-2758-002 | Fleet CR with empty `ScopeBackend` | UT | Omits `scopeCheck` entirely (post-#647 operator contract) | PASS |
 | UT-2758-003 | Fleet CR with `ScopeBackend: acm` | UT | Rejected fail-closed before render | PASS |
 | UT-2758-004 | Non-fleet CR | UT | No `spec.fleet` block, no `scopeCheck` | PASS |
-| UT-2758-DEMO-001 | Demo wiring path (`buildDemoOperatorCROptions`, pinned ad80481) | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
+| UT-2758-DEMO-001 | Demo wiring path, default RC27 release profile | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
+| UT-2758-DEMO-002 | Demo wiring path, explicit operator image override | UT (wiring chain, in-process) | CR omits `scopeCheck` (post-#647 contract, fail-closed) | PASS |
+| UT-2758-DEMO-003 | Demo wiring path, source checkout pinned to `operatorRevision` | UT (wiring chain, in-process) | CR carries `scopeCheck.backend: fleetmetadatacache` | PASS |
 | UT-2758-CR-STATIC-001 | Checked-in fleet fixture (CI lanes, operator main) | UT | Fixture omits `scopeCheck` (strict-decoding safe) | PASS |
 
 ## 4. Wiring manifest
@@ -78,14 +83,18 @@ moves past fb8a3f0.
 
 ## 5. Coverage assessment
 
-Requirements-based UT scenario coverage: 6/6 defined in-scope scenarios
-passing (100%); critical scenarios (operator-acceptable CR per reachable
-fleet state per operator generation; fail-closed acm): 100%. No
-pending/skipped specs.
+Rendering/fixture scenarios: 8/8 defined in-scope scenarios passing (100%)
+— the six renderer/fixture contracts above plus the three demo wiring
+scenarios (UT-2758-DEMO-001/002/003) prove operator-acceptable CR content
+for every qualified operator target. Critical scenarios (fail-closed acm;
+strict-decoding-safe omission): 100%. No pending/skipped specs.
 
 ## 6. Notes
 
-- E2E: the live fleet demo journey proves the pinned-operator path; CI's
-  E2E (fleet) lane proves the operator-main (post-#647) path end to end —
-  the v1.0 strict-decoding failure of that lane is the recorded evidence
-  for the omit contract (§1.3).
+- The live Kind fleet demo journey (`make setup-fleet-demo-infra`) has NOT
+  been run for this revision — the pinned-operator path is proven by the
+  in-process wiring scenarios (UT-2758-DEMO-001/003), not live evidence.
+- CI's earlier E2E (fleet) strict-decoding failure (run 47121006324) is
+  recorded evidence for the omission contract (§1.3), not passing
+  end-to-end evidence for this revision; the re-run of that lane against
+  this revision is the proving journey for the operator-main path.

@@ -87,16 +87,53 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 	}
 	if fleetOpts != nil {
 		crOptions.Fleet = operatorFleetOptionsFromDeploy(fleetOpts)
-		// #2758: the pinned operator (ad80481, pre-kubernaut-operator#647)
-		// requires spec.fleet.scopeCheck.backend when fleet is enabled.
-		// kubernaut-operator#647 (fb8a3f0) removed the field from the CRD,
-		// so CI lanes running an operator past fb8a3f0 must not carry it —
-		// drop this assignment when operatorRevision moves past fb8a3f0.
-		crOptions.Fleet.ScopeBackend = operatorFleetScopeBackendFMC
+		if backend := demoFleetScopeBackendForOperator(opts); backend != "" {
+			crOptions.Fleet.ScopeBackend = backend
+		}
 		crOptions.DataStorage = OperatorDataStorageOptions{AuditSigningCertificateSecretName: operatorDataStorageSigningSecret}
 		crOptions.Monitoring.PrometheusURL = "https://thanos-querier-svc." + monitoringNamespace + ".svc.cluster.local:9090"
 	}
 	return crOptions
+}
+
+// demoFleetScopeBackendForOperator selects the fleet scope-check backend for
+// the operator this demo will install (#2758). Only two operator targets are
+// qualified as pre-kubernaut-operator#647 (fb8a3f0), which REQUIRES
+// spec.fleet.scopeCheck.backend when fleet is enabled:
+//   - the default RC27 release profile image (the #2758 repro, including the
+//     released operator image), and
+//   - the operator source checkout pinned to operatorRevision (ad80481).
+//
+// kubernaut-operator#647 removed the field from the CRD, and kubectl's
+// strict decoding rejects a CR carrying it — so every other target (explicit
+// operator image override, non-pinned dev checkout, other release versions)
+// omits the field, fail-closed toward the post-#647 CRD contract.
+func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
+	if hasOperatorImageOverride(opts.OperatorArtifacts) || strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_IMAGE")) != "" {
+		return ""
+	}
+	if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")) != "" {
+		expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
+		if expectedSHA == "" {
+			expectedSHA = strings.TrimSpace(opts.OperatorArtifacts.OperatorRef)
+		}
+		if expectedSHA == "" {
+			expectedSHA = operatorRevision
+		}
+		if expectedSHA == operatorRevision {
+			return operatorFleetScopeBackendFMC
+		}
+		return ""
+	}
+	version := resolveDemoReleaseVersion(DemoArtifactResolutionInput{ReleaseLine: os.Getenv("KUBERNAUT_RELEASE_LINE"), Explicit: opts.OperatorArtifacts})
+	operatorVersion := strings.TrimSpace(opts.OperatorArtifacts.OperatorVersion)
+	if operatorVersion == "" {
+		operatorVersion = version
+	}
+	if resolveDemoOperatorImage(opts.OperatorArtifacts, operatorVersion) == demoOperatorImageRC27 {
+		return operatorFleetScopeBackendFMC
+	}
+	return ""
 }
 
 // BuildDemoConsoleIngressManifest creates the administrator-owned browser edge
