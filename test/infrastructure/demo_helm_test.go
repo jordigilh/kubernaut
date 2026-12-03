@@ -206,6 +206,7 @@ func clearFleetScopeBackendSelectorEnv() {
 		"KUBERNAUT_RELEASE_VERSION",
 		"KUBERNAUT_RELEASE_LINE",
 		"KUBERNAUT_OPERATOR_CHART_PATH",
+		"KUBERNAUT_DEPENDENCY_CHART_PATH",
 		"KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV",
 	} {
 		original, existed := os.LookupEnv(name)
@@ -573,6 +574,31 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:816d59d-dev")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", "816d59ddc62fe67bc8044bc820db528e9b87c569")).To(Succeed())
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
+	})
+
+	It("UT-2758-DEMO-008 [BR-PLATFORM-014]: fleet demo CR with both explicit chart paths set omits scopeCheck regardless of the checkout pin", func() {
+		clearFleetScopeBackendSelectorEnv()
+		// OperatorChartPathsFromEnvironment returns the two explicit chart
+		// paths before validating the source checkout, so the CRD comes
+		// from the explicit chart — not from the pinned checkout revision.
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", operatorRevision)).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_OPERATOR_CHART_PATH", "/tmp/charts/kubernaut-operator")).To(Succeed())
+		Expect(os.Setenv("KUBERNAUT_DEPENDENCY_CHART_PATH", "/tmp/charts/kubernaut-development-dependencies")).To(Succeed())
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
 			MCPGatewayType:            "eaigw",

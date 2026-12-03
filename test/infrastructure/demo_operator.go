@@ -111,30 +111,15 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 	// Source checkout: the CRD comes from the checked-out source. An
 	// explicit artifacts chart wins the deployment over the checkout
-	// (resolveDemoOperatorDeploymentInputs returns it first), so the
-	// checkout only decides when no artifacts chart is set. The explicit
-	// image this path requires says nothing about the CRD generation and
-	// must not veto the selection.
-	if root := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")); root != "" && strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) == "" {
-		expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
-		if expectedSHA == "" {
-			expectedSHA = strings.TrimSpace(opts.OperatorArtifacts.OperatorRef)
-		}
-		if expectedSHA == "" {
-			expectedSHA = operatorRevision
-		}
-		// Pin enforcement (OperatorChartPathsFromEnvironment errors on any
-		// mismatch) proves the checkout matches the expected SHA, so the
-		// expected SHA is the validated revision. When enforcement is
-		// disabled the checkout revision is explicitly unvalidated: the
-		// deployed CRD generation is unknown, so fail closed.
-		if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV")) == "true" {
-			return ""
-		}
-		if expectedSHA == operatorRevision {
-			return operatorFleetScopeBackendFMC
-		}
-		return ""
+	// (resolveDemoOperatorDeploymentInputs returns it first), and both
+	// explicit chart paths win inside OperatorChartPathsFromEnvironment
+	// (it returns them before validating the checkout) — so the checkout
+	// only decides when neither override is present. The explicit image
+	// this path requires says nothing about the CRD generation and must
+	// not veto the selection.
+	explicitChartPaths := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_CHART_PATH")) != "" && strings.TrimSpace(os.Getenv("KUBERNAUT_DEPENDENCY_CHART_PATH")) != ""
+	if root := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")); root != "" && strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) == "" && !explicitChartPaths {
+		return demoFleetScopeBackendForSourceCheckout(opts)
 	}
 	// Release-profile lanes: only the untouched default is qualified as
 	// pre-#647 — the CRD ships with the chart, so an explicit chart
@@ -152,6 +137,29 @@ func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
 		operatorVersion = version
 	}
 	if resolveDemoOperatorImage(opts.OperatorArtifacts, operatorVersion) == demoOperatorImageRC27 {
+		return operatorFleetScopeBackendFMC
+	}
+	return ""
+}
+
+// demoFleetScopeBackendForSourceCheckout selects the backend for an operator
+// source-checkout deployment. Pin enforcement (OperatorChartPathsFromEnvironment
+// errors on any mismatch) proves the checkout matches the expected SHA, so the
+// expected SHA is the validated revision. When enforcement is disabled the
+// checkout revision is explicitly unvalidated: the deployed CRD generation is
+// unknown, so fail closed.
+func demoFleetScopeBackendForSourceCheckout(opts DemoHelmOptions) string {
+	if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV")) == "true" {
+		return ""
+	}
+	expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
+	if expectedSHA == "" {
+		expectedSHA = strings.TrimSpace(opts.OperatorArtifacts.OperatorRef)
+	}
+	if expectedSHA == "" {
+		expectedSHA = operatorRevision
+	}
+	if expectedSHA == operatorRevision {
 		return operatorFleetScopeBackendFMC
 	}
 	return ""
