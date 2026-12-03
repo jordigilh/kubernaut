@@ -40,13 +40,11 @@ const testActionTypeScaleMemory = "ScaleMemory"
 var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func() {
 	var (
 		ctx       context.Context
-		mockDS    *mockWorkflowCatalogClient
 		mockAudit *MockAuditStoreRW
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		mockDS = &mockWorkflowCatalogClient{}
 		mockAudit = &MockAuditStoreRW{}
 	})
 
@@ -74,13 +72,7 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 		It("should return Denied and never call DS", func() {
 			fakeK8s := fakeK8sWithActionTypes() // no ActionType CRDs at all
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 			rw.Spec.ActionType = "GhostAction"
 			admReq := buildCreateAdmissionRequest(rw)
@@ -91,8 +83,6 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 				"CREATE should be Denied when spec.actionType has no matching ActionType CRD")
 			Expect(resp.Result.Message).To(ContainSubstring("GhostAction"),
 				"Denial message should reference the missing action type")
-			Expect(dsCalled).To(BeFalse(),
-				"DS must never be called once the etcd-native gate denies admission")
 
 			Expect(mockAudit.StoredEvents).To(HaveLen(1),
 				"Denied audit event should be emitted")
@@ -109,13 +99,7 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 			at.Status.CatalogStatus = sharedtypes.CatalogStatusDisabled
 			fakeK8s := fakeK8sWithActionTypes(at)
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 			rw.Spec.ActionType = "GhostAction"
 			admReq := buildCreateAdmissionRequest(rw)
@@ -126,8 +110,6 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 				"CREATE should be Denied when the matching ActionType CRD is not Active")
 			Expect(resp.Result.Message).To(ContainSubstring("GhostAction"),
 				"Denial message should reference the inactive action type")
-			Expect(dsCalled).To(BeFalse(),
-				"DS must never be called once the etcd-native gate denies admission")
 
 			Expect(mockAudit.StoredEvents).To(HaveLen(1),
 				"Denied audit event should be emitted")
@@ -144,13 +126,7 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 			at.Status.CatalogStatus = sharedtypes.CatalogStatusActive
 			fakeK8s := fakeK8sWithActionTypes(at)
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 			rw.Spec.ActionType = testActionTypeScaleMemory
 			admReq := buildCreateAdmissionRequest(rw)
@@ -159,8 +135,6 @@ var _ = Describe("RemediationWorkflow ActionType Existence Gate (#1661)", func()
 
 			Expect(resp.Allowed).To(BeTrue(),
 				"CREATE should be Allowed when the matching ActionType CRD is Active")
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called once the etcd-native gate passes -- registration is a pure local computation")
 		})
 	})
 })

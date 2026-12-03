@@ -74,13 +74,11 @@ func buildUpdateAdmissionRequestDiff(oldRW, newRW *rwv1alpha1.RemediationWorkflo
 var _ = Describe("RemediationWorkflow Content-Integrity Check on UPDATE (#1661 Change 8b)", func() {
 	var (
 		ctx       context.Context
-		mockDS    *mockWorkflowCatalogClient
 		mockAudit *MockAuditStoreRW
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		mockDS = &mockWorkflowCatalogClient{}
 		mockAudit = &MockAuditStoreRW{}
 	})
 
@@ -94,13 +92,7 @@ var _ = Describe("RemediationWorkflow Content-Integrity Check on UPDATE (#1661 C
 			// Same version, but a different Description.What -> different content hash.
 			newRW.Spec.Description.What = "Changed behavior without bumping spec.version"
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, nil)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 			admReq := buildUpdateAdmissionRequestDiff(oldRW, newRW)
 
 			resp := handler.Handle(ctx, admReq)
@@ -113,8 +105,6 @@ var _ = Describe("RemediationWorkflow Content-Integrity Check on UPDATE (#1661 C
 			Expect(resp.Result.Message).To(ContainSubstring(`active workflow "scale-memory" version "1.0.0" already has different content`),
 				"Denial message should match DS's historical content-integrity-violation wording")
 			Expect(resp.Result.Message).To(ContainSubstring("bump the version to register new content"))
-			Expect(dsCalled).To(BeFalse(),
-				"DS must never be called once AW's own content-integrity check denies admission")
 
 			Expect(mockAudit.StoredEvents).To(HaveLen(1), "Denied audit event should be emitted")
 			Expect(mockAudit.StoredEvents[0].EventType).To(Equal(authwebhook.EventTypeRWAdmittedDenied))
@@ -128,13 +118,7 @@ var _ = Describe("RemediationWorkflow Content-Integrity Check on UPDATE (#1661 C
 		It("should return Allowed with zero DS calls and zero audit events (#1661 Change 8c, Issue #1759)", func() {
 			rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 
-			dsCalled := false
-			mockDS.createFn = func(_ context.Context, _, _, _ string) error {
-				dsCalled = true
-				return nil
-			}
-
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, nil)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 			// buildUpdateAdmissionRequestDiff with oldRW == newRW content: identical
 			// spec, so identical content hash -- a genuine no-op re-apply. This is
 			// indistinguishable, from AW's perspective, from K8s sending an UPDATE
@@ -146,8 +130,6 @@ var _ = Describe("RemediationWorkflow Content-Integrity Check on UPDATE (#1661 C
 
 			Expect(resp.Allowed).To(BeTrue(),
 				"UPDATE should be Allowed when content is unchanged (idempotent re-apply)")
-			Expect(dsCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called -- registration is now a pure local computation")
 			// Issue #1759: emitting an admitted.update audit event here would
 			// misrepresent a no-op/metadata-only churn as a genuine content
 			// update (SOC2 CC8.1 accuracy) -- and is exactly what raced the

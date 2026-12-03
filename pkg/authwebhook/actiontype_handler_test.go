@@ -582,9 +582,7 @@ var _ = Describe("ActionType Admission Handler (#300)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}).
 				Build()
 
-			rwHandler := authwebhook.NewRemediationWorkflowHandler(
-				&mockWorkflowCatalogClient{}, mockAudit, fakeK8s,
-			)
+			rwHandler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			rw := buildRemediationWorkflow("scale-memory-wf-new", "kubernaut-system")
 			rw.Spec.ActionType = "ScaleMemory"

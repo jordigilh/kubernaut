@@ -48,9 +48,7 @@ const (
 // Issue #418, BR-WORKFLOW-006, BR-WORKFLOW-007.
 type RemediationWorkflowReconciler struct {
 	client.Client
-	Log       logr.Logger
-	DSClient  WorkflowCatalogClient
-	ATCounter ActionTypeWorkflowCounter
+	Log logr.Logger
 }
 
 //+kubebuilder:rbac:groups=kubernaut.ai,resources=remediationworkflows,verbs=get;list;watch;update;patch
