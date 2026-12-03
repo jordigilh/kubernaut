@@ -639,6 +639,48 @@ var _ = Describe("issue #2492 operator deployment contracts", func() {
 		Expect(manifest).To(ContainSubstring("oauth2CredentialsSecretRef: fleet-write"))
 	})
 
+	It("UT-2758-001 [BR-PLATFORM-014]: fleet CR renders scopeCheck.backend when explicitly set for a pre-#647 operator", func() {
+		options := testOperatorCROptions()
+		options.Fleet = &OperatorFleetOptions{Enabled: true, ReadCredentialsSecret: "fleet-read", WriteCredentialsSecret: "fleet-write", GatewayEndpoint: "https://mcp.example/mcp", GatewayType: "eaigw", ScopeBackend: operatorFleetScopeBackendFMC}
+		manifest, err := BuildKubernautCRManifest(options)
+		Expect(err).NotTo(HaveOccurred())
+		var rendered operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(manifest), &rendered)).To(Succeed())
+		Expect(rendered.Spec.Fleet).NotTo(BeNil())
+		Expect(rendered.Spec.Fleet.ScopeCheck).NotTo(BeNil())
+		Expect(rendered.Spec.Fleet.ScopeCheck.Backend).To(Equal(operatorFleetScopeBackendFMC))
+	})
+
+	It("UT-2758-002 [BR-PLATFORM-014]: fleet CR omits scopeCheck when no backend is set, for a post-#647 operator", func() {
+		options := testOperatorCROptions()
+		options.Fleet = &OperatorFleetOptions{Enabled: true, ReadCredentialsSecret: "fleet-read", WriteCredentialsSecret: "fleet-write", GatewayEndpoint: "https://mcp.example/mcp", GatewayType: "eaigw"}
+		manifest, err := BuildKubernautCRManifest(options)
+		Expect(err).NotTo(HaveOccurred())
+		var rendered operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(manifest), &rendered)).To(Succeed())
+		Expect(rendered.Spec.Fleet).NotTo(BeNil())
+		Expect(rendered.Spec.Fleet.ScopeCheck).To(BeNil())
+		Expect(manifest).NotTo(ContainSubstring("scopeCheck"))
+	})
+
+	It("UT-2758-003 [BR-PLATFORM-014]: fleet CR rejects the acm scopeCheck backend the renderer cannot fully specify", func() {
+		options := testOperatorCROptions()
+		options.Fleet = &OperatorFleetOptions{Enabled: true, ReadCredentialsSecret: "fleet-read", WriteCredentialsSecret: "fleet-write", GatewayEndpoint: "https://mcp.example/mcp", GatewayType: "eaigw", ScopeBackend: "acm"}
+		_, err := BuildKubernautCRManifest(options)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("scopeCheck.acm endpoint and token Secret references"))
+	})
+
+	It("UT-2758-004 [BR-PLATFORM-014]: non-fleet CR renders no fleet block or scopeCheck", func() {
+		options := testOperatorCROptions()
+		manifest, err := BuildKubernautCRManifest(options)
+		Expect(err).NotTo(HaveOccurred())
+		var rendered operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(manifest), &rendered)).To(Succeed())
+		Expect(rendered.Spec.Fleet).To(BeNil())
+		Expect(manifest).NotTo(ContainSubstring("scopeCheck"))
+	})
+
 	It("UT-2492-015 [BR-PLATFORM-014]: diagnostic output contains the complete failure contract", func() {
 		diagnostic := BuildOperatorDiagnostics(OperatorDiagnosticInput{Scenario: "IT-2492-CR-001", OperatorSHA: "cebebf7", OperatorImage: "operator@sha256:operator", CRManifest: "kind: Kubernaut", Status: "phase: Error", Conditions: "TLSReady=False", Events: "Warning ReconcileFailed", Dependencies: "postgresql Ready=false"})
 		Expect(diagnostic).To(ContainSubstring("IT-2492-CR-001"))

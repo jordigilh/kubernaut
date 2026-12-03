@@ -87,10 +87,82 @@ func buildDemoOperatorCROptions(opts DemoHelmOptions, fleetOpts *FleetDeployOpti
 	}
 	if fleetOpts != nil {
 		crOptions.Fleet = operatorFleetOptionsFromDeploy(fleetOpts)
+		if backend := demoFleetScopeBackendForOperator(opts); backend != "" {
+			crOptions.Fleet.ScopeBackend = backend
+		}
 		crOptions.DataStorage = OperatorDataStorageOptions{AuditSigningCertificateSecretName: operatorDataStorageSigningSecret}
 		crOptions.Monitoring.PrometheusURL = "https://thanos-querier-svc." + monitoringNamespace + ".svc.cluster.local:9090"
 	}
 	return crOptions
+}
+
+// demoFleetScopeBackendForOperator selects the fleet scope-check backend for
+// the operator this demo will install (#2758). Only two operator targets are
+// qualified as pre-kubernaut-operator#647 (fb8a3f0), which REQUIRES
+// spec.fleet.scopeCheck.backend when fleet is enabled:
+//   - the default RC27 release profile image (the #2758 repro, including the
+//     released operator image), and
+//   - the operator source checkout pinned to operatorRevision (ad80481).
+//
+// kubernaut-operator#647 removed the field from the CRD, and kubectl's
+// strict decoding rejects a CR carrying it — so every other target (explicit
+// operator image override, non-pinned dev checkout, other release versions)
+// omits the field, fail-closed toward the post-#647 CRD contract.
+func demoFleetScopeBackendForOperator(opts DemoHelmOptions) string {
+	// Source checkout: the CRD comes from the checked-out source. An
+	// explicit artifacts chart wins the deployment over the checkout
+	// (resolveDemoOperatorDeploymentInputs returns it first), and both
+	// explicit chart paths win inside OperatorChartPathsFromEnvironment
+	// (it returns them before validating the checkout) — so the checkout
+	// only decides when neither override is present. The explicit image
+	// this path requires says nothing about the CRD generation and must
+	// not veto the selection.
+	explicitChartPaths := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_CHART_PATH")) != "" && strings.TrimSpace(os.Getenv("KUBERNAUT_DEPENDENCY_CHART_PATH")) != ""
+	if root := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ROOT")); root != "" && strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) == "" && !explicitChartPaths {
+		return demoFleetScopeBackendForSourceCheckout(opts)
+	}
+	// Release-profile lanes: only the untouched default is qualified as
+	// pre-#647 — the CRD ships with the chart, so an explicit chart
+	// override vetoes even when the image stays the RC27 default.
+	if hasOperatorImageOverride(opts.OperatorArtifacts) ||
+		strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_IMAGE")) != "" ||
+		strings.TrimSpace(opts.OperatorArtifacts.OperatorChart) != "" ||
+		strings.TrimSpace(opts.OperatorArtifacts.OperatorChartDigest) != "" ||
+		strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_CHART_PATH")) != "" {
+		return ""
+	}
+	version := resolveDemoReleaseVersion(DemoArtifactResolutionInput{ReleaseLine: os.Getenv("KUBERNAUT_RELEASE_LINE"), Explicit: opts.OperatorArtifacts})
+	operatorVersion := strings.TrimSpace(opts.OperatorArtifacts.OperatorVersion)
+	if operatorVersion == "" {
+		operatorVersion = version
+	}
+	if resolveDemoOperatorImage(opts.OperatorArtifacts, operatorVersion) == demoOperatorImageRC27 {
+		return operatorFleetScopeBackendFMC
+	}
+	return ""
+}
+
+// demoFleetScopeBackendForSourceCheckout selects the backend for an operator
+// source-checkout deployment. Pin enforcement (OperatorChartPathsFromEnvironment
+// errors on any mismatch) proves the checkout matches the expected SHA, so the
+// expected SHA is the validated revision. When enforcement is disabled the
+// checkout revision is explicitly unvalidated: the deployed CRD generation is
+// unknown, so fail closed.
+func demoFleetScopeBackendForSourceCheckout(opts DemoHelmOptions) string {
+	if strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV")) == "true" {
+		return ""
+	}
+	expectedSHA := strings.TrimSpace(os.Getenv("KUBERNAUT_OPERATOR_SHA"))
+	if expectedSHA == "" {
+		expectedSHA = strings.TrimSpace(opts.OperatorArtifacts.OperatorRef)
+	}
+	if expectedSHA == "" {
+		expectedSHA = operatorRevision
+	}
+	if expectedSHA == operatorRevision {
+		return operatorFleetScopeBackendFMC
+	}
+	return ""
 }
 
 // BuildDemoConsoleIngressManifest creates the administrator-owned browser edge
