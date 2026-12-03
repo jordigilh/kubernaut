@@ -429,7 +429,7 @@ func (inv *Investigator) selfCorrectWorkflowSelection(ctx context.Context, resul
 	if corrErr != nil {
 		return handleSelfCorrectError(corrErr, rcaSummary)
 	}
-	return inv.finalizeSelfCorrection(ctx, corrected, state.attempt, correlationID, validator), nil
+	return inv.finalizeSelfCorrection(ctx, corrected, state.attempt, correlationID, validator, state.parseFailures), nil
 }
 
 // prepareWorkflowSelectionResult applies server-owned target resolution before
@@ -445,13 +445,15 @@ func prepareWorkflowSelectionResult(result *katypes.InvestigationResult, llmCtx 
 
 // selfCorrectionState carries the mutable state threaded through the
 // correctionFn closure across validator.SelfCorrect attempts: the
-// accumulated message history, the latest raw content to parse, and the
+// accumulated message history, the latest raw content to parse, the
 // attempt counter (used for both validation-event numbering and the final
-// emitValidationEvent call after SelfCorrect returns).
+// emitValidationEvent call after SelfCorrect returns), and the parse
+// failures recorded on #2742 so the exhausted result can name their cause.
 type selfCorrectionState struct {
-	messages []llm.Message
-	content  string
-	attempt  int
+	messages      []llm.Message
+	content       string
+	attempt       int
+	parseFailures []string
 }
 
 // runSelfCorrectionAttempt is the correctionFn body invoked by
@@ -490,7 +492,7 @@ func (inv *Investigator) runSelfCorrectionAttempt(ctx context.Context, r *katype
 	if extended := loopResultMessages(corrLoopRes); len(extended) > 0 {
 		state.messages = extended
 	}
-	corrected, err := inv.classifySelfCorrectionLoopResult(corrLoopRes, r, state, rcaSummary)
+	corrected, err := inv.classifySelfCorrectionLoopResult(corrLoopRes, r, state, rcaSummary, correlationID)
 	if corrected != nil {
 		prepareWorkflowSelectionResult(corrected, llmCtx)
 	}
@@ -500,7 +502,16 @@ func (inv *Investigator) runSelfCorrectionAttempt(ctx context.Context, r *katype
 // classifySelfCorrectionLoopResult classifies one self-correction retry's
 // LoopResult, updating state.content for the SubmitResult/TextResult cases
 // before parsing it into the corrected InvestigationResult.
-func (inv *Investigator) classifySelfCorrectionLoopResult(corrLoopRes LoopResult, r *katypes.InvestigationResult, state *selfCorrectionState, rcaSummary string) (*katypes.InvestigationResult, error) {
+//
+// #2742 (BR-KA-191/BR-KA-197): a correction turn whose content cannot be
+// parsed (empty reply, non-JSON text, malformed submit tool arguments) is a
+// failed self-correction attempt, not a fatal error. The previous result is
+// returned unchanged so validator.SelfCorrect re-validates it and consumes
+// the attempt within its max-attempt budget; only exhaustion terminates, in
+// the typed llm_parsing_error human-review state. The parse failure is
+// logged at Error level with the correlation id and attempt number, and
+// recorded on state so the exhausted result's Reason surfaces the cause.
+func (inv *Investigator) classifySelfCorrectionLoopResult(corrLoopRes LoopResult, r *katypes.InvestigationResult, state *selfCorrectionState, rcaSummary, correlationID string) (*katypes.InvestigationResult, error) {
 	switch cr := corrLoopRes.(type) {
 	case *CancelledResult:
 		return nil, context.Canceled
@@ -525,7 +536,14 @@ func (inv *Investigator) classifySelfCorrectionLoopResult(corrLoopRes LoopResult
 	case *TextResult:
 		state.content = cr.Content
 	}
-	return inv.resultParser.Parse(state.content)
+	parsed, parseErr := inv.resultParser.Parse(state.content)
+	if parseErr != nil {
+		inv.logger.Error(parseErr, "workflow selection self-correction turn produced unparseable content, counting the attempt as failed",
+			"correlation_id", correlationID, "attempt", state.attempt)
+		state.parseFailures = append(state.parseFailures, parseErr.Error())
+		return r, nil
+	}
+	return parsed, nil
 }
 
 // handleSelfCorrectError classifies a validator.SelfCorrect error: context
@@ -547,12 +565,19 @@ func handleSelfCorrectError(corrErr error, rcaSummary string) (*katypes.Investig
 
 // finalizeSelfCorrection emits the terminal validation-event (valid or
 // exhausted) and applies catalog enrichment plus target-alignment checks to
-// the SelfCorrect result.
-func (inv *Investigator) finalizeSelfCorrection(ctx context.Context, corrected *katypes.InvestigationResult, attempt int, correlationID string, validator *parser.Validator) *katypes.InvestigationResult {
+// the SelfCorrect result. parseFailures carries the #2742 parse errors
+// recorded on correction turns that consumed attempts; on an exhausted
+// result they are folded into both the terminal event's errors (FedRAMP
+// AU-3: the audit record names the cause) and the result's Reason (what
+// the console shows).
+func (inv *Investigator) finalizeSelfCorrection(ctx context.Context, corrected *katypes.InvestigationResult, attempt int, correlationID string, validator *parser.Validator, parseFailures []string) *katypes.InvestigationResult {
 	isValid := !corrected.HumanReviewNeeded
 	var finalErrors []string
 	if !isValid {
 		finalErrors = []string{"validation exhausted all attempts"}
+		if len(parseFailures) > 0 {
+			finalErrors = append(finalErrors, parseFailures...)
+		}
 	}
 	inv.emitValidationEvent(ctx, attempt+1, maxSelfCorrectionAttempts, isValid, finalErrors, corrected.WorkflowID, correlationID)
 	enrichFromCatalog(corrected, validator)
@@ -566,6 +591,10 @@ func (inv *Investigator) finalizeSelfCorrection(ctx context.Context, corrected *
 		} else {
 			markWorkflowDiscoveryFailed(corrected)
 		}
+	}
+	if corrected.HumanReviewNeeded && len(parseFailures) > 0 {
+		corrected.Reason = fmt.Sprintf("%s; %d self-correction turn(s) produced unparseable content: %s",
+			corrected.Reason, len(parseFailures), strings.Join(parseFailures, "; "))
 	}
 	return corrected
 }
