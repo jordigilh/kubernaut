@@ -661,13 +661,15 @@ type operatorFleetSpec struct {
 	ScopeCheck operatorFleetScopeCheckSpec `yaml:"scopeCheck"`
 }
 
+// operatorFleetScopeBackendFMC is the only scope-check backend this renderer
+// can fully specify: the demo stack deploys FMC, and acm would additionally
+// require scopeCheck.acm endpoint and token Secret references
+// (kubernaut-operator ad80481 validation).
+const operatorFleetScopeBackendFMC = "fleetmetadatacache"
+
 // operatorFleetScopeCheckSpec mirrors the pinned operator's (#2758)
 // spec.fleet.scopeCheck contract: backend selects the federated scope-check
-// resolver. fleetmetadatacache is the only backend the demo renderer can
-// fully specify — acm additionally requires scopeCheck.acm endpoint and
-// token Secret references (kubernaut-operator ad80481 validation), so it is
-// rejected fail-closed in validateOperatorCROptions rather than rendered
-// as a CR the operator would reject.
+// resolver.
 type operatorFleetScopeCheckSpec struct {
 	Backend string `yaml:"backend"`
 }
@@ -759,9 +761,9 @@ func validateOperatorCROptions(options *OperatorCROptions) error {
 // renderer does not provision.
 func validateOperatorFleetScopeBackend(fleet *OperatorFleetOptions) error {
 	if fleet.ScopeBackend == "" {
-		fleet.ScopeBackend = "fleetmetadatacache"
+		fleet.ScopeBackend = operatorFleetScopeBackendFMC
 	}
-	if fleet.ScopeBackend != "fleetmetadatacache" {
+	if fleet.ScopeBackend != operatorFleetScopeBackendFMC {
 		return errors.New("fleet kubernaut CR supports only the fleetmetadatacache scope-check backend; acm requires scopeCheck.acm endpoint and token Secret references this renderer does not provision")
 	}
 	return nil
@@ -3123,7 +3125,7 @@ func operatorFleetOptionsFromDeploy(options *FleetDeployOptions) *OperatorFleetO
 		GatewayEndpoint:        options.MCPGatewayEndpoint,
 		GatewayType:            options.MCPGatewayType,
 		GatewayNamespace:       options.MCPGatewayNamespace,
-		ScopeBackend:           "fleetmetadatacache",
+		ScopeBackend:           operatorFleetScopeBackendFMC,
 		ReadCredentialsSecret:  options.OAuth2CredentialsSecret,
 		WriteCredentialsSecret: options.WEOAuth2CredentialsSecret,
 		TokenURL:               options.OAuth2TokenURL,

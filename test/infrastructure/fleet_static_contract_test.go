@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	yamlv3 "gopkg.in/yaml.v3"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -136,7 +137,10 @@ var _ = Describe("Fleet static operator contract", func() {
 		fixture := filepath.Join(getProjectRoot(), "test", "fixtures", "operator", "kubernaut-fleet.yaml")
 		manifest, err := RenderStaticOperatorCRManifest(fixture, nil)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(manifest).To(ContainSubstring("scopeCheck:\n      backend: fleetmetadatacache"))
+		var renderedCR operatorCRManifest
+		Expect(yamlv3.Unmarshal([]byte(manifest), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal("fleetmetadatacache"))
 	})
 
 	It("UT-2492-CR-STATIC-001 [BR-FLEET-004]: renders the checked-in Fleet CR without dynamic EAIGW names", func() {
