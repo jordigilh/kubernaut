@@ -1299,6 +1299,19 @@ func deployFleetGatewayPhase(ctx context.Context, state fleetGatewayPhaseState, 
 	if err := BindConsoleClusterReaderRBAC(ctx, kubeconfigPath, "sre", writer); err != nil {
 		return nil, fmt.Errorf("console cluster reader RBAC binding failed: %w", err)
 	}
+	// #2757: the Console remediation-case capabilities follow the same
+	// harness-owned qualification model until the operator-rendered
+	// console-reader bundle carries them.
+	if err := BindConsoleRemediationCaseReaderRBAC(ctx, kubeconfigPath, "sre", writer); err != nil {
+		return nil, fmt.Errorf("console remediation case reader RBAC binding failed: %w", err)
+	}
+	// #2757 denied journeys: the remediation-approver persona
+	// (keycloak-realm-demo.json's approver-user) gets investigative agent
+	// tools but no console-read capability, proving an investigative-only
+	// identity cannot list or read remediation cases (AC-6).
+	if err := BindConsoleInvestigativeOnlyRBAC(ctx, kubeconfigPath, "remediation-approver", writer); err != nil {
+		return nil, fmt.Errorf("investigative-only RBAC binding failed: %w", err)
+	}
 	if err := applyFleetHubWriteRBAC(ctx, kubeconfigPath, state.HubClusterID, writer); err != nil {
 		return nil, err
 	}

@@ -415,6 +415,24 @@
       "groups": [
         "/sre"
       ]
+    },
+    {
+      "username": "approver-user",
+      "enabled": true,
+      "email": "approver-user@kubernaut.ai",
+      "emailVerified": true,
+      "firstName": "Approver",
+      "lastName": "Tester",
+      "credentials": [
+        {
+          "type": "password",
+          "value": "password",
+          "temporary": false
+        }
+      ],
+      "groups": [
+        "/remediation-approver"
+      ]
     }
   ]
 }

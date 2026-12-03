@@ -34,6 +34,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/metrics"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/streaming"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -811,6 +812,15 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return handler.RouterConfig{}, nil, err
 	}
 
+	// #2757: Console remediation-case projection. Nil sources (bounded
+	// client unavailable, session infra unwired, DS-less deployment) are
+	// valid constructions — the affected reads fail closed state-only
+	// unavailable, never a local fallback.
+	consoleRemediationCaseHandler, err := buildConsoleRemediationCaseHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -820,18 +830,19 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 			AgentCardHandler: p.AgentCardHandler,
 			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
 		},
-		AuthMiddleware:               p.AuthMiddleware,
-		PreAuthMiddleware:            p.PreAuthMW,
-		PostAuthMiddleware:           p.PostAuthMW,
-		ReadyChecker:                 handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
-		SSETracker:                   buildSSETracker(cfg, metricsReg),
-		StatusHandler:                statusHandler,
-		ConsoleAccessHandler:         consoleAccessHandler,
-		ConsolePolicyReadHandler:     consolePolicyReadHandler,
-		ConsoleWorkflowReadHandler:   consoleWorkflowReadHandler,
-		ConsoleAuditLifecycleHandler: consoleAuditLifecycleHandler,
-		ConsoleClusterReadHandler:    consoleClusterReadHandler,
-		Draining:                     p.Draining,
+		AuthMiddleware:                p.AuthMiddleware,
+		PreAuthMiddleware:             p.PreAuthMW,
+		PostAuthMiddleware:            p.PostAuthMW,
+		ReadyChecker:                  handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		SSETracker:                    buildSSETracker(cfg, metricsReg),
+		StatusHandler:                 statusHandler,
+		ConsoleAccessHandler:          consoleAccessHandler,
+		ConsolePolicyReadHandler:      consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler:    consoleWorkflowReadHandler,
+		ConsoleAuditLifecycleHandler:  consoleAuditLifecycleHandler,
+		ConsoleClusterReadHandler:     consoleClusterReadHandler,
+		ConsoleRemediationCaseHandler: consoleRemediationCaseHandler,
+		Draining:                      p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
 	if err != nil {
@@ -956,6 +967,50 @@ func clusterreadRegistry(backends *backendDeps) clusterread.RegistrySource {
 		return nil
 	}
 	return backends.FleetClusterRegistry
+}
+
+// buildConsoleRemediationCaseHandler constructs the #2757 Console
+// remediation-case projection handler from the wired seams: the bounded
+// typed client RR source, the session-controller manager's cached client
+// (workspace relationship, FieldIndexRRName index) and the production DS
+// client (degraded-optional attribution enrichment; nil-DS keeps the route
+// registered serving RR-recorded attribution only). Every nil source fails
+// the corresponding read closed unavailable.
+func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var rcAuthorizer remediationcase.Authorizer
+	if capabilityAuthorizer, ok := p.HDeps.Authorizer.(remediationcase.Authorizer); ok {
+		rcAuthorizer = capabilityAuthorizer
+	}
+	deps := remediationcase.Dependencies{
+		Authorizer: rcAuthorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+		Namespace:  p.HDeps.Cfg.Session.Namespace,
+	}
+	if p.HDeps.Backends != nil {
+		// Assign the source interfaces only for non-nil concrete values: a
+		// nil pointer boxed in the interface defeats the service's
+		// nil-source guard and panics on the first read instead of failing
+		// closed unavailable (CodeRabbit #2752 pattern).
+		if p.HDeps.Backends.RemediationCaseRequestSource != nil {
+			deps.Requests = p.HDeps.Backends.RemediationCaseRequestSource
+		}
+		if p.HDeps.Backends.DSClient != nil {
+			deps.Audit = p.HDeps.Backends.DSClient
+		}
+	}
+	if sessInfra := p.HDeps.SessInfra; sessInfra != nil && sessInfra.CacheReader != nil && sessInfra.Healthy != nil && sessInfra.CacheSync != nil {
+		sessionSource, err := remediationcase.NewManagerSessionSource(sessInfra.CacheReader, sessInfra.Healthy.Load, sessInfra.CacheSync, remediationcase.DefaultSessionSyncTimeout)
+		if err != nil {
+			return nil, fmt.Errorf("create Console remediation-case session source: %w", err)
+		}
+		deps.Sessions = sessionSource
+	}
+	remediationCaseService, err := remediationcase.NewService(deps)
+	if err != nil {
+		return nil, fmt.Errorf("create Console remediation-case service: %w", err)
+	}
+	return handler.NewConsoleRemediationCaseHandler(remediationCaseService, logger), nil
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

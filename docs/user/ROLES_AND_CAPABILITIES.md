@@ -161,8 +161,16 @@ kubernaut-operator#691, implemented in #694):
 | ClusterRole | Grants |
 |---|---|
 | `kubernaut-console-access` | Passing the console login gate |
-| `kubernaut-console-reader` | Console reads: `kubernaut_read_policy_scope`, `kubernaut_list/get_managed_resource(s)` |
+| `kubernaut-console-reader` | Console reads: `kubernaut_read_policy_scope`, `kubernaut_list/get_managed_resource(s)`, `kubernaut_list_remediation_cases`, `kubernaut_get_remediation_case` |
 | `kubernaut-console-inventory-reader` | Local-target `get`/`list` for the console inventory projection |
+
+The two remediation-case capabilities (Issue #2757) are console SAR
+capabilities, not agent tools: `kubernaut_list_remediation_cases`
+authorizes the case list read and `kubernaut_get_remediation_case`
+authorizes the exact case read and its workspace-relationship
+subresource. Like every console read capability they are granted via the
+`kubernaut.ai` / `tools` / `use` / resourceName SAR shape and are
+deny-by-default when unbound.
 
 ## Composing your own role
 

@@ -121,10 +121,10 @@ var FocusAreaCatalog = []FocusArea{
 // internal is tracked in issue #2734; they are excluded from the
 // grantable catalog either way.
 var internalTools = map[string]bool{
-	"kubectl_get":        true,
-	"kubectl_list":       true,
+	"kubectl_get":         true,
+	"kubectl_list":        true,
 	"kubectl_list_events": true,
-	"list_clusters":      true,
+	"list_clusters":       true,
 }
 
 // surfaceLabel renders the surfaces a tool is registered on in user
@@ -230,7 +230,6 @@ investigation -- read-only kubectl operations (` + "`kubectl_get`" + `, ` + "`ku
 
 `
 
-
 // sortedRegistryNames returns the registry's tool names in stable order
 // (used by the parity spec's diagnostics).
 func sortedRegistryNames(registry map[string][]string) []string {
@@ -265,8 +264,16 @@ kubernaut-operator#691, implemented in #694):
 | ClusterRole | Grants |
 |---|---|
 | ` + "`kubernaut-console-access`" + ` | Passing the console login gate |
-| ` + "`kubernaut-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + ` |
+| ` + "`kubernaut-console-reader`" + ` | Console reads: ` + "`kubernaut_read_policy_scope`" + `, ` + "`kubernaut_list/get_managed_resource(s)`" + `, ` + "`kubernaut_list_remediation_cases`" + `, ` + "`kubernaut_get_remediation_case`" + ` |
 | ` + "`kubernaut-console-inventory-reader`" + ` | Local-target ` + "`get`" + `/` + "`list`" + ` for the console inventory projection |
+
+The two remediation-case capabilities (Issue #2757) are console SAR
+capabilities, not agent tools: ` + "`kubernaut_list_remediation_cases`" + `
+authorizes the case list read and ` + "`kubernaut_get_remediation_case`" + `
+authorizes the exact case read and its workspace-relationship
+subresource. Like every console read capability they are granted via the
+` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` / ` + "`use`" + ` / resourceName SAR shape and are
+deny-by-default when unbound.
 
 ## Composing your own role
 

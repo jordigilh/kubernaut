@@ -841,13 +841,248 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
+  /api/v1/console/remediation-cases:
+    get:
+      operationId: listConsoleRemediationCases
+      summary: List sanitized remediation-case summaries
+      description: |
+        Returns the permission-scoped remediation-case list projection for
+        the Console remediation tracking screen (Issue #2757, BR-API-021).
+        Rows project recorded RemediationRequest identity, phase, target
+        kind/name and the RR-spec-sourced alert scope only — no live
+        signal join, no inference. Filters (phase, kind, name) are
+        validated server-side; every other query parameter is rejected.
+        Paging is an opaque forward cursor with limit and has_more — the
+        CRD list has no honest total, so none is fabricated, and has_more
+        is conservative (a full page reports has_more=true because
+        further-row existence is unknown across a re-list). Page drift is
+        best-effort: concurrent inserts/deletes may skip or duplicate
+        across pages. The stale state is never emitted (direct K8s reads
+        are observed-now). Authorized by the
+        `kubernaut_list_remediation_cases` capability SAR; service
+        accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: phase
+          in: query
+          required: false
+          description: Exact overall-phase filter (canonical remediation phase)
+          schema:
+            type: string
+            enum: [Pending, Processing, Analyzing, AwaitingApproval, Executing, Verifying, Blocked, Cancelling, Completed, Failed, TimedOut, Skipped, Cancelled]
+        - name: kind
+          in: query
+          required: false
+          description: Exact target-resource kind filter
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[A-Za-z0-9.-]+$"
+        - name: name
+          in: query
+          required: false
+          description: Exact remediation request name filter
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+        - name: limit
+          in: query
+          required: false
+          description: Page size (1-200; default 50)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque forward cursor from a previous page's next_cursor
+          schema:
+            type: string
+            pattern: "^v1:[0-9]+$"
+      responses:
+        "200":
+          description: Filtered, paged case summaries (state empty on a first page with no matching cases)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleRemediationCaseListPage"
+        "400":
+          description: Malformed or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Case-list capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Request source unavailable or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/remediation-cases/{rrID}:
+    get:
+      operationId: getConsoleRemediationCase
+      summary: Read one typed remediation case
+      description: |
+        Returns the exact typed case projection for one referenced
+        RemediationRequest: spec (including the RR-spec-sourced alert
+        scope), lifecycle (overall phase, phase progress, conditions,
+        timestamps, completion status) and attribution (mutation-only
+        operator audit, explicit not-recorded marker, plus a bounded
+        DataStorage correlation enrichment that degrades the read to
+        partial — never silently omitted at runtime). Unknown or malformed
+        references fail closed; the resolved case id must equal the
+        requested rr_id (exact-identity binding, never a substitution).
+        Authorized by the `kubernaut_get_remediation_case` capability SAR;
+        service accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: rrID
+          in: path
+          required: true
+          description: Exact remediation request name (no partial or latest resolution)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: Exact typed case record (state partial when the DS attribution enrichment degraded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleRemediationCaseDetail"
+        "400":
+          description: Malformed remediation case reference or query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Case-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown remediation case reference (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Request source unavailable or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/remediation-cases/{rrID}/workspace:
+    get:
+      operationId: getConsoleRemediationCaseWorkspace
+      summary: Read the verified investigation workspace relationship
+      description: |
+        Returns the InvestigationSession workspace relationship for one
+        referenced RemediationRequest, verified by the IS-specific
+        predicate (ownerReference GVK+Name+UID match against the RR, no
+        Controller requirement). The envelope echoes the requested rr_id
+        and exposes ONLY the session name, phase, creation time and the
+        verification outcome — never user identity or lease holder. A
+        unique verified candidate wins; otherwise a unique non-terminal
+        (Active/Disconnected) candidate wins disambiguation and is then
+        verified by the predicate; every other ambiguous, unverified or
+        missing outcome withholds all session data (AC-6). Authorized by
+        the `kubernaut_get_remediation_case` capability SAR; service
+        accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: rrID
+          in: path
+          required: true
+          description: Exact remediation request name (no partial or latest resolution)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: |
+            Workspace relationship envelope. The verification outcome
+            (verified, unverified or missing) is ALWAYS carried on a
+            successful read; the workspace record (session name, phase,
+            creation time) is present ONLY when the outcome is verified —
+            unverified and missing withhold all session data (AC-6).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleRemediationCaseWorkspaceDetail"
+        "400":
+          description: Malformed remediation case reference or query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Case-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown remediation case reference (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Request or session source unavailable, session cache not ready, or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
       type: http
       scheme: bearer
       bearerFormat: JWT
-
   headers:
     BackendIncarnation:
       description: Opaque canonical lowercase UUIDv4 identifying the current API Frontend process. Returned only after authentication on lifecycle routes.
@@ -1419,6 +1654,395 @@ components:
           const: fleet
         cluster:
           $ref: "#/components/schemas/ConsoleClusterRecord"
+
+    ConsoleRemediationCaseAlertSummary:
+      type: object
+      required: [signal_name]
+      additionalProperties: false
+      description: RR-spec-sourced alert scope of one list row; never inferred from the target
+      properties:
+        signal_name:
+          type: string
+          maxLength: 253
+        severity:
+          type: string
+          maxLength: 50
+        signal_type:
+          type: string
+          maxLength: 63
+
+    ConsoleRemediationCaseSummary:
+      type: object
+      required: [id, namespace, name, alert]
+      additionalProperties: false
+      description: One sanitized remediation-case list row
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Remediation request name (the case identity)
+        namespace:
+          type: string
+          maxLength: 63
+        name:
+          type: string
+          maxLength: 253
+        phase:
+          type: string
+          enum: [Pending, Processing, Analyzing, AwaitingApproval, Executing, Verifying, Blocked, Cancelling, Completed, Failed, TimedOut, Skipped, Cancelled]
+        kind:
+          type: string
+          maxLength: 253
+        target:
+          type: string
+          maxLength: 512
+        alert:
+          $ref: "#/components/schemas/ConsoleRemediationCaseAlertSummary"
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCasePaging:
+      type: object
+      required: [limit, has_more]
+      additionalProperties: false
+      description: Honest paging block; no fabricated total (the CRD list has none)
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+        next_cursor:
+          type: string
+          pattern: "^v1:[0-9]+$"
+        has_more:
+          type: boolean
+          description: Conservative — true whenever the page is full and further-row existence is unknown
+
+    ConsoleRemediationCaseListPage:
+      type: object
+      required: [state, source, observed_at, completeness, cases, paging]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: remediation-request
+        observed_at:
+          type: string
+          format: date-time
+        completeness:
+          type: string
+          enum: [complete, partial]
+        cases:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleRemediationCaseSummary"
+        paging:
+          $ref: "#/components/schemas/ConsoleRemediationCasePaging"
+
+    ConsoleRemediationCaseAlertScope:
+      type: object
+      required: [signal_name]
+      additionalProperties: false
+      description: Full RR-spec-sourced alert scope; a target-only RR yields an empty scope with provenance, never an inference
+      properties:
+        signal_name:
+          type: string
+          maxLength: 253
+        severity:
+          type: string
+          maxLength: 50
+        signal_type:
+          type: string
+          maxLength: 63
+        signal_source:
+          type: string
+          maxLength: 63
+        signal_fingerprint:
+          type: string
+          maxLength: 64
+        signal_labels:
+          type: object
+          additionalProperties:
+            type: string
+
+    ConsoleRemediationCaseTarget:
+      type: object
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          maxLength: 253
+        name:
+          type: string
+          maxLength: 253
+        namespace:
+          type: string
+          maxLength: 63
+        api_version:
+          type: string
+          maxLength: 253
+
+    ConsoleRemediationCaseSpec:
+      type: object
+      required: [target, alert]
+      additionalProperties: false
+      properties:
+        kind:
+          type: string
+          maxLength: 253
+        target:
+          $ref: "#/components/schemas/ConsoleRemediationCaseTarget"
+        target_type:
+          type: string
+          maxLength: 63
+        cluster_id:
+          type: string
+          maxLength: 253
+        alert:
+          $ref: "#/components/schemas/ConsoleRemediationCaseAlertScope"
+        firing_time:
+          type: string
+          format: date-time
+        received_time:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCasePhaseProgress:
+      type: object
+      additionalProperties: false
+      properties:
+        processing_start_time:
+          type: string
+          format: date-time
+        analyzing_start_time:
+          type: string
+          format: date-time
+        executing_start_time:
+          type: string
+          format: date-time
+        verification_deadline:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCaseCondition:
+      type: object
+      required: [type, status]
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          maxLength: 253
+        status:
+          type: string
+        reason:
+          type: string
+        message:
+          type: string
+        last_transition_time:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCaseCompletionStatus:
+      type: object
+      additionalProperties: false
+      properties:
+        outcome:
+          type: string
+        failure_phase:
+          type: string
+        failure_reason:
+          type: string
+        requires_manual_review:
+          type: boolean
+        timeout_phase:
+          type: string
+
+    ConsoleRemediationCaseLifecycle:
+      type: object
+      required: [phase_progress, conditions, completion_status]
+      additionalProperties: false
+      properties:
+        overall_phase:
+          type: string
+          enum: [Pending, Processing, Analyzing, AwaitingApproval, Executing, Verifying, Blocked, Cancelling, Completed, Failed, TimedOut, Skipped, Cancelled]
+        phase_progress:
+          $ref: "#/components/schemas/ConsoleRemediationCasePhaseProgress"
+        conditions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleRemediationCaseCondition"
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        completion_status:
+          $ref: "#/components/schemas/ConsoleRemediationCaseCompletionStatus"
+
+    ConsoleRemediationCaseOperatorAudit:
+      type: object
+      additionalProperties: false
+      description: Mutation attribution only (last modifier, BR-AUTH-001); claims nothing about recorded decision history broadly
+      properties:
+        last_modified_by:
+          type: string
+        last_modified_at:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCaseAuditRecorded:
+      type: object
+      required: [acting_users, truncated]
+      additionalProperties: false
+      description: Bounded DataStorage correlation enrichment projection (200-event cap)
+      properties:
+        initiator:
+          type: string
+        acting_users:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+        truncated:
+          type: boolean
+
+    ConsoleRemediationCaseAttribution:
+      type: object
+      required: [operator_audit]
+      additionalProperties: false
+      properties:
+        operator_audit:
+          type: [object, "null"]
+          description: Null is the explicit not-recorded marker (also listed in not_recorded)
+          nullable: true
+        audit_recorded:
+          $ref: "#/components/schemas/ConsoleRemediationCaseAuditRecorded"
+        not_recorded:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [operator_audit]
+
+    ConsoleRemediationCaseRecord:
+      type: object
+      required: [id, namespace, name, spec, lifecycle, attribution]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Equals the requested rr_id (exact-identity binding)
+        namespace:
+          type: string
+          maxLength: 63
+        name:
+          type: string
+          maxLength: 253
+        spec:
+          $ref: "#/components/schemas/ConsoleRemediationCaseSpec"
+        lifecycle:
+          $ref: "#/components/schemas/ConsoleRemediationCaseLifecycle"
+        attribution:
+          $ref: "#/components/schemas/ConsoleRemediationCaseAttribution"
+
+    ConsoleRemediationCaseDetail:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, case]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: remediation-request
+        observed_at:
+          type: string
+          format: date-time
+        freshness:
+          $ref: "#/components/schemas/ConsoleFreshness"
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: partial only ever appears together with state=partial (degraded DS attribution enrichment)
+        case:
+          $ref: "#/components/schemas/ConsoleRemediationCaseRecord"
+
+    ConsoleRemediationWorkspaceVerification:
+      type: object
+      required: [outcome, method]
+      additionalProperties: false
+      description: Always emitted on a successful workspace read; unverified and missing withhold all session data (AC-6)
+      properties:
+        outcome:
+          type: string
+          enum: [verified, unverified, missing]
+        method:
+          type: string
+          description: How the outcome was resolved (owner-reference-gvk-name-uid, owner-reference-unverified, ambiguous-candidate-sessions, no-candidate-sessions)
+
+    ConsoleRemediationWorkspaceRecord:
+      type: object
+      required: [session_name]
+      additionalProperties: false
+      description: Documented allowlist only — session name, phase and creation time, present only when the verification outcome is verified. Never user identity (JWT sub/groups), never the lease holder
+      properties:
+        session_name:
+          type: string
+          minLength: 1
+          maxLength: 253
+        phase:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    ConsoleRemediationCaseWorkspaceDetail:
+      type: object
+      required: [state, source, observed_at, rr_id, verification]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: remediation-request
+        observed_at:
+          type: string
+          format: date-time
+        rr_id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Echoes the requested rr_id (exact-identity binding)
+        verification:
+          $ref: "#/components/schemas/ConsoleRemediationWorkspaceVerification"
+        workspace:
+          $ref: "#/components/schemas/ConsoleRemediationWorkspaceRecord"
 
     PolicyThreshold:
       type: object

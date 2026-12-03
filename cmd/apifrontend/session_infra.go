@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -39,6 +40,14 @@ type sessionInfra struct {
 	Scheme         *k8sruntime.Scheme
 	Healthy        *atomic.Bool
 	StopFunc       func()
+	// CacheReader is the manager's cached client (#2757): reads
+	// InvestigationSessions through the informer cache and the
+	// FieldIndexRRName index. Nil only when the manager could not be built.
+	CacheReader client.Reader
+	// CacheSync is the manager cache's WaitForCacheSync, used for the
+	// bounded fresh-readiness attempt the Console workspace read makes
+	// when the one-shot Healthy flag is false.
+	CacheSync func(ctx context.Context) bool
 }
 
 // buildSessionInfra creates the CRDSessionService, registers the
@@ -76,13 +85,40 @@ func buildSessionInfra(cfg *config.Config, reg *metrics.Registry, auditor audit.
 		"retentionTTL", cfg.Session.RetentionTTL.String(),
 	)
 
-	return &sessionInfra{
+	return newSessionInfra(mgr, newSessionInfraParams{
 		SessionService: svc,
 		Reconciler:     reconciler,
 		Scheme:         scheme,
 		Healthy:        healthy,
 		StopFunc:       stopFunc,
-	}, nil
+	}), nil
+}
+
+// newSessionInfraParams bundles the session-infrastructure components
+// built around the controller manager.
+type newSessionInfraParams struct {
+	SessionService *session.CRDSessionService
+	Reconciler     *controller.SessionCleanupReconciler
+	Scheme         *k8sruntime.Scheme
+	Healthy        *atomic.Bool
+	StopFunc       func()
+}
+
+// newSessionInfra assembles the sessionInfra bundle from a constructed
+// manager, exposing the manager's cached client (client.Reader) and
+// WaitForCacheSync as the #2757 Console workspace-read seams. Extracted
+// from buildSessionInfra so the manager→seam population is itself
+// unit-testable without a live apiserver.
+func newSessionInfra(mgr ctrl.Manager, p newSessionInfraParams) *sessionInfra {
+	return &sessionInfra{
+		SessionService: p.SessionService,
+		Reconciler:     p.Reconciler,
+		Scheme:         p.Scheme,
+		Healthy:        p.Healthy,
+		StopFunc:       p.StopFunc,
+		CacheReader:    mgr.GetClient(),
+		CacheSync:      mgr.GetCache().WaitForCacheSync,
+	}
 }
 
 // buildSessionScheme constructs the runtime scheme used by the session
