@@ -65,10 +65,9 @@ var _ = Describe("RemediationWorkflow Handler DELETE — Fix A (#418)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}).
 				Build()
 
-			mockDS := &mockWorkflowCatalogClient{}
 			mockAudit := &MockAuditStoreRW{}
 
-			handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, fakeK8s)
+			handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 			admReq := buildDeleteAdmissionRequest(rw)
 			resp := handler.Handle(ctx, admReq)

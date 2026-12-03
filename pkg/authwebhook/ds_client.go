@@ -28,11 +28,13 @@ import (
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 )
 
-// DSClientAdapter wraps the ogen-generated Data Storage client to implement
-// WorkflowCatalogClient. This adapter translates between the admission handler's
-// domain interface and the OpenAPI-generated HTTP client.
+// DSClientAdapter wraps the ogen-generated Data Storage client.
 //
-// ADR-058: Used by RemediationWorkflowHandler to register/disable workflows in DS.
+// #1715: no AuthWebhook handler, reconciler, or cmd/authwebhook wiring holds a
+// DSClientAdapter anymore -- the WorkflowCatalogClient marker interface it
+// used to implement for RemediationWorkflowHandler (ADR-058) was removed once
+// #1661 Change 8c made RemediationWorkflow admission fully local
+// (DD-WORKFLOW-018).
 type DSClientAdapter struct {
 	client     *ogenclient.Client
 	logger     logr.Logger
@@ -69,10 +71,7 @@ func NewDSClientAdapter(baseURL string, timeout time.Duration, logger logr.Logge
 // NewDSClientAdapterWithTransport (exported wrapper around
 // newDSClientAdapterWithTransport for a caller-provided http.RoundTripper)
 // was removed as dead code (#1677 dead-code sweep, follow-up): it had zero
-// callers anywhere in the repo, including tests -- unlike
-// NewDSClientAdapterFromClient above, which IS actively used by
-// test/integration/authwebhook/{rw_cluster_labels,rw_at_audit}_test.go for
-// its documented shared-ogen-client purpose.
+// callers anywhere in the repo, including tests.
 func newDSClientAdapterWithTransport(baseURL string, timeout time.Duration, transport http.RoundTripper, logger logr.Logger) (*DSClientAdapter, error) {
 	httpClient := &http.Client{
 		Timeout:   timeout,

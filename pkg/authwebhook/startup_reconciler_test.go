@@ -34,20 +34,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
-// mockStartupDSClient is a placeholder passed to StartupReconciler.DSWorkflow.
-// #1661 Phase 55c: ActionType-side methods (CreateActionType, UpdateActionType,
-// DisableActionType, ForceDisableActionType) were removed once DS's ActionType
-// REST endpoints were deleted (DD-WORKFLOW-018) and StartupReconciler.DSActionType
-// was removed alongside them (Change 8d already made syncActionTypeCRD a pure
-// local computation with zero DS round-trips). CreateWorkflowInline/
-// DisableWorkflow/GetActiveWorkflowCount were removed earlier by #1661 Change
-// 8c/8d for the same reason on the Workflow side. WorkflowDSClient is still an
-// empty marker interface (interface{}), so this type needs zero methods to
-// satisfy it -- it exists only to give DSWorkflow a distinguishable non-nil
-// value in these tests, pending the equivalent DSWorkflow field removal in
-// Phase B.
-type mockStartupDSClient struct{}
-
 func makeActionTypeCRD(name, specName string) *atv1alpha1.ActionType {
 	return &atv1alpha1.ActionType{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
@@ -93,13 +79,10 @@ var _ = Describe("StartupReconciler (#548)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}, &rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			mockDS := &mockStartupDSClient{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -135,13 +118,10 @@ var _ = Describe("StartupReconciler (#548)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}, &rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			mockDS := &mockStartupDSClient{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -177,13 +157,10 @@ var _ = Describe("StartupReconciler (#548)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}, &rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			mockDS := &mockStartupDSClient{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -222,13 +199,11 @@ var _ = Describe("StartupReconciler (#548)", func() {
 			// #1661 Change 8c: rwResult is no longer consulted -- workflowId
 			// is always AW's own local computation now, deliberately left
 			// unset here to prove that.
-			mockDS := &mockStartupDSClient{}
 
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -273,13 +248,10 @@ var _ = Describe("StartupReconciler (#548)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}, &rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			mockDS := &mockStartupDSClient{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -308,13 +280,10 @@ var _ = Describe("StartupReconciler (#548)", func() {
 				WithStatusSubresource(&atv1alpha1.ActionType{}, &rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			mockDS := &mockStartupDSClient{}
-
 			reconciler := &authwebhook.StartupReconciler{
-				K8sClient:  k8sClient,
-				DSWorkflow: mockDS,
-				Logger:     ctrl.Log.WithName("test"),
-				Timeout:    10 * time.Second,
+				K8sClient: k8sClient,
+				Logger:    ctrl.Log.WithName("test"),
+				Timeout:   10 * time.Second,
 			}
 
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

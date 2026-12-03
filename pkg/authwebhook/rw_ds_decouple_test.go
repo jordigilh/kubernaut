@@ -34,36 +34,26 @@ import (
 // removed from the admission path entirely, closing the original
 // "DS wiped mid-session -> AW/DS diverge" gap this migration started from.
 //
+// #1715: RemediationWorkflowHandler no longer holds a DS client at all, so
+// "zero DS calls" is now guaranteed at compile time; these specs keep proving
+// that .status is patched from AW's own local computation.
+//
 // Business Requirements: BR-WORKFLOW-006 (etcd single source of truth).
 var _ = Describe("UT-AW-360: AW removes the DS round-trip entirely for RemediationWorkflow admission (#1661 Change 8c)", func() {
 	var (
-		ctx           context.Context
-		mockAudit     *MockAuditStoreRW
-		failingMockDS *mockWorkflowCatalogClient
+		ctx       context.Context
+		mockAudit *MockAuditStoreRW
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		mockAudit = &MockAuditStoreRW{}
-		// Any call to CreateWorkflowInline/DisableWorkflow fails the test --
-		// Change 8c's whole point is that registerWorkflow/handleDelete never
-		// reach this client at all anymore.
-		failingMockDS = &mockWorkflowCatalogClient{
-			createFn: func(_ context.Context, _, _, _ string) error {
-				Fail("CreateWorkflowInline must not be called -- AW computes/patches everything locally (#1661 Change 8c)")
-				return nil
-			},
-			disableFn: func(_ context.Context, _, _, _ string) error {
-				Fail("DisableWorkflow must not be called -- AW computes/patches everything locally (#1661 Change 8c)")
-				return nil
-			},
-		}
 	})
 
 	It("CREATE patches .status.workflowId/.status.contentHash/.status.catalogStatus locally with zero DS calls", func() {
 		rw := buildRemediationWorkflow("ds-decouple-create", "kubernaut-system")
 		fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
-		handler := authwebhook.NewRemediationWorkflowHandler(failingMockDS, mockAudit, fakeK8s)
+		handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 		admReq := buildCreateAdmissionRequest(rw)
 		resp := handler.Handle(ctx, admReq)
@@ -94,7 +84,7 @@ var _ = Describe("UT-AW-360: AW removes the DS round-trip entirely for Remediati
 		oldRW.Spec.Version = testOldSpecVersion
 		rw := buildRemediationWorkflow("ds-decouple-update", "kubernaut-system")
 		fakeK8s := fakeK8sWithRWAndActiveActionType(rw)
-		handler := authwebhook.NewRemediationWorkflowHandler(failingMockDS, mockAudit, fakeK8s)
+		handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, fakeK8s)
 
 		// Issue #1759: this test needs a genuine content-changing UPDATE (it
 		// derives expectedID from the emitted audit event below) --
@@ -117,7 +107,7 @@ var _ = Describe("UT-AW-360: AW removes the DS round-trip entirely for Remediati
 
 	It("DELETE emits the audit event and allows deletion with zero DS calls", func() {
 		rw := buildRemediationWorkflowWithStatus("ds-decouple-delete", "existing-workflow-id")
-		handler := authwebhook.NewRemediationWorkflowHandler(failingMockDS, mockAudit, nil)
+		handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 
 		admReq := buildDeleteAdmissionRequest(rw)
 		resp := handler.Handle(ctx, admReq)

@@ -126,9 +126,8 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				Build()
 
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: &mockWorkflowCatalogClient{},
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -168,18 +167,9 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				WithStatusSubresource(&rwv1alpha1.RemediationWorkflow{}).
 				Build()
 
-			disableCalled := false
-			mockDS := &mockWorkflowCatalogClient{
-				disableFn: func(_ context.Context, _, _, _ string) error {
-					disableCalled = true
-					return nil
-				},
-			}
-
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: mockDS,
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -189,8 +179,6 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.RequeueAfter).To(BeZero(),
 				"Should not requeue after successful deletion")
-			Expect(disableCalled).To(BeFalse(),
-				"#1661 Change 8c: DS is never called during finalizer-driven deletion")
 
 			// After finalizer removal, the fake client GCs the object (DeletionTimestamp + no finalizers).
 			// NotFound is the correct business outcome: the RW is fully deleted.
@@ -227,12 +215,9 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				WithStatusSubresource(&rwv1alpha1.RemediationWorkflow{}, &atv1alpha1.ActionType{}).
 				Build()
 
-			mockDS := &mockWorkflowCatalogClient{}
-
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: mockDS,
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			_, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -270,12 +255,9 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				}).
 				Build()
 
-			mockDS := &mockWorkflowCatalogClient{}
-
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: mockDS,
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -306,9 +288,8 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				Build()
 
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: &mockWorkflowCatalogClient{},
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -338,9 +319,8 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 				Build()
 
 			reconciler := &authwebhook.RemediationWorkflowReconciler{
-				Client:   fakeClient,
-				Log:      ctrl.Log.WithName("test"),
-				DSClient: &mockWorkflowCatalogClient{},
+				Client: fakeClient,
+				Log:    ctrl.Log.WithName("test"),
 			}
 
 			result, err := reconciler.Reconcile(ctx, ctrl.Request{
@@ -352,6 +332,3 @@ var _ = Describe("RemediationWorkflow Finalizer Reconciler (#418)", func() {
 		})
 	})
 })
-
-// Verify interface compliance at compile time.
-var _ authwebhook.WorkflowCatalogClient = &mockWorkflowCatalogClient{}

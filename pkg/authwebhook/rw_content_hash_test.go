@@ -61,14 +61,12 @@ var _ = Describe("UT-AW-320-001: AW-computed content hash/workflow ID match DS's
 
 	It("registerWorkflow's admitted audit event carries the locally-computed workflow ID, not DS's returned WorkflowID", func() {
 		ctx := context.Background()
-		// #1661 Change 8c emptied WorkflowCatalogClient entirely -- there is no
-		// longer any DS response for registerWorkflow to trust or distrust.
-		// createFn is left unset (never invoked) and the test below proves
-		// workflow_id is derived purely from the locally-computed content
-		// hash (#1661 Change 8a), independent of any DS interaction.
-		mockDS := &mockWorkflowCatalogClient{}
+		// #1661 Change 8c removed the DS round-trip entirely (and #1715 the
+		// handler's DS client) -- there is no DS response for registerWorkflow
+		// to trust or distrust. The test below proves workflow_id is derived
+		// purely from the locally-computed content hash (#1661 Change 8a).
 		mockAudit := &MockAuditStoreRW{}
-		handler := authwebhook.NewRemediationWorkflowHandler(mockDS, mockAudit, nil)
+		handler := authwebhook.NewRemediationWorkflowHandler(mockAudit, nil)
 
 		rw := buildRemediationWorkflow("scale-memory", "kubernaut-system")
 		admReq := buildCreateAdmissionRequest(rw)
