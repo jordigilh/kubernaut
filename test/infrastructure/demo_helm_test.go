@@ -194,6 +194,26 @@ var _ = Describe("demo local image loading", func() {
 	})
 })
 
+// clearFleetScopeBackendSelectorEnv unsets every environment input
+// demoFleetScopeBackendForOperator reads, restoring the originals on
+// cleanup, so each demo wiring scenario starts from a clean selector state
+// regardless of the ambient environment (#2762).
+func clearFleetScopeBackendSelectorEnv() {
+	for _, name := range []string{
+		"KUBERNAUT_OPERATOR_IMAGE",
+		"KUBERNAUT_OPERATOR_ROOT",
+		"KUBERNAUT_OPERATOR_SHA",
+		"KUBERNAUT_RELEASE_VERSION",
+		"KUBERNAUT_RELEASE_LINE",
+		"KUBERNAUT_OPERATOR_CHART_PATH",
+		"KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV",
+	} {
+		original, existed := os.LookupEnv(name)
+		Expect(os.Unsetenv(name)).To(Succeed())
+		DeferCleanup(func() { restoreEnvironment(name, original, existed) })
+	}
+}
+
 var _ = Describe("pre-CR demo image archive contract", func() {
 	BeforeEach(func() {
 		for _, name := range []string{"KUBERNAUT_CONSOLE_IMAGE", "KUBERNAUT_CONSOLE_IMAGE_TAR"} {
@@ -484,11 +504,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-001 [BR-PLATFORM-014]: default fleet demo CR renders the scopeCheck backend the RC27 release operator requires", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
 			MCPGatewayType:            "eaigw",
@@ -509,11 +525,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-002 [BR-PLATFORM-014]: fleet demo CR with an explicit operator image override omits scopeCheck", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:816d59ddc62fe67bc8044bc820db528e9b87c569")).To(Succeed())
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
@@ -532,11 +544,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-003 [BR-PLATFORM-014]: fleet demo CR from the pinned operator source checkout renders scopeCheck", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		// The source-checkout path requires an explicit operator image
 		// (resolveDemoOperatorDeploymentInputs errors without one); it must
 		// not veto the backend selection — the CRD comes from the checkout.
@@ -561,11 +569,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-004 [BR-PLATFORM-014]: fleet demo CR from a non-pinned operator source checkout omits scopeCheck", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_IMAGE", "localhost/kubernaut-operator:816d59d-dev")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator")).To(Succeed())
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_SHA", "816d59ddc62fe67bc8044bc820db528e9b87c569")).To(Succeed())
@@ -586,11 +590,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-006 [BR-PLATFORM-014]: fleet demo CR with an explicit artifacts chart overrides the source checkout and omits scopeCheck", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_CHART_PATH"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		// resolveDemoOperatorDeploymentInputs: an explicit artifacts chart
 		// wins over the source checkout, so the CRD comes from that chart —
 		// not from the pinned checkout revision.
@@ -613,11 +613,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-007 [BR-PLATFORM-014]: fleet demo CR from an unvalidated non-pinned checkout omits scopeCheck", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_ALLOW_NON_PINNED_DEV"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		// ALLOW_NON_PINNED_DEV disables pin enforcement, so an unreadable
 		// checkout revision cannot be assumed to match the expected SHA.
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_ROOT", "/tmp/kubernaut-operator-does-not-exist")).To(Succeed())
@@ -640,11 +636,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 	})
 
 	It("UT-2758-DEMO-005 [BR-PLATFORM-014]: fleet demo CR with an explicit chart override omits scopeCheck even with the default RC27 image", func() {
-		for _, name := range []string{"KUBERNAUT_OPERATOR_IMAGE", "KUBERNAUT_OPERATOR_ROOT", "KUBERNAUT_OPERATOR_SHA", "KUBERNAUT_RELEASE_VERSION", "KUBERNAUT_RELEASE_LINE", "KUBERNAUT_OPERATOR_CHART_PATH"} {
-			original, existed := os.LookupEnv(name)
-			Expect(os.Unsetenv(name)).To(Succeed())
-			DeferCleanup(func() { restoreEnvironment(name, original, existed) })
-		}
+		clearFleetScopeBackendSelectorEnv()
 		// The CRD ships with the chart: a post-#647 chart with the default
 		// RC27 image must not inherit the RC27 image's pre-#647 contract.
 		Expect(os.Setenv("KUBERNAUT_OPERATOR_CHART_PATH", "/tmp/kubernaut-operator/charts/kubernaut-operator")).To(Succeed())
