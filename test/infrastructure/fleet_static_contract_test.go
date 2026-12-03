@@ -132,6 +132,13 @@ var _ = Describe("Fleet static operator contract", func() {
 		Expect(string(target[1])).To(MatchRegexp(`Kind:\s*"Pod"`))
 	})
 
+	It("UT-2758-CR-STATIC-001 [BR-PLATFORM-014]: checked-in Fleet CR carries the scopeCheck backend the pinned operator requires", func() {
+		fixture := filepath.Join(getProjectRoot(), "test", "fixtures", "operator", "kubernaut-fleet.yaml")
+		manifest, err := RenderStaticOperatorCRManifest(fixture, nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(manifest).To(ContainSubstring("scopeCheck:\n      backend: fleetmetadatacache"))
+	})
+
 	It("UT-2492-CR-STATIC-001 [BR-FLEET-004]: renders the checked-in Fleet CR without dynamic EAIGW names", func() {
 		fixture := filepath.Join(getProjectRoot(), "test", "fixtures", "operator", "kubernaut-fleet.yaml")
 		manifest, err := RenderStaticOperatorCRManifest(fixture, nil)

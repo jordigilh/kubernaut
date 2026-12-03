@@ -1005,6 +1005,7 @@ func printFleetCoreDemoSummary(fleetOpts *FleetDeployOptions, kubeconfigPath, re
 	_, _ = fmt.Fprintln(writer, "\n  Effective operator CR settings:")
 	if crOptions.Fleet != nil {
 		_, _ = fmt.Fprintf(writer, "    fleet.enabled=%t\n", crOptions.Fleet.Enabled)
+		_, _ = fmt.Fprintf(writer, "    fleet.scopeCheck.backend=%s\n", crOptions.Fleet.ScopeBackend)
 		_, _ = fmt.Fprintf(writer, "    fleet.gatewayEndpoint=%s\n", crOptions.Fleet.GatewayEndpoint)
 		_, _ = fmt.Fprintf(writer, "    fleet.gatewayType=%s\n", crOptions.Fleet.GatewayType)
 		_, _ = fmt.Fprintf(writer, "    fleet.gatewayNamespace=%s\n", crOptions.Fleet.GatewayNamespace)

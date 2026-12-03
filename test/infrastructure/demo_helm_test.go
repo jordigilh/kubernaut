@@ -483,6 +483,25 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(cr).NotTo(ContainSubstring("oauth2CredentialsSecretRef: fleet-read"))
 	})
 
+	It("IT-2758-DEMO-001 [BR-PLATFORM-014]: fleet demo CR renders the scopeCheck backend the pinned operator requires", func() {
+		fleet := &FleetDeployOptions{
+			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
+			MCPGatewayType:            "eaigw",
+			MCPGatewayNamespace:       "mcp-system",
+			OAuth2TokenURL:            "https://keycloak.idp.svc/token",
+			OAuth2CredentialsSecret:   "fleet-read",
+			WEOAuth2CredentialsSecret: "fleet-write",
+			OAuth2Scopes:              []string{"kube-mcp-server-audience"},
+		}
+		opts := DemoHelmOptions{Mode: DemoModeFleet, LLMProvider: "openai", LLMModel: "gpt-4o", LLMEndpoint: "https://api.example.invalid/v1"}
+		cr, err := BuildKubernautCRManifest(buildDemoOperatorCROptions(opts, fleet))
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yaml.Unmarshal([]byte(cr), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		Expect(renderedCR.Spec.Fleet.ScopeCheck.Backend).To(Equal("fleetmetadatacache"))
+	})
+
 	It("UT-INFRA-2602-DATASTORAGE-005 [BR-PLATFORM-014]: fleet demo CR references the cert-manager signing Secret", func() {
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
