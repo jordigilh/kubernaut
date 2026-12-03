@@ -571,9 +571,11 @@ func (s *Service) enrichAttribution(ctx context.Context, rr *rrv1alpha1.Remediat
 	acting := map[string]struct{}{}
 	for i := range page.Events {
 		event := &page.Events[i]
-		if event.Namespace != "" && event.Namespace != rr.Namespace {
-			// Same correlation name in another namespace: provably another
-			// RR's events — never attributed to this case.
+		if event.Namespace != rr.Namespace {
+			// Same correlation name in another namespace — or an event
+			// with an EMPTY namespace, whose provenance is unknown — is
+			// provably not attributable to this case and is excluded
+			// (#2763 CodeRabbit follow-up: empty-namespace events).
 			continue
 		}
 		if recorded.Initiator == "" && event.Attribution.Initiator != "" {

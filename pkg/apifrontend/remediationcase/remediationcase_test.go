@@ -610,6 +610,9 @@ var _ = Describe("BR-CRD-001/BR-AUTH-001: Console remediation-case read (Issue #
 				// retained events — never attributed to this case (#2763
 				// review finding).
 				{Namespace: "other-tenant", Attribution: ds.AuditAttribution{Initiator: "mallory", ActingUser: "eve"}},
+				// Empty namespace: provenance unknown, so never
+				// attributed either (#2763 CodeRabbit follow-up).
+				{Namespace: "", Attribution: ds.AuditAttribution{Initiator: "ghost-initiator", ActingUser: "ghost-actor"}},
 			},
 			PaginationKnown: true,
 		}}
@@ -620,7 +623,7 @@ var _ = Describe("BR-CRD-001/BR-AUTH-001: Console remediation-case read (Issue #
 		Expect(string(detail.State)).To(Equal("success"))
 		Expect(detail.Case.Attribution.AuditRecorded).NotTo(BeNil())
 		Expect(detail.Case.Attribution.AuditRecorded.Initiator).To(Equal("alice"))
-		Expect(detail.Case.Attribution.AuditRecorded.ActingUsers).To(Equal([]string{"bob", "carol"}), "distinct acting users, deduped, ordered, and namespace-bound (mallory/eve excluded)")
+		Expect(detail.Case.Attribution.AuditRecorded.ActingUsers).To(Equal([]string{"bob", "carol"}), "distinct acting users, deduped, ordered, and namespace-bound (mallory/eve and the empty-namespace ghost excluded)")
 		Expect(detail.Case.Attribution.AuditRecorded.Truncated).To(BeFalse())
 		Expect(detail.Case.Attribution.OperatorAudit.LastModifiedBy).To(Equal("bob"), "operator_audit and audit_recorded coexist")
 		Expect(auditSource.queries).To(HaveLen(1))

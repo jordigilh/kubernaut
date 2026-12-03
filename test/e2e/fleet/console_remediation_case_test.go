@@ -150,33 +150,15 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 		Expect(page.State).To(SatisfyAny(Equal("success"), Equal("empty")))
 		Expect(page.Source).To(Equal("remediation-request"))
 
-		By("Selecting the seeded RR from the list (following the continuation cursor when the namespace is multi-page)")
-		var seeded bool
-		cursor := ""
-		for pageWalk := 0; pageWalk < 10 && !seeded; pageWalk++ {
-			if pageWalk > 0 {
-				query := ""
-				if cursor != "" {
-					query = "?cursor=" + cursor
-				}
-				status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases"+query, token)
-				Expect(status).To(Equal(http.StatusOK), "continuation page %d must succeed", pageWalk)
-				Expect(json.Unmarshal(body, &page)).To(Succeed())
-			}
-			for _, row := range page.Cases {
-				if row.ID == target {
-					seeded = true
-					Expect(row.Alert.SignalName).To(Equal("Console2757Journey"), "the alert scope is spec-sourced, never inferred")
-					break
-				}
-			}
-			if !seeded && page.Paging.HasMore && page.Paging.NextCursor != "" {
-				cursor = page.Paging.NextCursor
-				continue
-			}
-			break
-		}
-		Expect(seeded).To(BeTrue(), "the seeded RR %s must appear within the first 10 pages of the list", target)
+		By("Selecting the seeded RR via the server-side name filter (bounded regardless of namespace size)")
+		filteredStatus, _, filteredBody := consoleRemediationCaseGet("/api/v1/console/remediation-cases?name="+target, token)
+		Expect(filteredStatus).To(Equal(http.StatusOK), "the name-filtered list must succeed")
+		var filtered consoleRemediationCaseListPage
+		Expect(json.Unmarshal(filteredBody, &filtered)).To(Succeed())
+		Expect(filtered.State).To(SatisfyAny(Equal("success"), Equal("empty")))
+		Expect(filtered.Cases).To(HaveLen(1), "exactly the seeded RR matches the name filter")
+		Expect(filtered.Cases[0].ID).To(Equal(target))
+		Expect(filtered.Cases[0].Alert.SignalName).To(Equal("Console2757Journey"), "the alert scope is spec-sourced, never inferred")
 
 		By("Exact case read")
 		status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases/"+target, token)
