@@ -467,6 +467,14 @@ func (inv *Investigator) runSelfCorrectionAttempt(ctx context.Context, r *katype
 	if validationErr != nil {
 		errStrs = []string{validationErr.Error()}
 	}
+	// #2742: a parse failure on the previous correction turn consumed that
+	// attempt without producing a new result, so this attempt re-validates
+	// the same selection. The audit event for this attempt must name the
+	// real cause (the parse failure), not only the repeated validation
+	// error (FedRAMP AU-3).
+	if len(state.parseFailures) > 0 {
+		errStrs = append(errStrs, state.parseFailures...)
+	}
 	inv.emitValidationEvent(ctx, state.attempt, maxSelfCorrectionAttempts, false, errStrs, r.WorkflowID, correlationID)
 
 	correctionMsg, renderErr := inv.renderCorrectionMessage(validationErr, state.attempt, maxSelfCorrectionAttempts)
@@ -566,19 +574,18 @@ func handleSelfCorrectError(corrErr error, rcaSummary string) (*katypes.Investig
 // finalizeSelfCorrection emits the terminal validation-event (valid or
 // exhausted) and applies catalog enrichment plus target-alignment checks to
 // the SelfCorrect result. parseFailures carries the #2742 parse errors
-// recorded on correction turns that consumed attempts; on an exhausted
-// result they are folded into both the terminal event's errors (FedRAMP
-// AU-3: the audit record names the cause) and the result's Reason (what
-// the console shows).
+// recorded on correction turns that consumed attempts; they are folded into
+// the terminal event's errors regardless of the final outcome (FedRAMP
+// AU-3 / SOC2 CC7.2: a converged run must still record that turns were
+// wasted on unparseable replies), and into the exhausted result's Reason
+// (what the console shows).
 func (inv *Investigator) finalizeSelfCorrection(ctx context.Context, corrected *katypes.InvestigationResult, attempt int, correlationID string, validator *parser.Validator, parseFailures []string) *katypes.InvestigationResult {
 	isValid := !corrected.HumanReviewNeeded
-	var finalErrors []string
+	finalErrors := make([]string, 0, len(parseFailures)+1)
 	if !isValid {
-		finalErrors = []string{"validation exhausted all attempts"}
-		if len(parseFailures) > 0 {
-			finalErrors = append(finalErrors, parseFailures...)
-		}
+		finalErrors = append(finalErrors, "validation exhausted all attempts")
 	}
+	finalErrors = append(finalErrors, parseFailures...)
 	inv.emitValidationEvent(ctx, attempt+1, maxSelfCorrectionAttempts, isValid, finalErrors, corrected.WorkflowID, correlationID)
 	enrichFromCatalog(corrected, validator)
 	CheckWorkflowTargetAlignment(ctx, corrected, validator, correlationID, inv.auditStore, inv.logger)

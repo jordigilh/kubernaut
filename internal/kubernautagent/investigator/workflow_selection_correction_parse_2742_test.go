@@ -143,10 +143,15 @@ var _ = Describe("Kubernaut Agent Investigator — correction-turn parse failure
 			Expect(valEvents).NotTo(BeEmpty())
 			terminal := valEvents[len(valEvents)-1]
 			Expect(terminal.EventOutcome).To(Equal(audit.OutcomeFailure))
-			errors, _ := terminal.Data["errors"].([]string)
-			Expect(errors).To(ContainElement(ContainSubstring("empty JSON content")),
+			valStrs, _ := terminal.Data["errors"].([]string)
+			Expect(valStrs).To(ContainElement(ContainSubstring("empty JSON content")),
 				"AU-3: the audit record must name the parse cause, not only 'exhausted'")
 
+			By("naming the parse cause on the follow-up attempt's event too, not only the repeated validation error")
+			Expect(valEvents).To(HaveLen(3), "attempt 1, attempt 2, terminal")
+			attempt2, _ := valEvents[1].Data["errors"].([]string)
+			Expect(attempt2).To(ContainElement(ContainSubstring("empty JSON content")),
+				"the attempt-2 event must record why attempt 1 produced no new selection")
 			By("logging the parse failure at Error level with correlation id and attempt")
 			var unparseableLines []string
 			for _, l := range getLogs() {
@@ -237,6 +242,48 @@ var _ = Describe("Kubernaut Agent Investigator — correction-turn parse failure
 				"a valid correction must still resolve the selection")
 			Expect(result.WorkflowID).To(Equal("wf-known"))
 			Expect(result.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusCompletedSelected))
+		})
+	})
+
+	Describe("UT-KA-2742-013: mixed sequence — unparseable turn then valid correction converges with the parse failure still audited", func() {
+		It("recovers the selection and records the wasted turn in the terminal validation event and logs", func() {
+			mockClient := &scriptedMockClient{
+				steps: []scriptedStep{
+					rcaStep(),
+					invalidSelectionStep(),
+					{resp: llm.ChatResponse{Message: llm.Message{Role: "assistant", Content: ""}}},
+					{resp: llm.ChatResponse{
+						Message:   llm.Message{Role: "assistant", Content: ""},
+						ToolCalls: []llm.ToolCall{{ID: "tc_corr_ok", Name: "submit_result_with_workflow", Arguments: `{"workflow_id":"wf-known","confidence":0.9}`}},
+					}},
+				},
+			}
+			spyStore := &cancelTestSpyAuditStore{}
+			getLogs, inv := correctionParseTestInvestigator(mockClient, investigator.Pipeline{CatalogFetcher: fetcher()}, spyStore)
+
+			result, err := inv.Investigate(context.Background(), testSignal)
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result).NotTo(BeNil())
+			Expect(result.HumanReviewNeeded).To(BeFalse(),
+				"a valid correction after a parse-failed turn must still converge")
+			Expect(result.WorkflowID).To(Equal("wf-known"))
+			Expect(result.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusCompletedSelected))
+
+			By("recording the parse failure in the terminal validation event even on success (AU-3/CC7.2)")
+			valEvents := spyStore.eventsByType(audit.EventTypeValidationAttempt)
+			Expect(valEvents).NotTo(BeEmpty())
+			terminal := valEvents[len(valEvents)-1]
+			Expect(terminal.EventOutcome).To(Equal(audit.OutcomeSuccess))
+			valStrs, _ := terminal.Data["errors"].([]string)
+			Expect(valStrs).To(ContainElement(ContainSubstring("empty JSON content")),
+				"CC7.2 reconstruction: a converged run must still record that a turn was wasted on an unparseable reply")
+
+			By("logging the parse failure at Error level")
+			Expect(getLogs()).To(ContainElement(And(
+				ContainSubstring("unparseable content"),
+				ContainSubstring(`"attempt"=1`),
+			)))
 		})
 	})
 
