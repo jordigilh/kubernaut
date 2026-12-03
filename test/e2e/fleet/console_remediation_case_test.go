@@ -68,7 +68,8 @@ type consoleRemediationCaseListPage struct {
 	Source string                          `json:"source"`
 	Cases  []consoleRemediationCaseSummary `json:"cases"`
 	Paging struct {
-		HasMore bool `json:"has_more"`
+		HasMore    bool   `json:"has_more"`
+		NextCursor string `json:"next_cursor"`
 	} `json:"paging"`
 }
 
@@ -148,18 +149,34 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 		page := waitForConsoleRemediationCaseList(token)
 		Expect(page.State).To(SatisfyAny(Equal("success"), Equal("empty")))
 		Expect(page.Source).To(Equal("remediation-request"))
-		Expect(page.Paging.HasMore).To(BeFalse(), "an empty-or-small fleet lane page is the last page")
 
-		By("Selecting the seeded RR from the list")
+		By("Selecting the seeded RR from the list (following the continuation cursor when the namespace is multi-page)")
 		var seeded bool
-		for _, row := range page.Cases {
-			if row.ID == target {
-				seeded = true
-				Expect(row.Alert.SignalName).To(Equal("Console2757Journey"), "the alert scope is spec-sourced, never inferred")
-				break
+		cursor := ""
+		for pageWalk := 0; pageWalk < 10 && !seeded; pageWalk++ {
+			if pageWalk > 0 {
+				query := ""
+				if cursor != "" {
+					query = "?cursor=" + cursor
+				}
+				status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases"+query, token)
+				Expect(status).To(Equal(http.StatusOK), "continuation page %d must succeed", pageWalk)
+				Expect(json.Unmarshal(body, &page)).To(Succeed())
 			}
+			for _, row := range page.Cases {
+				if row.ID == target {
+					seeded = true
+					Expect(row.Alert.SignalName).To(Equal("Console2757Journey"), "the alert scope is spec-sourced, never inferred")
+					break
+				}
+			}
+			if !seeded && page.Paging.HasMore && page.Paging.NextCursor != "" {
+				cursor = page.Paging.NextCursor
+				continue
+			}
+			break
 		}
-		Expect(seeded).To(BeTrue(), "the seeded RR %s must appear in the list", target)
+		Expect(seeded).To(BeTrue(), "the seeded RR %s must appear within the first 10 pages of the list", target)
 
 		By("Exact case read")
 		status, _, body := consoleRemediationCaseGet("/api/v1/console/remediation-cases/"+target, token)

@@ -121,6 +121,17 @@ var _ = Describe("Console remediation-case RBAC manifests (UT-INFRA-2757-001)", 
 		}
 		err = verifyInvestigativeOnlyRoleSurface(foreignResource)
 		Expect(err).To(MatchError(ContainSubstring("unexpected rule")))
+
+		By("A kubernaut.ai/tools/use rule with no resourceNames must fail — it grants every capability")
+		emptyNames := &rbacv1.ClusterRole{
+			Rules: append(decode(BuildConsoleInvestigativeOnlyRBACManifest("remediation-approver"))[0].Rules, rbacv1.PolicyRule{
+				APIGroups: []string{"kubernaut.ai"},
+				Resources: []string{"tools"},
+				Verbs:     []string{"use"},
+			}),
+		}
+		err = verifyInvestigativeOnlyRoleSurface(emptyNames)
+		Expect(err).To(MatchError(ContainSubstring("no resourceNames")), "a nameless grant widens to every capability including console reads")
 	})
 })
 

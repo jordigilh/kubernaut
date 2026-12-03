@@ -960,7 +960,10 @@ paths:
         - name: rrID
           in: path
           required: true
-          description: Exact remediation request name (no partial or latest resolution)
+          description: |
+            Exact remediation request name (no partial or latest
+            resolution). The pattern bounds the character set; bare "."
+            and ".." references are additionally rejected server-side.
           schema:
             type: string
             minLength: 1
@@ -1030,7 +1033,10 @@ paths:
         - name: rrID
           in: path
           required: true
-          description: Exact remediation request name (no partial or latest resolution)
+          description: |
+            Exact remediation request name (no partial or latest
+            resolution). The pattern bounds the character set; bare "."
+            and ".." references are additionally rejected server-side.
           schema:
             type: string
             minLength: 1
@@ -1695,10 +1701,10 @@ components:
           enum: [Pending, Processing, Analyzing, AwaitingApproval, Executing, Verifying, Blocked, Cancelling, Completed, Failed, TimedOut, Skipped, Cancelled]
         kind:
           type: string
-          maxLength: 253
+          description: Target resource kind; no maxLength — the CRD's ResourceIdentifier carries none
         target:
           type: string
-          maxLength: 512
+          description: Composed Kind/Name target display; no maxLength — composed from unbounded CRD fields
         alert:
           $ref: "#/components/schemas/ConsoleRemediationCaseAlertSummary"
         started_at:
@@ -1782,19 +1788,16 @@ components:
     ConsoleRemediationCaseTarget:
       type: object
       additionalProperties: false
+      description: Sanitized target resource identity; no length limits — the CRD's ResourceIdentifier fields carry none (same policy as signal_type)
       properties:
         kind:
           type: string
-          maxLength: 253
         name:
           type: string
-          maxLength: 253
         namespace:
           type: string
-          maxLength: 63
         api_version:
           type: string
-          maxLength: 253
 
     ConsoleRemediationCaseSpec:
       type: object
@@ -1803,15 +1806,17 @@ components:
       properties:
         kind:
           type: string
-          maxLength: 253
+          description: Target resource kind; no maxLength — the CRD's ResourceIdentifier carries none
         target:
           $ref: "#/components/schemas/ConsoleRemediationCaseTarget"
         target_type:
           type: string
           maxLength: 63
+          description: Enum-bound in the CRD (kubernetes;aws;azure;gcp;datadog)
         cluster_id:
           type: string
           maxLength: 253
+          description: CRD-bounded (kubebuilder MaxLength=253)
         alert:
           $ref: "#/components/schemas/ConsoleRemediationCaseAlertScope"
         firing_time:
@@ -1996,19 +2001,6 @@ components:
         case:
           $ref: "#/components/schemas/ConsoleRemediationCaseRecord"
 
-    ConsoleRemediationWorkspaceVerification:
-      type: object
-      required: [outcome, method]
-      additionalProperties: false
-      description: Always emitted on a successful workspace read; unverified and missing withhold all session data (AC-6)
-      properties:
-        outcome:
-          type: string
-          enum: [verified, unverified, missing]
-        method:
-          type: string
-          description: How the outcome was resolved (owner-reference-gvk-name-uid, owner-reference-unverified, ambiguous-candidate-sessions, no-candidate-sessions)
-
     ConsoleRemediationWorkspaceRecord:
       type: object
       required: [session_name]
@@ -2026,6 +2018,20 @@ components:
           format: date-time
 
     ConsoleRemediationCaseWorkspaceDetail:
+      description: |
+        Workspace relationship envelope. The verification outcome
+        (verified, unverified or missing) is ALWAYS carried on a
+        successful read; the workspace record (session name, phase,
+        creation time) is present if and only if the outcome is verified
+        — unverified and missing withhold all session data (AC-6). The
+        conditional constraints below enforce that coupling.
+      allOf:
+        - $ref: "#/components/schemas/ConsoleRemediationCaseWorkspaceBase"
+        - oneOf:
+            - $ref: "#/components/schemas/ConsoleRemediationCaseWorkspaceVerified"
+            - $ref: "#/components/schemas/ConsoleRemediationCaseWorkspaceWithheld"
+
+    ConsoleRemediationCaseWorkspaceBase:
       type: object
       required: [state, source, observed_at, rr_id, verification]
       additionalProperties: false
@@ -2049,9 +2055,47 @@ components:
           maxLength: 253
           description: Echoes the requested rr_id (exact-identity binding)
         verification:
-          $ref: "#/components/schemas/ConsoleRemediationWorkspaceVerification"
+          type: object
+          required: [outcome, method]
+          additionalProperties: false
+          properties:
+            outcome:
+              type: string
+              enum: [verified, unverified, missing]
+            method:
+              type: string
         workspace:
           $ref: "#/components/schemas/ConsoleRemediationWorkspaceRecord"
+
+    ConsoleRemediationCaseWorkspaceVerified:
+      type: object
+      description: The verified branch — the workspace record is REQUIRED
+      required: [verification, workspace]
+      properties:
+        verification:
+          type: object
+          required: [outcome]
+          properties:
+            outcome:
+              type: string
+              enum: [verified]
+        workspace:
+          $ref: "#/components/schemas/ConsoleRemediationWorkspaceRecord"
+
+    ConsoleRemediationCaseWorkspaceWithheld:
+      type: object
+      description: The unverified/missing branch — all session data is withheld
+      required: [verification]
+      properties:
+        verification:
+          type: object
+          required: [outcome]
+          properties:
+            outcome:
+              type: string
+              enum: [unverified, missing]
+      not:
+        required: [workspace]
 
     PolicyThreshold:
       type: object

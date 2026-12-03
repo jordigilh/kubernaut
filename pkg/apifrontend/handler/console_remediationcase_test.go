@@ -179,15 +179,26 @@ var _ = Describe("BR-API-021: Console remediation-case dispatch (Issue #2757)", 
 
 	It("IT-AF-2757-ROUTER-LIST [SI-10]: rejects unknown and malformed list query parameters", func() {
 		handlerHTTP := rcMux(newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, nil, nil, auditor))
-		for _, query := range []string{"?cluster_id=local", "?phase=everything", "?limit=0", "?limit=9999", "?cursor=bogus", "?phase=Executing&phase=Failed"} {
+		for _, query := range []string{"?cluster_id=local", "?phase=everything", "?limit=0", "?limit=9999", "?limit=", "?cursor=bogus", "?phase=Executing&phase=Failed"} {
 			response := rcGet(handlerHTTP, "/api/v1/console/remediation-cases"+query)
 			Expect(response.Code).To(Equal(http.StatusBadRequest), "query %s must be rejected", query)
 			Expect(response.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 		}
-		Expect(auditor.events).To(HaveLen(6))
+		Expect(auditor.events).To(HaveLen(7))
 		for _, event := range auditor.events {
 			Expect(event.Detail["result_state"]).To(Equal("unavailable"))
 		}
+
+		By("An absent limit still selects the default (distinct from an explicit empty one)")
+		defaulted := rcGet(handlerHTTP, "/api/v1/console/remediation-cases")
+		Expect(defaulted.Code).To(Equal(http.StatusOK))
+		var page struct {
+			Paging struct {
+				Limit int `json:"limit"`
+			} `json:"paging"`
+		}
+		Expect(json.Unmarshal(defaulted.Body.Bytes(), &page)).To(Succeed())
+		Expect(page.Paging.Limit).To(Equal(remediationcase.DefaultLimit))
 	})
 
 	It("IT-AF-2757-ROUTER-CASE [BR-CRD-001]: serves the exact typed case read and rejects its query parameters", func() {

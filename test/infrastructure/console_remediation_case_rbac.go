@@ -221,6 +221,14 @@ func VerifyConsoleInvestigativeOnlyRBAC(ctx context.Context, kubeconfigPath, gro
 	if err != nil {
 		return fmt.Errorf("read investigative-only ClusterRoleBinding: %w", err)
 	}
+	// The binding must actually reference the inspected ClusterRole — a
+	// same-named binding pointing at a different role would otherwise pass
+	// on the subject check alone (#2763 re-review finding 8).
+	if binding.RoleRef.Kind != "ClusterRole" ||
+		binding.RoleRef.APIGroup != rbacv1.GroupName ||
+		binding.RoleRef.Name != "kubernaut-console-investigative-only" {
+		return fmt.Errorf("investigative-only binding roleRef %s/%s does not reference the inspected kubernaut-console-investigative-only ClusterRole", binding.RoleRef.Kind, binding.RoleRef.Name)
+	}
 	for _, subject := range binding.Subjects {
 		if subject.Kind == "Group" && subject.Name == group {
 			return nil
@@ -242,6 +250,12 @@ func verifyInvestigativeOnlyRoleSurface(role *rbacv1.ClusterRole) error {
 			len(rule.Resources) != 1 || rule.Resources[0] != "tools" ||
 			len(rule.Verbs) != 1 || rule.Verbs[0] != "use" {
 			return fmt.Errorf("investigative-only role carries an unexpected rule (apiGroups %v, resources %v, verbs %v); only kubernaut.ai/tools/use grants are permitted", rule.APIGroups, rule.Resources, rule.Verbs)
+		}
+		if len(rule.ResourceNames) == 0 {
+			// A kubernaut.ai/tools/use rule with NO resourceNames grants
+			// ALL names — every console capability included (#2763
+			// re-review finding 9).
+			return fmt.Errorf("investigative-only role carries a kubernaut.ai/tools/use rule with no resourceNames, which grants every capability")
 		}
 		for _, name := range rule.ResourceNames {
 			granted[name] = true

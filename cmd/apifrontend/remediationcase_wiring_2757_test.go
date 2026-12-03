@@ -236,16 +236,25 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		Expect(syncCalls).To(Equal(1), "CacheSync must be the manager cache's WaitForCacheSync")
 
 		By("The populated seam serves the production workspace read path")
-		source, err := remediationcase.NewManagerSessionSource(infra.CacheReader, infra.Healthy.Load, infra.CacheSync, remediationcase.DefaultSessionSyncTimeout)
+		// The readiness-flag setter mirrors the production wiring in
+		// buildConsoleRemediationCaseHandler (sessInfra.Healthy.Store), so
+		// a late successful fallback sync flips the same /readyz flag
+		// (#2763 re-review Major).
+		source, err := remediationcase.NewManagerSessionSource(infra.CacheReader, infra.Healthy.Load, infra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { infra.Healthy.Store(true) })
 		Expect(err).NotTo(HaveOccurred())
 		sessions, err := source.ListSessions(context.Background(), "kubernaut-system", rr.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sessions).To(HaveLen(1), "the seam resolves InvestigationSessions via FieldIndexRRName")
 
-		By("The readiness gate consults the healthy flag first, then the fresh sync")
-		healthy.Store(true)
+		By("A late fallback sync flips the shared /readyz flag")
+		Expect(healthy.Load()).To(BeFalse(), "fixture starts unhealthy (one-shot startup sync missed)")
 		Expect(source.Ready(context.Background())).To(BeTrue())
-		Expect(syncCalls).To(Equal(1), "a healthy cache must not re-sync")
+		Expect(healthy.Load()).To(BeTrue(), "the fallback must re-admit the pod by flipping the readiness flag")
+		Expect(syncCalls).To(Equal(2), "one CacheSync probe above plus one fallback sync")
+
+		By("The readiness gate consults the healthy flag first, then the fresh sync")
+		Expect(source.Ready(context.Background())).To(BeTrue())
+		Expect(syncCalls).To(Equal(2), "a healthy cache must not re-sync")
 	})
 })
 

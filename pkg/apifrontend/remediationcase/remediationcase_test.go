@@ -271,18 +271,22 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case list (Issue #2
 
 		first, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Limit: 2})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(first.Cases).To(HaveLen(2))
+		Expect(caseNames(first.Cases)).To(Equal([]string{"rr-a-case", "rr-b-case"}), "page one returns the first two rows in namespace/name order")
 		Expect(first.Paging.HasMore).To(BeTrue())
 		Expect(first.Paging.NextCursor).To(Equal("v1:2"))
 
+		// Chain the served cursor (never a hardcoded one — a repeat of
+		// page one's rows must fail these name assertions, #2763
+		// re-review finding 5).
 		second, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Limit: 2, Cursor: first.Paging.NextCursor})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(second.Cases).To(HaveLen(2))
+		Expect(caseNames(second.Cases)).To(Equal([]string{"rr-c-case", "rr-d-case"}), "page two must advance past page one's rows")
 		Expect(second.Paging.HasMore).To(BeTrue())
+		Expect(second.Paging.NextCursor).To(Equal("v1:4"))
 
-		last, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Limit: 2, Cursor: "v1:4"})
+		last, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Limit: 2, Cursor: second.Paging.NextCursor})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(last.Cases).To(HaveLen(1))
+		Expect(caseNames(last.Cases)).To(Equal([]string{"rr-e-case"}), "the final page returns only the remaining row")
 		Expect(last.Paging.HasMore).To(BeFalse())
 		Expect(last.Paging.NextCursor).To(BeEmpty())
 	})
@@ -384,6 +388,14 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case list (Issue #2
 
 func nameFor(i int) string { return "rr-" + string(rune('a'+i)) + "-case" }
 
+func caseNames(cases []remediationcase.CaseSummary) []string {
+	names := make([]string, 0, len(cases))
+	for _, row := range cases {
+		names = append(names, row.Name)
+	}
+	return names
+}
+
 var _ = Describe("BR-API-021: Console remediation-case query validation (SI-10)", func() {
 	It("UT-AF-2757-QUERY-001 [SI-10]: an invalid cursor is rejected with no data", func() {
 		svc := newService([]rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil)}, nil, nil, nil)
@@ -423,7 +435,7 @@ var _ = Describe("BR-API-021: Console remediation-case query validation (SI-10)"
 			Namespace:  testNamespace,
 		})
 		Expect(err).NotTo(HaveOccurred())
-		for _, rrID := range []string{"", "Bad%20ID", "rr/alpha", "rr alpha"} {
+		for _, rrID := range []string{"", "Bad%20ID", "rr/alpha", "rr alpha", ".", ".."} {
 			_, caseErr := svc.GetCase(context.Background(), alice, rrID)
 			Expect(caseErr).To(MatchError(remediationcase.ErrInvalidRRID), "case read must reject %q", rrID)
 			_, wsErr := svc.GetWorkspace(context.Background(), alice, rrID)
@@ -431,6 +443,11 @@ var _ = Describe("BR-API-021: Console remediation-case query validation (SI-10)"
 		}
 		Expect(authorizer.calls).To(Equal(0), "malformed references are rejected before authorization")
 		Expect(requests.getCalls).To(Equal(0), "malformed references are rejected before any backend call")
+
+		By("Dot-containing valid names stay accepted")
+		Expect(remediationcase.ValidateRRID("rr.alpha")).To(Succeed())
+		Expect(remediationcase.ValidateRRID(".")).To(MatchError(remediationcase.ErrInvalidRRID))
+		Expect(remediationcase.ValidateRRID("..")).To(MatchError(remediationcase.ErrInvalidRRID))
 	})
 })
 
@@ -948,7 +965,7 @@ var _ = Describe("UT-AF-2757-INDEX-001: session cache-index wiring", func() {
 			}).
 			Build()
 
-		source, err := remediationcase.NewManagerSessionSource(fakeClient, func() bool { return true }, func(context.Context) bool { return true }, 0)
+		source, err := remediationcase.NewManagerSessionSource(fakeClient, func() bool { return true }, func(context.Context) bool { return true }, 0, nil)
 		Expect(err).NotTo(HaveOccurred())
 		sessions, err := source.ListSessions(context.Background(), testNamespace, "rr-alpha")
 		Expect(err).NotTo(HaveOccurred())
@@ -956,27 +973,39 @@ var _ = Describe("UT-AF-2757-INDEX-001: session cache-index wiring", func() {
 		Expect(sessions[0].Name).To(Equal("is-rr-alpha"))
 	})
 
-	It("Ready recovers through the bounded fresh sync when the one-shot flag is false", func() {
+	It("Ready recovers through the bounded fresh sync and flips the shared readiness flag (#2763 re-review Major)", func() {
 		scheme := runtime.NewScheme()
 		Expect(isv1alpha1.AddToScheme(scheme)).To(Succeed())
 		fakeClient := crfake.NewClientBuilder().WithScheme(scheme).Build()
 		syncCalls := 0
+		flagSet := false
 		source, err := remediationcase.NewManagerSessionSource(fakeClient,
-			func() bool { return false },
-			func(context.Context) bool { syncCalls++; return true }, 0)
+			func() bool { return flagSet },
+			func(context.Context) bool { syncCalls++; return true }, 0,
+			func() { flagSet = true })
 		Expect(err).NotTo(HaveOccurred())
+
+		By("A late successful bounded fallback sync flips the flag")
 		Expect(source.Ready(context.Background())).To(BeTrue())
 		Expect(syncCalls).To(Equal(1))
+		Expect(flagSet).To(BeTrue(), "a successful fallback sync must set the shared readiness flag so /readyz re-admits the pod")
+
+		By("Once the flag is set, Ready short-circuits without another sync")
+		Expect(source.Ready(context.Background())).To(BeTrue())
+		Expect(syncCalls).To(Equal(1), "the healthy flag is consulted before any fresh sync")
 	})
 
-	It("Ready stays unavailable when both the flag and the fresh sync fail", func() {
+	It("Ready stays unavailable and leaves the flag untouched when the fresh sync fails", func() {
 		scheme := runtime.NewScheme()
 		Expect(isv1alpha1.AddToScheme(scheme)).To(Succeed())
 		fakeClient := crfake.NewClientBuilder().WithScheme(scheme).Build()
+		flagSet := false
 		source, err := remediationcase.NewManagerSessionSource(fakeClient,
 			func() bool { return false },
-			func(context.Context) bool { return false }, 0)
+			func(context.Context) bool { return false }, 0,
+			func() { flagSet = true })
 		Expect(err).NotTo(HaveOccurred())
 		Expect(source.Ready(context.Background())).To(BeFalse())
+		Expect(flagSet).To(BeFalse(), "a failed fallback sync must not flip the readiness flag")
 	})
 })

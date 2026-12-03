@@ -828,6 +828,12 @@ func ValidateRRID(rrID string) error {
 	if len(rrID) > maxRRIDLength {
 		return fmt.Errorf("%w: exceeds %d characters", ErrInvalidRRID, maxRRIDLength)
 	}
+	// Bare dot references are path-traversal-shaped and never valid
+	// names; dot-containing names (rr.alpha) stay accepted (#2763
+	// re-review finding 6).
+	if rrID == "." || rrID == ".." {
+		return fmt.Errorf("%w: bare dot reference", ErrInvalidRRID)
+	}
 	for _, r := range rrID {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.', r == '_':

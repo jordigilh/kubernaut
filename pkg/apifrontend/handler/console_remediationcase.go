@@ -168,8 +168,15 @@ func parseRemediationCaseListFilters(r *http.Request) (remediationcase.Filters, 
 		Name:   values.Get("name"),
 		Cursor: values.Get("cursor"),
 	}
-	if rawLimit := values.Get("limit"); rawLimit != "" {
-		limit, err := strconv.Atoi(rawLimit)
+	if rawLimit, present := values["limit"]; present {
+		// Presence, not emptiness, decides: an explicitly requested empty
+		// limit (?limit=) is a malformed request, not "use the default"
+		// (#2763 re-review finding 4). Duplicated values were already
+		// rejected by the closed query-parameter set above.
+		if rawLimit[0] == "" {
+			return remediationcase.Filters{}, fmt.Errorf("%w: limit must be an integer", remediationcase.ErrInvalidQuery)
+		}
+		limit, err := strconv.Atoi(rawLimit[0])
 		if err != nil {
 			return remediationcase.Filters{}, fmt.Errorf("%w: limit must be an integer", remediationcase.ErrInvalidQuery)
 		}

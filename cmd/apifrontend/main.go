@@ -1000,7 +1000,7 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 		}
 	}
 	if sessInfra := p.HDeps.SessInfra; sessInfra != nil && sessInfra.CacheReader != nil && sessInfra.Healthy != nil && sessInfra.CacheSync != nil {
-		sessionSource, err := remediationcase.NewManagerSessionSource(sessInfra.CacheReader, sessInfra.Healthy.Load, sessInfra.CacheSync, remediationcase.DefaultSessionSyncTimeout)
+		sessionSource, err := remediationcase.NewManagerSessionSource(sessInfra.CacheReader, sessInfra.Healthy.Load, sessInfra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { sessInfra.Healthy.Store(true) })
 		if err != nil {
 			return nil, fmt.Errorf("create Console remediation-case session source: %w", err)
 		}

@@ -46,13 +46,13 @@ Case service:
 - UT-AF-2757-AUTH-001 nil user / service account → forbidden before any backend call
 - UT-AF-2757-AUTH-002 authorizer error → deny-by-default forbidden, no data or counts
 
-Workspace service:
+Workspace service (three DISTINCT absence outcomes — one state is never accepted in place of another: an existing RR with no candidate sessions is `missing` (200, verification.outcome=missing); a selected session failing the owner-UID predicate is `unverified` (200, verification.outcome=unverified); an unknown RR is `not_found` (404 state-only envelope)):
 - UT-AF-2757-WS-001 verified — single session, IS-specific predicate (ownerRef GVK+Name+UID vs spec.remediationRequestRef, **no Controller requirement**) matches the real non-controller ownerRef shape; fixture mirrors session/service.go setRROwnerReference output
 - UT-AF-2757-WS-001b no-ownerRef fail-closed — best-effort-backfill session with no ownerRef → unverified, no session data (ObjectRef has no UID; name-only cannot prove identity)
-- UT-AF-2757-WS-002 missing — no sessions / UID mismatch → missing, no data
+- UT-AF-2757-WS-002 missing — RR exists, zero candidate sessions index-resolve → missing, no data (distinct from unverified and from not_found)
 - UT-AF-2757-WS-003 unverified — multiple non-terminal candidate sessions → unverified, no session data
 - UT-AF-2757-WS-007 disambiguation — multiple candidates with exactly one non-terminal (Active/Disconnected, takeover shape: deterministic is-{rrName} + takeover CRD) → that session wins disambiguation; verification outcome then follows the predicate (fixture carries a matching ownerRef → verified); all-terminal multiple → unverified. Variant: no-ownerRef disambiguation winner → unverified (backfill gap wins nothing)
-- UT-AF-2757-WS-004 forged reference — session whose ownerRef or spec.remediationRequestRef carries a UID/GVK/name mismatch (the actual forgery vector) → not verified, no data
+- UT-AF-2757-WS-004 forged reference — session whose ownerRef or spec.remediationRequestRef carries a UID/GVK/name mismatch (the actual forgery vector) → unverified, no data (never missing and never verified)
 - UT-AF-2757-WS-005 exposure boundary — response contains ONLY rr_id/name/phase/created_at/verification; no UserIdentity sub, no lease holder (field-level assertion)
 - UT-AF-2757-WS-005b rr_id echo — workspace envelope carries exactly the requested rr_id; mismatch fails closed missing
 - UT-AF-2757-WS-006 unavailable — K8s error → unavailable; also `Healthy=false` with a failed bounded fresh `WaitForCacheSync` → `unavailable`, no data (readiness gate; recoverable when a later sync succeeds)
