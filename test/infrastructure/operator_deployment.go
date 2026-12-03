@@ -663,8 +663,10 @@ type operatorFleetSpec struct {
 
 // operatorFleetScopeBackendFMC is the only scope-check backend this renderer
 // can fully specify: the demo stack deploys FMC, and acm would additionally
-// require scopeCheck.acm endpoint and token Secret references
-// (kubernaut-operator ad80481 validation).
+// require scopeCheck.acm.endpoint and scopeCheck.acm.tokenSecretRef
+// (verified against kubernaut-operator ad80481, internal/resources/
+// validation.go validateFleetScopeCheck: backend=acm rejects a missing
+// scopeCheck.acm block, endpoint, or tokenSecretRef).
 const operatorFleetScopeBackendFMC = "fleetmetadatacache"
 
 // operatorFleetScopeCheckSpec mirrors the pinned operator's (#2758)
@@ -764,7 +766,7 @@ func validateOperatorFleetScopeBackend(fleet *OperatorFleetOptions) error {
 		fleet.ScopeBackend = operatorFleetScopeBackendFMC
 	}
 	if fleet.ScopeBackend != operatorFleetScopeBackendFMC {
-		return errors.New("fleet kubernaut CR supports only the fleetmetadatacache scope-check backend; acm requires scopeCheck.acm endpoint and token Secret references this renderer does not provision")
+		return fmt.Errorf("fleet kubernaut CR supports only the fleetmetadatacache scope-check backend, got %q; acm additionally requires scopeCheck.acm endpoint and token Secret references this renderer does not provision", fleet.ScopeBackend)
 	}
 	return nil
 }

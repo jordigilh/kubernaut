@@ -483,7 +483,7 @@ var _ = Describe("operator-backed demo CR wiring", func() {
 		Expect(cr).NotTo(ContainSubstring("oauth2CredentialsSecretRef: fleet-read"))
 	})
 
-	It("IT-2758-DEMO-001 [BR-PLATFORM-014]: fleet demo CR renders the scopeCheck backend the pinned operator requires", func() {
+	It("UT-2758-DEMO-001 [BR-PLATFORM-014]: fleet demo CR renders the scopeCheck backend the pinned operator requires", func() {
 		fleet := &FleetDeployOptions{
 			MCPGatewayEndpoint:        "https://mcp-gateway.example.invalid/mcp",
 			MCPGatewayType:            "eaigw",
