@@ -84,10 +84,13 @@ operator built from main.
 ## 5. Coverage assessment
 
 Rendering/fixture scenarios: 8/8 defined in-scope scenarios passing (100%)
-— the six renderer/fixture contracts above plus the three demo wiring
-scenarios (UT-2758-DEMO-001/002/003) prove operator-acceptable CR content
-for every qualified operator target. Critical scenarios (fail-closed acm;
-strict-decoding-safe omission): 100%. No pending/skipped specs.
+— the five renderer/fixture contracts above plus the three demo wiring
+scenarios (UT-2758-DEMO-001/002/003). These specs prove rendering and
+fixture behavior — the field is rendered, omitted, or rejected exactly as
+each operator-generation contract specifies — not operator acceptance,
+which only the live journeys in §6 can prove. Critical scenarios
+(fail-closed acm; strict-decoding-safe omission): 100%. No pending/skipped
+specs.
 
 ## 6. Notes
 
