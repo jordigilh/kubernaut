@@ -254,6 +254,12 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, fu
 	healthy := &atomic.Bool{}
 	mgrCtx, mgrCancel := context.WithCancel(context.Background()) //nolint:gosec // G118 false positive: mgrCancel is assigned to stopFunc below
 	go func() {
+		// Cancel the manager context on ANY exit - including a self-exit
+		// on error - so the one-shot sync and the retry loop's
+		// ctx.Err()-ordered writes can never mark a dead manager healthy
+		// (#2763 round-4: readiness set after the session manager exits).
+		// mgrCancel is idempotent with the returned stop func.
+		defer mgrCancel()
 		defer healthy.Store(false)
 		if startErr := mgr.Start(mgrCtx); startErr != nil {
 			logger.Error(startErr, "session controller manager exited with error — health degraded")
@@ -263,6 +269,12 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, fu
 		syncCtx, syncCancel := context.WithTimeout(mgrCtx, 60*time.Second)
 		defer syncCancel()
 		if mgr.GetCache().WaitForCacheSync(syncCtx) {
+			// Ordering against manager exit (same guard as the retry
+			// loop): a sync racing a self-exiting manager must not flip
+			// readiness.
+			if mgrCtx.Err() != nil {
+				return
+			}
 			healthy.Store(true)
 			logger.Info("session controller cache synced")
 		} else {
