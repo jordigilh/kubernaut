@@ -4,7 +4,7 @@
 - **Date**: 2026-12-01
 - **Deciders**: Kubernaut AF owners
 - **Scope**: API Frontend Console read surface
-- **Issues**: #2750 (fleet-registry cluster read, this DD's first implementation), #2751 (workflow catalog read), #2749 (correlation-scoped audit read) — the latter two reference this DD rather than re-deciding it (per kubernaut-console#40)
+- **Issues**: #2750 (fleet-registry cluster read, this DD's first implementation), #2751 (workflow catalog read), #2749 (correlation-scoped audit read), #2772 (two-engine policy-context read, DD-AF-021) — the latter reference this DD rather than re-deciding it (per kubernaut-console#40)
 - **Related**: DD-AF-018 (policy/scope and managed-resource projections — the precedent this DD generalizes), DD-662/DD-682 (operator-side console role model)
 
 ## Context

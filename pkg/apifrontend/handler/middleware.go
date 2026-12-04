@@ -49,15 +49,21 @@ func normalizePath(p string) string {
 		return "/.well-known/agent-card.json"
 	case p == backendContractPath:
 		return backendContractPath
-	case p == consoleAuditLifecyclePath, p == consolePolicyScopePath, p == consoleInventoryListPath:
-		// Fixed console read routes (#2584, #2749): real path labels for
-		// CC7.2 monitoring with bounded cardinality. The parameterized
-		// exact-read route collapses to its template; every other path
-		// under the prefix (unregistered, arbitrary junk) stays "unknown"
-		// so an unauthenticated client cannot mint label values.
+	case p == consoleAuditLifecyclePath, p == consolePolicyScopePath, p == consolePolicyContextPath,
+		p == consoleInventoryListPath, p == consoleClusterListPath,
+		p == consoleWorkflowListPath:
+		// Fixed console read routes (#2584, #2749, #2750, #2751, #2772):
+		// real path labels for CC7.2 monitoring with bounded cardinality.
+		// Parameterized exact-read routes collapse to their template; every
+		// other path under the prefix (unregistered, arbitrary junk) stays
+		// "unknown" so an unauthenticated client cannot mint label values.
 		return p
 	case strings.HasPrefix(p, consoleInventoryListPath+"/"):
 		return consoleInventoryListPath + "/{resourceID}"
+	case strings.HasPrefix(p, consoleClusterListPath+"/"):
+		return consoleClusterListPath + "/{clusterID}"
+	case strings.HasPrefix(p, consoleWorkflowListPath+"/"):
+		return consoleWorkflowDetailPattern
 	default:
 		return "unknown"
 	}
