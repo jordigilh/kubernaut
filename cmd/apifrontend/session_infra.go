@@ -304,9 +304,13 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*sessionReadines
 		defer syncCancel()
 		if mgr.GetCache().WaitForCacheSync(syncCtx) {
 			// The CAS setter closes the exit race: a sync racing a
-			// self-exiting manager cannot mark a stopped manager healthy.
-			healthy.markHealthyIfRunning()
-			logger.Info("session controller cache synced")
+			// self-exiting manager cannot mark a stopped manager healthy
+			// (and the success log is gated on the CAS result, mirroring
+			// the retry loop, so it never claims a sync on a dead
+			// manager).
+			if healthy.markHealthyIfRunning() {
+				logger.Info("session controller cache synced")
+			}
 		} else {
 			logger.Error(nil, "session controller cache sync failed — session health degraded")
 		}
