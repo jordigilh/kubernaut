@@ -45,6 +45,21 @@ func isFailedDiscoveryStatus(status sharedtypes.WorkflowDiscoveryStatus) bool {
 		status == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
 }
 
+// synthesizeNilResultPlaceholder returns the curated placeholder used when
+// MapInvestigationResultToAgentSessionResult is called with a nil result —
+// a legitimate call pattern (nil-result completion paths, #2222/#2233); see
+// the caller's doc comment for the full rationale and the mirror it keeps
+// with the retired HTTP handler's synthesizeNilResult default branch.
+func synthesizeNilResultPlaceholder(log logr.Logger, incidentID string) *katypes.InvestigationResult {
+	log.Info("MapInvestigationResultToAgentSessionResult: nil InvestigationResult, synthesizing curated placeholder", "incidentID", incidentID)
+	return &katypes.InvestigationResult{
+		RCASummary:              "Investigation completed without result",
+		TerminalOutcome:         sharedtypes.TerminalOutcomeRCAIncomplete,
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
+		HistoryStatus:           sharedtypes.HistoryStatusNotRequested,
+	}
+}
+
 // demoteFailedSelection implements the #2769 CodeRabbit major at this
 // boundary: a failed discovery result can retain its WorkflowID
 // (catalog-unavailable, self-correction exhaustion —
@@ -172,13 +187,7 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	// SubReason=InvestigationInconclusive, so no AA-side change is needed
 	// to correctly surface this outcome.
 	if r == nil {
-		log.Info("MapInvestigationResultToAgentSessionResult: nil InvestigationResult, synthesizing curated placeholder", "incidentID", incidentID)
-		r = &katypes.InvestigationResult{
-			RCASummary:              "Investigation completed without result",
-			TerminalOutcome:         sharedtypes.TerminalOutcomeRCAIncomplete,
-			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
-			HistoryStatus:           sharedtypes.HistoryStatusNotRequested,
-		}
+		r = synthesizeNilResultPlaceholder(log, incidentID)
 	} else {
 		// Typed compatibility projection must not mutate the investigator's
 		// authoritative result. The same result is retained for audit and
