@@ -66,10 +66,12 @@ RED: UT — `StoreBestEffort`/`BoundedDSAuditStore.StoreAudit` returns within a 
 the inner DS call blocks forever (hanging `AuditCreator` fake, assert caller not blocked /
 bounded by context). IT — gate path emits its audit event through the bounded path.
 GREEN: wrap the inner `CreateAuditEvent` with a context-derived deadline (config default
-<< toolCallTimeout), honor `ctx` cancellation in the buffered store retry loop, and log the
-drop at Error with correlation id when the bound fires (fail-open, observable).
+<< toolCallTimeout); detach the caller's context at the StoreBestEffort choke point so
+cancellation can never drop an audit event (ADR-038; the bound still applies via its own
+WithTimeout); log the drop at Error with event type + correlation id when the bound fires.
 REFACTOR: dedupe the request-building duplicated between `DSAuditStore` and
-`BufferedDSAuditStore` (identical bodies today).
+`BufferedDSAuditStore` (identical bodies today). The pkg/audit background-writer retry loop
+is deliberately untouched (out of scope).
 
 Note: IT-KA-2769-001 is reserved for the Step-5 chaos leg (hanging-audit-store
 E2E); the IT series in the mcp/tools package starts at 002 by design.

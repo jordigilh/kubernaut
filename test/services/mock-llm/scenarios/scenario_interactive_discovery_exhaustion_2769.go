@@ -18,7 +18,6 @@ package scenarios
 
 import (
 	"strings"
-	"sync/atomic"
 
 	"github.com/jordigilh/kubernaut/pkg/shared/uuid"
 	"github.com/jordigilh/kubernaut/test/services/mock-llm/conversation"
@@ -38,8 +37,10 @@ const interactiveDiscoveryExhaustionSignal = "InteractiveDiscoveryExhaustion2769
 // discovery concludes in the typed human-review state that #2769's
 // autoCloseOnTerminalDiscovery must terminate (#2769, BR-INTERACTIVE-010,
 // BR-KA-191/BR-KA-197).
+//
+// Deliberately stateless (unlike paramValidationSelfcorrectScenario): the
+// config is identical every turn, so no submit-sent counter is tracked.
 type interactiveDiscoveryExhaustionScenario struct {
-	submitsSent  atomic.Int64
 	overrideWfID string // set by the registry when YAML overrides carry the DS-assigned UUID
 }
 
@@ -57,12 +58,6 @@ func (s *interactiveDiscoveryExhaustionScenario) Match(ctx *DetectionContext) (b
 		return true, 1.05
 	}
 	return false, 0
-}
-
-// MarkSubmitSent is called by the handler after it writes a
-// submit_result_with_workflow response for this scenario.
-func (s *interactiveDiscoveryExhaustionScenario) MarkSubmitSent() {
-	s.submitsSent.Add(1)
 }
 
 func (s *interactiveDiscoveryExhaustionScenario) Metadata() ScenarioMetadata {

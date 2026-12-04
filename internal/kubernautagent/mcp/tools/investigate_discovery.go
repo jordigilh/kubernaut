@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
@@ -233,10 +234,12 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 		// is appended as the close-reason suffix and surfaces in
 		// session_ended events, AF phase strings, and session.Reason —
 		// consumers treat it as free-form (verified), but new reason
-		// literals inherit this path.
+		// literals inherit this path. The reason is parser-extracted LLM
+		// output, so sanitize before embedding (ASVS V8: no log forging
+		// via reason strings — strip control characters, cap length).
 		reason := "workflow_discovery_failed"
-		if workflowResult.HumanReviewReason != "" {
-			reason += ":" + workflowResult.HumanReviewReason
+		if suffix := sanitizeCloseReasonSuffix(workflowResult.HumanReviewReason); suffix != "" {
+			reason += ":" + suffix
 		}
 		return reason
 	}
@@ -248,6 +251,28 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 		return "workflow_discovery_no_match"
 	}
 	return ""
+}
+
+// sanitizeCloseReasonSuffix makes an LLM-extracted HumanReviewReason safe to
+// embed in session-close reasons, session_ended events, AF phase strings, and
+// session.Reason: printable ASCII only, no control characters (newline
+// injection would forge log/event lines — ASVS V8), capped at a bounded
+// length. Empty input yields the empty suffix.
+func sanitizeCloseReasonSuffix(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range reason {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return b.String()
 }
 
 // persistPendingDecision preserves a discovered-and-about-to-be-presented

@@ -18,6 +18,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -96,6 +97,12 @@ func (s *BoundedDSAuditStore) StoreAudit(ctx context.Context, event *AuditEvent)
 	case err := <-done:
 		return err
 	case <-boundedCtx.Done():
-		return fmt.Errorf("audit store write exceeded %s bound: %w", s.bound, boundedCtx.Err())
+		// Distinguish the two outcomes for the caller's logs (#2771 review):
+		// a fired bound is a slow store; a cancellation propagated from the
+		// caller's context is a request going away mid-write.
+		if errors.Is(boundedCtx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("audit store write exceeded %s bound: %w", s.bound, boundedCtx.Err())
+		}
+		return fmt.Errorf("audit store write abandoned, caller context done: %w", boundedCtx.Err())
 	}
 }

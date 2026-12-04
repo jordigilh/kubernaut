@@ -20,6 +20,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
@@ -110,30 +111,23 @@ var _ = Describe("#2769: bounded best-effort audit emission (BR-KA-267, AU-9)", 
 		})
 	})
 
-	Describe("UT-KA-2769-003: the caller's own context cancellation is honored", func() {
-		It("must return promptly when the request context is cancelled even before the store bound", func() {
-			hanging := newBlockingOgenClient()
-			store := audit.NewBoundedDSAuditStore(audit.NewDSAuditStore(hanging), 30*time.Second)
-			defer close(hanging.unblock)
+	Describe("UT-KA-2769-003: StoreBestEffort detaches cancellation so the event still lands (ADR-038, AU-12)", func() {
+		It("must not drop a cancelled caller's event, and direct StoreAudit still rejects the cancelled context", func() {
+			recorder := &fakeOgenClient{}
+			store := audit.NewBoundedDSAuditStore(audit.NewDSAuditStore(recorder), 250*time.Millisecond)
 
+			By("StoreBestEffort with a cancelled caller context still emits (detached at the choke point)")
 			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan error, 1)
-			go func() {
-				done <- store.StoreAudit(ctx, new2769Event())
-			}()
-
-			Eventually(hanging.entered, 2*time.Second, 10*time.Millisecond).Should(Receive())
 			cancel()
+			audit.StoreBestEffort(ctx, store, new2769Event(), logr.Discard())
+			Expect(recorder.calls).To(HaveLen(1),
+				"ADR-038: a cancelled caller must not suppress its audit event (AU-12: "+
+					"disconnecting clients cannot evade the auth audit trail)")
 
-			select {
-			case storeErr := <-done:
-				// #2769 (CodeRabbit): the cancellation outcome is the contract —
-				// a nil return here would mean the event was still emitted for an
-				// abandoned request.
-				Expect(storeErr).To(MatchError(context.Canceled))
-			case <-time.After(2 * time.Second):
-				Fail("UT-KA-2769-003: StoreAudit ignored request-context cancellation")
-			}
+			By("direct StoreAudit on a cancelled context is rejected before the inner write")
+			Expect(store.StoreAudit(ctx, new2769Event())).To(MatchError(context.Canceled))
+			Expect(recorder.calls).To(HaveLen(1),
+				"the rejected direct write must not have reached the inner store")
 		})
 	})
 })
