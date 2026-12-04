@@ -1,0 +1,98 @@
+# AIAnalysis Service - Prometheus Alert Rules
+# Issue #2773: ship the documented AIAnalysis SLO alert rules
+#
+# Source of truth: docs/services/crd-controllers/02-aianalysis/metrics-slos.md
+# ("Alert Rules YAML" block). The expressions below must stay byte-equivalent
+# to that block; UT-INFRA-2773-002 (test/infrastructure/aianalysis_alerts_test.go)
+# enforces the sync and fails on drift.
+#
+# These alerts monitor the metrics defined in pkg/aianalysis/metrics/metrics.go
+# and emitted by pkg/aianalysis/handlers/analyzing.go:
+# - aianalysis_rego_evaluations_total: Rego policy evaluations (BR-AI-030), with
+#   degraded="true" marking BR-AI-014 graceful degradation (fail-closed manual
+#   approval on runtime policy-evaluation failure)
+# - aianalysis_approval_decisions_total: approval vs auto-execute decisions (BR-AI-059)
+# - aianalysis_confidence_score_distribution: AI confidence histogram (BR-AI-OBSERVABILITY-004)
+# - aianalysis_failures_total: failure taxonomy (BR-KA-197)
+#
+# Control objectives: SOC2 CC7.2 (anomaly monitoring - a degraded policy engine
+# silently drops remediation throughput to manual approval and must be alerted on).
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: aianalysis-prometheus-rules
+  namespace: kubernaut-system
+  labels:
+    app: aianalysis
+    component: monitoring
+data:
+  aianalysis-alerts.yaml: |
+    groups:
+    - name: aianalysis-slos
+      interval: 30s
+      rules:
+      # SLO: Rego Policy Evaluation Reliability
+      - alert: AIAnalysisRegoDegradedRateHigh
+        expr: |
+          (
+            sum(rate(aianalysis_rego_evaluations_total{degraded="true"}[1h])) /
+            sum(rate(aianalysis_rego_evaluations_total[1h]))
+          ) > 0.01
+        for: 15m
+        labels:
+          severity: warning
+          slo: rego_policy_reliability
+        annotations:
+          summary: "AIAnalysis Rego policy evaluations degrading above SLO"
+          description: "{{ $value | humanizePercentage }} of Rego evaluations are falling back to degraded/manual-approval defaults (BR-AI-014), above the 1% SLO"
+
+      # Operational: Low Average Confidence
+      - alert: AIAnalysisLowConfidence
+        expr: |
+          (
+            sum(rate(aianalysis_confidence_score_distribution_sum[10m])) /
+            sum(rate(aianalysis_confidence_score_distribution_count[10m]))
+          ) < 0.80
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AI workflow selections have low average confidence"
+          description: "Average confidence score is {{ $value }}, below the 0.80 threshold"
+
+      # Operational: High Manual Approval Rate
+      - alert: AIAnalysisHighManualApprovalRate
+        expr: |
+          (
+            sum(rate(aianalysis_approval_decisions_total{decision="requires_approval"}[1h])) /
+            sum(rate(aianalysis_approval_decisions_total[1h]))
+          ) > 0.60
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High manual approval rate detected"
+          description: "{{ $value | humanizePercentage }} of analyses require manual approval (expected operational band: 40-60%)"
+
+      # Failure taxonomy: Elevated overall failure rate
+      - alert: AIAnalysisElevatedFailureRate
+        expr: |
+          sum(rate(aianalysis_failures_total[1h])) > 5
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "AIAnalysis failure rate elevated"
+          description: "{{ $value }} failures/hour across all reasons — inspect `sum by (reason, sub_reason) (aianalysis_failures_total)` for the dominant cause"
+
+      # Async session health: Transient/timeout failures (#1078, BR-AA-KA-064)
+      - alert: AIAnalysisTransientFailuresElevated
+        expr: |
+          sum(rate(aianalysis_failures_total{reason="TransientError"}[1h])) > 2
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated TransientError failures (KA session issues or 25-minute timeout cap)"
+          description: "{{ $value }} TransientError failures/hour — check Kubernaut Agent (KA) availability and whether investigations are hitting the DefaultMaxInvestigationDuration (25m) wall-clock cap"
