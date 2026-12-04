@@ -37,6 +37,14 @@ import (
 
 const humanReviewReasonParameterValidationFailed = "parameter_validation_failed"
 
+// isFailedDiscoveryStatus reports whether a workflow-discovery status is a
+// terminal failure: a result carrying such a status was never confirmed as a
+// selectable selection, whatever its WorkflowID field still holds (#2769).
+func isFailedDiscoveryStatus(status sharedtypes.WorkflowDiscoveryStatus) bool {
+	return status == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		status == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
+}
+
 // MapSpecToSignal converts an AgentSession's Spec (AA's 1:1 translation of
 // the retired agentclient.IncidentRequest, BR-AA-KA-065.2) into KA's
 // internal SignalContext. Mirrors
@@ -188,6 +196,20 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	}
 
 	applyHumanReviewReason(res, log, r)
+
+	// #2769 (CodeRabbit major): a failed discovery result can retain its
+	// WorkflowID (catalog-unavailable, self-correction exhaustion —
+	// markWorkflowDiscoveryFailed only sets the status). A non-confirmed
+	// workflow must never surface as SelectedWorkflow on the completed
+	// session: demote it to the rejected-proposal field, mirroring the
+	// parameter-rejection path below and validator.SelfCorrect's exhaustion
+	// behavior.
+	if r.WorkflowID != "" && isFailedDiscoveryStatus(r.WorkflowDiscoveryStatus) {
+		copyResult := *r
+		copyResult.ProposedWorkflowID = r.WorkflowID
+		copyResult.WorkflowID = ""
+		r = &copyResult
+	}
 
 	if r.WorkflowID != "" {
 		selected, err := buildTypedSelectedWorkflow(r)

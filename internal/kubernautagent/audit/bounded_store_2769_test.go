@@ -117,17 +117,20 @@ var _ = Describe("#2769: bounded best-effort audit emission (BR-KA-267, AU-9)", 
 			defer close(hanging.unblock)
 
 			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
+			done := make(chan error, 1)
 			go func() {
-				defer close(done)
-				_ = store.StoreAudit(ctx, new2769Event())
+				done <- store.StoreAudit(ctx, new2769Event())
 			}()
 
 			Eventually(hanging.entered, 2*time.Second, 10*time.Millisecond).Should(Receive())
 			cancel()
 
 			select {
-			case <-done:
+			case storeErr := <-done:
+				// #2769 (CodeRabbit): the cancellation outcome is the contract —
+				// a nil return here would mean the event was still emitted for an
+				// abandoned request.
+				Expect(storeErr).To(MatchError(context.Canceled))
 			case <-time.After(2 * time.Second):
 				Fail("UT-KA-2769-003: StoreAudit ignored request-context cancellation")
 			}

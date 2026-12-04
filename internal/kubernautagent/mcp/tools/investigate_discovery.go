@@ -549,7 +549,12 @@ func extractDiscoveryResult(result *katypes.InvestigationResult) *mcpinternal.Wo
 		FullResult:           result,
 	}
 
-	if result.WorkflowID != "" {
+	// #2769 (CodeRabbit major): a failed discovery result can retain its
+	// WorkflowID (catalog-unavailable, self-correction exhaustion) — it is
+	// not a confirmed recommendation and must not be presented as one.
+	if result.WorkflowID != "" &&
+		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusFailed &&
+		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure {
 		dr.Recommended = &mcpinternal.DiscoveredWorkflow{
 			WorkflowID:      result.WorkflowID,
 			ExecutionBundle: result.ExecutionBundle,

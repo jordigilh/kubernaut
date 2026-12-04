@@ -1,0 +1,72 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agentsession_test
+
+import (
+	"encoding/json"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/internal/kubernautagent/agentsession"
+	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
+)
+
+// UT-AA-KA-2769-001 (#2769 CodeRabbit major, BR-KA-191/AU-3): a failed
+// discovery result can retain its WorkflowID (catalog-unavailable,
+// self-correction exhaustion — markWorkflowDiscoveryFailed only sets the
+// status). The AgentSession mapping boundary must demote that ID to the
+// rejected-proposal field so no consumer of status.result.selected_workflow
+// can treat an unconfirmed workflow as selected.
+var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selection demotion (#2769)", func() {
+	It("UT-AA-KA-2769-001: failed discovery retaining WorkflowID never surfaces as SelectedWorkflow", func() {
+		result := &katypes.InvestigationResult{
+			RCASummary:             "catalog unavailable mid-selection",
+			HumanReviewNeeded:      true,
+			HumanReviewReason:      "catalog_unavailable",
+			WorkflowID:             "wf-retained-2769",
+			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2769-001")
+
+		Expect(mapped.SelectedWorkflow).To(BeNil(),
+			"a failed discovery result must not produce SelectedWorkflow")
+		Expect(mapped.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusFailed))
+		Expect(mapped.NeedsHumanReview).To(BeTrue())
+		Expect(mapped.SelectionAssessment).NotTo(BeNil(),
+			"the rejected proposal is preserved for operator/audit context")
+		var assessment map[string]interface{}
+		Expect(json.Unmarshal(mapped.SelectionAssessment.Raw, &assessment)).To(Succeed())
+		Expect(assessment["proposed_workflow_id"]).To(Equal("wf-retained-2769"))
+	})
+
+	It("UT-AA-KA-2769-002: a genuinely selected workflow still maps to SelectedWorkflow (regression guard)", func() {
+		result := &katypes.InvestigationResult{
+			RCASummary:             "OOM fixed by memory bump",
+			WorkflowID:             "wf-selected-2769",
+			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2769-002")
+
+		Expect(mapped.SelectedWorkflow).NotTo(BeNil())
+		Expect(mapped.SelectedWorkflow.WorkflowID).To(Equal("wf-selected-2769"))
+	})
+})

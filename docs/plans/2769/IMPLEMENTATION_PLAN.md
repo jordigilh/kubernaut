@@ -54,10 +54,14 @@ handles `no_matching_workflows` (#2013).
 
 ## Implementation Steps (TDD)
 
-### Step 1 — Bound audit emission (defense-in-depth)
+### Step 1 — Bound audit emission (defense-in-depth, audit emission ONLY)
 The production audit path is already non-blocking (channel enqueue with
 drop-on-full), so this step is structural insurance against wiring drift, not
-the primary wedge fix (see Root Cause).
+the primary wedge fix (see Root Cause). NOTE: this bound covers audit
+emission only — it does NOT bound gate tool execution, the gate's LLM retry
+leg, or discovery-enrichment calls; those remain pending the live goroutine
+dump naming the wedge frame (the Step-4 gate logs will localize any
+recurrence).
 RED: UT — `StoreBestEffort`/`BoundedDSAuditStore.StoreAudit` returns within a bound even when
 the inner DS call blocks forever (hanging `AuditCreator` fake, assert caller not blocked /
 bounded by context). IT — gate path emits its audit event through the bounded path.

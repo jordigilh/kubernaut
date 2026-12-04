@@ -77,6 +77,13 @@ func (s *BoundedDSAuditStore) WriteBound() time.Duration { return s.bound }
 // error naming the deadline; the abandoned inner write keeps draining in the
 // background until its own (derived) context releases it.
 func (s *BoundedDSAuditStore) StoreAudit(ctx context.Context, event *AuditEvent) error {
+	// #2769 (CodeRabbit): reject an already-cancelled caller before the
+	// inner write starts — the buffered enqueue does not observe ctx, so an
+	// abandoned request would otherwise still emit its event.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("audit store write rejected, caller context done: %w", err)
+	}
+
 	boundedCtx, cancel := context.WithTimeout(ctx, s.bound)
 	defer cancel()
 

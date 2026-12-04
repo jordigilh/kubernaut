@@ -142,6 +142,12 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			}, mcpinternal.UserInfo{Username: "alice"})
 			Expect(err).NotTo(HaveOccurred())
 
+			By("asserting the failed selection is not presented as a recommendation (CodeRabbit major)")
+			driver := sessionMgr.getDriverResult
+			Expect(driver.DiscoveryResult).NotTo(BeNil())
+			Expect(driver.DiscoveryResult.Recommended).To(BeNil(),
+				"a failed discovery result retaining WorkflowID must not surface as Recommended")
+
 			Eventually(func(g Gomega) {
 				calls := autoMgr.getEmitCalls()
 				g.Expect(calls).To(HaveLen(1))

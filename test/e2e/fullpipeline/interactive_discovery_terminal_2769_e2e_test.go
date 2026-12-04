@@ -78,11 +78,18 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 		}, timeout, 5*time.Second).Should(Succeed())
 
 		By("Asserting the discovery concluded in the typed human-review state, not a recommendation")
-		var discoveryPayload map[string]interface{}
+		var discoveryPayload struct {
+			Response string `json:"response"`
+		}
 		Expect(json.Unmarshal([]byte(discoveryText), &discoveryPayload)).To(Succeed())
-		response, ok := discoveryPayload["response"].(string)
-		Expect(ok).To(BeTrue(), "discover_workflows response must be serialized JSON")
-		Expect(response).NotTo(ContainSubstring("oomkill-increase-memory"),
+		Expect(discoveryPayload.Response).NotTo(BeEmpty(), "discover_workflows must return a response payload")
+		// The typed exhaustion outcome: the mock submits the real workflow with
+		// permanently invalid parameters, so the result must be human review —
+		// never a recommendation payload (a catalog_unavailable failure would
+		// also pass a bare substring check, so assert the typed cause).
+		Expect(discoveryPayload.Response).To(ContainSubstring("needs_human_review"),
+			"self-correction exhaustion must surface the human-review state")
+		Expect(discoveryPayload.Response).NotTo(ContainSubstring("oomkill-increase-memory"),
 			"the exhausted selection must not surface a recommendation payload")
 
 		By("Querying the durable session_ended terminal event by RR correlation ID")
@@ -95,7 +102,18 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 
 			foundTerminal := false
 			for _, event := range resp.Data {
-				if strings.Contains(strings.ToLower(event.EventType), "session_ended") {
+				if !strings.Contains(strings.ToLower(event.EventType), "session_ended") {
+					continue
+				}
+				// #2769 (CodeRabbit): match the typed close reason, not just any
+				// session_ended event — the exhaustion path must close as
+				// workflow_discovery_failed:llm_parsing_error.
+				payload, marshalErr := json.Marshal(event.EventData)
+				if marshalErr != nil {
+					continue
+				}
+				if strings.Contains(string(payload), "workflow_discovery_failed") &&
+					strings.Contains(string(payload), "llm_parsing_error") {
 					foundTerminal = true
 					break
 				}
@@ -109,11 +127,15 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 		selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
 		defer selectCancel()
 		_, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
-			"rr_id":        rrName,
-			"action":       "select_workflow",
-			"workflow_id":  "wf-any-2769",
+			"rr_id":       rrName,
+			"action":      "select_workflow",
+			"workflow_id": "wf-any-2769",
 		})
-		Expect(selectErr).To(HaveOccurred(),
-			"select_workflow must fail after the terminal auto-close released the session")
+		// #2769 (CodeRabbit): match the released-session outcome specifically —
+		// an active session would also error on an unknown workflow ID
+		// (invalid_workflow), so a bare HaveOccurred would pass either way.
+		Expect(selectErr).To(HaveOccurred())
+		Expect(selectErr.Error()).To(ContainSubstring("No active interactive session"),
+			"select_workflow must fail with the released-session error (no_session), not invalid_workflow")
 	})
 })
