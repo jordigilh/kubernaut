@@ -179,12 +179,13 @@ var _ = Describe("BR-API-021: Console remediation-case dispatch (Issue #2757)", 
 
 	It("IT-AF-2757-ROUTER-LIST [SI-10]: rejects unknown and malformed list query parameters", func() {
 		handlerHTTP := rcMux(newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, nil, nil, auditor))
-		for _, query := range []string{"?cluster_id=local", "?phase=everything", "?limit=0", "?limit=9999", "?limit=", "?cursor=bogus", "?phase=Executing&phase=Failed"} {
+		for _, query := range []string{"?cluster_id=local", "?phase=everything", "?limit=0", "?limit=9999", "?limit=", "?cursor=bogus", "?phase=Executing&phase=Failed",
+			"?phase=", "?kind=", "?name=", "?cursor="} {
 			response := rcGet(handlerHTTP, "/api/v1/console/remediation-cases"+query)
 			Expect(response.Code).To(Equal(http.StatusBadRequest), "query %s must be rejected", query)
 			Expect(response.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 		}
-		Expect(auditor.events).To(HaveLen(7))
+		Expect(auditor.events).To(HaveLen(11))
 		for _, event := range auditor.events {
 			Expect(event.Detail["result_state"]).To(Equal("unavailable"))
 		}
@@ -255,19 +256,25 @@ var _ = Describe("BR-API-021: Console remediation-case dispatch (Issue #2757)", 
 		Expect(rejected.Code).To(Equal(http.StatusBadRequest))
 	})
 
-	It("IT-AF-2757-ROUTER-NEGFORGED [BR-CRD-001, AC-6]: forged rr_id / cross-case substitution attempts return not_found, never another case's data", func() {
+	It("IT-AF-2757-ROUTER-NEGFORGED [BR-CRD-001, AC-6]: forged rr_id / cross-case substitution attempts fail closed, never another case's data", func() {
 		requests := []rrv1alpha1.RemediationRequest{*rcRR("rr-alpha")}
 		handlerHTTP := rcMux(newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, requests, nil, auditor))
 
-		for _, path := range []string{
-			"/api/v1/console/remediation-cases/rr-Beta",
-			"/api/v1/console/remediation-cases/rr-alpha%2Fworkspace",
-			"/api/v1/console/remediation-cases/rr-unknown/workspace",
-		} {
-			response := rcGet(handlerHTTP, path)
-			Expect(response.Code).To(SatisfyAny(Equal(http.StatusNotFound), Equal(http.StatusBadRequest)), "path %s must fail closed", path)
-			Expect(response.Body.String()).NotTo(ContainSubstring(`"rr-alpha"`), "no other case's data may leak for %s", path)
-		}
+		By("An uppercase rr_id is a malformed reference (400)")
+		uppercase := rcGet(handlerHTTP, "/api/v1/console/remediation-cases/rr-Beta")
+		Expect(uppercase.Code).To(Equal(http.StatusBadRequest))
+		Expect(uppercase.Body.String()).NotTo(ContainSubstring(`"rr-alpha"`))
+
+		By("An encoded path separator is a malformed reference (400)")
+		encoded := rcGet(handlerHTTP, "/api/v1/console/remediation-cases/rr-alpha%2Fworkspace")
+		Expect(encoded.Code).To(Equal(http.StatusBadRequest))
+		Expect(encoded.Body.String()).NotTo(ContainSubstring(`"rr-alpha"`))
+
+		By("An unknown rr_id on the workspace route fails closed not_found (404)")
+		unknown := rcGet(handlerHTTP, "/api/v1/console/remediation-cases/rr-unknown/workspace")
+		Expect(unknown.Code).To(Equal(http.StatusNotFound))
+		Expect(unknown.Body.String()).To(ContainSubstring(`"state":"not_found"`))
+		Expect(unknown.Body.String()).NotTo(ContainSubstring(`"rr-alpha"`), "no other case's data may leak")
 	})
 
 	It("IT-AF-2757-ROUTER-CASE [SI-10, #2763 review]: a case literally named \"workspace\" dispatches to the case read, not the workspace route", func() {
@@ -367,7 +374,15 @@ var _ = Describe("BR-API-021: Console remediation-case router wiring", func() {
 	})
 
 	It("IT-AF-2757-ROUTER [BR-API-021]: keeps the remediation-case routes behind the configured authentication middleware", func() {
-		var authCalls int
+		// The middleware rejects WITHOUT calling next, so a route that
+		// bypassed the chain would reach the projection handler and trip
+		// the counter — a pass-through middleware could not detect an
+		// auth bypass on the exact routes (#2763 round-3 finding 7).
+		projectionReached := 0
+		consoleHandler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			projectionReached++
+			w.WriteHeader(http.StatusOK)
+		})
 		router, err := handler.NewRouter(handler.RouterConfig{
 			MetricsRegistry: metrics.NewRegistry(),
 			A2AHandler:      http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
@@ -376,20 +391,25 @@ var _ = Describe("BR-API-021: Console remediation-case router wiring", func() {
 				AgentCardHandler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),
 				BackendContract:  handler.BackendContractConfig{Incarnation: testBackendIncarnation},
 			},
-			AuthMiddleware: func(next http.Handler) http.Handler {
-				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-					authCalls++
-					next.ServeHTTP(w, r)
+			AuthMiddleware: func(http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					w.WriteHeader(http.StatusUnauthorized)
 				})
 			},
 			ReadyChecker:                  func() bool { return true },
-			ConsoleRemediationCaseHandler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }),
+			ConsoleRemediationCaseHandler: consoleHandler,
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/remediation-cases", http.NoBody))
-		Expect(recorder.Code).To(Equal(http.StatusOK))
-		Expect(authCalls).To(Equal(1))
+		for _, path := range []string{
+			"/api/v1/console/remediation-cases",
+			"/api/v1/console/remediation-cases/rr-alpha",
+			"/api/v1/console/remediation-cases/rr-alpha/workspace",
+		} {
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, path, http.NoBody))
+			Expect(recorder.Code).To(Equal(http.StatusUnauthorized), "the auth middleware must gate %s", path)
+		}
+		Expect(projectionReached).To(Equal(0), "no remediation-case route may reach the projection handler without passing the auth chain")
 	})
 })

@@ -48,6 +48,12 @@ const (
 
 // ConsoleRemediationCaseHandler serves the authenticated, same-origin
 // Console remediation-case read routes (Issue #2757, BR-API-021).
+//
+// Route shape note (#2763 round-3 finding 8): literal "." / ".." path
+// segments never reach this handler — http.ServeMux normalizes them with
+// a 301 redirect before dispatch. Percent-encoded dot segments (%2E) DO
+// reach the handler and are rejected with 400 by ValidateRRID; names
+// containing dots (rr.alpha) stay valid.
 type ConsoleRemediationCaseHandler struct {
 	service *remediationcase.Service
 	logger  logr.Logger
@@ -167,6 +173,14 @@ func parseRemediationCaseListFilters(r *http.Request) (remediationcase.Filters, 
 		Kind:   values.Get("kind"),
 		Name:   values.Get("name"),
 		Cursor: values.Get("cursor"),
+	}
+	// A SUPPLIED key with an empty value is a malformed request, not an
+	// omitted filter (#2763 round-3 finding 9); only genuinely absent
+	// keys keep their defaults.
+	for _, key := range []string{"phase", "kind", "name", "cursor"} {
+		if supplied, present := values[key]; present && supplied[0] == "" {
+			return remediationcase.Filters{}, fmt.Errorf("%w: %s must not be empty when supplied", remediationcase.ErrInvalidQuery, key)
+		}
 	}
 	if rawLimit, present := values["limit"]; present {
 		// Presence, not emptiness, decides: an explicitly requested empty

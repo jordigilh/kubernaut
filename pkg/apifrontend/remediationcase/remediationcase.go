@@ -133,8 +133,13 @@ type Authorizer interface {
 }
 
 // Dependencies are the narrow source and authorization seams used by
-// Service. Every source may be nil: the corresponding read then fails
-// closed state-only unavailable, never a local fallback.
+// Service. The RR request source and session source are REQUIRED seams:
+// when nil, the corresponding read fails closed state-only unavailable,
+// never a local fallback. The Audit source is deliberately OPTIONAL: a
+// nil DS client is the valid nil-DS deployment — the case read stays
+// success with the RR-recorded attribution and an explicit
+// audit_recorded not-recorded marker (only a RUNTIME DS failure degrades
+// the read to partial).
 type Dependencies struct {
 	Requests   RequestSource
 	Sessions   SessionSource
@@ -882,9 +887,12 @@ func validPhase(phase string) bool {
 	return false
 }
 
-// boundedToken accepts a PascalCase-ish Kubernetes kind token.
+// boundedToken accepts a PascalCase-ish Kubernetes kind token with
+// charset sanity but NO length cap: the list returns stored target kinds
+// whose CRD field carries no length limit, so the filter must accept
+// every projectable kind (#2763 round-3 finding 12).
 func boundedToken(value string) bool {
-	if value == "" || len(value) > maxRRIDLength {
+	if value == "" {
 		return false
 	}
 	for _, r := range value {
@@ -1053,6 +1061,14 @@ func decodeCursor(cursor string) (int, error) {
 	offset, err := strconv.Atoi(offsetDigits)
 	if err != nil || offset < 0 {
 		return 0, errors.New("cursor offset is invalid")
+	}
+	if offset == 0 {
+		// A SUPPLIED cursor must advance past the first page: server-issued
+		// continuations always encode an offset of at least one row, so
+		// v1:0 is a malformed hand-crafted cursor, not a first-page
+		// request (an omitted cursor is the first page, #2763 round-3
+		// finding 13).
+		return 0, errors.New("cursor offset must advance past the first page")
 	}
 	return offset, nil
 }

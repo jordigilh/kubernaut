@@ -27,8 +27,8 @@ List service:
 - UT-AF-2757-LIST-006 unavailable — K8s client error → state unavailable, no partial rows
 - UT-AF-2757-LIST-007 provenance — source + observed_at always present on non-error states
 - UT-AF-2757-QUERY-001 invalid cursor → rejected, no data
-- UT-AF-2757-QUERY-002 unknown query param → rejected (clusterread query-rejection pattern)
-- UT-AF-2757-QUERY-003 oversized/unbounded limit → clamped or rejected
+- UT-AF-2757-QUERY-002 known parameter with an INVALID value (e.g. phase=Everything) and unknown parameter NAMES are each rejected with 400 (two distinct malformed shapes; clusterread query-rejection pattern)
+- UT-AF-2757-QUERY-003 oversized/unbounded limit → REJECTED with 400 (an explicitly out-of-bounds limit is a malformed request, never clamped; the service clamps only defensively for in-process callers)
 - UT-AF-2757-QUERY-004 malformed rr_id path param (case + workspace reads) → rejected before authz and backend call, state-only response
 - UT-AF-2757-INDEX-001 cache-index wiring — service lists IS via FieldIndexRRName; fake-client UT setup uses WithIndex (sa_guard_test.go:117-118 pattern); missing index fails the test, not silently
 
@@ -44,7 +44,7 @@ Case service:
 - UT-AF-2757-CASE-010 DS enrichment positive path — successful bounded (200-event cap) QueryCorrelationAuditEvents join adds attribution.audit_recorded{initiator, acting_users[], truncated} with merge/dedupe semantics vs operator_audit; when the DS page reports HasMore, truncated=true and state=partial; field-level exposure assertion (no fields beyond the envelope contract)
 - UT-AF-2757-CASE-011 malformed rr_id — rejected before authz/backend call, state-only response (SI-10, clusterread path-validation pattern)
 - UT-AF-2757-AUTH-001 nil user / service account → forbidden before any backend call
-- UT-AF-2757-AUTH-002 authorizer error → deny-by-default forbidden, no data or counts
+- UT-AF-2757-AUTH-002 authorizer error → authorization INFRASTRUCTURE failure fails closed `unavailable` (not forbidden), no data or counts
 
 Workspace service (three DISTINCT absence outcomes — one state is never accepted in place of another: an existing RR with no candidate sessions is `missing` (200, verification.outcome=missing); a selected session failing the owner-UID predicate is `unverified` (200, verification.outcome=unverified); an unknown RR is `not_found` (404 state-only envelope)):
 - UT-AF-2757-WS-001 verified — single session, IS-specific predicate (ownerRef GVK+Name+UID vs spec.remediationRequestRef, **no Controller requirement**) matches the real non-controller ownerRef shape; fixture mirrors session/service.go setRROwnerReference output
@@ -54,7 +54,7 @@ Workspace service (three DISTINCT absence outcomes — one state is never accept
 - UT-AF-2757-WS-007 disambiguation — multiple candidates with exactly one non-terminal (Active/Disconnected, takeover shape: deterministic is-{rrName} + takeover CRD) → that session wins disambiguation; verification outcome then follows the predicate (fixture carries a matching ownerRef → verified); all-terminal multiple → unverified. Variant: no-ownerRef disambiguation winner → unverified (backfill gap wins nothing)
 - UT-AF-2757-WS-004 forged reference — session whose ownerRef or spec.remediationRequestRef carries a UID/GVK/name mismatch (the actual forgery vector) → unverified, no data (never missing and never verified)
 - UT-AF-2757-WS-005 exposure boundary — response contains ONLY rr_id/name/phase/created_at/verification; no UserIdentity sub, no lease holder (field-level assertion)
-- UT-AF-2757-WS-005b rr_id echo — workspace envelope carries exactly the requested rr_id; mismatch fails closed missing
+- UT-AF-2757-WS-005b rr_id echo — workspace envelope carries exactly the requested rr_id; an unknown rr_id fails closed `not_found` (404 state-only envelope; `missing` is reserved for an existing RR with no candidate sessions)
 - UT-AF-2757-WS-006 unavailable — K8s error → unavailable; also `Healthy=false` with a failed bounded fresh `WaitForCacheSync` → `unavailable`, no data (readiness gate; recoverable when a later sync succeeds)
 
 ## Integration tests

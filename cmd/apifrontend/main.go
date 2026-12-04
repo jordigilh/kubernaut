@@ -991,7 +991,12 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 		// Assign the source interfaces only for non-nil concrete values: a
 		// nil pointer boxed in the interface defeats the service's
 		// nil-source guard and panics on the first read instead of failing
-		// closed unavailable (CodeRabbit #2752 pattern).
+		// closed unavailable (CodeRabbit #2752 pattern). Note the asymmetry:
+		// the RR request source is REQUIRED (nil fails every list/case read
+		// closed unavailable), while the DS audit source is deliberately
+		// OPTIONAL (nil is the valid nil-DS deployment — case reads stay
+		// success with an audit_recorded not-recorded marker; only runtime
+		// DS failures degrade to partial).
 		if p.HDeps.Backends.RemediationCaseRequestSource != nil {
 			deps.Requests = p.HDeps.Backends.RemediationCaseRequestSource
 		}

@@ -404,23 +404,38 @@ func caseNames(cases []remediationcase.CaseSummary) []string {
 var _ = Describe("BR-API-021: Console remediation-case query validation (SI-10)", func() {
 	It("UT-AF-2757-QUERY-001 [SI-10]: an invalid cursor is rejected with no data", func() {
 		svc := newService([]rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil)}, nil, nil, nil)
-		for _, cursor := range []string{"not-a-cursor", "v1:+1", "v1:-1", "v1:", "v1:abc", "v1:1.5"} {
+		for _, cursor := range []string{"not-a-cursor", "v1:+1", "v1:-1", "v1:", "v1:abc", "v1:1.5", "v1:0"} {
 			page, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Cursor: cursor})
 			Expect(err).To(MatchError(remediationcase.ErrInvalidQuery), "cursor %q must be rejected", cursor)
 			Expect(page.Cases).To(BeEmpty())
 			Expect(string(page.State)).To(Equal("unavailable"))
 		}
 
-		By("A well-formed forward cursor still resolves")
+		By("A well-formed forward cursor past a one-row collection resolves as an exhausted success page")
+		// Distinct from a first-page empty: a supplied cursor past the end
+		// is paging drift over a re-listed snapshot, so the state is
+		// exactly success with no rows and no continuation (#2763
+		// round-3 finding 10).
 		page, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Cursor: "v1:1"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(string(page.State)).To(SatisfyAny(Equal("success"), Equal("empty")))
+		Expect(string(page.State)).To(Equal("success"))
+		Expect(page.Cases).To(BeEmpty())
+		Expect(page.Paging.HasMore).To(BeFalse())
+		Expect(page.Paging.NextCursor).To(BeEmpty())
 	})
 
 	It("UT-AF-2757-QUERY-002 [SI-10]: an unknown query value (invalid phase) is rejected server-side", func() {
 		svc := newService([]rrv1alpha1.RemediationRequest{*newRR("rr-alpha", nil)}, nil, nil, nil)
 		_, err := svc.ListCases(context.Background(), alice, remediationcase.Filters{Phase: "Everything"})
 		Expect(err).To(MatchError(remediationcase.ErrInvalidQuery))
+
+		By("The kind filter accepts every projectable stored kind (no length cap, #2763 round-3 finding 12)")
+		longKind := make([]byte, 300)
+		for i := range longKind {
+			longKind[i] = 'K'
+		}
+		Expect(remediationcase.ValidateFilters(remediationcase.Filters{Kind: string(longKind)})).To(Succeed(),
+			"the CRD's ResourceIdentifier.Kind has no length limit, so the filter must not reject a storable kind")
 	})
 
 	It("UT-AF-2757-QUERY-003 [SI-10]: an out-of-bounds limit is rejected", func() {

@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -255,6 +256,44 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		By("The readiness gate consults the healthy flag first, then the fresh sync")
 		Expect(source.Ready(context.Background())).To(BeTrue())
 		Expect(syncCalls).To(Equal(2), "a healthy cache must not re-sync")
+	})
+
+	It("IT-AF-2757-WIRING-WS [BR-CRD-001]: the background cache-sync retry recovers readiness without any workspace read (#2763 round-3)", func() {
+		// A not-ready pod is removed from Service endpoints by /readyz and
+		// receives no traffic, so the in-read fallback sync can never
+		// fire. The background retry loop must re-admit the pod on its
+		// own — proven here with NO request-path involvement at all.
+		healthy := &atomic.Bool{}
+		syncAttempts := 0
+		retryCache := &seamCacheStub{waitForSync: func(context.Context) bool {
+			syncAttempts++
+			return syncAttempts >= 2 // first retry fails, second succeeds
+		}}
+
+		retryCtx, retryCancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			sessionCacheSyncRetryEvery(retryCtx, retryCache, healthy, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
+		}()
+
+		Eventually(healthy.Load, 5*time.Second, 5*time.Millisecond).Should(BeTrue(),
+			"the background retry must flip the shared /readyz flag with no request in flight")
+		Expect(syncAttempts).To(Equal(2), "the loop retries a failed sync instead of giving up")
+		retryCancel()
+		Eventually(done, 5*time.Second).Should(BeClosed(), "the retry loop stops on manager shutdown")
+
+		By("The fast path: an already-healthy flag stops the loop without any sync")
+		healthyFast := &atomic.Bool{}
+		healthyFast.Store(true)
+		fastCache := &seamCacheStub{waitForSync: func(context.Context) bool {
+			Fail("an already-healthy cache must never be re-synced by the retry loop")
+			return true
+		}}
+		fastCtx, fastCancel := context.WithCancel(context.Background())
+		go sessionCacheSyncRetryEvery(fastCtx, fastCache, healthyFast, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
+		time.Sleep(30 * time.Millisecond)
+		fastCancel()
 	})
 })
 

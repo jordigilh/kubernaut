@@ -86,6 +86,17 @@ var _ = Describe("IT-AF-2757-OPENAPI: Console remediation case OpenAPI contract"
 		Expect(caseRecord).To(HaveKeyWithValue("id", "rr-alpha"))
 		Expect(schema.VisitJSON(body)).To(Succeed(), "the served case must match the documented schema")
 
+		By("The state/completeness pair constraint rejects success+partial (#2763 round-3 finding 2)")
+		const partialCompleteness = "partial"
+		mismatched := decodeConsoleBody(response)
+		mismatched["completeness"] = partialCompleteness
+		Expect(schema.VisitJSON(mismatched)).NotTo(Succeed(),
+			"completeness=partial is only valid together with state=partial; a success+partial body violates the contract")
+		mismatchedPartial := decodeConsoleBody(response)
+		mismatchedPartial["state"] = partialCompleteness
+		mismatchedPartial["completeness"] = partialCompleteness
+		Expect(schema.VisitJSON(mismatchedPartial)).To(Succeed(), "the (partial, partial) pair stays valid")
+
 		caseRecord["undocumented_field"] = undocumentedFieldValue
 		Expect(schema.VisitJSON(body)).NotTo(Succeed())
 	})

@@ -269,7 +269,61 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, fu
 			logger.Error(nil, "session controller cache sync failed — session health degraded")
 		}
 	}()
+	// #2763 round-3 finding 1: recovery must not depend on any request.
+	// The in-read fallback sync (remediationcase.ManagerSessionSource.Ready)
+	// only fires when a Console workspace read arrives — but a not-ready
+	// pod is removed from Service endpoints by /readyz and receives no
+	// traffic, so that fallback can never run. This background retry loop
+	// re-admits the pod without traffic: it periodically retries the
+	// bounded cache sync until it succeeds, then flips the shared healthy
+	// flag (the same one /readyz reads). It exits immediately once healthy
+	// (the fast path: the one-shot 60s startup sync above succeeded) and
+	// on manager shutdown.
+	go sessionCacheSyncRetry(mgrCtx, mgr, healthy, logger)
 	return healthy, mgrCancel
+}
+
+// sessionCacheSyncRetryInterval is the bounded retry cadence; the timeout
+// bounds each individual sync attempt.
+const (
+	sessionCacheSyncRetryInterval = 30 * time.Second
+	sessionCacheSyncRetryTimeout  = 10 * time.Second
+)
+
+// sessionCacheSyncRetry periodically retries the session cache sync until
+// it succeeds, flipping the shared readiness flag so /readyz re-admits
+// the pod (no request-path coupling). It stops as soon as the flag is
+// healthy (startup sync succeeded — the fast path) or the manager context
+// is cancelled.
+func sessionCacheSyncRetry(ctx context.Context, mgr ctrl.Manager, healthy *atomic.Bool, logger logr.Logger) {
+	sessionCacheSyncRetryEvery(ctx, mgr.GetCache(), healthy, sessionCacheSyncRetryInterval, sessionCacheSyncRetryTimeout, logger)
+}
+
+// sessionCacheSyncRetryEvery is the injectable-cadence core of the retry
+// loop, so the recovery behavior is unit-testable without waiting 30s.
+func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy *atomic.Bool, interval, timeout time.Duration, logger logr.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if healthy.Load() {
+				// Fast path preserved: the one-shot startup sync completed
+				// within its 60s window; no retries are needed.
+				return
+			}
+			syncCtx, syncCancel := context.WithTimeout(ctx, timeout)
+			synced := cache.WaitForCacheSync(syncCtx)
+			syncCancel()
+			if synced {
+				healthy.Store(true)
+				logger.Info("session controller cache synced (background retry) — readiness recovered without traffic")
+				return
+			}
+		}
+	}
 }
 
 // preflightSessionChecks runs diagnostic checks before starting the session

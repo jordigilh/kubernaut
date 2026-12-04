@@ -901,10 +901,14 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: Opaque forward cursor from a previous page's next_cursor
+          description: |
+            Opaque forward cursor from a previous page's next_cursor.
+            Server-issued continuations always advance at least one row;
+            a supplied v1:0 is rejected (an omitted cursor is the first
+            page).
           schema:
             type: string
-            pattern: "^v1:[0-9]+$"
+            pattern: "^v1:[1-9][0-9]*$"
       responses:
         "200":
           description: Filtered, paged case summaries (state empty on a first page with no matching cases)
@@ -963,7 +967,10 @@ paths:
           description: |
             Exact remediation request name (no partial or latest
             resolution). The pattern bounds the character set; bare "."
-            and ".." references are additionally rejected server-side.
+            and ".." references never reach the handler — the router
+            normalizes literal dot segments with a 301 redirect — while
+            percent-encoded dot segments (%2E) reach the handler and are
+            rejected with 400.
           schema:
             type: string
             minLength: 1
@@ -1036,7 +1043,10 @@ paths:
           description: |
             Exact remediation request name (no partial or latest
             resolution). The pattern bounds the character set; bare "."
-            and ".." references are additionally rejected server-side.
+            and ".." references never reach the handler — the router
+            normalizes literal dot segments with a 301 redirect — while
+            percent-encoded dot segments (%2E) reach the handler and are
+            rejected with 400.
           schema:
             type: string
             minLength: 1
@@ -1726,7 +1736,8 @@ components:
           maximum: 200
         next_cursor:
           type: string
-          pattern: "^v1:[0-9]+$"
+          pattern: "^v1:[1-9][0-9]*$"
+          description: Server-issued continuation; always advances at least one row past the served page
         has_more:
           type: boolean
           description: Conservative — true whenever the page is full and further-row existence is unknown
@@ -1975,6 +1986,19 @@ components:
           $ref: "#/components/schemas/ConsoleRemediationCaseAttribution"
 
     ConsoleRemediationCaseDetail:
+      description: |
+        Typed exact-reference response envelope. state and completeness
+        only ever appear as the pairs (success, complete) or (partial,
+        partial) — completeness=partial is emitted only together with
+        state=partial (the degraded DS attribution enrichment); the
+        conditional constraints below enforce that coupling.
+      allOf:
+        - $ref: "#/components/schemas/ConsoleRemediationCaseDetailBase"
+        - oneOf:
+            - $ref: "#/components/schemas/ConsoleRemediationCaseDetailSuccess"
+            - $ref: "#/components/schemas/ConsoleRemediationCaseDetailPartial"
+
+    ConsoleRemediationCaseDetailBase:
       type: object
       required: [state, source, observed_at, freshness, completeness, case]
       additionalProperties: false
@@ -1997,9 +2021,32 @@ components:
         completeness:
           type: string
           enum: [complete, partial]
-          description: partial only ever appears together with state=partial (degraded DS attribution enrichment)
         case:
           $ref: "#/components/schemas/ConsoleRemediationCaseRecord"
+
+    ConsoleRemediationCaseDetailSuccess:
+      type: object
+      description: The success pair — completeness is complete
+      required: [state, completeness]
+      properties:
+        state:
+          type: string
+          enum: [success]
+        completeness:
+          type: string
+          enum: [complete]
+
+    ConsoleRemediationCaseDetailPartial:
+      type: object
+      description: The partial pair — a degraded DS attribution enrichment
+      required: [state, completeness]
+      properties:
+        state:
+          type: string
+          enum: [partial]
+        completeness:
+          type: string
+          enum: [partial]
 
     ConsoleRemediationWorkspaceRecord:
       type: object
