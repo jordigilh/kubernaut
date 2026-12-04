@@ -48,6 +48,10 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 
 		Expect(mapped.SelectedWorkflow).To(BeNil(),
 			"a failed discovery result must not produce SelectedWorkflow")
+		// #2771 (CodeRabbit): the failure status must outrank the retained
+		// WorkflowID in the typed-outcome fallback — the demotion must not
+		// leave a stale workflow_selected behind.
+		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed))
 		Expect(mapped.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusFailed))
 		Expect(mapped.NeedsHumanReview).To(BeTrue())
 		Expect(mapped.SelectionAssessment).NotTo(BeNil(),
@@ -68,5 +72,7 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 
 		Expect(mapped.SelectedWorkflow).NotTo(BeNil())
 		Expect(mapped.SelectedWorkflow.WorkflowID).To(Equal("wf-selected-2769"))
+		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeWorkflowSelected),
+			"a completed_selected result keeps the workflow_selected outcome (regression guard)")
 	})
 })

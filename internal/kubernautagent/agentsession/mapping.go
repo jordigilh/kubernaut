@@ -412,6 +412,14 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 	switch {
 	case r.Cancelled:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeCancelled
+	// #2771 (CodeRabbit): an explicit failure status outranks a retained
+	// WorkflowID — a failed result can still carry the ID
+	// (catalog-unavailable, self-correction exhaustion), and demoting the
+	// selection further down must not leave a stale workflow_selected
+	// terminal outcome behind.
+	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure:
+		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
 	case r.WorkflowID != "":
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowSelected
 	case r.InvestigationOutcome == katypes.InvestigationOutcomeProblemResolved:
@@ -420,8 +428,6 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 		// This is the only legacy-compatible no-match projection: the
 		// phase-aware discovery gate is explicit.
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeNoMatchingWorkflows
-	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed:
-		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
 	default:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
 	}
