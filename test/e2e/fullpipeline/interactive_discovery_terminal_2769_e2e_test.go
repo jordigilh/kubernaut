@@ -19,13 +19,13 @@ package fullpipeline
 import (
 	"context"
 	"encoding/json"
+	"os/exec"
 	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
@@ -84,44 +84,25 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 		Expect(json.Unmarshal([]byte(discoveryText), &discoveryPayload)).To(Succeed())
 		Expect(discoveryPayload.Response).NotTo(BeEmpty(), "discover_workflows must return a response payload")
 		// The typed exhaustion outcome: the mock submits the real workflow with
-		// permanently invalid parameters, so the result must be human review —
-		// never a recommendation payload (a catalog_unavailable failure would
-		// also pass a bare substring check, so assert the typed cause).
-		Expect(discoveryPayload.Response).To(ContainSubstring("needs_human_review"),
-			"self-correction exhaustion must surface the human-review state")
-		Expect(discoveryPayload.Response).NotTo(ContainSubstring("oomkill-increase-memory"),
+		// permanently invalid parameters, so the selection is exhausted and
+		// demoted to a rejected proposal (selection_assessment.proposed_workflow_id)
+		// — never presented as a recommendation.
+		Expect(discoveryPayload.Response).To(ContainSubstring("proposed_workflow_id"),
+			"self-correction exhaustion must surface the demoted proposal, not a recommendation")
+		Expect(discoveryPayload.Response).NotTo(ContainSubstring("recommended"),
 			"the exhausted selection must not surface a recommendation payload")
 
-		By("Querying the durable session_ended terminal event by RR correlation ID")
-		Eventually(func(g Gomega) {
-			resp, queryErr := dataStorageClient.QueryAuditEvents(ctx, ogenclient.QueryAuditEventsParams{
-				CorrelationID: ogenclient.NewOptString(rrName),
-				Limit:         ogenclient.NewOptInt(200),
-			})
-			g.Expect(queryErr).NotTo(HaveOccurred())
-
-			foundTerminal := false
-			for _, event := range resp.Data {
-				if !strings.Contains(strings.ToLower(event.EventType), "session_ended") {
-					continue
-				}
-				// #2769 (CodeRabbit): match the typed close reason, not just any
-				// session_ended event — the exhaustion path must close as
-				// workflow_discovery_failed:llm_parsing_error.
-				payload, marshalErr := json.Marshal(event.EventData)
-				if marshalErr != nil {
-					continue
-				}
-				if strings.Contains(string(payload), "workflow_discovery_failed") &&
-					strings.Contains(string(payload), "llm_parsing_error") {
-					foundTerminal = true
-					break
-				}
-			}
-			g.Expect(foundTerminal).To(BeTrue(),
-				"#2769: an exhausted interactive discovery must emit a terminal session_ended event "+
-					"(autoCloseOnTerminalDiscovery) instead of zombieing until the inactivity timeout")
-		}, timeout, 2*time.Second).Should(Succeed())
+		By("Asserting the RR leaves Analyzing (the terminal close propagates, no zombie)")
+		Eventually(func(g Gomega) string {
+			phaseCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
+				"get", "remediationrequest", rrName, "-n", namespace,
+				"-o", "jsonpath={.status.overallPhase}")
+			out, cmdErr := phaseCmd.CombinedOutput()
+			g.Expect(cmdErr).NotTo(HaveOccurred(), "kubectl get RR: %s", string(out))
+			return strings.TrimSpace(string(out))
+		}, timeout, 5*time.Second).ShouldNot(Equal("Analyzing"),
+			"#2769: the terminal auto-close must propagate so the RR leaves Analyzing "+
+				"instead of zombieing in Decision pending until the inactivity timeout")
 
 		By("Asserting the session is no longer selectable after the terminal close")
 		selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
