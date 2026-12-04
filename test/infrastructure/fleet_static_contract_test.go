@@ -24,6 +24,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	yamlv3 "gopkg.in/yaml.v3"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/util/yaml"
 )
@@ -130,6 +131,19 @@ var _ = Describe("Fleet static operator contract", func() {
 		Expect(target).To(HaveLen(2))
 		Expect(string(target[1])).To(MatchRegexp(`APIVersion:\s*"v1"`))
 		Expect(string(target[1])).To(MatchRegexp(`Kind:\s*"Pod"`))
+	})
+
+	It("UT-2758-CR-STATIC-001 [BR-PLATFORM-014]: checked-in Fleet CR omits scopeCheck for the operator-main CRD used by CI lanes", func() {
+		fixture := filepath.Join(getProjectRoot(), "test", "fixtures", "operator", "kubernaut-fleet.yaml")
+		manifest, err := RenderStaticOperatorCRManifest(fixture, nil)
+		Expect(err).NotTo(HaveOccurred())
+		var renderedCR operatorCRManifest
+		Expect(yamlv3.Unmarshal([]byte(manifest), &renderedCR)).To(Succeed())
+		Expect(renderedCR.Spec.Fleet).NotTo(BeNil())
+		// CI fleet lanes run the operator built from main (post-#647,
+		// fb8a3f0), whose CRD has no scopeCheck field: kubectl's strict
+		// decoding rejects the CR outright if the field is present.
+		Expect(renderedCR.Spec.Fleet.ScopeCheck).To(BeNil())
 	})
 
 	It("UT-2492-CR-STATIC-001 [BR-FLEET-004]: renders the checked-in Fleet CR without dynamic EAIGW names", func() {

@@ -655,9 +655,28 @@ type operatorNotificationSpec struct{}
 type operatorAuthWebhookSpec struct{}
 
 type operatorFleetSpec struct {
-	Enabled    bool                     `yaml:"enabled"`
-	MCPGateway operatorFleetGatewaySpec `yaml:"mcpGateway"`
-	OAuth2     operatorFleetOAuth2Spec  `yaml:"oauth2"`
+	Enabled    bool                         `yaml:"enabled"`
+	MCPGateway operatorFleetGatewaySpec     `yaml:"mcpGateway"`
+	OAuth2     operatorFleetOAuth2Spec      `yaml:"oauth2"`
+	ScopeCheck *operatorFleetScopeCheckSpec `yaml:"scopeCheck,omitempty"`
+}
+
+// operatorFleetScopeBackendFMC is the only scope-check backend this renderer
+// can fully specify: the demo stack deploys FMC, and acm would additionally
+// require scopeCheck.acm.endpoint and scopeCheck.acm.tokenSecretRef
+// (verified against kubernaut-operator ad80481, internal/resources/
+// validation.go validateFleetScopeCheck: backend=acm rejects a missing
+// scopeCheck.acm block, endpoint, or tokenSecretRef).
+const operatorFleetScopeBackendFMC = "fleetmetadatacache"
+
+// operatorFleetScopeCheckSpec mirrors the pre-#647 operator's (#2758)
+// spec.fleet.scopeCheck contract: backend selects the federated scope-check
+// resolver. kubernaut-operator#647 (fb8a3f0) removed the field from the CRD,
+// so it is only rendered when the caller explicitly targets an operator that
+// still has it (the demo's pinned ad80481) — a CR carrying scopeCheck is
+// rejected outright by kubectl's strict decoding against the post-#647 CRD.
+type operatorFleetScopeCheckSpec struct {
+	Backend string `yaml:"backend"`
 }
 
 type operatorFleetGatewaySpec struct {
@@ -730,7 +749,28 @@ func validateOperatorCROptions(options *OperatorCROptions) error {
 	if options.Fleet != nil && options.Fleet.Enabled && options.Fleet.WriteCredentialsSecret == "" {
 		return errors.New("fleet kubernaut CR requires a write OAuth2 Secret")
 	}
+	if options.Fleet != nil && options.Fleet.Enabled {
+		if err := validateOperatorFleetScopeBackend(options.Fleet); err != nil {
+			return err
+		}
+	}
 	return validateOperatorAPIFrontend(options)
+}
+
+// validateOperatorFleetScopeBackend validates an explicitly chosen
+// scope-check backend. Empty means omit spec.fleet.scopeCheck entirely — the
+// contract of post-#647 operators (kubernaut-operator#647, fb8a3f0, removed
+// the field from the CRD; kubectl strict decoding rejects a CR that carries
+// it). Callers targeting the demo's pinned pre-#647 operator (ad80481), which
+// requires the field, set ScopeBackend explicitly.
+func validateOperatorFleetScopeBackend(fleet *OperatorFleetOptions) error {
+	if fleet.ScopeBackend == "" {
+		return nil
+	}
+	if fleet.ScopeBackend != operatorFleetScopeBackendFMC {
+		return fmt.Errorf("fleet kubernaut CR supports only the fleetmetadatacache scope-check backend, got %q; acm additionally requires scopeCheck.acm endpoint and token Secret references this renderer does not provision", fleet.ScopeBackend)
+	}
+	return nil
 }
 
 func validateOperatorAPIFrontend(options *OperatorCROptions) error {
@@ -890,7 +930,11 @@ func applyOperatorCRFeatureOverrides(spec *operatorCRSpec, options OperatorCROpt
 		return err
 	}
 	if options.Fleet != nil && options.Fleet.Enabled {
-		spec.Fleet = &operatorFleetSpec{Enabled: true, MCPGateway: operatorFleetGatewaySpec{Endpoint: options.Fleet.GatewayEndpoint, Type: options.Fleet.GatewayType, Namespace: options.Fleet.GatewayNamespace}, OAuth2: operatorFleetOAuth2Spec{TokenURL: options.Fleet.TokenURL, CredentialsSecretRef: options.Fleet.ReadCredentialsSecret, Scopes: options.Fleet.Scopes}}
+		var scopeCheck *operatorFleetScopeCheckSpec
+		if options.Fleet.ScopeBackend != "" {
+			scopeCheck = &operatorFleetScopeCheckSpec{Backend: options.Fleet.ScopeBackend}
+		}
+		spec.Fleet = &operatorFleetSpec{Enabled: true, MCPGateway: operatorFleetGatewaySpec{Endpoint: options.Fleet.GatewayEndpoint, Type: options.Fleet.GatewayType, Namespace: options.Fleet.GatewayNamespace}, OAuth2: operatorFleetOAuth2Spec{TokenURL: options.Fleet.TokenURL, CredentialsSecretRef: options.Fleet.ReadCredentialsSecret, Scopes: options.Fleet.Scopes}, ScopeCheck: scopeCheck}
 		spec.WorkflowExecution = &operatorWorkflowExecutionSpec{Fleet: &operatorWorkflowFleetSpec{OAuth2CredentialsSecretRef: options.Fleet.WriteCredentialsSecret}}
 	}
 	return nil
@@ -3089,7 +3133,6 @@ func operatorFleetOptionsFromDeploy(options *FleetDeployOptions) *OperatorFleetO
 		GatewayEndpoint:        options.MCPGatewayEndpoint,
 		GatewayType:            options.MCPGatewayType,
 		GatewayNamespace:       options.MCPGatewayNamespace,
-		ScopeBackend:           "fleetmetadatacache",
 		ReadCredentialsSecret:  options.OAuth2CredentialsSecret,
 		WriteCredentialsSecret: options.WEOAuth2CredentialsSecret,
 		TokenURL:               options.OAuth2TokenURL,
