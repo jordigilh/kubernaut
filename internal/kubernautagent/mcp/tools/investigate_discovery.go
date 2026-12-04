@@ -164,11 +164,14 @@ func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, w
 	if reason == "" {
 		return
 	}
+	if t.httpCompleter == nil {
+		// #2769 review: check the completer BEFORE StopTracking — stopping
+		// the inactivity tracker and then bailing would leave an active
+		// session with no tracker and no janitor untrack.
+		return
+	}
 	if t.timeoutTracker != nil {
 		t.timeoutTracker.StopTracking(sessionID)
-	}
-	if t.httpCompleter == nil {
-		return
 	}
 	autoMgr := t.autoMgr
 	completer := t.httpCompleter
@@ -226,6 +229,11 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 		workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
 	if terminalFailure && len(workflowResult.AlternativeWorkflows) == 0 &&
 		(workflowResult.HumanReviewNeeded || nothingSelectable) {
+		// Vocabulary coupling (#2769 review): the HumanReviewReason literal
+		// is appended as the close-reason suffix and surfaces in
+		// session_ended events, AF phase strings, and session.Reason —
+		// consumers treat it as free-form (verified), but new reason
+		// literals inherit this path.
 		reason := "workflow_discovery_failed"
 		if workflowResult.HumanReviewReason != "" {
 			reason += ":" + workflowResult.HumanReviewReason
@@ -595,12 +603,13 @@ func (t *InvestigateTool) resolveWorkflowName(ctx context.Context, workflowID st
 			"workflow_id", workflowID, "error", err)
 		return ""
 	}
-	// #2769: the cache-layer GetWorkflowByID contract is (nil, nil) for
-	// not-found (workflowcatalog/cache.go). A discovery result can carry a
-	// workflow ID the catalog no longer serves (failed selection, catalog
-	// turnover between discovery and enrichment) — dereferencing it panicked
-	// the discover_workflows handler. Name enrichment is cosmetic: degrade
-	// to the raw ID, never crash the session.
+	// #2769: defense-in-depth for WorkflowCatalog implementations that follow
+	// the cache layer's (nil, nil) not-found convention
+	// (workflowcatalog/cache.go). The production adapter converts not-found
+	// to an error before it reaches this interface, but a discovery result
+	// can carry a workflow ID any implementation may not resolve — name
+	// enrichment is cosmetic, so degrade to the raw ID, never crash the
+	// session.
 	if wf == nil {
 		t.logger.V(1).Info("workflow not found in catalog for name enrichment; keeping workflow_id",
 			"workflow_id", workflowID)

@@ -160,6 +160,12 @@ type mockWorkflowCatalog struct {
 	err      error
 }
 
+// mockWorkflowCatalog note (#2769 review fixture-fidelity): returning
+// (nil, nil) on lookup mirrors the CACHE layer's not-found convention
+// (workflowcatalog/cache.go); the production adapter the tool actually
+// consumes converts not-found to an error (adapters.go). resolveWorkflowName
+// handles both shapes — the ITs deliberately exercise the (nil, nil) shape
+// as the defense-in-depth proof.
 func (m *mockWorkflowCatalog) GetWorkflowByID(_ context.Context, workflowID string) (*mcptools.CatalogWorkflow, error) {
 	return m.workflow, m.err
 }
