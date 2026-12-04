@@ -32,7 +32,7 @@ Out of scope: autonomous path (unchanged), AA/AF controllers.
 | IT-KA-2769-005 | failed selection retaining WorkflowID (catalog_unavailable) closes with typed cause | IT | close-predicate gap (review r1 #2a) |
 | IT-KA-2769-006 | alternatives surviving failure keep session alive | IT | no false close (review r1 #2b) |
 | IT-KA-2769-007 | completed_no_match nothing-selectable closes | IT | zombie class (review r1 #3) |
-| E2E-KA-2769-001 | fullpipeline interactive lane: discover failure reaches terminal phase within inactivity bound (console mocked) | E2E | the journey (Step 5) |
+| E2E-KA-2769-001 | fullpipeline interactive discovery terminal-FAILURE journey (exhaustion → session terminates, not zombie) | E2E | the uncovered failure leg (#2769); happy-path interactive journeys already covered by A2A/MCP lanes |
 
 Gate bracket logs (Step 4) are covered as a side effect of every
 investigator-level spec that traverses the gate; no dedicated UT asserts log

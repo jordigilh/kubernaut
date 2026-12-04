@@ -98,13 +98,19 @@ future wedge is visible in `current.log` (CC7.2). Also log gate re-verification 
 discovers. No dedicated UT: log content is diagnostic, not contract — every
 investigator-level spec traversing the gate exercises it.
 
-### Step 5 — E2E-FP interactive lane split (user-requested)
-New fullpipeline E2E driving interactive remediation through AF with the console mocked
-(scripted MCP client — extends `interactive_rca_retry_2586_e2e_test.go` pattern:
-`SetupMCPSession` + `CallInvestigate` takeover/discover/select/approve), proving the
-journey reaches a terminal phase within the inactivity bound. Mapped to
-BR-INTERACTIVE-010, FedRAMP AU-2/AU-3, SOC2 CC7.2 control objectives; registered in the
-BR Coverage Matrix.
+### Step 5 — Interactive discovery terminal-failure journey (coverage-matrix correction)
+Coverage-matrix review showed the interactive HAPPY-path journey is already well covered
+through AF (A2A lanes 08/15/17/18 — interactive transcript, streaming, full auto-chained
+remediation, consent gates; AF-lane MCP tests — discover_workflows, session resilience,
+RBAC) and directly (E2E-KA-DISC). The uncovered leg — and the reason no lane caught #2769 —
+is the typed terminal-FAILURE journey. `E2E-KA-2769-001` adds exactly that leg, driven
+through production KA MCP wiring with a mock-llm scenario
+(`interactive_discovery_exhaustion_2769`) that exhausts self-correction; it proves the
+journey terminates (AgentSession Completed, RR leaves Analyzing, session not selectable)
+instead of zombieing. Mapped to BR-INTERACTIVE-010, FedRAMP AU-2/AU-3, SOC2 CC7.2.
+Follow-up candidate (out of scope): an A2A-layer variant proving AF's phase mapping for
+the `workflow_discovery_failed:*` close reasons end-to-end through the console-mocked
+agent flow.
 
 ## Wiring Manifest
 

@@ -30,12 +30,17 @@ import (
 )
 
 // E2E-KA-2769-001 (#2769, BR-INTERACTIVE-010, FedRAMP AU-2/AU-3, SOC2 CC7.2):
-// the interactive remediation journey driven through production MCP wiring
-// with the console mocked (the E2E-FP interactive lane split). A discovery
-// that exhausts self-correction must terminate the interactive session with
-// a typed terminal event — never zombie in "Decision pending" until the
-// blunt inactivity timeout, which is what the console live lane observed in
-// run 47252842506.
+// the interactive discovery TERMINAL-FAILURE journey, driven through
+// production KA MCP wiring. Positioning (coverage-matrix correction): the
+// interactive happy-path journey is already well covered through AF —
+// A2A lanes 08/15/17/18 (interactive transcript, streaming, full
+// auto-chained remediation, consent gates) and the AF-lane MCP tests
+// (discover_workflows, session resilience, RBAC) — and directly via
+// E2E-KA-DISC. None of those drives discovery to a typed terminal FAILURE:
+// this spec adds that leg. A discovery that exhausts self-correction must
+// terminate the interactive session with a typed terminal event — never
+// zombie in "Decision pending" until the blunt inactivity timeout, which is
+// what the console live lane observed in run 47252842506.
 //
 // The mock scenario (interactive_discovery_exhaustion_2769) submits the real
 // seeded workflow with permanently invalid parameters, so validator.SelfCorrect
