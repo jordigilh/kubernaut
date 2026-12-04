@@ -42,7 +42,7 @@ If you need per-investigation timing, use `AIAnalysis.status.investigationTime` 
 | **Failure Rate** | `sum(rate(aianalysis_failures_total[1h]))` | Trend-monitored (no fleet-wide fixed target — depends on cluster alert volume) | Overall investigation health (BR-KA-197) |
 | **TransientError Share** | `failures{reason="TransientError"} / failures_total` | Trend-monitored | Async KA session health — covers both retry-exhaustion and the 25-minute session timeout cap (#1078, BR-AA-KA-064) |
 
-> **Note on denominators**: There is no "total investigations started" counter (client-side KA call counters were deliberately removed — see Scope Note). `aianalysis_confidence_score_distribution`'s sample count and `aianalysis_failures_total`'s sum are the closest available proxies for "successful" vs. "failed" investigation volume respectively (see `recordPhaseMetrics` in `internal/controller/aianalysis/metrics_recorder.go`), so ratio SLIs above use each metric family's own total as the denominator rather than a global count.
+> **Note on denominators**: There is no "total investigations started" counter (client-side KA call counters were deliberately removed — see Scope Note). `aianalysis_confidence_score_distribution`'s sample count and `aianalysis_failures_total`'s sum are the closest available proxies for "successful" vs. "failed" investigation volume respectively (see `recordPhaseMetrics` in `internal/controller/aianalysis/metrics_recorder.go`), so ratio SLIs above use each metric family's own total as the denominator rather than a global count. Caveat: `NewMetrics()` seeds each `ConfidenceScoreDistribution` series with one `Observe(0)` at process start (required for metric existence); on a fresh idle deployment those seeds can drag the `_sum`/`_count` average toward 0 for roughly the first 10 minutes and dilute it negligibly thereafter — accepted risk, recorded in `docs/tests/2773/TEST_PLAN.md`.
 
 ### Service Level Objectives (SLOs)
 
@@ -126,7 +126,7 @@ var (
 | `aianalysis_rego_evaluations_total` | Every Rego policy evaluation during the Analyzing phase | `pkg/aianalysis/handlers/analyzing.go` |
 | `aianalysis_approval_decisions_total` | Every approval decision during the Analyzing phase | `pkg/aianalysis/handlers/analyzing.go` |
 | `aianalysis_confidence_score_distribution` | Once per `Completed` analysis that has a `selectedWorkflow` | `internal/controller/aianalysis/metrics_recorder.go` (`recordPhaseMetrics`) |
-| `aianalysis_failures_total` | Once per reconcile where `status.phase == Failed` | `internal/controller/aianalysis/metrics_recorder.go` (`recordPhaseMetrics`) |
+| `aianalysis_failures_total` | Once per reconcile where `status.phase == Failed`, **and** once per transient retry (`reason="TransientError"`, `sub_reason="Retrying"`, non-terminal) | `internal/controller/aianalysis/metrics_recorder.go` (`recordPhaseMetrics`), `pkg/aianalysis/handlers/investigating.go` (retry path) |
 
 ---
 

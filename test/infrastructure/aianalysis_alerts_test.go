@@ -26,6 +26,8 @@ import (
 	. "github.com/onsi/gomega"
 	"gopkg.in/yaml.v3"
 
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	aianalysis "github.com/jordigilh/kubernaut/pkg/aianalysis"
 	aimetrics "github.com/jordigilh/kubernaut/pkg/aianalysis/metrics"
 )
 
@@ -46,6 +48,7 @@ const (
 	aianalysisSLODocPath         = "docs/services/crd-controllers/02-aianalysis/metrics-slos.md"
 	aianalysisAlertsDataKey      = "aianalysis-alerts.yaml"
 	alertRulesYAMLHeading        = "Alert Rules YAML"
+	alertRulesHeadingRegex       = `^#{2,3} ` + alertRulesYAMLHeading + `$`
 	minShippedAIAnalysisRules    = 5
 
 	configMapKind                = "ConfigMap"
@@ -93,14 +96,16 @@ func normalizeExpr(expr string) string {
 // extractAlertRulesBlock returns the fenced YAML block that follows the
 // "Alert Rules YAML" heading in metrics-slos.md. The doc contains five fenced
 // blocks (two of them yaml), so extraction must anchor on the heading, not on
-// fence order.
+// fence order. The heading must match at level 2 or 3 exactly so a future
+// "### Sub Alert Rules YAML" cannot redirect the extraction.
 func extractAlertRulesBlock(doc string) string {
 	lines := strings.Split(doc, "\n")
+	headingPattern := regexp.MustCompile(alertRulesHeadingRegex)
 	inSection := false
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		if !inSection {
-			if strings.HasPrefix(line, "#") && strings.HasSuffix(trimmed, alertRulesYAMLHeading) {
+			if headingPattern.MatchString(trimmed) {
 				inSection = true
 			}
 			continue
@@ -165,6 +170,14 @@ func rulesByName(groups ruleGroups) map[string]alertRule {
 	return byName
 }
 
+func totalRules(groups ruleGroups) int {
+	total := 0
+	for _, group := range groups.Groups {
+		total += len(group.Rules)
+	}
+	return total
+}
+
 var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #2773]", func() {
 	It("UT-INFRA-2773-001: ships the documented alert rules as a monitoring ConfigMap", func() {
 		groups, cm := loadShippedAIAnalysisRules()
@@ -193,6 +206,8 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 		documentedByName := rulesByName(documented)
 		Expect(shippedByName).To(HaveLen(len(documentedByName)),
 			"shipped rule set must match the documented rule set exactly (no undocumented extras, no missing rules)")
+		Expect(totalRules(shipped)).To(Equal(totalRules(documented)),
+			"shipped rule count must equal the documented rule count (a duplicated alert name in one group breaks Prometheus rule loading and must not pass)")
 
 		for name, doc := range documentedByName {
 			shippedRule, ok := shippedByName[name]
@@ -223,6 +238,7 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 		}
 
 		seriesPattern := regexp.MustCompile(`[a-zA-Z_][a-zA-Z0-9_]*`)
+		labelMatcherPattern := regexp.MustCompile(`(decision|degraded|reason)="([^"]+)"`)
 		lowConfidenceSeen := false
 		for _, group := range shipped.Groups {
 			for _, rule := range group.Rules {
@@ -231,6 +247,44 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 						Expect(allowedSeries[token]).To(BeTrue(),
 							"%s: expr references %q which is not exported by pkg/aianalysis/metrics", rule.Alert, token)
 					}
+				}
+				// Label-value ground truth (fixture fidelity): every label
+				// matcher in a shipped expression must match a value the
+				// emission code actually writes. Note pkg/aianalysis/metrics
+				// also defines LabelDecisionRequireApproval = "require_approval"
+				// (singular) which does NOT match what analyzing.go emits —
+				// the emitted decision label values are the aianalysis
+				// outcome constants, so those are the ground truth here.
+				for _, match := range labelMatcherPattern.FindAllStringSubmatch(rule.Expr, -1) {
+					label, value := match[1], match[2]
+					switch label {
+					case "decision":
+						Expect(value).To(SatisfyAny(
+							Equal(string(aianalysis.OutcomeRequiresApproval)),
+							Equal(string(aianalysis.OutcomeAutoApproved)),
+						), "%s: decision matcher %q must match a value emitted by handlers/analyzing.go", rule.Alert, value)
+					case "degraded":
+						Expect(value).To(SatisfyAny(
+							Equal(aimetrics.LabelDegradedTrue),
+							Equal(aimetrics.LabelDegradedFalse),
+						), "%s: degraded matcher %q must match a value emitted by RecordRegoEvaluation", rule.Alert, value)
+					case "reason":
+						Expect(value).To(SatisfyAny(
+							Equal(string(aianalysisv1.ReasonTransientError)),
+							Equal(string(aianalysisv1.ReasonAPIError)),
+						), "%s: reason matcher %q must match a value emitted by the failure recorder", rule.Alert, value)
+					}
+				}
+				switch rule.Alert {
+				case "AIAnalysisRegoDegradedRateHigh":
+					Expect(rule.Expr).To(ContainSubstring(`degraded="`+aimetrics.LabelDegradedTrue+`"`),
+						"degraded-rate alert must select the degraded=%q series actually emitted", aimetrics.LabelDegradedTrue)
+				case "AIAnalysisHighManualApprovalRate":
+					Expect(rule.Expr).To(ContainSubstring(`decision="`+string(aianalysis.OutcomeRequiresApproval)+`"`),
+						"manual-approval alert must select the decision=%q series actually emitted", aianalysis.OutcomeRequiresApproval)
+				case "AIAnalysisTransientFailuresElevated":
+					Expect(rule.Expr).To(ContainSubstring(`reason="`+string(aianalysisv1.ReasonTransientError)+`"`),
+						"transient-failures alert must select the reason=%q series actually emitted", aianalysisv1.ReasonTransientError)
 				}
 				if rule.Alert == "AIAnalysisLowConfidence" {
 					lowConfidenceSeen = true
