@@ -52,6 +52,7 @@ var _ = Describe("legacy deploy manifest ownership [BR-PLATFORM-014, BR-PLATFORM
 			"config/monitoring/audit-prometheus-rules.yaml",
 			"config/monitoring/gateway-alerts.yaml",
 			"config/monitoring/gateway-dashboard.json",
+			"config/monitoring/aianalysis-alerts.yaml",
 		}
 		for _, relativePath := range required {
 			_, err := os.Stat(filepath.Join(root, relativePath))
