@@ -117,8 +117,10 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 			out, cmdErr := phaseCmd.CombinedOutput()
 			g.Expect(cmdErr).NotTo(HaveOccurred(), "kubectl get AgentSession: %s", string(out))
 			return strings.TrimSpace(string(out))
-		}, timeout, 5*time.Second).Should(Equal("Completed"),
-			"the terminal auto-close must complete the AgentSession, not leave it Pending")
+		}, timeout, 5*time.Second).Should(BeElementOf("Completed", "Failed"),
+			"the terminal auto-close must complete the AgentSession — a human-review "+
+				"result maps to Failed, a resolved one to Completed; Pending/Investigating "+
+				"would mean the session zombied")
 
 		By("Asserting the session is no longer selectable after the terminal close")
 		selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
