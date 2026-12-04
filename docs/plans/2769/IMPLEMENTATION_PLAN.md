@@ -5,28 +5,38 @@ the exact blocked frame inside the chain below before implementation starts).
 
 ## Root Cause (evidence chain)
 
-Interactive `discover_workflows` #2 wedges inside the GVK gate (`investigator_discovery.go:76`),
-between its last log (`investigate_discovery.go:276`) and the next expected log
+Interactive `discover_workflows` #2 wedges between its last log
+(`investigate_discovery.go:276`) and the next expected log
 (`investigator_discovery.go:149`), holding the per-RR session mutex
-(`handleDiscoverWorkflows` `mu.Lock()`):
+(`handleDiscoverWorkflows` `mu.Lock()`). The console's retries queue on the
+mutex (artifact POSTs #18/#19: authorized, zero handler logs), the AA session
+poll starves, the interactive session zombies in Pending, the RR stays
+Analyzing / console "Decision pending".
 
-1. `StoreBestEffort` (`audit/emitter.go:461`) calls `store.StoreAudit` **synchronously on the
-   caller's goroutine**.
-2. `BufferedDSAuditStore.StoreAudit` is a happy-path passthrough → `DSAuditStore.StoreAudit` →
-   ogen `CreateAuditEvent` (DS HTTPS, 30s client timeout, wrapped in `auth.NewAuthTransport`
-   token transport — token refresh blocking or a synchronous retry loop multiplies the bound).
-3. The gate emits its audit event with **no Info-level log** on the validated path, so the wedge
-   is silent. The gate also clears + re-verifies `APIVersionValidation` on **every** discover,
-   so each discover re-executes the full gate + synchronous audit write.
-4. Console retries queue on the per-RR mutex (artifact POSTs #18/#19: authorized, zero handler
-   logs), the AA session poll starves, the interactive session zombies in Pending, the RR stays
-   Analyzing / console "Decision pending".
+The exact blocked call inside that stretch is pending the live-cluster
+goroutine dump (GitHub-quota-blocked; confirmatory). The audit-write path was
+investigated as the prime suspect and DISPROVEN for production wiring
+(`BufferedDSAuditStore` wraps `pkg/audit.BufferedAuditStore`, whose StoreAudit
+is a non-blocking channel enqueue with drop-on-full — adversarial review
+finding, verified against `pkg/audit/store.go:239-266`). Remaining candidates
+inside the stretch: the GVK gate's `verifyExactTargetAPIVersion`
+target-scoped tool execution, the gate's LLM retry leg, or the
+`resolveRCAWorkflowDiscoveryEnrichment` DS/K8s calls. The new gate bracket
+logs (Step 4) will localize any recurrence directly in `current.log`.
 
-Disproven along the way (documented so reviewers don't re-litigate): per-RR mutex deadlock
-between discovers #1/#2; missing-required-parameter validation failure (`TARGET_RESOURCE_*` are
-`kaManagedParams`, excluded from validation); #2742-family post-selection target clearing
-(spike: discover #1 returns `completed_selected` with server-owned target override); stored-RCA
-poisoning (spike: shared pointer only gains `validated=true`).
+Regardless of which call blocks, two structural defects are proven and fixed:
+(1) nothing bounds the pre-selection stretch's I/O against the interactive
+inactivity bound while the per-RR mutex is held; (2) a terminal failed
+interactive discovery never terminates the session (auto-close only handled
+`no_matching_workflows`, #2013) — the zombie the console lane observed.
+
+Disproven along the way (documented so reviewers don't re-litigate): per-RR
+mutex deadlock between discovers #1/#2; missing-required-parameter validation
+failure (`TARGET_RESOURCE_*` are `kaManagedParams`, excluded from validation);
+#2742-family post-selection target clearing (spike: discover #1 returns
+`completed_selected` with server-owned target override); stored-RCA poisoning
+(spike: shared pointer only gains `validated=true`); synchronous audit write
+in production wiring (see above).
 
 Independent second defect (same symptom family): a human-review / failed interactive discovery
 never transitions the session to a terminal state — `autoCloseOnNoMatchingWorkflows` only
@@ -44,8 +54,11 @@ handles `no_matching_workflows` (#2013).
 
 ## Implementation Steps (TDD)
 
-### Step 1 — Bound and de-block audit emission (core fix)
-RED: UT — `StoreBestEffort`/`BufferedDSAuditStore.StoreAudit` returns within a bound even when
+### Step 1 — Bound audit emission (defense-in-depth)
+The production audit path is already non-blocking (channel enqueue with
+drop-on-full), so this step is structural insurance against wiring drift, not
+the primary wedge fix (see Root Cause).
+RED: UT — `StoreBestEffort`/`BoundedDSAuditStore.StoreAudit` returns within a bound even when
 the inner DS call blocks forever (hanging `AuditCreator` fake, assert caller not blocked /
 bounded by context). IT — gate path emits its audit event through the bounded path.
 GREEN: wrap the inner `CreateAuditEvent` with a context-derived deadline (config default
@@ -53,6 +66,9 @@ GREEN: wrap the inner `CreateAuditEvent` with a context-derived deadline (config
 drop at Error with correlation id when the bound fires (fail-open, observable).
 REFACTOR: dedupe the request-building duplicated between `DSAuditStore` and
 `BufferedDSAuditStore` (identical bodies today).
+
+Note: IT-KA-2769-001 is reserved for the Step-5 chaos leg (hanging-audit-store
+E2E); the IT series in the mcp/tools package starts at 002 by design.
 
 ### Step 2 — Gate audit write off the critical path
 RED: IT — `RunWorkflowDiscoveryFromRCA` completes when DS audit write hangs (hanging store,

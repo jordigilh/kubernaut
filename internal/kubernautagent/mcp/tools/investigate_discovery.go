@@ -204,6 +204,16 @@ func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, w
 // the session-close reason an auto-close should carry, or "" when discovery
 // leaves something selectable (or is not terminal) and the session must stay
 // active (#2013, #2769).
+//
+// Failure taxonomy (#2769 review): a populated WorkflowID on a FAILED result
+// is not selectable (markWorkflowDiscoveryFailed keeps the field on the
+// catalog-unavailable and self-correction-exhausted paths), so HumanReviewNeeded
+// alone is sufficient to close those. Alternatives that survived a failure
+// are still presented by the discovery response, so a result carrying them
+// keeps the session alive. Transient infrastructure failures
+// (catalog_unavailable) also close: the alternative is the #2013-class
+// zombie until the blunt inactivity timeout, and the terminal reason
+// carries the cause so the console can prompt a re-investigate.
 func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) string {
 	if workflowResult == nil {
 		return ""
@@ -211,13 +221,23 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 	if workflowResult.HumanReviewNeeded && workflowResult.HumanReviewReason == "no_matching_workflows" {
 		return "no_matching_workflows"
 	}
-	// #2769: typed terminal failure states (self-correction exhausted,
-	// catalog unavailable, gate rejection, cancelled) must not zombie the
-	// interactive session. A selected workflow is never a failure state.
-	if workflowResult.WorkflowID == "" &&
-		(workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
-			workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure) {
-		return "workflow_discovery_failed"
+	nothingSelectable := workflowResult.WorkflowID == "" && len(workflowResult.AlternativeWorkflows) == 0
+	terminalFailure := workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
+	if terminalFailure && len(workflowResult.AlternativeWorkflows) == 0 &&
+		(workflowResult.HumanReviewNeeded || nothingSelectable) {
+		reason := "workflow_discovery_failed"
+		if workflowResult.HumanReviewReason != "" {
+			reason += ":" + workflowResult.HumanReviewReason
+		}
+		return reason
+	}
+	// #2769 review: completed_no_match without the no_matching_workflows
+	// reason (problem_resolved / not-actionable) is equally terminal with
+	// nothing selectable — previously the same zombie class.
+	if workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedNoMatch &&
+		nothingSelectable && !workflowResult.HumanReviewNeeded {
+		return "workflow_discovery_no_match"
 	}
 	return ""
 }
@@ -573,6 +593,17 @@ func (t *InvestigateTool) resolveWorkflowName(ctx context.Context, workflowID st
 	if err != nil {
 		t.logger.V(1).Info("catalog lookup failed for workflow name enrichment",
 			"workflow_id", workflowID, "error", err)
+		return ""
+	}
+	// #2769: the cache-layer GetWorkflowByID contract is (nil, nil) for
+	// not-found (workflowcatalog/cache.go). A discovery result can carry a
+	// workflow ID the catalog no longer serves (failed selection, catalog
+	// turnover between discovery and enrichment) — dereferencing it panicked
+	// the discover_workflows handler. Name enrichment is cosmetic: degrade
+	// to the raw ID, never crash the session.
+	if wf == nil {
+		t.logger.V(1).Info("workflow not found in catalog for name enrichment; keeping workflow_id",
+			"workflow_id", workflowID)
 		return ""
 	}
 	return wf.WorkflowName

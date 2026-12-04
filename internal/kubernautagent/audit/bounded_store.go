@@ -32,20 +32,21 @@ const DefaultAuditWriteBound = 5 * time.Second
 // BoundedDSAuditStore wraps an AuditStore and bounds each write with its own
 // deadline, independent of the caller's context (#2769).
 //
-// Root cause it closes: StoreBestEffort invokes the underlying DataStorage
-// write synchronously on the caller's goroutine. The interactive
-// discover_workflows handler holds the per-RR session mutex while emitting
-// gate audit events, so a DataStorage (or token-transport) endpoint that
-// accepts a request and never answers parked the handler past every
-// caller-visible bound: the console's retries queued on the mutex, the
-// aianalysis session poll starved, and the interactive session zombied in
-// "Decision pending" (run 47252842506, issue #2769).
-//
-// The bound is the fail-open safety net (GA dimension 12, BR-KA-267/#1949
-// inactivity-bound cascade, FedRAMP AU-9): audit is best-effort by contract,
-// so a wedged write must degrade to a returned error the caller logs — never
-// to a blocked remediation flow. The caller's own context cancellation is
-// still honored first.
+// Role in #2769: defense-in-depth, not the primary wedge fix. The production
+// audit path (StoreBestEffort -> BufferedDSAuditStore -> pkg/audit
+// BufferedAuditStore) is a non-blocking channel enqueue with drop-on-full,
+// so it cannot itself park a request goroutine. However, that guarantee
+// lives in an implementation detail two layers away from every caller, is
+// documented only in emitter.go's StoreBestEffort comment, and the KA-side
+// BufferedDSAuditStore wrapper passes through to whatever inner store it is
+// constructed with — any future wiring change (a synchronous inner, a
+// Close-contention path, a validation upgrade that does I/O) would
+// silently reintroduce an unbounded write on request goroutines, some of
+// which hold the per-RR interactive session mutex. This wrapper makes the
+// bound structural: a write that outlives the deadline degrades to a
+// returned error the caller logs — never a blocked remediation flow
+// (ADR-038, GA fail-open-safety dimension 12, FedRAMP AU-9). The caller's
+// own context cancellation is honored first.
 type BoundedDSAuditStore struct {
 	inner AuditStore
 	bound time.Duration

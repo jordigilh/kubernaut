@@ -82,7 +82,8 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 				calls := autoMgr.getEmitCalls()
 				g.Expect(calls).To(HaveLen(1))
 				g.Expect(calls[0].RRID).To(Equal("rr-2769-003"))
-				g.Expect(calls[0].Reason).To(Equal("workflow_discovery_failed"))
+				g.Expect(calls[0].Reason).To(Equal("workflow_discovery_failed:llm_parsing_error"),
+					"AU-3: the close reason must carry the typed HumanReviewReason, not collapse the taxonomy")
 			}).WithTimeout(2 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 
 			Eventually(func(g Gomega) {
@@ -94,12 +95,147 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			Eventually(func(g Gomega) {
 				id, reason := sessionMgr.getReleased()
 				g.Expect(id).To(Equal("sess-2769-003"))
-				g.Expect(reason).To(Equal("workflow_discovery_failed"))
+				g.Expect(reason).To(Equal("workflow_discovery_failed:llm_parsing_error"))
 			}).WithTimeout(2 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 
 			Expect(order.snapshot()).To(Equal([]string{"emit_session_ended", "complete_user_driving"}),
 				"#1438: session_ended must be emitted BEFORE the HTTP session completes so "+
 					"EventLogBridge can forward it to AF before the channel closes")
+		})
+	})
+
+	Describe("IT-KA-2769-005: a failed selection that retains its workflow_id still closes (catalog_unavailable shape)", func() {
+		It("closes with the typed cause even though WorkflowID is populated", func() {
+			autoMgr := &mockAutoMgrDW2013{
+				rcaResult: &katypes.InvestigationResult{RCASummary: "OOM crash"},
+			}
+			completer := &orderedHTTPCompleter{foundID: "http-sess-2769-005", found: true}
+			sessionMgr := &mockSessionManager{
+				isActive: true,
+				getDriverResult: &mcpinternal.InteractiveSession{
+					SessionID:  "sess-2769-005",
+					ActingUser: mcpinternal.UserInfo{Username: "alice"},
+				},
+			}
+			// selfCorrectWorkflowSelection's catalog-fetch failure path keeps
+			// the parsed selection's WorkflowID while marking the result
+			// failed + human review — nothing is selectable.
+			runner := &mockInvestigatorRunner{
+				workflowDiscoveryResult: &katypes.InvestigationResult{
+					RCASummary:             "OOM crash",
+					HumanReviewNeeded:      true,
+					HumanReviewReason:      "catalog_unavailable",
+					WorkflowID:             "wf-unselectable-2769",
+					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+				},
+			}
+			recon := &mockContextReconstructor{}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, runner, recon, autoMgr,
+				mcptools.WithHTTPCompleter(completer),
+				mcptools.WithWorkflowCatalog(&mockWorkflowCatalog{}),
+			)
+
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID:   "rr-2769-005",
+				Action: mcptools.ActionDiscoverWorkflows,
+			}, mcpinternal.UserInfo{Username: "alice"})
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				calls := autoMgr.getEmitCalls()
+				g.Expect(calls).To(HaveLen(1))
+				g.Expect(calls[0].Reason).To(Equal("workflow_discovery_failed:catalog_unavailable"),
+					"a populated-but-failed WorkflowID is not selectable; the session must not zombie")
+			}).WithTimeout(2 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Describe("IT-KA-2769-006: alternatives surviving a failure keep the session alive", func() {
+		It("does not auto-close when the discovery response still presents selectable alternatives", func() {
+			autoMgr := &mockAutoMgrDW2013{
+				rcaResult: &katypes.InvestigationResult{RCASummary: "OOM crash"},
+			}
+			completer := &orderedHTTPCompleter{foundID: "http-sess-2769-006", found: true}
+			sessionMgr := &mockSessionManager{
+				isActive: true,
+				getDriverResult: &mcpinternal.InteractiveSession{
+					SessionID:  "sess-2769-006",
+					ActingUser: mcpinternal.UserInfo{Username: "alice"},
+				},
+			}
+			runner := &mockInvestigatorRunner{
+				workflowDiscoveryResult: &katypes.InvestigationResult{
+					RCASummary:             "OOM crash",
+					HumanReviewNeeded:      true,
+					HumanReviewReason:      "llm_parsing_error",
+					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+					AlternativeWorkflows: []katypes.AlternativeWorkflow{
+						{WorkflowID: "wf-alt-2769", Confidence: 0.7, Rationale: "viable alternative"},
+					},
+				},
+			}
+			recon := &mockContextReconstructor{}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, runner, recon, autoMgr,
+				mcptools.WithHTTPCompleter(completer),
+				mcptools.WithWorkflowCatalog(&mockWorkflowCatalog{
+					workflow: &mcptools.CatalogWorkflow{WorkflowID: "wf-alt-2769", WorkflowName: "Alt Workflow"},
+				}),
+			)
+
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID:   "rr-2769-006",
+				Action: mcptools.ActionDiscoverWorkflows,
+			}, mcpinternal.UserInfo{Username: "alice"})
+			Expect(err).NotTo(HaveOccurred())
+
+			Consistently(func(g Gomega) {
+				g.Expect(autoMgr.getEmitCalls()).To(BeEmpty(),
+					"presentable alternatives must keep the session selectable")
+				id, _ := sessionMgr.getReleased()
+				g.Expect(id).To(BeEmpty())
+			}).WithTimeout(300 * time.Millisecond).WithPolling(50 * time.Millisecond).Should(Succeed())
+		})
+	})
+
+	Describe("IT-KA-2769-007: completed_no_match with nothing selectable closes (problem_resolved shape)", func() {
+		It("closes instead of zombieing until the inactivity timeout", func() {
+			autoMgr := &mockAutoMgrDW2013{
+				rcaResult: &katypes.InvestigationResult{RCASummary: "OOM crash"},
+			}
+			completer := &orderedHTTPCompleter{foundID: "http-sess-2769-007", found: true}
+			sessionMgr := &mockSessionManager{
+				isActive: true,
+				getDriverResult: &mcpinternal.InteractiveSession{
+					SessionID:  "sess-2769-007",
+					ActingUser: mcpinternal.UserInfo{Username: "alice"},
+				},
+			}
+			runner := &mockInvestigatorRunner{
+				workflowDiscoveryResult: &katypes.InvestigationResult{
+					RCASummary:             "OOM crash",
+					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedNoMatch,
+				},
+			}
+			recon := &mockContextReconstructor{}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, runner, recon, autoMgr,
+				mcptools.WithHTTPCompleter(completer),
+				mcptools.WithWorkflowCatalog(&mockWorkflowCatalog{}),
+			)
+
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID:   "rr-2769-007",
+				Action: mcptools.ActionDiscoverWorkflows,
+			}, mcpinternal.UserInfo{Username: "alice"})
+			Expect(err).NotTo(HaveOccurred())
+
+			Eventually(func(g Gomega) {
+				calls := autoMgr.getEmitCalls()
+				g.Expect(calls).To(HaveLen(1))
+				g.Expect(calls[0].Reason).To(Equal("workflow_discovery_no_match"))
+			}).WithTimeout(2 * time.Second).WithPolling(50 * time.Millisecond).Should(Succeed())
 		})
 	})
 
