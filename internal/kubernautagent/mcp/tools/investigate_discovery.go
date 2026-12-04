@@ -26,6 +26,7 @@ import (
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input InvestigateInput, user mcpinternal.UserInfo) (InvestigateOutput, error) {
@@ -91,7 +92,14 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// safety net, #1438) is waiting on. Auto-close here so the console's
 	// "Investigating" phase resolves promptly instead of hanging for up to
 	// 10 minutes (BR-INTERACTIVE-010, AU-3, SI-4).
-	t.autoCloseOnNoMatchingWorkflows(input.RRID, sess.SessionID, workflowResult)
+	//
+	// #2769: the same zombie applies to every typed terminal discovery
+	// FAILURE — a failed or human-review workflow discovery (self-correction
+	// exhausted, catalog unavailable, gate rejection) leaves the console
+	// stuck on "Decision pending" with nothing selectable until the blunt
+	// inactivity timeout. Auto-close those too, with a distinct reason so
+	// the terminal event remains diagnosable (AU-3).
+	t.autoCloseOnTerminalDiscovery(input.RRID, sess.SessionID, workflowResult)
 	t.persistPendingDecision(input.RRID, workflowResult)
 
 	// Step 5: Store results on the interactive session.
@@ -137,10 +145,11 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	}, nil
 }
 
-// autoCloseOnNoMatchingWorkflows releases the interactive session when
-// discovery concludes with no_matching_workflows (#2013). No-op for every
-// other outcome (a legitimate recommendation leaves the session active so
-// the user can select a workflow).
+// autoCloseOnTerminalDiscovery releases the interactive session when
+// discovery concludes in a terminal state with nothing selectable (#2013
+// no_matching_workflows; #2769 typed failures). No-op for every other
+// outcome (a legitimate recommendation leaves the session active so the
+// user can select a workflow).
 //
 // Mirrors completeSelectionAsync's (select_workflow.go) fire-and-forget
 // goroutine pattern so the discover_workflows response reaches the caller
@@ -150,8 +159,9 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 // event to AF before the channel closes -- see cmd/kubernautagent/routes.go's
 // inactivity-timeout and disconnect handlers, the only other two call sites,
 // both carrying the identical ordering comment.
-func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string, workflowResult *katypes.InvestigationResult) {
-	if workflowResult == nil || !workflowResult.HumanReviewNeeded || workflowResult.HumanReviewReason != "no_matching_workflows" {
+func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, workflowResult *katypes.InvestigationResult) {
+	reason := terminalDiscoveryCloseReason(workflowResult)
+	if reason == "" {
 		return
 	}
 	if t.timeoutTracker != nil {
@@ -173,8 +183,8 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 		mu.Lock()
 		defer mu.Unlock()
 
-		autoMgr.EmitSessionEndedByRR(rrID, "no_matching_workflows")
-		CompleteHTTPSession(completer, rrID, result, logger, "no_matching_workflows")
+		autoMgr.EmitSessionEndedByRR(rrID, reason)
+		CompleteHTTPSession(completer, rrID, result, logger, reason)
 		// #2076 (v1.6 clone of #2075): mark BEFORE releasing the lease, so a
 		// complete_no_action call that observes IsDriverActive==false can
 		// never find a tombstone miss for a release that already happened
@@ -182,12 +192,34 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 		if tombstone != nil {
 			tombstone.Mark(rrID)
 		}
-		if releaseErr := sessions.Release(sessionID, "no_matching_workflows"); releaseErr != nil {
+		if releaseErr := sessions.Release(sessionID, reason); releaseErr != nil {
 			if !errors.Is(releaseErr, mcpinternal.ErrSessionNotFound) {
 				logger.Error(releaseErr, "failed to release MCP lease", "session_id", sessionID)
 			}
 		}
 	}()
+}
+
+// terminalDiscoveryCloseReason classifies a workflow-discovery result into
+// the session-close reason an auto-close should carry, or "" when discovery
+// leaves something selectable (or is not terminal) and the session must stay
+// active (#2013, #2769).
+func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) string {
+	if workflowResult == nil {
+		return ""
+	}
+	if workflowResult.HumanReviewNeeded && workflowResult.HumanReviewReason == "no_matching_workflows" {
+		return "no_matching_workflows"
+	}
+	// #2769: typed terminal failure states (self-correction exhausted,
+	// catalog unavailable, gate rejection, cancelled) must not zombie the
+	// interactive session. A selected workflow is never a failure state.
+	if workflowResult.WorkflowID == "" &&
+		(workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+			workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure) {
+		return "workflow_discovery_failed"
+	}
+	return ""
 }
 
 // persistPendingDecision preserves a discovered-and-about-to-be-presented
@@ -201,11 +233,11 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 // confirmed outcome, since Store.CompleteUserDriving only skips the
 // overwrite when passed a nil result.
 //
-// No-op for the no_matching_workflows outcome -- that terminal case is
-// already handled by autoCloseOnNoMatchingWorkflows, which proactively
-// closes the session instead of leaving a decision pending.
+// No-op for terminal auto-close outcomes (#2013 no_matching_workflows,
+// #2769 workflow_discovery_failed) -- those are proactively closed by
+// autoCloseOnTerminalDiscovery instead of leaving a decision pending.
 func (t *InvestigateTool) persistPendingDecision(rrID string, workflowResult *katypes.InvestigationResult) {
-	if workflowResult == nil || (workflowResult.HumanReviewNeeded && workflowResult.HumanReviewReason == "no_matching_workflows") {
+	if terminalDiscoveryCloseReason(workflowResult) != "" {
 		return
 	}
 	if t.httpCompleter == nil {

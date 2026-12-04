@@ -1523,6 +1523,14 @@ func (inv *Investigator) apiVersionValidationGate(
 	if kind == "" {
 		return result
 	}
+	// #2769 (CC7.2 diagnosability): the gate emits audit events but no
+	// Info-level logs on its happy path, which made a wedged in-flight
+	// discover (blocked synchronous audit write inside the gate) invisible
+	// in current.log. Bracket the gate so every discover's gate leg is
+	// observable in the service log.
+	inv.logger.Info("apiVersionValidationGate: verifying target GVK",
+		"kind", kind, "target_api_version", result.RemediationTarget.APIVersion,
+		"correlation_id", correlationID)
 	clearTargetAPIVersionValidation(result)
 	auditCtx := context.WithoutCancel(ctx)
 	verification := apiVersionVerification{}
@@ -1538,6 +1546,9 @@ func (inv *Investigator) apiVersionValidationGate(
 		}
 		if verification.validated {
 			markExactTargetAPIVersionValidated(ctx, result, verification.source)
+			inv.logger.Info("apiVersionValidationGate: target GVK verified",
+				"kind", kind, "api_version", result.RemediationTarget.APIVersion,
+				"source", verification.source, "correlation_id", correlationID)
 			gateEvent := newAPIVersionGateEvent(ctx, correlationID, modelName, "", result.RemediationTarget)
 			recordAPIVersionVerification(gateEvent, result.RemediationTarget, verification, true)
 			audit.StoreBestEffort(auditCtx, inv.auditStore, gateEvent, inv.auditLog())
