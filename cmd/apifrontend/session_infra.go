@@ -317,6 +317,13 @@ func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy 
 			syncCtx, syncCancel := context.WithTimeout(ctx, timeout)
 			synced := cache.WaitForCacheSync(syncCtx)
 			syncCancel()
+			// Ordering against manager exit: a successful sync must not
+			// flip readiness after the manager context was cancelled
+			// (e.g. WaitForCacheSync returned true in the same instant
+			// the manager exited) — the cache is no longer being served.
+			if synced && ctx.Err() != nil {
+				return
+			}
 			if synced {
 				healthy.Store(true)
 				logger.Info("session controller cache synced (background retry) — readiness recovered without traffic")

@@ -875,11 +875,10 @@ paths:
         - name: kind
           in: query
           required: false
-          description: Exact target-resource kind filter
+          description: Exact target-resource kind filter (no length cap — the stored target kind is unbounded; the server validates charset only)
           schema:
             type: string
             minLength: 1
-            maxLength: 253
             pattern: "^[A-Za-z0-9.-]+$"
         - name: name
           in: query

@@ -294,6 +294,21 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		go sessionCacheSyncRetryEvery(fastCtx, fastCache, healthyFast, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
 		time.Sleep(30 * time.Millisecond)
 		fastCancel()
+
+		By("Exit race: a sync that succeeds in the same instant the manager exits must not flip readiness")
+		healthyRace := &atomic.Bool{}
+		raceCtx, raceCancel := context.WithCancel(context.Background())
+		raceCache := &seamCacheStub{waitForSync: func(ctx context.Context) bool {
+			// The sync returns true exactly as the manager context is
+			// cancelled — the write must be ordered after the exit.
+			raceCancel()
+			<-ctx.Done()
+			return true
+		}}
+		go sessionCacheSyncRetryEvery(raceCtx, raceCache, healthyRace, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
+		Consistently(healthyRace.Load, 100*time.Millisecond, 5*time.Millisecond).Should(BeFalse(),
+			"a sync racing manager shutdown must never mark the pod ready")
+		raceCancel()
 	})
 })
 
