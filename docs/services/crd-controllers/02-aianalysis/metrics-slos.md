@@ -10,7 +10,7 @@
 
 | Version | Date | Changes |
 |---------|------|---------|
-| v3.1 | 2026-12-04 | **#2773**: (1) Alert rules in this document now ship in [`config/monitoring/aianalysis-alerts.yaml`](../../../../config/monitoring/aianalysis-alerts.yaml) (ConfigMap `aianalysis-prometheus-rules`); `UT-INFRA-2773-002` enforces that the shipped rules stay synced with this document, which remains the source of truth. (2) Corrected the Average Confidence measurement from `avg(aianalysis_confidence_score_distribution)` — invalid PromQL over a histogram (it averages bucket counts, not confidence) — to the `_sum`/`_count` ratio already used by dashboard panel 4. Fixed in the SLI table, the SLO YAML, the `AIAnalysisLowConfidence` alert, and query example #2 |
+| v3.1 | 2026-12-04 | **#2773**: (1) Alert rules in this document now ship in [`config/monitoring/aianalysis-alerts.yaml`](../../../../config/monitoring/aianalysis-alerts.yaml) (ConfigMap `aianalysis-prometheus-rules`); `UT-INFRA-2773-002` enforces that the shipped rules stay synced with this document, which remains the source of truth. (2) Corrected the Average Confidence measurement from `avg(aianalysis_confidence_score_distribution)` — invalid PromQL over a histogram (it averages bucket counts, not confidence) — to the `_sum`/`_count` ratio already used by dashboard panel 4. Fixed in the SLI table, the SLO YAML, the `AIAnalysisLowConfidence` alert, and query example #2. (3) Corrected the failure-rate alerts: `rate(...[1h])` is per-second, so the `> 5` / `> 2` thresholds were effectively ~18,000/~7,200 failures per hour; both expressions now multiply by 3600 so `$value` matches the "failures/hour" annotations (CodeRabbit, PR #2774) |
 | v3.0 | 2026-08-02 | **#1806 CORRECTION**: Full rewrite. Rebuilt the metrics table, dashboard, alerts, and queries around the 4 metrics that actually exist in [`pkg/aianalysis/metrics/metrics.go`](../../../../pkg/aianalysis/metrics/metrics.go) (`aianalysis_rego_evaluations_total`, `aianalysis_approval_decisions_total`, `aianalysis_confidence_score_distribution`, `aianalysis_failures_total`). Removed all `aianalysis_holmesgpt_*`, `aianalysis_investigation_*`, and `aianalysis_workflow_*` metrics — none of these exist in code (client-side KA call metrics were intentionally removed; see Scope Note below). Replaced the 60-second-sync-call latency SLOs with SLOs grounded in the real async submit/poll/result session model (25-minute wall-clock cap, BR-AA-KA-064) |
 | v2.0 | 2025-11-30 | V1.0 ALIGNMENT: Updated approval metrics to signaling pattern (no AIApprovalRequest CRD); Added DetectedLabels/CustomLabels metrics; Updated phase names |
 | v1.0 | 2025-10-15 | Initial specification |
@@ -255,7 +255,7 @@ groups:
   # Failure taxonomy: Elevated overall failure rate
   - alert: AIAnalysisElevatedFailureRate
     expr: |
-      sum(rate(aianalysis_failures_total[1h])) > 5
+      sum(rate(aianalysis_failures_total[1h])) * 3600 > 5
     for: 15m
     labels:
       severity: warning
@@ -266,7 +266,7 @@ groups:
   # Async session health: Transient/timeout failures (#1078, BR-AA-KA-064)
   - alert: AIAnalysisTransientFailuresElevated
     expr: |
-      sum(rate(aianalysis_failures_total{reason="TransientError"}[1h])) > 2
+      sum(rate(aianalysis_failures_total{reason="TransientError"}[1h])) * 3600 > 2
     for: 15m
     labels:
       severity: warning

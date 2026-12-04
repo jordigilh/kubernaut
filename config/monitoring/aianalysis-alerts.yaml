@@ -80,7 +80,7 @@ data:
       # Failure taxonomy: Elevated overall failure rate
       - alert: AIAnalysisElevatedFailureRate
         expr: |
-          sum(rate(aianalysis_failures_total[1h])) > 5
+          sum(rate(aianalysis_failures_total[1h])) * 3600 > 5
         for: 15m
         labels:
           severity: warning
@@ -91,7 +91,7 @@ data:
       # Async session health: Transient/timeout failures (#1078, BR-AA-KA-064)
       - alert: AIAnalysisTransientFailuresElevated
         expr: |
-          sum(rate(aianalysis_failures_total{reason="TransientError"}[1h])) > 2
+          sum(rate(aianalysis_failures_total{reason="TransientError"}[1h])) * 3600 > 2
         for: 15m
         labels:
           severity: warning
