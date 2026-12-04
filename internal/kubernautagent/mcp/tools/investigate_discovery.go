@@ -605,11 +605,12 @@ func (t *InvestigateTool) resolveWorkflowName(ctx context.Context, workflowID st
 	}
 	// #2769: defense-in-depth for WorkflowCatalog implementations that follow
 	// the cache layer's (nil, nil) not-found convention
-	// (workflowcatalog/cache.go). The production adapter converts not-found
-	// to an error before it reaches this interface, but a discovery result
-	// can carry a workflow ID any implementation may not resolve — name
-	// enrichment is cosmetic, so degrade to the raw ID, never crash the
-	// session.
+	// (workflowcatalog/cache.go). In production the catalog's
+	// discovery-cache layer converts not-found to ErrNotFound before it
+	// reaches this interface (workflowcatalog/discovery_cache.go), but a
+	// discovery result can carry a workflow ID any implementation may not
+	// resolve — name enrichment is cosmetic, so degrade to the raw ID,
+	// never crash the session.
 	if wf == nil {
 		t.logger.V(1).Info("workflow not found in catalog for name enrichment; keeping workflow_id",
 			"workflow_id", workflowID)

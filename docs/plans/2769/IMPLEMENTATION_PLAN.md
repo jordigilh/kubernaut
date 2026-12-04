@@ -71,31 +71,35 @@ Note: IT-KA-2769-001 is reserved for the Step-5 chaos leg (hanging-audit-store
 E2E); the IT series in the mcp/tools package starts at 002 by design.
 
 ### Step 2 — Gate audit write off the critical path
-RED: IT — `RunWorkflowDiscoveryFromRCA` completes when DS audit write hangs (hanging store,
-spike-shaped scenario; handler must return, session must not zombie).
-GREEN: emit the gate's best-effort audit asynchronously (fire-and-forget with bounded queue,
-dropping + Error log on overflow) or under a short derived context; keep the event content
-unchanged (AU-3).
+### Step 2 — Gate audit off critical path
+CLOSED by Step 1: the shipped mechanism (BoundedDSAuditStore wrapping the
+production store at `cmd/kubernautagent/datastorage.go`) satisfies this
+step's "under a short derived context" alternative — every gate audit write
+is deadline-bounded on the request goroutine. Full async emission was
+rejected (ordering-guarantee risk, no remaining wedge justification once the
+production audit path was verified non-blocking).
 
 ### Step 3 — Terminal-state propagation for failed interactive discovery
 RED: UT/IT — a discover that ends in human-review/failed typed status transitions the
 interactive session (extend the #2013 auto-close family from `no_matching_workflows` to the
 typed failure statuses), emits `session_ended` before HTTP completion (#1438 ordering), and
 releases the lease.
-GREEN: extend `autoCloseOnNoMatchingWorkflows` into a typed-status terminal handler.
+GREEN: extend `autoCloseOnNoMatchingWorkflows` into a typed-status terminal handler
+(shipped as `autoCloseOnTerminalDiscovery`).
 
 ### Step 4 — Discover observability
 Info-level log lines bracketing the gate (entered/validated/failed with correlation id) so a
 future wedge is visible in `current.log` (CC7.2). Also log gate re-verification on repeat
-discovers.
+discovers. No dedicated UT: log content is diagnostic, not contract — every
+investigator-level spec traversing the gate exercises it.
 
 ### Step 5 — E2E-FP interactive lane split (user-requested)
 New fullpipeline E2E driving interactive remediation through AF with the console mocked
 (scripted MCP client — extends `interactive_rca_retry_2586_e2e_test.go` pattern:
-`SetupMCPSession` + `CallInvestigate` takeover/discover/select/approve), with a
-hanging-audit-store chaos scenario proving the journey reaches a terminal phase within the
-inactivity bound. Mapped to BR-INTERACTIVE-010, FedRAMP AU-2/AU-3, SOC2 CC7.2 control
-objectives; registered in the BR Coverage Matrix.
+`SetupMCPSession` + `CallInvestigate` takeover/discover/select/approve), proving the
+journey reaches a terminal phase within the inactivity bound. Mapped to
+BR-INTERACTIVE-010, FedRAMP AU-2/AU-3, SOC2 CC7.2 control objectives; registered in the
+BR Coverage Matrix.
 
 ## Wiring Manifest
 
@@ -103,12 +107,13 @@ objectives; registered in the BR Coverage Matrix.
 |---|---|---|---|
 | Bounded audit store wrapper | `cmd/kubernautagent` DS client construction | `cmd/kubernautagent/datastorage.go` / `bootstrap.go` | IT-KA-2769-002 |
 | Typed terminal auto-close | `handleDiscoverWorkflows` | `mcp/tools/investigate_discovery.go` | IT-KA-2769-003 |
-| Gate bracket logs | gate entry | `investigator/investigator_gates.go` | UT-KA-2769-004 |
 
 ## Test plan
-`docs/testing/2769/TEST_PLAN.md` (to be created alongside implementation; scenario matrix:
-blocked-DS-audit UT, gate-completes-under-hanging-store IT, typed-terminal auto-close UT/IT,
-repeat-discover gate re-verification UT, E2E-FP interactive journey incl. chaos leg).
+`docs/testing/2769/TEST_PLAN.md` — scenario matrix with all tier assignments
+and ID locations (UT series in `internal/kubernautagent/audit`;
+IT-KA-2769-002 in `cmd/kubernautagent`; IT-KA-2769-003..007 in
+`internal/kubernautagent/mcp/tools`; E2E-KA-2769-001 in
+`test/e2e/fullpipeline`).
 
 ## Coverage stance
 UT >= 90% of in-scope business scenarios for Steps 1–4 (all critical scenarios 100%);
