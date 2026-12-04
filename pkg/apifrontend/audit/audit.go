@@ -103,6 +103,14 @@ const (
 	// scoped capability).
 	EventConsoleClusterListRead EventType = "console.cluster_list_read"
 	EventConsoleClusterGetRead  EventType = "console.cluster_get_read"
+
+	// Authenticated, read-only Console remediation-case projections
+	// (Issue #2757, BR-API-021/BR-CRD-001, BR-AUDIT-005; AU-2/AU-3
+	// attribution, AC-6 scoped capability). The workspace relationship is
+	// a subresource read under the get capability.
+	EventConsoleRemediationCaseListRead      EventType = "console.remediation_case_list_read"
+	EventConsoleRemediationCaseGetRead       EventType = "console.remediation_case_get_read"
+	EventConsoleRemediationCaseWorkspaceRead EventType = "console.remediation_case_workspace_read"
 )
 
 // Event represents a SOC2-compatible audit event.

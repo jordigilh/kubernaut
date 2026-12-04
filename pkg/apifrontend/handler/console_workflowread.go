@@ -179,7 +179,7 @@ func workflowStateResponse(state inventory.State) (int, string) {
 	case inventory.StateNotFound:
 		return http.StatusNotFound, "workflow not found"
 	default:
-		return http.StatusServiceUnavailable, "Console projection unavailable"
+		return http.StatusServiceUnavailable, consoleProjectionUnavailableMessage
 	}
 }
 

@@ -4884,6 +4884,378 @@ func (s ApifrontendConsolePolicyScopeReadPayloadResultState) Validate() error {
 	}
 }
 
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RrName.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     1,
+					MinLengthSet:  true,
+					MaxLength:     253,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "rr_name",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := s.ResultState.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "result_state",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RequestID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     255,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "request_id",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.console.remediation_case_get_read":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadResultState) Validate() error {
+	switch s {
+	case "success":
+		return nil
+	case "empty":
+		return nil
+	case "partial":
+		return nil
+	case "stale":
+		return nil
+	case "unavailable":
+		return nil
+	case "forbidden":
+		return nil
+	case "not_found":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RrName.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     1,
+					MinLengthSet:  true,
+					MaxLength:     253,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "rr_name",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := s.ResultState.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "result_state",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RequestID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     255,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "request_id",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendConsoleRemediationCaseListReadPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.console.remediation_case_list_read":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s ApifrontendConsoleRemediationCaseListReadPayloadResultState) Validate() error {
+	switch s {
+	case "success":
+		return nil
+	case "empty":
+		return nil
+	case "partial":
+		return nil
+	case "stale":
+		return nil
+	case "unavailable":
+		return nil
+	case "forbidden":
+		return nil
+	case "not_found":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RrName.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     1,
+					MinLengthSet:  true,
+					MaxLength:     253,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "rr_name",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if err := s.ResultState.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "result_state",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.RequestID.Get(); ok {
+			if err := func() error {
+				if err := (validate.String{
+					MinLength:     0,
+					MinLengthSet:  false,
+					MaxLength:     255,
+					MaxLengthSet:  true,
+					Email:         false,
+					Hostname:      false,
+					Regex:         nil,
+					MinNumeric:    0,
+					MinNumericSet: false,
+					MaxNumeric:    0,
+					MaxNumericSet: false,
+				}).Validate(string(value)); err != nil {
+					return errors.Wrap(err, "string")
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "request_id",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.console.remediation_case_workspace_read":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Validate() error {
+	switch s {
+	case "success":
+		return nil
+	case "empty":
+		return nil
+	case "partial":
+		return nil
+	case "stale":
+		return nil
+	case "unavailable":
+		return nil
+	case "forbidden":
+		return nil
+	case "not_found":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
 func (s *ApifrontendConsoleWorkflowGetReadPayload) Validate() error {
 	if s == nil {
 		return validate.ErrNilPointer
@@ -7050,6 +7422,21 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseListReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
 		if err := s.DatastorageRatelimitDeniedPayload.Validate(); err != nil {
 			return err
@@ -7883,6 +8270,21 @@ func (s AuditEventRequestEventData) Validate() error {
 		return nil
 	case ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleClusterGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseListReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload.Validate(); err != nil {
 			return err
 		}
 		return nil

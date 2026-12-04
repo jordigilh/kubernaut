@@ -95,7 +95,7 @@ func BindDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, group s
 	return waitForDemoConsoleRBAC(ctx, kubeconfigPath, namespace, group, writer)
 }
 
-// demoConsoleSARUser is the demo Keycloak realm's sole human user
+// demoConsoleSARUser is the demo Keycloak realm's primary human user
 // (keycloak-realm-demo.json), a member of the group the console roles are
 // bound to. The SAR probes run as this user to prove the bindings actually
 // authorize a real demo identity.

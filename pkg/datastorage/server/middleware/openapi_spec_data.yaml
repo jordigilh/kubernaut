@@ -2067,6 +2067,9 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsoleAuditLifecycleReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleClusterListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleClusterGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleRemediationCaseListReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleRemediationCaseGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleRemediationCaseWorkspaceReadPayload'
             - $ref: '#/components/schemas/DatastorageRatelimitDeniedPayload'
             - $ref: '#/components/schemas/GatewayConfigReloadedPayload'
             - $ref: '#/components/schemas/GatewayConfigRejectedPayload'
@@ -2250,6 +2253,9 @@ components:
               'apifrontend.console.audit_lifecycle_read': '#/components/schemas/ApifrontendConsoleAuditLifecycleReadPayload'
               'apifrontend.console.cluster_list_read': '#/components/schemas/ApifrontendConsoleClusterListReadPayload'
               'apifrontend.console.cluster_get_read': '#/components/schemas/ApifrontendConsoleClusterGetReadPayload'
+              'apifrontend.console.remediation_case_list_read': '#/components/schemas/ApifrontendConsoleRemediationCaseListReadPayload'
+              'apifrontend.console.remediation_case_get_read': '#/components/schemas/ApifrontendConsoleRemediationCaseGetReadPayload'
+              'apifrontend.console.remediation_case_workspace_read': '#/components/schemas/ApifrontendConsoleRemediationCaseWorkspaceReadPayload'
               # Issue #2285: CA hot-reload audit-trail parity (GAP-11 onReload
               # callback wired into the 8 remaining StartCAFileWatcher callers;
               # gateway.config.{reloaded,rejected} and
@@ -8479,6 +8485,81 @@ components:
           minLength: 1
           maxLength: 253
           description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleRemediationCaseListReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, rr_name, result_state]
+      description: Authenticated Console remediation-case list result (BR-API-021, BR-CRD-001, BR-AUDIT-005, AU-2/AU-3, Issue #2757)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.remediation_case_list_read']
+          description: Event type for discriminator (matches parent event_type)
+        rr_name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Remediation request name when a request-scoped reference applies; null for the unscoped list read
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleRemediationCaseGetReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, rr_name, result_state]
+      description: Authenticated Console remediation-case exact read result (BR-API-021, BR-CRD-001, BR-AUDIT-005, AU-2/AU-3, Issue #2757)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.remediation_case_get_read']
+          description: Event type for discriminator (matches parent event_type)
+        rr_name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Remediation request name used for the read; null when the authenticated request was rejected before a reference could be validated
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleRemediationCaseWorkspaceReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, rr_name, result_state]
+      description: Authenticated Console remediation-case workspace-relationship read result (BR-API-021, BR-CRD-001, BR-AUDIT-005, AU-2/AU-3, Issue #2757)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.remediation_case_workspace_read']
+          description: Event type for discriminator (matches parent event_type)
+        rr_name:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Remediation request name whose workspace relationship was read; null when the authenticated request was rejected before a reference could be validated
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
