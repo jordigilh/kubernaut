@@ -74,7 +74,6 @@ REFACTOR: dedupe the request-building duplicated between `DSAuditStore` and
 Note: IT-KA-2769-001 is reserved for the Step-5 chaos leg (hanging-audit-store
 E2E); the IT series in the mcp/tools package starts at 002 by design.
 
-### Step 2 — Gate audit write off the critical path
 ### Step 2 — Gate audit off critical path
 CLOSED by Step 1: the shipped mechanism (BoundedDSAuditStore wrapping the
 production store at `cmd/kubernautagent/datastorage.go`) satisfies this
@@ -127,5 +126,8 @@ into the RED specs above.
 ## Risks
 - Async audit emission changes ordering guarantees some consumers may rely on (#1438-style
   ordering applies to session events, not audit — verify no audit-ordering consumer exists).
-- Live dump may name a different frame in the same chain (AuthTransport vs retry loop vs DS) —
-  Step 1's bound covers all; plan adjusts only in which timeout knob moves.
+- The bound covers audit emission ONLY. Gate tool execution (60s toolCallTimeout), the gate's
+  LLM retry leg, and discovery-enrichment I/O each carry their own (or no) timeout handling —
+  the live dump shows the wedge is NOT the audit write, and those paths remain unresolved
+  until their own bounds are verified; the follow-up discover-level watchdog (see the issue)
+  is the proposed net for them.
