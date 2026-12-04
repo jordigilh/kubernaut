@@ -1490,6 +1490,10 @@ type LLMInvocationContext struct {
 	// before dependency checks run, not only during finalization.
 	workflowEnrichment *enrichment.EnrichmentResult
 	workflowSignal     katypes.SignalContext
+	// keepWorkflowSelection marks a gate call on a finalized Phase 3 result
+	// (#2745). An accepted apiVersionValidationGate retry then updates only
+	// the verified target instead of replacing the result with the retry RCA.
+	keepWorkflowSelection bool
 }
 
 // workflowDiscoveryAuditContext is the safe provenance summary persisted on
