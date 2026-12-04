@@ -178,6 +178,17 @@ func totalRules(groups ruleGroups) int {
 	return total
 }
 
+// groupIdentity renders each rule group's name and evaluation interval — both
+// Prometheus semantics (group identity and evaluation cadence) that must stay
+// in sync between the doc and the shipped ConfigMap.
+func groupIdentity(groups ruleGroups) []string {
+	ids := make([]string, 0, len(groups.Groups))
+	for _, group := range groups.Groups {
+		ids = append(ids, group.Name+"/"+group.Interval)
+	}
+	return ids
+}
+
 var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #2773]", func() {
 	It("UT-INFRA-2773-001: ships the documented alert rules as a monitoring ConfigMap", func() {
 		groups, cm := loadShippedAIAnalysisRules()
@@ -190,11 +201,7 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 			HaveKeyWithValue("component", "monitoring"),
 		))
 
-		total := 0
-		for _, group := range groups.Groups {
-			total += len(group.Rules)
-		}
-		Expect(total).To(BeNumerically(">=", minShippedAIAnalysisRules),
+		Expect(totalRules(groups)).To(BeNumerically(">=", minShippedAIAnalysisRules),
 			"all documented AIAnalysis SLO alert rules must ship, at minimum the five in the documented block")
 	})
 
@@ -208,6 +215,8 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 			"shipped rule set must match the documented rule set exactly (no undocumented extras, no missing rules)")
 		Expect(totalRules(shipped)).To(Equal(totalRules(documented)),
 			"shipped rule count must equal the documented rule count (a duplicated alert name in one group breaks Prometheus rule loading and must not pass)")
+		Expect(groupIdentity(shipped)).To(Equal(groupIdentity(documented)),
+			"shipped groups must match the documented group names and evaluation intervals (group identity and cadence are Prometheus semantics)")
 
 		for name, doc := range documentedByName {
 			shippedRule, ok := shippedByName[name]
@@ -232,13 +241,16 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 			aimetrics.MetricNameFailuresTotal,
 		} {
 			allowedSeries[base] = true
-			allowedSeries[base+"_bucket"] = true
-			allowedSeries[base+"_sum"] = true
-			allowedSeries[base+"_count"] = true
 		}
+		// Only the confidence metric is a histogram; _bucket/_sum/_count
+		// variants exist for it alone. The three counters expose only their
+		// base series — a *_sum reference to a counter matches no series.
+		allowedSeries[aimetrics.MetricNameConfidenceScoreDistribution+"_bucket"] = true
+		allowedSeries[aimetrics.MetricNameConfidenceScoreDistribution+"_sum"] = true
+		allowedSeries[aimetrics.MetricNameConfidenceScoreDistribution+"_count"] = true
 
 		seriesPattern := regexp.MustCompile(`[a-zA-Z_][a-zA-Z0-9_]*`)
-		labelMatcherPattern := regexp.MustCompile(`(decision|degraded|reason)="([^"]+)"`)
+		labelMatcherPattern := regexp.MustCompile(`(outcome|decision|degraded|reason)="([^"]+)"`)
 		lowConfidenceSeen := false
 		for _, group := range shipped.Groups {
 			for _, rule := range group.Rules {
@@ -258,6 +270,12 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 				for _, match := range labelMatcherPattern.FindAllStringSubmatch(rule.Expr, -1) {
 					label, value := match[1], match[2]
 					switch label {
+					case "outcome":
+						Expect(value).To(SatisfyAny(
+							Equal(string(aianalysis.OutcomeRequiresApproval)),
+							Equal(string(aianalysis.OutcomeAutoApproved)),
+							Equal("error"), // literal emitted by analyzing.go on unexpected Rego failure
+						), "%s: outcome matcher %q must match a value emitted into aianalysis_rego_evaluations_total", rule.Alert, value)
 					case "decision":
 						Expect(value).To(SatisfyAny(
 							Equal(string(aianalysis.OutcomeRequiresApproval)),
@@ -269,8 +287,14 @@ var _ = Describe("aianalysis SLO alert rules shipping [BR-AI-014, BR-AI-030, #27
 							Equal(aimetrics.LabelDegradedFalse),
 						), "%s: degraded matcher %q must match a value emitted by RecordRegoEvaluation", rule.Alert, value)
 					case "reason":
+						// investigating.go:656 passes SubReasonTransientError in
+						// the reason position; it is string-identical to
+						// ReasonTransientError today — assert against both so a
+						// future divergence between the aliases fails here
+						// instead of silently matching no series.
 						Expect(value).To(SatisfyAny(
 							Equal(string(aianalysisv1.ReasonTransientError)),
+							Equal(string(aianalysisv1.SubReasonTransientError)),
 							Equal(string(aianalysisv1.ReasonAPIError)),
 						), "%s: reason matcher %q must match a value emitted by the failure recorder", rule.Alert, value)
 					}

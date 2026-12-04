@@ -2,9 +2,11 @@
 # Issue #2773: ship the documented AIAnalysis SLO alert rules
 #
 # Source of truth: docs/services/crd-controllers/02-aianalysis/metrics-slos.md
-# ("Alert Rules YAML" block). The expressions below must stay byte-equivalent
-# to that block; UT-INFRA-2773-002 (test/infrastructure/aianalysis_alerts_test.go)
-# enforces the sync and fails on drift.
+# ("Alert Rules YAML" block). The rules below — expressions (whitespace-
+# normalized), for, labels, annotations, group names and evaluation intervals —
+# must stay equivalent to that block; UT-INFRA-2773-002
+# (test/infrastructure/aianalysis_alerts_test.go) enforces the sync and fails
+# on drift.
 #
 # These alerts monitor the metrics defined in pkg/aianalysis/metrics/metrics.go
 # and emitted by pkg/aianalysis/handlers/analyzing.go:
