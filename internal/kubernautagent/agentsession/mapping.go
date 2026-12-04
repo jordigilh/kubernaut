@@ -45,6 +45,24 @@ func isFailedDiscoveryStatus(status sharedtypes.WorkflowDiscoveryStatus) bool {
 		status == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
 }
 
+// demoteFailedSelection implements the #2769 CodeRabbit major at this
+// boundary: a failed discovery result can retain its WorkflowID
+// (catalog-unavailable, self-correction exhaustion —
+// markWorkflowDiscoveryFailed only sets the status). A non-confirmed
+// workflow must never surface as SelectedWorkflow on the completed session:
+// demote it to the rejected-proposal field, mirroring the
+// parameter-rejection path in MapInvestigationResultToAgentSessionResult and
+// validator.SelfCorrect's exhaustion behavior.
+func demoteFailedSelection(r *katypes.InvestigationResult) *katypes.InvestigationResult {
+	if r == nil || r.WorkflowID == "" || !isFailedDiscoveryStatus(r.WorkflowDiscoveryStatus) {
+		return r
+	}
+	copyResult := *r
+	copyResult.ProposedWorkflowID = r.WorkflowID
+	copyResult.WorkflowID = ""
+	return &copyResult
+}
+
 // MapSpecToSignal converts an AgentSession's Spec (AA's 1:1 translation of
 // the retired agentclient.IncidentRequest, BR-AA-KA-065.2) into KA's
 // internal SignalContext. Mirrors
@@ -197,19 +215,7 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 
 	applyHumanReviewReason(res, log, r)
 
-	// #2769 (CodeRabbit major): a failed discovery result can retain its
-	// WorkflowID (catalog-unavailable, self-correction exhaustion —
-	// markWorkflowDiscoveryFailed only sets the status). A non-confirmed
-	// workflow must never surface as SelectedWorkflow on the completed
-	// session: demote it to the rejected-proposal field, mirroring the
-	// parameter-rejection path below and validator.SelfCorrect's exhaustion
-	// behavior.
-	if r.WorkflowID != "" && isFailedDiscoveryStatus(r.WorkflowDiscoveryStatus) {
-		copyResult := *r
-		copyResult.ProposedWorkflowID = r.WorkflowID
-		copyResult.WorkflowID = ""
-		r = &copyResult
-	}
+	r = demoteFailedSelection(r)
 
 	if r.WorkflowID != "" {
 		selected, err := buildTypedSelectedWorkflow(r)
