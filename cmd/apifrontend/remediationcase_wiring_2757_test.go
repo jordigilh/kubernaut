@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -125,8 +124,8 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		buildRemediationCaseDeps(params.HDeps.Backends, logr.Discard())
 		Expect(params.HDeps.Backends.RemediationCaseRequestSource).NotTo(BeNil())
 
-		healthy := &atomic.Bool{}
-		healthy.Store(true)
+		healthy := newSessionReadiness()
+		healthy.markHealthyIfRunning()
 		params.HDeps.SessInfra = &sessionInfra{
 			Healthy:     healthy,
 			StopFunc:    func() {},
@@ -221,7 +220,7 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 			syncCalls++
 			return true
 		}}
-		healthy := &atomic.Bool{}
+		healthy := newSessionReadiness()
 		infra := newSessionInfra(mgr, newSessionInfraParams{
 			SessionService: nil,
 			Scheme:         scheme,
@@ -238,19 +237,19 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 
 		By("The populated seam serves the production workspace read path")
 		// The readiness-flag setter mirrors the production wiring in
-		// buildConsoleRemediationCaseHandler (sessInfra.Healthy.Store), so
+		// buildConsoleRemediationCaseHandler (sessInfra.Healthy.markHealthyIfRunning), so
 		// a late successful fallback sync flips the same /readyz flag
 		// (#2763 re-review Major).
-		source, err := remediationcase.NewManagerSessionSource(infra.CacheReader, infra.Healthy.Load, infra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { infra.Healthy.Store(true) })
+		source, err := remediationcase.NewManagerSessionSource(infra.CacheReader, infra.Healthy.isReady, infra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { infra.Healthy.markHealthyIfRunning() })
 		Expect(err).NotTo(HaveOccurred())
 		sessions, err := source.ListSessions(context.Background(), "kubernaut-system", rr.Name)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(sessions).To(HaveLen(1), "the seam resolves InvestigationSessions via FieldIndexRRName")
 
 		By("A late fallback sync flips the shared /readyz flag")
-		Expect(healthy.Load()).To(BeFalse(), "fixture starts unhealthy (one-shot startup sync missed)")
+		Expect(healthy.isReady()).To(BeFalse(), "fixture starts unhealthy (one-shot startup sync missed)")
 		Expect(source.Ready(context.Background())).To(BeTrue())
-		Expect(healthy.Load()).To(BeTrue(), "the fallback must re-admit the pod by flipping the readiness flag")
+		Expect(healthy.isReady()).To(BeTrue(), "the fallback must re-admit the pod by flipping the readiness flag")
 		Expect(syncCalls).To(Equal(2), "one CacheSync probe above plus one fallback sync")
 
 		By("The readiness gate consults the healthy flag first, then the fresh sync")
@@ -263,7 +262,7 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		// receives no traffic, so the in-read fallback sync can never
 		// fire. The background retry loop must re-admit the pod on its
 		// own — proven here with NO request-path involvement at all.
-		healthy := &atomic.Bool{}
+		healthy := newSessionReadiness()
 		syncAttempts := 0
 		retryCache := &seamCacheStub{waitForSync: func(context.Context) bool {
 			syncAttempts++
@@ -277,15 +276,15 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 			sessionCacheSyncRetryEvery(retryCtx, retryCache, healthy, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
 		}()
 
-		Eventually(healthy.Load, 5*time.Second, 5*time.Millisecond).Should(BeTrue(),
+		Eventually(healthy.isReady, 5*time.Second, 5*time.Millisecond).Should(BeTrue(),
 			"the background retry must flip the shared /readyz flag with no request in flight")
 		Expect(syncAttempts).To(Equal(2), "the loop retries a failed sync instead of giving up")
 		retryCancel()
 		Eventually(done, 5*time.Second).Should(BeClosed(), "the retry loop stops on manager shutdown")
 
 		By("The fast path: an already-healthy flag stops the loop without any sync")
-		healthyFast := &atomic.Bool{}
-		healthyFast.Store(true)
+		healthyFast := newSessionReadiness()
+		healthyFast.markHealthyIfRunning()
 		fastCache := &seamCacheStub{waitForSync: func(context.Context) bool {
 			Fail("an already-healthy cache must never be re-synced by the retry loop")
 			return true
@@ -296,19 +295,30 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console remediation-case production wir
 		fastCancel()
 
 		By("Exit race: a sync that succeeds in the same instant the manager exits must not flip readiness")
-		healthyRace := &atomic.Bool{}
+		healthyRace := newSessionReadiness()
 		raceCtx, raceCancel := context.WithCancel(context.Background())
 		raceCache := &seamCacheStub{waitForSync: func(ctx context.Context) bool {
-			// The sync returns true exactly as the manager context is
-			// cancelled — the write must be ordered after the exit.
+			// The sync returns true exactly as the manager exits: the
+			// exit goroutine's terminal stop() lands while the sync is
+			// still returning — the CAS setter must fail on the stopped
+			// state and never mark the dead manager ready.
 			raceCancel()
+			healthyRace.stop()
 			<-ctx.Done()
 			return true
 		}}
 		go sessionCacheSyncRetryEvery(raceCtx, raceCache, healthyRace, 5*time.Millisecond, 10*time.Millisecond, logr.Discard())
-		Consistently(healthyRace.Load, 100*time.Millisecond, 5*time.Millisecond).Should(BeFalse(),
+		Consistently(healthyRace.isReady, 100*time.Millisecond, 5*time.Millisecond).Should(BeFalse(),
 			"a sync racing manager shutdown must never mark the pod ready")
 		raceCancel()
+
+		By("A self-exited manager rejects the in-read markHealthy closure (G1)")
+		stoppedReadiness := newSessionReadiness()
+		stoppedReadiness.stop() // the exit goroutine's terminal write
+		Expect(stoppedReadiness.markHealthyIfRunning()).To(BeFalse(),
+			"the guarded setter no-ops on a stopped manager")
+		Expect(stoppedReadiness.isReady()).To(BeFalse(),
+			"the in-read fallback can never re-admit a dead manager")
 	})
 })
 

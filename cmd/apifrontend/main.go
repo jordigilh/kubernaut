@@ -833,7 +833,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		AuthMiddleware:                p.AuthMiddleware,
 		PreAuthMiddleware:             p.PreAuthMW,
 		PostAuthMiddleware:            p.PostAuthMW,
-		ReadyChecker:                  handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, sessInfra.Healthy.Load),
+		ReadyChecker:                  handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, func() bool { return sessInfra.Healthy.isReady() }),
 		SSETracker:                    buildSSETracker(cfg, metricsReg),
 		StatusHandler:                 statusHandler,
 		ConsoleAccessHandler:          consoleAccessHandler,
@@ -1005,7 +1005,7 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 		}
 	}
 	if sessInfra := p.HDeps.SessInfra; sessInfra != nil && sessInfra.CacheReader != nil && sessInfra.Healthy != nil && sessInfra.CacheSync != nil {
-		sessionSource, err := remediationcase.NewManagerSessionSource(sessInfra.CacheReader, sessInfra.Healthy.Load, sessInfra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { sessInfra.Healthy.Store(true) })
+		sessionSource, err := remediationcase.NewManagerSessionSource(sessInfra.CacheReader, sessInfra.Healthy.isReady, sessInfra.CacheSync, remediationcase.DefaultSessionSyncTimeout, func() { sessInfra.Healthy.markHealthyIfRunning() })
 		if err != nil {
 			return nil, fmt.Errorf("create Console remediation-case session source: %w", err)
 		}
@@ -1034,7 +1034,7 @@ func buildHTTPServers(p routerBuildParams, router http.Handler) (addr string, ht
 		IdleTimeout:       120 * time.Second,
 	}
 
-	healthMux := buildHealthMux(handler.AllReady(p.DepsReady, p.AuthReady, sessInfra.Healthy.Load), p.Draining, cfg.Debug.PprofEnabled)
+	healthMux := buildHealthMux(handler.AllReady(p.DepsReady, p.AuthReady, func() bool { return sessInfra.Healthy.isReady() }), p.Draining, cfg.Debug.PprofEnabled)
 	healthServer = &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Server.HealthPort),
 		Handler:           healthMux,

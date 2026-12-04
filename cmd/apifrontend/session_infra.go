@@ -38,7 +38,7 @@ type sessionInfra struct {
 	SessionService *session.CRDSessionService
 	Reconciler     *controller.SessionCleanupReconciler
 	Scheme         *k8sruntime.Scheme
-	Healthy        *atomic.Bool
+	Healthy        *sessionReadiness
 	StopFunc       func()
 	// CacheReader is the manager's cached client (#2757): reads
 	// InvestigationSessions through the informer cache and the
@@ -100,9 +100,43 @@ type newSessionInfraParams struct {
 	SessionService *session.CRDSessionService
 	Reconciler     *controller.SessionCleanupReconciler
 	Scheme         *k8sruntime.Scheme
-	Healthy        *atomic.Bool
+	Healthy        *sessionReadiness
 	StopFunc       func()
 }
+
+// sessionReadiness is the single combined-state readiness flag for the
+// session controller manager (#2763 round-4 G1/G2 closure): one atomic
+// holds starting -> ready -> stopped, so the guard and the write are a
+// single atomic transition with no check-to-act window. stateStarting is
+// the zero value, so an un-initialized sessionReadiness is validly
+// "starting". The ready-idempotence branch of markHealthyIfRunning is for
+// caller-visible semantics only (a second success writer after ready), not
+// for race closure — the CAS itself is the closure.
+type sessionReadiness struct{ state atomic.Int32 }
+
+const (
+	sessionStateStarting int32 = iota
+	sessionStateReady
+	sessionStateStopped
+)
+
+func newSessionReadiness() *sessionReadiness { return &sessionReadiness{} }
+
+// markHealthyIfRunning atomically transitions starting -> ready and reports
+// whether the flag is ready now. It can never mark a stopped manager
+// healthy: the CAS fails on the terminal value.
+func (r *sessionReadiness) markHealthyIfRunning() bool {
+	if r.state.CompareAndSwap(sessionStateStarting, sessionStateReady) {
+		return true
+	}
+	return r.state.Load() == sessionStateReady
+}
+
+// stop terminal-writes the stopped state; the sole writer is the manager
+// exit goroutine. Idempotent.
+func (r *sessionReadiness) stop() { r.state.Store(sessionStateStopped) }
+
+func (r *sessionReadiness) isReady() bool { return r.state.Load() == sessionStateReady }
 
 // newSessionInfra assembles the sessionInfra bundle from a constructed
 // manager, exposing the manager's cached client (client.Reader) and
@@ -250,8 +284,8 @@ func registerSessionReconcilers(mgr ctrl.Manager, scheme *k8sruntime.Scheme, cfg
 // startSessionManager starts mgr in a background goroutine and tracks its
 // cache-sync health in the returned atomic.Bool. The returned stop func
 // cancels the manager's context.
-func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, func()) {
-	healthy := &atomic.Bool{}
+func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*sessionReadiness, func()) {
+	healthy := newSessionReadiness()
 	mgrCtx, mgrCancel := context.WithCancel(context.Background()) //nolint:gosec // G118 false positive: mgrCancel is assigned to stopFunc below
 	go func() {
 		// Cancel the manager context on ANY exit - including a self-exit
@@ -260,7 +294,7 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, fu
 		// (#2763 round-4: readiness set after the session manager exits).
 		// mgrCancel is idempotent with the returned stop func.
 		defer mgrCancel()
-		defer healthy.Store(false)
+		defer healthy.stop()
 		if startErr := mgr.Start(mgrCtx); startErr != nil {
 			logger.Error(startErr, "session controller manager exited with error — health degraded")
 		}
@@ -269,13 +303,9 @@ func startSessionManager(mgr ctrl.Manager, logger logr.Logger) (*atomic.Bool, fu
 		syncCtx, syncCancel := context.WithTimeout(mgrCtx, 60*time.Second)
 		defer syncCancel()
 		if mgr.GetCache().WaitForCacheSync(syncCtx) {
-			// Ordering against manager exit (same guard as the retry
-			// loop): a sync racing a self-exiting manager must not flip
-			// readiness.
-			if mgrCtx.Err() != nil {
-				return
-			}
-			healthy.Store(true)
+			// The CAS setter closes the exit race: a sync racing a
+			// self-exiting manager cannot mark a stopped manager healthy.
+			healthy.markHealthyIfRunning()
 			logger.Info("session controller cache synced")
 		} else {
 			logger.Error(nil, "session controller cache sync failed — session health degraded")
@@ -307,13 +337,13 @@ const (
 // the pod (no request-path coupling). It stops as soon as the flag is
 // healthy (startup sync succeeded — the fast path) or the manager context
 // is cancelled.
-func sessionCacheSyncRetry(ctx context.Context, mgr ctrl.Manager, healthy *atomic.Bool, logger logr.Logger) {
+func sessionCacheSyncRetry(ctx context.Context, mgr ctrl.Manager, healthy *sessionReadiness, logger logr.Logger) {
 	sessionCacheSyncRetryEvery(ctx, mgr.GetCache(), healthy, sessionCacheSyncRetryInterval, sessionCacheSyncRetryTimeout, logger)
 }
 
 // sessionCacheSyncRetryEvery is the injectable-cadence core of the retry
 // loop, so the recovery behavior is unit-testable without waiting 30s.
-func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy *atomic.Bool, interval, timeout time.Duration, logger logr.Logger) {
+func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy *sessionReadiness, interval, timeout time.Duration, logger logr.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -321,7 +351,7 @@ func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy 
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if healthy.Load() {
+			if healthy.isReady() {
 				// Fast path preserved: the one-shot startup sync completed
 				// within its 60s window; no retries are needed.
 				return
@@ -329,16 +359,13 @@ func sessionCacheSyncRetryEvery(ctx context.Context, cache cache.Cache, healthy 
 			syncCtx, syncCancel := context.WithTimeout(ctx, timeout)
 			synced := cache.WaitForCacheSync(syncCtx)
 			syncCancel()
-			// Ordering against manager exit: a successful sync must not
-			// flip readiness after the manager context was cancelled
-			// (e.g. WaitForCacheSync returned true in the same instant
-			// the manager exited) — the cache is no longer being served.
-			if synced && ctx.Err() != nil {
-				return
-			}
 			if synced {
-				healthy.Store(true)
-				logger.Info("session controller cache synced (background retry) — readiness recovered without traffic")
+				// The CAS setter closes the exit race: a sync returning
+				// true in the same instant the manager exited cannot mark
+				// a stopped manager healthy.
+				if healthy.markHealthyIfRunning() {
+					logger.Info("session controller cache synced (background retry) — readiness recovered without traffic")
+				}
 				return
 			}
 		}
