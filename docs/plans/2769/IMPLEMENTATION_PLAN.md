@@ -1,7 +1,12 @@
 # Issue #2769 — Ephemeral Implementation Plan
 
-Status: DRAFT (root-cause frame confirmed at code level; live SIGQUIT dump pending — will name
-the exact blocked frame inside the chain below before implementation starts).
+Status: IMPLEMENTED — live SIGQUIT dump has landed (kubernaut-live-2769, unfixed-main
+images): the wedge reproduces deterministically and the dump shows discover #2's handler
+goroutine ABSENT (no investigator/audit/transport frames; SDK reader idle) — the request
+handling vanished rather than parked. Two client-go reflector h2 watch writers were
+flow-control-blocked at the wedge moment; the vanish remains SDK/transport-level (follow-up
+watchdog tracked on the issue). The fixes below target the observable outcome classes
+regardless of the exact vanish mechanism.
 
 ## Root Cause (evidence chain)
 
@@ -45,8 +50,10 @@ handles `no_matching_workflows` (#2013).
 ## Business Requirements
 
 - BR-KA-267 / #1949 family: interactive session inactivity bounds must cascade — a stuck
-  dependency call cannot outlive the stated bound (currently violated by the unbounded audit
-  write inside the mutex).
+  dependency call cannot outlive the stated bound. The unresolved exposure is the
+  pre-selection I/O stretch (gate tool execution, gate LLM retry, enrichment) while the
+  per-RR mutex is held; the audit write itself is non-blocking in production wiring —
+  Step 1's bound is defense-in-depth for it, not the fix for this requirement.
 - BR-AUDIT-005 / FedRAMP AU-9, AU-2: audit emission must not block remediation flow
   (fail-open safety, GA dimension 12: no silent failures — and no silent *hangs*).
 - BR-INTERACTIVE-010: interactive sessions must reach an observable terminal state.
@@ -136,6 +143,8 @@ into the RED specs above.
   ordering applies to session events, not audit — verify no audit-ordering consumer exists).
 - The bound covers audit emission ONLY. Gate tool execution (60s toolCallTimeout), the gate's
   LLM retry leg, and discovery-enrichment I/O each carry their own (or no) timeout handling —
-  the live dump shows the wedge is NOT the audit write, and those paths remain unresolved
+  the audit-write conclusion comes from production-wiring inspection (non-blocking channel
+  enqueue, pkg/audit/store.go), corroborated by the landed dump showing no goroutine parked
+  in the audit path; those other paths remain unresolved
   until their own bounds are verified; the follow-up discover-level watchdog (see the issue)
   is the proposed net for them.

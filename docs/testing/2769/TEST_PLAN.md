@@ -25,7 +25,7 @@ Out of scope: autonomous path (unchanged), AA/AF controllers.
 |---|---|---|---|
 | UT-KA-2769-001 | DS hangs forever → StoreAudit returns within bound, reports drop | UT | bound fires (BR-KA-267, AU-9) |
 | UT-KA-2769-002 | healthy DS passthrough unchanged | UT | no behavior change |
-| UT-KA-2769-003 | caller ctx cancel honored before bound | UT | cascade |
+| UT-KA-2769-003 | cancelled caller via StoreBestEffort still emits (detached, ADR-038/AU-12); direct StoreAudit rejects the cancelled ctx | UT | audit never dropped on cancellation |
 | IT-KA-2769-002 | buildAuditStore wires the bounded wrapper at default bound | IT | production wiring (CHECKPOINT W) |
 | IT-KA-2769-003 | failed discovery (llm_parsing_error) closes with #1438 ordering | IT | zombie eliminated |
 | IT-KA-2769-004 | legitimate recommendation keeps session active | IT | no false close |
