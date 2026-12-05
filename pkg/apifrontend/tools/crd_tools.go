@@ -333,6 +333,9 @@ type GetApprovalRequestResult struct {
 	TimeRemaining          string                                               `json:"time_remaining,omitempty"`
 	Expired                bool                                                 `json:"expired"`
 	ParentEvidence         *ParentEvidence                                      `json:"parent_evidence,omitempty"`
+	// ReviewToken binds a later decision to exactly this RAR instance and
+	// reviewed spec content (#2760, DD-AF-018). kubernaut_approve requires it.
+	ReviewToken string `json:"review_token"`
 }
 
 const (
@@ -408,6 +411,10 @@ func HandleGetApprovalRequest(ctx context.Context, client crclient.Client, args 
 	}
 	snapshot := rar.DeepCopy()
 	display := buildApprovalRequestDisplay(snapshot)
+	reviewToken, err := remediationapprovalrequest.ReviewToken(snapshot)
+	if err != nil {
+		return GetApprovalRequestResult{}, fmt.Errorf("derive approval review token: %w", err)
+	}
 
 	parameters, err := sharedtypes.TypedParameterMapToJSONValues(snapshot.Spec.Parameters)
 	if err != nil {
@@ -437,6 +444,7 @@ func HandleGetApprovalRequest(ctx context.Context, client crclient.Client, args 
 		DecidedAt:              display.decidedAt,
 		TimeRemaining:          snapshot.Status.TimeRemaining,
 		Expired:                snapshot.Status.Expired,
+		ReviewToken:            reviewToken,
 	}
 	if args.IncludeParentEvidence {
 		result.ParentEvidence = resolveParentEvidence(ctx, client, snapshot)
@@ -671,7 +679,7 @@ func optionalApprovalTime(value *metav1.Time) *string {
 func NewGetApprovalRequestTool(client crclient.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
 		Name:        "kubernaut_get_approval_request",
-		Description: "Get full details of a specific remediation approval request for review before deciding",
+		Description: "Get full details of a specific remediation approval request for review before deciding. The result includes the review_token that kubernaut_approve requires.",
 	}, func(ctx agent.Context, args GetApprovalRequestArgs) (GetApprovalRequestResult, error) {
 		args.Namespace = controllerNS
 		return HandleGetApprovalRequest(ctx, client, args)
@@ -685,6 +693,10 @@ type ApproveArgs struct {
 	Decision         string                          `json:"decision"`
 	Reason           string                          `json:"reason,omitempty"`
 	WorkflowOverride *remediationv1.WorkflowOverride `json:"workflow_override,omitempty"`
+	// ReviewToken is the token returned by kubernaut_get_approval_request for
+	// the reviewed instance. It is required: a decision must name what the
+	// reviewer read (#2760, DD-AF-018).
+	ReviewToken string `json:"review_token"`
 }
 
 // ApproveResult is the output of kubernaut_approve.
@@ -765,6 +777,16 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 		return ApproveResult{}, ToUserFriendlyError(err)
 	}
 	defer setApprovalAuditOnSuccess(&result, &resultErr, &rar, args.WorkflowOverride)
+	// Bind the decision to the reviewed instance and content before any other
+	// state branch: a deleted-and-recreated RAR resolves this name to an object
+	// the reviewer never saw, and a replacement instance must not be able to
+	// produce a false "already decided" success either (#2760, DD-AF-018).
+	// This runs before override validation so every rejection is a denial
+	// attributed to the reviewed (or replacement) request, not a generic input
+	// error against content the reviewer may not have seen.
+	if err := verifyReviewedBinding(&rar, args); err != nil {
+		return ApproveResult{}, err
+	}
 	if err := validateApprovalOverrideArgs(args); err != nil {
 		return ApproveResult{}, &ApprovalDecisionDeniedError{
 			Err:   err,
@@ -787,6 +809,28 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 
 	applyApprovalDecision(&rar, args, username)
 	return persistApprovalDecision(ctx, client, args, username, rar)
+}
+
+// verifyReviewedBinding enforces the reviewed-content contract of #2760: the
+// decision must name the RAR instance and spec content the reviewer read.
+// A missing or malformed token is an input-validation denial; a well-formed
+// token that does not match is a stale-review denial. Both carry the same
+// denial audit context, so AU-2/AU-3 and CC7.2 evidence exists for the attempt
+// itself and not only for mismatches.
+func verifyReviewedBinding(rar *remediationv1.RemediationApprovalRequest, args ApproveArgs) error {
+	if !remediationapprovalrequest.IsWellFormedReviewToken(args.ReviewToken) {
+		return &ApprovalDecisionDeniedError{
+			Err:   fmt.Errorf("%w: review_token is required and must be the token returned by kubernaut_get_approval_request for this approval request", ErrInvalidInput),
+			Audit: approvalAuditContext(rar, args.WorkflowOverride),
+		}
+	}
+	if err := remediationapprovalrequest.VerifyReviewToken(rar, args.ReviewToken); err != nil {
+		return &ApprovalDecisionDeniedError{
+			Err:   err,
+			Audit: approvalAuditContext(rar, args.WorkflowOverride),
+		}
+	}
+	return nil
 }
 
 func validateApprovalWorkflowOverride(ctx context.Context, client crclient.Client, args ApproveArgs, rar *remediationv1.RemediationApprovalRequest) error {
@@ -843,6 +887,13 @@ func persistApprovalDecision(ctx context.Context, client crclient.Client, args A
 		if getErr := client.Get(ctx, crclient.ObjectKey{Namespace: rar.Namespace, Name: rar.Name}, &fresh); getErr != nil {
 			return getErr
 		}
+		// The write site enforces instance identity directly. The reviewed
+		// token is not recomputed here because the RAR spec is immutable
+		// (RemediationApprovalRequestSpec carries the x-kubernetes-validations
+		// "self == oldSelf" rule, ADR-040): a same-UID object necessarily has
+		// the reviewed spec, so the token verified before this write still
+		// holds. A different UID is refused, and proveConditionalDecision
+		// refuses to certify a UID mismatch either (#2760, DD-AF-018).
 		if fresh.UID != rar.UID {
 			return err // replaced underneath us: not retryable
 		}
@@ -1021,7 +1072,7 @@ func proveConditionalDecision(ctx context.Context, client crclient.Client, args 
 func NewApproveTool(client crclient.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
 		Name:        "kubernaut_approve",
-		Description: "Approve or reject a pending remediation approval request. The decision field accepts exactly 'Approved' or 'Rejected'.",
+		Description: "Approve or reject a pending remediation approval request. The decision field accepts exactly 'Approved' or 'Rejected'. Pass the review_token returned by kubernaut_get_approval_request; it binds the decision to the reviewed instance and content.",
 		InputSchema: ApproveInputSchema(),
 	}, func(ctx agent.Context, args ApproveArgs) (ApproveResult, error) {
 		args.Namespace = controllerNS
@@ -1048,6 +1099,11 @@ func ApproveInputSchema() *jsonschema.Schema {
 				Type:        "string",
 				Description: "Optional reason for the decision",
 			},
+			"review_token": {
+				Type: "string",
+				Description: "Required. The review_token returned by kubernaut_get_approval_request for this approval request. " +
+					"It binds the decision to the exact instance and content that was reviewed; the tool rejects a missing or stale token as a denied decision.",
+			},
 			"workflow_override": {
 				Type:        "object",
 				Description: "Optional changes to existing workflow parameter values; workflow selection cannot be changed",
@@ -1065,8 +1121,13 @@ func ApproveInputSchema() *jsonschema.Schema {
 				},
 			},
 		},
+		// review_token is deliberately not schema-required: the MCP SDK
+		// validates the schema before the bridge's audit hook, so a missing
+		// token would be rejected without an AU-2/AU-3 denial event. The
+		// trusted handler requires it (verifyReviewedBinding) and records the
+		// denial instead (#2760, DD-AF-018).
 		Required:      []string{"rar_name", "decision"},
-		PropertyOrder: []string{"rar_name", "decision", "reason", "workflow_override"},
+		PropertyOrder: []string{"rar_name", "decision", "reason", "review_token", "workflow_override"},
 	}
 }
 

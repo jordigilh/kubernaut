@@ -35,6 +35,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
@@ -98,9 +99,11 @@ var _ = Describe("BR-AUDIT-001 / BR-AUDIT-005: schema-valid denied dispatch (AU-
 		server := httptest.NewServer(auth.MiddlewareWithConfig(auth.MiddlewareConfig{Validator: jwtValidator, Logger: logger})(mcpHandler))
 		DeferCleanup(server.Close)
 		token := signValidToken(actor)
+		reviewToken, err := remediationapprovalrequest.ReviewToken(rar)
+		Expect(err).NotTo(HaveOccurred())
 		_, sid := denialRPC(server.URL+"/mcp", token, "", `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"audit-it","version":"1"}}}`)
 		denialRPC(server.URL+"/mcp", token, sid, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
-		body, _ := denialRPC(server.URL+"/mcp", token, sid, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved","workflow_override":{"parameters":{"P":1.5},"rationale":"reviewed"}}}}`, rar.Name))
+		body, _ := denialRPC(server.URL+"/mcp", token, sid, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved","review_token":%q,"workflow_override":{"parameters":{"P":1.5},"rationale":"reviewed"}}}}`, rar.Name, reviewToken))
 		Expect(body).NotTo(ContainSubstring(`"isError":true`))
 		Expect(store.Flush(ctx)).To(Succeed())
 		query, err := ogenclient.NewClient("https://localhost:18096", ogenclient.WithClient(&http.Client{Transport: &bearerTransport{token: serviceAccountToken, base: transport}, Timeout: 2 * time.Second}))

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -21,6 +22,7 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/contenthash"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -52,7 +54,7 @@ var _ = Describe("kubernaut_approve", func() {
 		var args tools.ApproveArgs
 		Expect(json.Unmarshal([]byte(`{"rar_name":"rar-1","decision":"Approved","workflow_override":{"parameters":{"P":1.0},"rationale":"reviewed"}}`), &args)).To(Succeed())
 		args.Namespace = "payments"
-		_, err := tools.HandleApprove(ctx, tc, args, "bob")
+		_, err := handleApprove(ctx, tc, args, "bob")
 		Expect(err).NotTo(HaveOccurred())
 		persisted := &remediationv1.RemediationApprovalRequest{}
 		Expect(tc.Get(ctx, crclient.ObjectKeyFromObject(rar), persisted)).To(Succeed())
@@ -67,7 +69,7 @@ var _ = Describe("kubernaut_approve", func() {
 		schema := []remediationworkflowv1.RemediationWorkflowParameter{{Name: "P", Type: "integer", Description: "count"}, {Name: "TARGET_RESOURCE_NAME", Type: "string", Description: "target"}}
 		rar.Spec.TargetContext = &remediationv1.ApprovalTargetContext{}
 		tc := newTypedFakeClientWithWorkflow(rar, schema)
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: decision, WorkflowOverride: &remediationv1.WorkflowOverride{Parameters: typedParametersFromStrings(changes)}}, "bob")
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: decision, WorkflowOverride: &remediationv1.WorkflowOverride{Parameters: typedParametersFromStrings(changes)}}, "bob")
 		Expect(err).To(HaveOccurred())
 		persisted := &remediationv1.RemediationApprovalRequest{}
 		Expect(tc.Get(ctx, crclient.ObjectKeyFromObject(rar), persisted)).To(Succeed())
@@ -88,7 +90,7 @@ var _ = Describe("kubernaut_approve", func() {
 		rar.Spec.Parameters = typedOriginal
 		rar.Spec.TargetContext = &remediationv1.ApprovalTargetContext{}
 		tc := newTypedFakeClientWithWorkflow(rar, parameters)
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: "Approved", WorkflowOverride: &remediationv1.WorkflowOverride{Parameters: typedChanges}}, "bob")
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: "Approved", WorkflowOverride: &remediationv1.WorkflowOverride{Parameters: typedChanges}}, "bob")
 		persisted := &remediationv1.RemediationApprovalRequest{}
 		Expect(tc.Get(ctx, crclient.ObjectKeyFromObject(rar), persisted)).To(Succeed())
 		Expect(persisted.Spec.Parameters).To(Equal(typedOriginal))
@@ -129,7 +131,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-001: patches RAR status to Approved", func() {
 		tc := newTypedFakeClientWithStatus(newTypedRAR())
-		result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -140,7 +142,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-002: patches RAR status to Rejected", func() {
 		tc := newTypedFakeClientWithStatus(newTypedRAR())
-		result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Rejected",
@@ -153,7 +155,7 @@ var _ = Describe("kubernaut_approve", func() {
 	It("UT-AF-104-003: sets decidedBy in patch", func() {
 		rar := newTypedRAR()
 		tc := newTypedFakeClientWithStatus(rar)
-		result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -164,7 +166,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-004: returns error when RAR not found", func() {
 		tc := newTypedFakeClient()
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "missing",
 			Decision:  "Approved",
@@ -175,7 +177,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-005: rejects workflow switching in approval", func() {
 		tc := newTypedFakeClientWithStatus(newTypedRAR())
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace:        "payments",
 			RARName:          "rar-1",
 			Decision:         "Approved",
@@ -187,7 +189,7 @@ var _ = Describe("kubernaut_approve", func() {
 	})
 
 	It("UT-AF-104-006: nil client returns ErrK8sUnavailable", func() {
-		_, err := tools.HandleApprove(ctx, nil, tools.ApproveArgs{
+		_, err := handleApprove(ctx, nil, tools.ApproveArgs{
 			Namespace: "default",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -197,7 +199,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-007: invalid namespace returns ErrInvalidInput", func() {
 		tc := newTypedFakeClient()
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "../etc",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -208,7 +210,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-008: invalid RARName returns ErrInvalidInput", func() {
 		tc := newTypedFakeClient()
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "default",
 			RARName:   "INVALID NAME!!",
 			Decision:  "Approved",
@@ -219,7 +221,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 	It("UT-AF-104-009: empty decision returns ErrInvalidInput", func() {
 		tc := newTypedFakeClient()
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "default",
 			RARName:   "rar-1",
 			Decision:  "",
@@ -239,7 +241,7 @@ var _ = Describe("kubernaut_approve", func() {
 		}
 		tc := newTypedFakeClientWithStatus(rar)
 
-		result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -260,7 +262,7 @@ var _ = Describe("kubernaut_approve", func() {
 		}
 		tc := newTypedFakeClientWithStatus(rar)
 
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Rejected",
@@ -284,7 +286,7 @@ var _ = Describe("kubernaut_approve", func() {
 		}
 		tc := newTypedFakeClientWithStatus(rar)
 
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -308,7 +310,7 @@ var _ = Describe("kubernaut_approve", func() {
 		}
 		tc := newTypedFakeClientWithStatus(rar)
 
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -336,7 +338,7 @@ var _ = Describe("kubernaut_approve", func() {
 			}).
 			Build()
 
-		result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -365,7 +367,7 @@ var _ = Describe("kubernaut_approve", func() {
 			}).
 			Build()
 
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -391,7 +393,7 @@ var _ = Describe("kubernaut_approve", func() {
 					return apierrors.NewForbidden(schema.GroupResource{Group: "remediation.kubernaut.ai", Resource: "remediationapprovalrequests/status"}, "rar-1", errors.New("admission webhook denied the request: terminal decision is immutable"))
 				},
 			}).Build()
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: "Approved"}, "bob")
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{Namespace: "payments", RARName: "rar-1", Decision: "Approved"}, "bob")
 		var writeErr *tools.ApprovalDecisionWriteError
 		Expect(errors.As(err, &writeErr)).To(BeTrue())
 		Expect(writeErr.Outcome).To(Equal("conflict"))
@@ -415,7 +417,7 @@ var _ = Describe("kubernaut_approve", func() {
 			}).
 			Build()
 
-		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+		_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 			Namespace: "payments",
 			RARName:   "rar-1",
 			Decision:  "Approved",
@@ -460,9 +462,10 @@ var _ = Describe("kubernaut_approve", func() {
 			Build()
 
 		_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
-			Namespace: "payments",
-			RARName:   "rar-1",
-			Decision:  "Approved",
+			Namespace:   "payments",
+			RARName:     "rar-1",
+			Decision:    "Approved",
+			ReviewToken: mustReviewToken(rar),
 		}, "bob")
 
 		Expect(err).To(HaveOccurred())
@@ -475,7 +478,7 @@ var _ = Describe("kubernaut_approve", func() {
 	Context("strict decision enum validation (#1353)", func() {
 		It("UT-AF-1353-001: rejects verb form 'Approve' with actionable error", func() {
 			tc := newTypedFakeClientWithStatus(newTypedRAR())
-			_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+			_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 				Namespace: "payments",
 				RARName:   "rar-1",
 				Decision:  "Approve",
@@ -488,7 +491,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 		It("UT-AF-1353-002: rejects verb form 'Reject' with actionable error", func() {
 			tc := newTypedFakeClientWithStatus(newTypedRAR())
-			_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+			_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 				Namespace: "payments",
 				RARName:   "rar-1",
 				Decision:  "Reject",
@@ -500,7 +503,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 		It("UT-AF-1353-003: rejects arbitrary string 'maybe'", func() {
 			tc := newTypedFakeClientWithStatus(newTypedRAR())
-			_, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+			_, err := handleApprove(ctx, tc, tools.ApproveArgs{
 				Namespace: "payments",
 				RARName:   "rar-1",
 				Decision:  "maybe",
@@ -511,7 +514,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 		It("UT-AF-1353-004: accepts exact enum value 'Approved'", func() {
 			tc := newTypedFakeClientWithStatus(newTypedRAR())
-			result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+			result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 				Namespace: "payments",
 				RARName:   "rar-1",
 				Decision:  "Approved",
@@ -522,7 +525,7 @@ var _ = Describe("kubernaut_approve", func() {
 
 		It("UT-AF-1353-005: accepts exact enum value 'Rejected'", func() {
 			tc := newTypedFakeClientWithStatus(newTypedRAR())
-			result, err := tools.HandleApprove(ctx, tc, tools.ApproveArgs{
+			result, err := handleApprove(ctx, tc, tools.ApproveArgs{
 				Namespace: "payments",
 				RARName:   "rar-1",
 				Decision:  "Rejected",
@@ -566,4 +569,39 @@ func newTypedFakeClientWithWorkflow(rar *remediationv1.RemediationApprovalReques
 			return []string{obj.(*remediationworkflowv1.RemediationWorkflow).Status.WorkflowID}
 		}).
 		Build()
+}
+
+// handleApprove calls the production approval handler with a review token
+// derived from the fixture instance, so pre-#2760 behavior tests keep testing
+// their own contract. The reviewed-content binding itself (missing, malformed
+// and stale tokens) is proven against tools.HandleApprove directly in
+// kubernaut_approve_review_binding_test.go.
+//
+//nolint:unparam // test helper keeps the production handler's call shape so pre-#2760 specs read unchanged.
+func handleApprove(ctx context.Context, c crclient.Client, args tools.ApproveArgs, username string) (tools.ApproveResult, error) {
+	GinkgoHelper()
+	if c == nil {
+		return tools.HandleApprove(ctx, c, args, username)
+	}
+	if args.ReviewToken == "" {
+		rar := &remediationv1.RemediationApprovalRequest{}
+		if err := c.Get(ctx, crclient.ObjectKey{Namespace: args.Namespace, Name: args.RARName}, rar); err == nil {
+			token, tokenErr := remediationapprovalrequest.ReviewToken(rar)
+			Expect(tokenErr).NotTo(HaveOccurred())
+			args.ReviewToken = token
+		} else {
+			// A well-formed token keeps negative tests on their intended path
+			// (e.g. not-found) without inventing a valid binding.
+			args.ReviewToken = "v1:" + strings.Repeat("0", 64)
+		}
+	}
+	return tools.HandleApprove(ctx, c, args, username)
+}
+
+// mustReviewToken derives the reviewed-content token for a fixture instance.
+func mustReviewToken(rar *remediationv1.RemediationApprovalRequest) string {
+	GinkgoHelper()
+	token, err := remediationapprovalrequest.ReviewToken(rar)
+	Expect(err).NotTo(HaveOccurred())
+	return token
 }
