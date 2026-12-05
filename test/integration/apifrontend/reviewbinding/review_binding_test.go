@@ -109,7 +109,9 @@ var _ = Describe("RAR reviewed-content binding (#2760)", func() {
 			g.Expect(apierrors.IsNotFound(c.Get(ctx, crclient.ObjectKeyFromObject(reviewed), gone))).To(BeTrue())
 		}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
-		replacement := reviewBoundApprovalRAR(rarName, "unreviewed replacement")
+		// Same name and byte-identical spec: only the instance identity (UID)
+		// differs, so this spec proves the delete/recreate guard alone.
+		replacement := reviewBoundApprovalRAR(rarName, "reviewed change")
 		Expect(c.Create(ctx, replacement)).To(Succeed())
 		DeferCleanup(func() { _ = c.Delete(context.Background(), replacement) })
 		Expect(replacement.UID).NotTo(Equal(reviewedUID), "recreate must produce a new instance identity")

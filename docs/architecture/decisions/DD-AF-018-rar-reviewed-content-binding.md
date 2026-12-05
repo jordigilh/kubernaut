@@ -112,11 +112,27 @@ Adopt Alternative A.
 - `kubernaut_approve` requires `review_token`; missing/malformed is an input
   validation denial (ASVS 5.0 2.2.1/2.2.2, SI-10) and a mismatch is a
   stale-review denial (SI-7, ASVS 5.0 2.3.1).
+- The field is documented as required but is **not** listed in the MCP JSON
+  schema's `required` array. The SDK validates the schema before the bridge's
+  audit hook runs, so a schema-required field would produce a protocol error
+  with no AU-2/AU-3 event. Requirement is enforced by the trusted handler
+  after the read, which is what makes the denial auditable; the schema still
+  declares the field and its contract.
 - Both denials emit the existing `apifrontend.tool.executed` denial audit with
-  the approval correlation id; stale-review uses `error_code: stale_review`
-  (AU-2/AU-3, CC7.2).
-- The token is verified before the idempotent-replay branch, so a replacement
-  instance cannot produce a false "already approved" success.
+  the approval correlation id: missing/malformed uses
+  `error_code: invalid_input`, a mismatch uses `error_code: stale_review`
+  (AU-2/AU-3, CC7.2). This is verified by IT-AF-2760-003 and IT-AF-2760-004.
+- The token is verified after the read and before the deletion, override,
+  terminal-state and idempotent-replay branches, so a replacement instance
+  cannot produce a false "already approved" success.
+- `reviewTokenVersion` is both the wire prefix and a hashed field: bump it
+  whenever the hashed field set or canonicalization changes, because the read
+  and the decision derive the token independently (see the constant's comment).
+- The conflict-retry re-fetch and the post-write readback do not recompute the
+  token. They compare the instance UID instead, and the RAR spec is immutable
+  (`self == oldSelf`, ADR-040), so a same-UID object necessarily carries the
+  reviewed spec; a different UID is refused and the readback never certifies a
+  UID mismatch.
 
 ## Consequences
 
@@ -142,7 +158,7 @@ Adopt Alternative A.
 
 ## Validation
 
-See `docs/tests/2760/TEST_PLAN.md` (19 scenarios, W-01..W-04).
+See `docs/tests/2760/TEST_PLAN.md` (20 scenarios, W-01..W-04).
 
 ## References
 

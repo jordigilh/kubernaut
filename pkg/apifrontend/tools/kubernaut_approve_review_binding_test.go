@@ -97,6 +97,10 @@ var _ = Describe("kubernaut_approve reviewed-content binding", func() {
 
 		Expect(errors.Is(err, tools.ErrInvalidInput)).To(BeTrue(), "expected invalid input, got %v", err)
 		Expect(err.Error()).To(ContainSubstring("review_token"))
+		var denied *tools.ApprovalDecisionDeniedError
+		Expect(errors.As(err, &denied)).To(BeTrue(), "missing token must be an auditable denial, got %T", err)
+		Expect(denied.Audit).NotTo(BeNil())
+		Expect(denied.Audit.CorrelationID).To(Equal("rr-1"))
 		expectPending(tc, crclient.ObjectKeyFromObject(rar))
 	})
 
@@ -109,6 +113,10 @@ var _ = Describe("kubernaut_approve reviewed-content binding", func() {
 		}, approvalReviewBindingActor)
 
 		Expect(errors.Is(err, tools.ErrInvalidInput)).To(BeTrue(), "expected invalid input, got %v", err)
+		var denied *tools.ApprovalDecisionDeniedError
+		Expect(errors.As(err, &denied)).To(BeTrue(), "malformed token must be an auditable denial, got %T", err)
+		Expect(denied.Audit).NotTo(BeNil())
+		Expect(denied.Audit.CorrelationID).To(Equal("rr-1"))
 		expectPending(tc, crclient.ObjectKeyFromObject(rar))
 	})
 

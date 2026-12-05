@@ -777,6 +777,16 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 		return ApproveResult{}, ToUserFriendlyError(err)
 	}
 	defer setApprovalAuditOnSuccess(&result, &resultErr, &rar, args.WorkflowOverride)
+	// Bind the decision to the reviewed instance and content before any other
+	// state branch: a deleted-and-recreated RAR resolves this name to an object
+	// the reviewer never saw, and a replacement instance must not be able to
+	// produce a false "already decided" success either (#2760, DD-AF-018).
+	// This runs before override validation so every rejection is a denial
+	// attributed to the reviewed (or replacement) request, not a generic input
+	// error against content the reviewer may not have seen.
+	if err := verifyReviewedBinding(&rar, args); err != nil {
+		return ApproveResult{}, err
+	}
 	if err := validateApprovalOverrideArgs(args); err != nil {
 		return ApproveResult{}, &ApprovalDecisionDeniedError{
 			Err:   err,
@@ -786,16 +796,6 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 
 	if rar.DeletionTimestamp != nil {
 		return ApproveResult{}, fmt.Errorf("%w: RemediationApprovalRequest is terminating", ErrAlreadyTerminal)
-	}
-	// Bind the decision to the reviewed instance and content before any other
-	// state branch: a deleted-and-recreated RAR resolves this name to an object
-	// the reviewer never saw, and a replacement instance must not be able to
-	// produce a false "already decided" success either (#2760, DD-AF-018).
-	if err := remediationapprovalrequest.VerifyReviewToken(&rar, args.ReviewToken); err != nil {
-		return ApproveResult{}, &ApprovalDecisionDeniedError{
-			Err:   err,
-			Audit: approvalAuditContext(&rar, args.WorkflowOverride),
-		}
 	}
 	if rar.Status.Decision != remediationv1.ApprovalDecisionPending {
 		if approvalRequestMatches(args, username, &rar) {
@@ -809,6 +809,28 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 
 	applyApprovalDecision(&rar, args, username)
 	return persistApprovalDecision(ctx, client, args, username, rar)
+}
+
+// verifyReviewedBinding enforces the reviewed-content contract of #2760: the
+// decision must name the RAR instance and spec content the reviewer read.
+// A missing or malformed token is an input-validation denial; a well-formed
+// token that does not match is a stale-review denial. Both carry the same
+// denial audit context, so AU-2/AU-3 and CC7.2 evidence exists for the attempt
+// itself and not only for mismatches.
+func verifyReviewedBinding(rar *remediationv1.RemediationApprovalRequest, args ApproveArgs) error {
+	if !remediationapprovalrequest.IsWellFormedReviewToken(args.ReviewToken) {
+		return &ApprovalDecisionDeniedError{
+			Err:   fmt.Errorf("%w: review_token is required and must be the token returned by kubernaut_get_approval_request for this approval request", ErrInvalidInput),
+			Audit: approvalAuditContext(rar, args.WorkflowOverride),
+		}
+	}
+	if err := remediationapprovalrequest.VerifyReviewToken(rar, args.ReviewToken); err != nil {
+		return &ApprovalDecisionDeniedError{
+			Err:   err,
+			Audit: approvalAuditContext(rar, args.WorkflowOverride),
+		}
+	}
+	return nil
 }
 
 func validateApprovalWorkflowOverride(ctx context.Context, client crclient.Client, args ApproveArgs, rar *remediationv1.RemediationApprovalRequest) error {
@@ -865,6 +887,13 @@ func persistApprovalDecision(ctx context.Context, client crclient.Client, args A
 		if getErr := client.Get(ctx, crclient.ObjectKey{Namespace: rar.Namespace, Name: rar.Name}, &fresh); getErr != nil {
 			return getErr
 		}
+		// The write site enforces instance identity directly. The reviewed
+		// token is not recomputed here because the RAR spec is immutable
+		// (RemediationApprovalRequestSpec carries the x-kubernetes-validations
+		// "self == oldSelf" rule, ADR-040): a same-UID object necessarily has
+		// the reviewed spec, so the token verified before this write still
+		// holds. A different UID is refused, and proveConditionalDecision
+		// refuses to certify a UID mismatch either (#2760, DD-AF-018).
 		if fresh.UID != rar.UID {
 			return err // replaced underneath us: not retryable
 		}
@@ -949,9 +978,6 @@ func validateApproveArgs(args ApproveArgs) error {
 	}
 	if args.Decision != string(remediationv1.ApprovalDecisionApproved) && args.Decision != string(remediationv1.ApprovalDecisionRejected) {
 		return fmt.Errorf("%w: decision %q is not valid; must be exactly one of: Approved, Rejected", ErrInvalidInput, args.Decision)
-	}
-	if !remediationapprovalrequest.IsWellFormedReviewToken(args.ReviewToken) {
-		return fmt.Errorf("%w: review_token is required and must be the token returned by kubernaut_get_approval_request for this approval request", ErrInvalidInput)
 	}
 	return nil
 }
@@ -1075,8 +1101,8 @@ func ApproveInputSchema() *jsonschema.Schema {
 			},
 			"review_token": {
 				Type: "string",
-				Description: "The review_token returned by kubernaut_get_approval_request for this approval request. " +
-					"Required: it binds the decision to the exact instance and content that was reviewed.",
+				Description: "Required. The review_token returned by kubernaut_get_approval_request for this approval request. " +
+					"It binds the decision to the exact instance and content that was reviewed; the tool rejects a missing or stale token as a denied decision.",
 			},
 			"workflow_override": {
 				Type:        "object",
@@ -1095,7 +1121,12 @@ func ApproveInputSchema() *jsonschema.Schema {
 				},
 			},
 		},
-		Required:      []string{"rar_name", "decision", "review_token"},
+		// review_token is deliberately not schema-required: the MCP SDK
+		// validates the schema before the bridge's audit hook, so a missing
+		// token would be rejected without an AU-2/AU-3 denial event. The
+		// trusted handler requires it (verifyReviewedBinding) and records the
+		// denial instead (#2760, DD-AF-018).
+		Required:      []string{"rar_name", "decision"},
 		PropertyOrder: []string{"rar_name", "decision", "reason", "review_token", "workflow_override"},
 	}
 }

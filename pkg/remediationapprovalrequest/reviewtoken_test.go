@@ -133,6 +133,13 @@ var _ = Describe("RAR reviewed-content binding", func() {
 	})
 
 	Describe("UT-RAR-2760-005: malformed tokens fail closed", func() {
+		It("treats a nil approval request as stale rather than an internal panic", func() {
+			_, err := remediationapprovalrequest.ReviewToken(nil)
+			Expect(errors.Is(err, remediationapprovalrequest.ErrStaleReview)).To(BeTrue())
+			Expect(remediationapprovalrequest.VerifyReviewToken(nil, "v1:"+strings.Repeat("a", 64))).
+				To(MatchError(remediationapprovalrequest.ErrStaleReview))
+		})
+
 		DescribeTable("rejects token shapes that are not the derived contract",
 			func(token string) {
 				Expect(remediationapprovalrequest.IsWellFormedReviewToken(token)).To(BeFalse())

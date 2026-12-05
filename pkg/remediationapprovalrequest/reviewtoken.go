@@ -47,6 +47,11 @@ import (
 // it as a fail-closed denial and must not write a decision.
 var ErrStaleReview = errors.New("reviewed content is stale")
 
+// reviewTokenVersion is both the wire prefix and a hashed field. Bump it
+// whenever the hashed field set or its canonicalization changes: the token is
+// derived independently by the read and the decision, so a rolling deploy of
+// two different field sets under one version would produce unexplainable
+// stale-review denials instead of a clean incompatibility.
 const reviewTokenVersion = "v1"
 
 // reviewTokenPattern is the strict wire shape of a derived token. It is an
@@ -67,7 +72,7 @@ type reviewedContent struct {
 // because encoding/json sorts map keys.
 func ReviewToken(rar *remediationv1.RemediationApprovalRequest) (string, error) {
 	if rar == nil {
-		return "", fmt.Errorf("derive review token: approval request is nil")
+		return "", fmt.Errorf("%w: approval request is nil", ErrStaleReview)
 	}
 	raw, err := json.Marshal(reviewedContent{
 		Version: reviewTokenVersion,

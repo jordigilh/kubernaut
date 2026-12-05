@@ -183,7 +183,9 @@ unseen content. A missing or malformed token is an input validation denial; a
 mismatch is a stale-review denial.
 
 The RAR is the single RO-created request for its RR; the RR-derived name is
-the review identifier and AF does not require a RAR UID. The creation and
+the human-facing review identifier. AF carries no reviewer-facing UID field, but
+the required `review_token` binds the decision to the instance UID internally
+(#2760, DD-AF-018), so a same-name replacement cannot be decided. The creation and
 missing-request lifecycle is enforced by ADR-076: an `AlreadyExists` collision or a
 missing RAR after approval begins fails the RR and routes it to manual review,
 not a same-name replacement. Test this production boundary, including a retry

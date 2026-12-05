@@ -371,7 +371,7 @@ test-integration-remediationorchestrator-approvalsafety: ## Run Podman-free appr
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/remediationorchestrator/approvalsafety -count=1
 
 .PHONY: test-integration-apifrontend-reviewbinding
-test-integration-apifrontend-reviewbinding: ## Run Podman-free RAR reviewed-content binding envtest (#2760)
+test-integration-apifrontend-reviewbinding: setup-envtest ## Run Podman-free RAR reviewed-content binding envtest (#2760)
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/apifrontend/reviewbinding -count=1
 
 .PHONY: test-integration-%

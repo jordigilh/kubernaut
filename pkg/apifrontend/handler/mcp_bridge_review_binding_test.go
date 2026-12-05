@@ -18,6 +18,7 @@ package handler_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"time"
@@ -34,6 +35,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 )
 
 // reviewBoundRAR is a reviewable instance whose identity and content the
@@ -83,21 +85,47 @@ var _ = Describe("MCP wire contract: RAR reviewed-content binding (#2760)", func
 
 	It("IT-AF-2760-003: ASVS 5.0 2.2.2 the wire requires review_token and accepts a valid one", func() {
 		rar := reviewBoundRAR("rar-wire-2760", "uid-wire-2760", "reviewed change")
-		h, _, typedClient := newReviewBindingHandler(rar)
+		h, auditor, typedClient := newReviewBindingHandler(rar)
 		sessionID := mcpInitialize(h, reviewer)
+		auditor.Reset()
 
 		_, missing := mcpCallTool(h, sessionID, kubernautApprove, map[string]any{
 			"rar_name": rar.Name, "decision": "Approved",
 		}, reviewer)
 		Expect(isErrorResult(missing)).To(BeTrue())
-		Expect(missing).To(ContainSubstring("review_token"))
+		// The handler's own denial text (not the MCP SDK's schema-validation
+		// text) proves the trusted layer rejected it with an auditable event.
+		Expect(extractTextContent(missing)).To(ContainSubstring("review_token is required"))
+		var missingDenial *audit.Event
+		for _, event := range auditor.Events() {
+			if event.Type == audit.EventToolExecuted && event.Detail["tool_name"] == kubernautApprove {
+				missingDenial = event
+				break
+			}
+		}
+		Expect(missingDenial).NotTo(BeNil(), "missing review_token must produce an AU-2/AU-3 denial event")
+		Expect(missingDenial.CorrelationID).To(Equal("rr-2760"))
+		Expect(missingDenial.Detail).To(HaveKeyWithValue("tool_outcome", "denied"))
+		Expect(missingDenial.Detail).To(HaveKeyWithValue("error_code", "invalid_input"))
 		persisted := &remediationv1.RemediationApprovalRequest{}
 		Expect(typedClient.Get(context.Background(), crclient.ObjectKeyFromObject(rar), persisted)).To(Succeed())
 		Expect(persisted.Status.Decision).To(Equal(remediationv1.ApprovalDecisionPending))
 
+		// Symmetry: use the token the wire actually returns, not a locally
+		// derived one, so a read/decide field-name or encoding mismatch fails
+		// here rather than only in an E2E lane.
+		_, readBody := mcpCallTool(h, sessionID, "kubernaut_get_approval_request", map[string]any{"name": rar.Name}, reviewer)
+		Expect(isErrorResult(readBody)).To(BeFalse(), "approval read must succeed: %s", readBody)
+		var readPayload struct {
+			ReviewToken string `json:"review_token"`
+		}
+		Expect(json.Unmarshal([]byte(extractTextContent(readBody)), &readPayload)).To(Succeed())
+		Expect(remediationapprovalrequest.IsWellFormedReviewToken(readPayload.ReviewToken)).To(BeTrue(),
+			"wire read must return a well-formed review_token: %s", extractTextContent(readBody))
+
 		_, accepted := mcpCallTool(h, sessionID, kubernautApprove, map[string]any{
 			"rar_name": rar.Name, "decision": "Approved", "reason": "reviewed",
-			"review_token": bridgeReviewToken(rar),
+			"review_token": readPayload.ReviewToken,
 		}, reviewer)
 		Expect(isErrorResult(accepted)).To(BeFalse(), "valid review token must decide: %s", accepted)
 		Expect(typedClient.Get(context.Background(), crclient.ObjectKeyFromObject(rar), persisted)).To(Succeed())
