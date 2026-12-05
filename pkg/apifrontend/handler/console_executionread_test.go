@@ -98,7 +98,7 @@ type erEffectivenessStub struct {
 	report *ds.CorrelationEffectiveness
 }
 
-func (s *erEffectivenessStub) GetCorrelationEffectiveness(_ context.Context, _ string) (*ds.CorrelationEffectiveness, error) {
+func (s *erEffectivenessStub) GetCorrelationEffectiveness(_ context.Context, _ string, _ string) (*ds.CorrelationEffectiveness, error) {
 	return s.report, nil
 }
 
@@ -138,10 +138,24 @@ func erRR() *rrv1alpha1.RemediationRequest {
 }
 
 func erEA() *eav1alpha1.EffectivenessAssessment {
+	controller := true
 	return &eav1alpha1.EffectivenessAssessment{
-		ObjectMeta: metav1.ObjectMeta{Name: "ea-alpha", Namespace: "kubernaut-system", UID: types.UID("ea-uid-alpha")},
-		Spec:       eav1alpha1.EffectivenessAssessmentSpec{CorrelationID: "rr-alpha", RemediationRequestPhase: "Verifying"},
-		Status:     eav1alpha1.EffectivenessAssessmentStatus{Phase: eav1alpha1.PhaseCompleted, AssessmentReason: eav1alpha1.AssessmentReasonFull},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ea-alpha",
+			Namespace: "kubernaut-system",
+			UID:       types.UID("ea-uid-alpha"),
+			// The EA creator sets a controller ownerReference to the
+			// parent RR; erRR's fixture UID is rr-uid-alpha.
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "kubernaut.ai/v1alpha1",
+				Kind:       "RemediationRequest",
+				Name:       "rr-alpha",
+				UID:        types.UID("rr-uid-alpha"),
+				Controller: &controller,
+			}},
+		},
+		Spec:   eav1alpha1.EffectivenessAssessmentSpec{CorrelationID: "rr-alpha", RemediationRequestPhase: "Verifying"},
+		Status: eav1alpha1.EffectivenessAssessmentStatus{Phase: eav1alpha1.PhaseCompleted, AssessmentReason: eav1alpha1.AssessmentReasonFull},
 	}
 }
 

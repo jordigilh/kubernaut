@@ -1068,6 +1068,19 @@ paths:
           schema:
             type: string
             example: "rr-prometheus-alert-highcpu-abc123"
+        - name: namespace
+          in: query
+          required: false
+          description: |
+            Optional namespace scope for the correlation (#2766): RemediationRequest
+            names are unique only within a namespace, and effectiveness audit events
+            carry the originating EA's namespace. When supplied, only events recorded
+            in that namespace aggregate into the score, so a same-name request in
+            another namespace cannot pollute it. Absent keeps the unfiltered
+            (cross-namespace) behavior for existing callers.
+          schema:
+            type: string
+            maxLength: 253
       responses:
         '200':
           description: Effectiveness score computed successfully.
@@ -1374,6 +1387,9 @@ components:
           nullable: true
           description: |
             Weighted effectiveness score (0.0 to 1.0). Null if no component scores available.
+            SpecDrift exception (#2766): a SpecDrift assessment completion with no
+            scored components yields a RECORDED 0, not null — a recorded zero is
+            attribution-invalid drift data (DD-EM-002 v1.1), never missing data.
             Formula: (health * 0.40 + alert * 0.35 + metrics * 0.25) / total_assessed_weight
           example: 0.91
         components:

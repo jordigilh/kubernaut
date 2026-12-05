@@ -2718,7 +2718,7 @@ components:
       type: object
       required: [assessed]
       additionalProperties: false
-      description: One independently supplied assessment component; the score is omitted when not assessed (never emitted as explicit null)
+      description: One independently supplied assessment component; the score is omitted when the component was not assessed OR when the recorded value is outside the published 0-1 range (assessed but unrepresentable, never clamped)
       properties:
         assessed:
           type: boolean
@@ -2726,7 +2726,7 @@ components:
           type: number
           minimum: 0
           maximum: 1
-          description: Recorded component score; absent when the component was not assessed
+          description: Recorded component score; absent when the component was not assessed or the recorded value is outside the 0-1 range
 
     ConsoleExecutionHashComponent:
       type: object

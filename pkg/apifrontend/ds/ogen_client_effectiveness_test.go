@@ -50,8 +50,10 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 		return client
 	}
 
-	It("IT-AF-2766-DS-001 [BR-API-021]: maps a 200 report with a nullable score and status", func() {
-		client := newClient(func(w http.ResponseWriter, _ *http.Request) {
+	It("IT-AF-2766-DS-001 [BR-API-021]: maps a 200 report with a nullable score and status, scoped by namespace", func() {
+		var gotQuery string
+		client := newClient(func(w http.ResponseWriter, r *http.Request) {
+			gotQuery = r.URL.RawQuery
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{
@@ -67,13 +69,22 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 			}`))
 		})
 
-		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha")
+		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha", "kubernaut-system")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report).NotTo(BeNil())
 		Expect(*report.Score).To(Equal(0.85))
 		Expect(report.AssessmentStatus).To(Equal("Full"))
 		Expect(report.ComputedAt).NotTo(BeNil())
 		Expect(report.ComputedAt.UTC().Year()).To(Equal(2026))
+		// The namespace scope must reach the DS as a query parameter so a
+		// same-name request in another namespace cannot pollute the score
+		// (#2766).
+		Expect(gotQuery).To(ContainSubstring("namespace=kubernaut-system"))
+
+		By("An empty namespace keeps the unfiltered (legacy) query")
+		_, err = client.GetCorrelationEffectiveness(context.Background(), "rr-alpha", "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gotQuery).NotTo(ContainSubstring("namespace="))
 	})
 
 	It("IT-AF-2766-DS-002 [BR-API-021]: a DS 404 is an explicit absence, never an error", func() {
@@ -82,7 +93,7 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"type":"about:blank","title":"Not Found","status":404,"detail":"no effectiveness data"}`))
 		})
-		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-gone")
+		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-gone", "")
 		Expect(err).NotTo(HaveOccurred(), "a DS 404 must surface as an explicit absence, not a runtime failure")
 		Expect(report).To(BeNil())
 	})
@@ -100,7 +111,7 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 			}`))
 		})
 
-		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha")
+		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha", "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(report).NotTo(BeNil())
 		Expect(report.Score).To(BeNil(), "a null DS score must stay null, never a coerced zero")
@@ -114,7 +125,7 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 			_, _ = w.Write([]byte(`{"type":"https://kubernaut.ai/problems/effectiveness/query-error","title":"Internal Server Error","status":500}`))
 		})
 
-		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha")
+		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha", "")
 		Expect(err).To(HaveOccurred(), "a runtime DS failure must surface as an error so the read degrades to partial")
 		Expect(report).To(BeNil())
 	})

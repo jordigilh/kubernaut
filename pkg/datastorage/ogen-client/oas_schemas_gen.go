@@ -25794,6 +25794,9 @@ type EffectivenessScoreResponse struct {
 	// The correlation ID linking all audit events in the remediation lifecycle.
 	CorrelationID string `json:"correlation_id"`
 	// Weighted effectiveness score (0.0 to 1.0). Null if no component scores available.
+	// SpecDrift exception (#2766): a SpecDrift assessment completion with no
+	// scored components yields a RECORDED 0, not null — a recorded zero is
+	// attribution-invalid drift data (DD-EM-002 v1.1), never missing data.
 	// Formula: (health * 0.40 + alert * 0.35 + metrics * 0.25) / total_assessed_weight.
 	Score          OptNilFloat64           `json:"score"`
 	Components     EffectivenessComponents `json:"components"`

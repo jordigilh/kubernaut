@@ -124,9 +124,10 @@ type AssessmentSource interface {
 // production *ds.OgenClient satisfies it.
 type EffectivenessSource interface {
 	// GetCorrelationEffectiveness returns the per-correlation DS
-	// effectiveness projection, or nil when DS has no data for the
-	// correlation (explicit absence, never an error).
-	GetCorrelationEffectiveness(ctx context.Context, correlationID string) (*ds.CorrelationEffectiveness, error)
+	// effectiveness projection, scoped to the resolved remediation
+	// request's namespace, or nil when DS has no data for the correlation
+	// (explicit absence, never an error).
+	GetCorrelationEffectiveness(ctx context.Context, correlationID, namespace string) (*ds.CorrelationEffectiveness, error)
 }
 
 // Authorizer performs the named Console capability SAR. auth.SARChecker
@@ -301,7 +302,10 @@ type ApplicationRead struct {
 }
 
 // ComponentScoreRead is one independently supplied assessment component.
-// Score is nullable: absent when the component was not assessed.
+// The score is omitted when the component was not assessed OR when the
+// recorded value is outside the published 0–1 contract range (an
+// out-of-range stored score is unqualified — assessed but unrepresentable
+// — never clamped; CodeRabbit #2776).
 type ComponentScoreRead struct {
 	Assessed bool     `json:"assessed"`
 	Score    *float64 `json:"score,omitempty"`
@@ -576,6 +580,13 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 		state = policyread.StateOf(err)
 		return stateOnlyVerification(state), err
 	}
+	if execution != nil && execution.Name == executionID && execution.Spec.WorkflowRef.WorkflowID == "" {
+		// Identity qualification, symmetric with the list and detail
+		// routes: an execution without a recorded workflow snapshot id is
+		// not qualified to serve any projection (CodeRabbit #2776).
+		state = inventory.StateNotFound
+		return stateOnlyVerification(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
 	rr, ea, err := s.resolveVerificationChain(ctx, execution, executionID)
 	if err != nil {
 		state = policyread.StateOf(err)
@@ -599,7 +610,7 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 	if correlationID == "" {
 		correlationID = rr.Name
 	}
-	effectiveness, degraded := s.readEffectiveness(ctx, correlationID)
+	effectiveness, degraded := s.readEffectiveness(ctx, correlationID, rr.Namespace)
 	switch {
 	case effectiveness != nil:
 		detail.Verification.Effectiveness = effectiveness
@@ -691,7 +702,7 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := verifyAssessmentChainLink(ea, eaRef.Name, rr.Name); err != nil {
+	if err := verifyAssessmentChainLink(ea, eaRef.Name, rr); err != nil {
 		return nil, nil, err
 	}
 	return rr, ea, nil
@@ -701,10 +712,14 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 // guards on the resolved assessment link: the record must be the exact
 // referenced EA, carry a recorded lifecycle phase (an EM-unreconciled EA
 // is not yet qualified to serve — coercing an empty phase would fabricate
-// a state), and record the same remediation correlation as the resolved
+// a state), record the same remediation correlation as the resolved
 // parent case (a different correlation is a broken chain whose
-// effectiveness data must never be attributed to this execution).
-func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName, rrName string) error {
+// effectiveness data must never be attributed to this execution), and be
+// controlled by the resolved RR (the EA creator reuses an existing
+// ea-<rr.Name> object without ownership checks, so a stale EA from an
+// earlier same-name RR incarnation must be rejected by its controller
+// ownerReference UID — CodeRabbit #2776).
+func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName string, rr *rrv1alpha1.RemediationRequest) error {
 	if ea == nil || ea.Name != eaRefName {
 		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
@@ -714,27 +729,39 @@ func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName
 		// (CodeRabbit #2776).
 		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
-	if ea.Spec.CorrelationID != "" && ea.Spec.CorrelationID != rrName {
+	if ea.Spec.CorrelationID != "" && ea.Spec.CorrelationID != rr.Name {
 		// The linked assessment records a different remediation
 		// correlation than the resolved parent case (CodeRabbit #2776).
 		// An empty legacy correlation stays accepted and falls back to
 		// the RR name at the DS query.
 		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
+	controller := metav1.GetControllerOf(ea)
+	if controller == nil || controller.UID != rr.UID {
+		// The EA must be controlled by the resolved RR: the creator sets a
+		// controller ownerReference on every EA it creates, so a missing
+		// or mismatched controller UID means a legacy or stale (earlier
+		// same-name incarnation) EA — unqualified for this read. Fail
+		// closed, never attribute another incarnation's assessment
+		// (CodeRabbit #2776).
+		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
 	return nil
 }
 
 // readEffectiveness runs the single bounded DS per-correlation
-// effectiveness query. A nil source is the valid nil-DS deployment (not
-// degraded); a runtime failure is degraded (partial); a nil report with no
-// error is an explicit DS absence.
-func (s *Service) readEffectiveness(ctx context.Context, correlationID string) (*EffectivenessRead, bool) {
+// effectiveness query, scoped to the resolved RR's namespace so a
+// same-name request in another namespace cannot pollute the score. A nil
+// source is the valid nil-DS deployment (not degraded); a runtime failure
+// is degraded (partial); a nil report with no error is an explicit DS
+// absence.
+func (s *Service) readEffectiveness(ctx context.Context, correlationID, namespace string) (*EffectivenessRead, bool) {
 	if s.dependencies.Effectiveness == nil {
 		return nil, false
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
-	report, err := s.dependencies.Effectiveness.GetCorrelationEffectiveness(operationCtx, correlationID)
+	report, err := s.dependencies.Effectiveness.GetCorrelationEffectiveness(operationCtx, correlationID, namespace)
 	if err != nil {
 		s.dependencies.Logger.Error(err, "DataStorage correlation effectiveness unavailable for Console verification read; the effectiveness dimension will be reported missing")
 		return nil, true
@@ -805,6 +832,13 @@ func targetRefFor(target eav1alpha1.TargetResource) *TargetRefRead {
 func componentScore(assessed bool, score *float64) ComponentScoreRead {
 	if !assessed {
 		return ComponentScoreRead{Assessed: false}
+	}
+	if score != nil && (*score < 0 || *score > 1) {
+		// The EA CRD does not bound the stored score to the published 0–1
+		// contract range; an out-of-range value is unqualified: keep the
+		// assessed marker (it was assessed) and omit the unrepresentable
+		// score — never clamp it (CodeRabbit #2776).
+		return ComponentScoreRead{Assessed: true}
 	}
 	return ComponentScoreRead{Assessed: true, Score: score}
 }

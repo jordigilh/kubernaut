@@ -127,6 +127,9 @@ type stubEffectivenessSource struct {
 	report *ds.CorrelationEffectiveness
 	err    error
 	calls  []string
+	// forwardedNamespaces records the namespace scope of each call, in
+	// call order alongside calls.
+	forwardedNamespaces []string
 }
 
 // substitutingCaseSource deliberately misbehaves: GetRequest returns its
@@ -151,8 +154,9 @@ func (s *substitutingAssessmentSource) GetAssessment(_ context.Context, _, _ str
 	return s.record, nil
 }
 
-func (s *stubEffectivenessSource) GetCorrelationEffectiveness(_ context.Context, correlationID string) (*ds.CorrelationEffectiveness, error) {
+func (s *stubEffectivenessSource) GetCorrelationEffectiveness(_ context.Context, correlationID, namespace string) (*ds.CorrelationEffectiveness, error) {
 	s.calls = append(s.calls, correlationID)
+	s.forwardedNamespaces = append(s.forwardedNamespaces, namespace)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -231,13 +235,29 @@ func newRR(name string, mutate func(*rrv1alpha1.RemediationRequest)) *rrv1alpha1
 
 func newEA(name string, mutate func(*eav1alpha1.EffectivenessAssessment)) *eav1alpha1.EffectivenessAssessment {
 	score := 1.0
+	// The EA creator sets a controller ownerReference to the parent RR
+	// (SetControllerReference); the fixture convention "ea-<rr name>"
+	// recovers the RR name and its fixture UID.
+	rrName := strings.TrimPrefix(name, "ea-")
+	controller := true
 	ea := &eav1alpha1.EffectivenessAssessment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: k8stypes.UID("ea-uid-" + name)},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: testNamespace,
+			UID:       k8stypes.UID("ea-uid-" + name),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "kubernaut.ai/v1alpha1",
+				Kind:       "RemediationRequest",
+				Name:       rrName,
+				UID:        k8stypes.UID("rr-uid-" + rrName),
+				Controller: &controller,
+			}},
+		},
 		Spec: eav1alpha1.EffectivenessAssessmentSpec{
 			// Ground truth: the RO creator records the parent RR name as
 			// the correlation id (the fixture convention "ea-<rr name>"
 			// strips the ea- prefix to recover it).
-			CorrelationID:           strings.TrimPrefix(name, "ea-"),
+			CorrelationID:           rrName,
 			RemediationRequestPhase: "Verifying",
 			SignalTarget:            eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
 			RemediationTarget:       eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
@@ -308,17 +328,23 @@ var _ = Describe("Console execution read authorization", func() {
 		Expect(authorizer.lastCaps).To(ContainElement("kubernaut_list_workflow_executions"))
 	})
 
-	It("UT-AF-2766-AUTH-004 [BR-AUTH-001]: an authorizer failure fails closed unavailable", func() {
-		authorizer := &stubAuthorizer{err: errors.New("sar backend down")}
-		service := newService(executionread.Dependencies{Authorizer: authorizer})
+	It("UT-AF-2766-AUTH-004 [BR-AUTH-001]: an authorizer failure fails closed unavailable, taking precedence over a grant", func() {
+		// The authorizer returns allow:true WITH an error: the error must
+		// win, and no source read may run (CodeRabbit #2776).
+		source := &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", nil)}}
+		authorizer := &stubAuthorizer{allow: true, err: errors.New("sar backend down")}
+		service := newService(executionread.Dependencies{Executions: source, Authorizer: authorizer})
 		_, err := service.GetExecution(context.Background(), consoleUser(), "we-demo-01")
 		Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable))
+		Expect(source.getCalls).To(BeZero(), "authorization failure must precede any source read")
 	})
 
 	It("UT-AF-2766-AUTH-005 [BR-AUTH-001]: a nil authorizer fails closed unavailable, never widening", func() {
-		service := newService(executionread.Dependencies{})
+		source := &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", nil)}}
+		service := newService(executionread.Dependencies{Executions: source})
 		_, err := service.GetExecution(context.Background(), consoleUser(), "we-demo-01")
 		Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable))
+		Expect(source.getCalls).To(BeZero(), "the nil-authorizer failure must precede any source read")
 	})
 })
 
@@ -648,6 +674,11 @@ var _ = Describe("Console execution verification read", func() {
 		Expect(detail.Verification.Assessment.Components.Hash.Computed).To(BeTrue())
 		Expect(detail.Verification.Assessment.Components.Hash.PostRemediationSpecHash).To(Equal("sha256:aaa"))
 		Expect(detail.Verification.Assessment.Components.Hash.CurrentSpecHash).To(Equal("sha256:bbb"))
+		// The hash-only fixture records no health component: the
+		// projection must not fabricate recovery from the completed RR
+		// (CodeRabbit #2776).
+		Expect(detail.Verification.Recovery.Assessed).To(BeFalse())
+		Expect(detail.Verification.Recovery.Score).To(BeNil())
 		encoded, err := json.Marshal(detail.Verification.Assessment)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(encoded)).NotTo(ContainSubstring("total"))
@@ -728,7 +759,13 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 
 	It("UT-AF-2766-REV1-002 [BR-API-021, AC-6]: a substituted parent RR is rejected not_found", func() {
 		deps := baseDeps()
-		deps.Cases = &substitutingCaseSource{record: newRR("rr-other", nil)}
+		substituted := newRR("rr-other", nil)
+		deps.Cases = &substitutingCaseSource{record: substituted}
+		// Supply a fully valid assessment for the substituted RR's own
+		// chain (name, correlation, controller ownerRef all consistent
+		// with rr-other), so the read can fail ONLY via the RR name guard
+		// (CodeRabbit #2776).
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{*newEA("ea-rr-other", nil)}}
 		service := newService(deps)
 		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
 		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
@@ -736,7 +773,15 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 
 	It("UT-AF-2766-REV1-003 [BR-API-021, AC-6]: a substituted assessment is rejected not_found", func() {
 		deps := baseDeps()
-		deps.Assessments = &substitutingAssessmentSource{record: newEA("ea-other", nil)}
+		// The substituted EA keeps the wrong NAME but carries the target
+		// chain's correlation and controller ownerRef, so ONLY the
+		// exact-name guard can fail the read (CodeRabbit #2776;
+		// REV2-001 covers the inverse correlation case).
+		deps.Assessments = &substitutingAssessmentSource{record: newEA("ea-other", func(ea *eav1alpha1.EffectivenessAssessment) {
+			ea.Spec.CorrelationID = "rr-we-demo-01"
+			ea.OwnerReferences[0].Name = "rr-we-demo-01"
+			ea.OwnerReferences[0].UID = k8stypes.UID("rr-uid-rr-we-demo-01")
+		})}
 		service := newService(deps)
 		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
 		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
@@ -902,6 +947,94 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.Freshness.State).To(Equal(inventory.FreshnessFresh))
 		Expect(page.Freshness.AsOf).To(Equal(page.ObservedAt), "freshness.as_of is the same observation time as observed_at")
+	})
+
+	It("UT-AF-2766-REV5-001 [BR-API-021]: a stale EA from an earlier same-name RR incarnation is rejected not_found", func() {
+		// The EA creator reuses an existing ea-<rr.Name> without ownership
+		// checks; the controller ownerReference UID is the discriminator
+		// (CodeRabbit #2776).
+		deps := baseDeps()
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.OwnerReferences[0].UID = k8stypes.UID("rr-uid-old-incarnation")
+			}),
+		}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV5-002 [BR-API-021]: an EA without a controller ownerReference fails closed not_found", func() {
+		deps := baseDeps()
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.OwnerReferences = nil
+			}),
+		}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV5-003 [BR-API-021]: the DS effectiveness query is scoped to the resolved RR's namespace", func() {
+		// RR names are unique only within a namespace; the DS event query
+		// must be scoped so a same-name request in another namespace
+		// cannot pollute the score (CodeRabbit #2776).
+		source := &stubEffectivenessSource{}
+		deps := baseDeps()
+		deps.Effectiveness = source
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(source.calls).To(ConsistOf("rr-we-demo-01"))
+		Expect(source.forwardedNamespaces).To(ConsistOf(testNamespace))
+	})
+
+	It("UT-AF-2766-REV5-004 [BR-API-021]: an execution without a recorded workflow id fails closed on the verification route too", func() {
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Spec.WorkflowRef.WorkflowID = ""
+		})}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV5-005 [BR-API-021]: a stored component score outside the published 0-1 range is omitted, never clamped", func() {
+		outOfRange := 1.25
+		deps := baseDeps()
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.Status.Components = eav1alpha1.EAComponents{
+					HealthAssessed: true,
+					HealthScore:    &outOfRange,
+				}
+			}),
+		}}
+		service := newService(deps)
+		detail, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(detail.Verification.Recovery.Assessed).To(BeTrue(), "the component was assessed")
+		Expect(detail.Verification.Recovery.Score).To(BeNil(), "an out-of-range stored score is unrepresentable, never clamped")
+		Expect(detail.Verification.Assessment.Components.Health.Score).To(BeNil())
+
+		By("Valid boundary scores 0 and 1 still serialize")
+		zero, one := 0.0, 1.0
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.Status.Components = eav1alpha1.EAComponents{
+					HealthAssessed:  true,
+					HealthScore:     &zero,
+					AlertAssessed:   true,
+					AlertScore:      &one,
+				}
+			}),
+		}}
+		service = newService(deps)
+		detail, err = service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(*detail.Verification.Recovery.Score).To(Equal(0.0))
+		Expect(*detail.Verification.Signal.Score).To(Equal(1.0))
 	})
 
 	It("UT-AF-2766-REV2-001 [BR-API-021]: an assessment recording a different correlation is a broken chain, not_found", func() {

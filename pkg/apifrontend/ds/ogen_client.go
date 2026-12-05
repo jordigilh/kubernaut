@@ -131,12 +131,19 @@ func (c *OgenClient) GetEffectiveness(ctx context.Context, opts EffectivenessOpt
 }
 
 // GetCorrelationEffectiveness queries the DS for the per-correlation
-// (per-remediation) effectiveness score (#2766). A DS 404 — no component
-// events for the correlation — is an explicit absence (nil, nil), never an
-// error: the Console renders the effectiveness dimension nullable.
-func (c *OgenClient) GetCorrelationEffectiveness(ctx context.Context, correlationID string) (*CorrelationEffectiveness, error) {
+// (per-remediation) effectiveness score (#2766). The namespace scopes the
+// DS event query to the resolved remediation request's namespace: RR names
+// are unique only within a namespace, so an unscoped query could aggregate
+// a same-name request's events from another namespace. A DS 404 — no
+// component events for the correlation — is an explicit absence (nil,
+// nil), never an error: the Console renders the effectiveness dimension
+// nullable.
+func (c *OgenClient) GetCorrelationEffectiveness(ctx context.Context, correlationID, namespace string) (*CorrelationEffectiveness, error) {
 	params := ogenclient.GetEffectivenessScoreParams{
 		CorrelationID: correlationID,
+	}
+	if namespace != "" {
+		params.Namespace = ogenclient.NewOptString(namespace)
 	}
 
 	resp, err := c.client.GetEffectivenessScore(ctx, params)

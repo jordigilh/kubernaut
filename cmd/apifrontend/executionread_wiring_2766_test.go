@@ -75,8 +75,22 @@ func execWiringFixture() (*wev1alpha1.WorkflowExecution, *rrv1alpha1.Remediation
 			CompletionStatus: &rrv1alpha1.CompletionStatus{Outcome: "Remediated"},
 		},
 	}
+	wiredController := true
 	ea := &eav1alpha1.EffectivenessAssessment{
-		ObjectMeta: metav1.ObjectMeta{Name: "ea-rr-wired", Namespace: execTestNamespace, UID: types.UID("ea-uid-wired")},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "ea-rr-wired",
+			Namespace: execTestNamespace,
+			UID:       types.UID("ea-uid-wired"),
+			// The EA creator sets a controller ownerReference to the
+			// parent RR; the RR fixture's UID is rr-uid-wired.
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "kubernaut.ai/v1alpha1",
+				Kind:       "RemediationRequest",
+				Name:       "rr-wired",
+				UID:        types.UID("rr-uid-wired"),
+				Controller: &wiredController,
+			}},
+		},
 		Spec: eav1alpha1.EffectivenessAssessmentSpec{
 			CorrelationID:           "rr-wired",
 			RemediationRequestPhase: "Verifying",
