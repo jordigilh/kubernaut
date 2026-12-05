@@ -37,10 +37,10 @@ import (
 var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selection demotion (#2769)", func() {
 	It("UT-AA-KA-2769-001: failed discovery retaining WorkflowID never surfaces as SelectedWorkflow", func() {
 		result := &katypes.InvestigationResult{
-			RCASummary:             "catalog unavailable mid-selection",
-			HumanReviewNeeded:      true,
-			HumanReviewReason:      "catalog_unavailable",
-			WorkflowID:             "wf-retained-2769",
+			RCASummary:              "catalog unavailable mid-selection",
+			HumanReviewNeeded:       true,
+			HumanReviewReason:       "catalog_unavailable",
+			WorkflowID:              "wf-retained-2769",
 			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
 		}
 
@@ -63,8 +63,8 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 
 	It("UT-AA-KA-2769-002: a genuinely selected workflow still maps to SelectedWorkflow (regression guard)", func() {
 		result := &katypes.InvestigationResult{
-			RCASummary:             "OOM fixed by memory bump",
-			WorkflowID:             "wf-selected-2769",
+			RCASummary:              "OOM fixed by memory bump",
+			WorkflowID:              "wf-selected-2769",
 			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 		}
 

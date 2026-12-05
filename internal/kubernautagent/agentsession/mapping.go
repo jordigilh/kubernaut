@@ -584,6 +584,7 @@ var exactHumanReviewReasons = map[string]string{
 	humanReviewReasonParameterValidationFailed: humanReviewReasonParameterValidationFailed,
 	"low_confidence":                           "low_confidence",
 	"llm_parsing_error":                        "llm_parsing_error",
+	"workflow_discovery_timeout":               "workflow_discovery_timeout",
 	"alignment_check_failed":                   "alignment_check_failed",
 	"operator_escalation":                      "operator_escalation",
 	"decision_expired":                         "decision_expired",
