@@ -22,6 +22,7 @@ import (
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	eav1alpha1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
@@ -63,15 +64,28 @@ func NewKubernetesSource(reader client.Reader) (*KubernetesSource, error) {
 	return &KubernetesSource{reader: reader}, nil
 }
 
-// ListExecutions lists every WorkflowExecution in the namespace,
-// traversing the collection in bounded pages via the API-server continue
-// token.
-func (s *KubernetesSource) ListExecutions(ctx context.Context, namespace string) ([]wev1alpha1.WorkflowExecution, error) {
+// ListExecutions lists WorkflowExecutions in the namespace, traversing
+// the collection in bounded pages via the API-server continue token. A
+// non-empty workflowID is applied SERVER-SIDE as a field selector over
+// the CRD's selectable spec.workflowRef.workflowId field (DD-CRD-003), so
+// the API server — not the projection — bounds the traversal for filtered
+// reads (CodeRabbit #2776). On a cluster whose deployed CRD predates the
+// selectable field, the API server rejects the selector and the read
+// fails closed unavailable — fixed by deploying the updated CRD.
+func (s *KubernetesSource) ListExecutions(ctx context.Context, namespace, workflowID string) ([]wev1alpha1.WorkflowExecution, error) {
 	var collected []wev1alpha1.WorkflowExecution
-	err := collectPaged(ctx, s.reader, namespace,
+	listOptions := func(limit int64, continueToken string) *client.ListOptions {
+		options := &client.ListOptions{Namespace: namespace, Limit: limit, Continue: continueToken}
+		if workflowID != "" {
+			options.FieldSelector = fields.SelectorFromSet(fields.Set{"spec.workflowRef.workflowId": workflowID})
+		}
+		return options
+	}
+	err := collectPaged(ctx, s.reader,
 		func() *wev1alpha1.WorkflowExecutionList { return &wev1alpha1.WorkflowExecutionList{} },
 		func(page *wev1alpha1.WorkflowExecutionList) { collected = append(collected, page.Items...) },
 		func() { collected = collected[:0] },
+		listOptions,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list WorkflowExecutions: %w", err)
@@ -122,10 +136,10 @@ func (s *KubernetesSource) GetAssessment(ctx context.Context, namespace, name st
 // collectPaged traverses one typed collection using the API-server
 // continuation token, restarting with a halved constant page size when the
 // bounded client rejects an oversized response (workflowread pattern).
-func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, namespace string, newList func() T, collect func(T), reset func()) error {
+func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), reset func(), listOptions func(limit int64, continueToken string) *client.ListOptions) error {
 	limit := backendListPageLimit
 	for {
-		err := traverseOnce(ctx, reader, namespace, newList, collect, limit)
+		err := traverseOnce(ctx, reader, newList, collect, listOptions, limit)
 		if err == nil {
 			return nil
 		}
@@ -138,11 +152,11 @@ func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader
 }
 
 // traverseOnce is one full pass over the collection at a constant page size.
-func traverseOnce[T client.ObjectList](ctx context.Context, reader client.Reader, namespace string, newList func() T, collect func(T), limit int64) error {
+func traverseOnce[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), listOptions func(limit int64, continueToken string) *client.ListOptions, limit int64) error {
 	continueToken := ""
 	for {
 		page := newList()
-		if err := reader.List(ctx, page, &client.ListOptions{Namespace: namespace, Limit: limit, Continue: continueToken}); err != nil {
+		if err := reader.List(ctx, page, listOptions(limit, continueToken)); err != nil {
 			return err
 		}
 		collect(page)

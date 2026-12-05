@@ -29,6 +29,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	crfakeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	crfakebuilder "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	eav1alpha1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
@@ -36,6 +37,7 @@ import (
 	wev1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -104,9 +106,38 @@ var _ = Describe("BR-API-021/BR-CRD-001: Console execution-history production wi
 		buildExecutionReadDeps(deps, logr.Discard())
 
 		Expect(deps.ExecutionHistorySource).NotTo(BeNil(), "the Console execution routes must have a production source")
-		executions, err := deps.ExecutionHistorySource.ListExecutions(context.Background(), execTestNamespace)
+		executions, err := deps.ExecutionHistorySource.ListExecutions(context.Background(), execTestNamespace, "")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(executions).To(BeEmpty())
+	})
+
+	It("IT-AF-2766-WIRING-FILTER [BR-CRD-001, DD-CRD-003]: the workflowId filter is applied server-side through the selectable CRD field", func() {
+		execution, rr, ea := execWiringFixture()
+		other := execution.DeepCopy()
+		other.Name = "we-wired-other"
+		other.Spec.RemediationRequestRef.Name = "rr-other"
+		other.Spec.WorkflowRef.WorkflowID = "00000000-0000-5000-8000-000000000002"
+		scheme := execWiringScheme()
+		// The fake client honors custom field selectors only through a
+		// matching index; the key mirrors the selector the production
+		// KubernetesSource builds over the CRD's selectable field.
+		client := crfakebuilder.NewClientBuilder().WithScheme(scheme).WithObjects(execution, other, rr, ea).
+			WithIndex(&wev1alpha1.WorkflowExecution{}, "spec.workflowRef.workflowId", func(object crfakeclient.Object) []string {
+				return []string{object.(*wev1alpha1.WorkflowExecution).Spec.WorkflowRef.WorkflowID}
+			}).
+			Build()
+
+		source, err := executionread.NewKubernetesSource(client)
+		Expect(err).NotTo(HaveOccurred())
+
+		filtered, err := source.ListExecutions(context.Background(), execTestNamespace, "e68cd334-be72-507b-bb81-4ac21dd7bc01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(filtered).To(HaveLen(1), "the field selector bounds the traversal server-side and returns only the matching record")
+		Expect(filtered[0].Name).To(Equal("we-wired"))
+
+		unfiltered, err := source.ListExecutions(context.Background(), execTestNamespace, "")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(unfiltered).To(HaveLen(2), "an absent filter keeps the full-history sibling traversal")
 	})
 
 	It("IT-AF-2766-WIRING-SOURCE [BR-CRD-001]: fails closed (nil source) when the bounded typed client is unavailable", func() {

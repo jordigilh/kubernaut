@@ -47,7 +47,7 @@ type erExecutionStub struct {
 	executions []wev1alpha1.WorkflowExecution
 }
 
-func (s *erExecutionStub) ListExecutions(_ context.Context, _ string) ([]wev1alpha1.WorkflowExecution, error) {
+func (s *erExecutionStub) ListExecutions(_ context.Context, _ string, _ string) ([]wev1alpha1.WorkflowExecution, error) {
 	return s.executions, nil
 }
 

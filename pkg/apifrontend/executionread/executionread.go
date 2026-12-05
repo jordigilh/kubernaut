@@ -92,8 +92,12 @@ var ErrInvalidExecutionID = errors.New("invalid execution id")
 // the projection. The bounded policy-read client backs it in production.
 type ExecutionSource interface {
 	// ListExecutions returns every WorkflowExecution in the namespace,
-	// unordered.
-	ListExecutions(ctx context.Context, namespace string) ([]wev1alpha1.WorkflowExecution, error)
+	// unordered. A non-empty workflowID is a server-side filter hint the
+	// implementation SHOULD honor (the K8s source passes it as a field
+	// selector over the CRD's selectable spec.workflowRef.workflowId field,
+	// bounding the traversal); the service always re-applies the exact
+	// filter in memory, so sources that ignore the hint stay correct.
+	ListExecutions(ctx context.Context, namespace, workflowID string) ([]wev1alpha1.WorkflowExecution, error)
 	// GetExecution returns the exact WorkflowExecution, or nil when no
 	// record with that name exists in the namespace.
 	GetExecution(ctx context.Context, namespace, name string) (*wev1alpha1.WorkflowExecution, error)
@@ -397,7 +401,7 @@ func (s *Service) ListExecutions(ctx context.Context, user *auth.UserIdentity, f
 		return stateOnlyList(state), err
 	}
 
-	executions, err := s.listExecutions(ctx)
+	executions, err := s.listExecutions(ctx, filters.WorkflowID)
 	if err != nil {
 		state = policyread.StateOf(err)
 		return stateOnlyList(state), err
@@ -898,13 +902,13 @@ func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capabi
 	return nil
 }
 
-func (s *Service) listExecutions(ctx context.Context) ([]wev1alpha1.WorkflowExecution, error) {
+func (s *Service) listExecutions(ctx context.Context, workflowID string) ([]wev1alpha1.WorkflowExecution, error) {
 	if s.dependencies.Executions == nil {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
-	executions, err := s.dependencies.Executions.ListExecutions(operationCtx, s.dependencies.Namespace)
+	executions, err := s.dependencies.Executions.ListExecutions(operationCtx, s.dependencies.Namespace, workflowID)
 	if err != nil {
 		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list workflow executions: %w", err)}
 	}

@@ -46,13 +46,15 @@ import (
 const testNamespace = "kubernaut-system"
 
 type stubExecutionSource struct {
-	executions []wev1alpha1.WorkflowExecution
-	listErr    error
-	getErr     error
-	getCalls   int
+	executions       []wev1alpha1.WorkflowExecution
+	listErr          error
+	getErr           error
+	getCalls         int
+	forwardedFilters []string
 }
 
-func (s *stubExecutionSource) ListExecutions(_ context.Context, _ string) ([]wev1alpha1.WorkflowExecution, error) {
+func (s *stubExecutionSource) ListExecutions(_ context.Context, _ string, workflowID string) ([]wev1alpha1.WorkflowExecution, error) {
+	s.forwardedFilters = append(s.forwardedFilters, workflowID)
 	if s.listErr != nil {
 		return nil, s.listErr
 	}
@@ -79,7 +81,7 @@ type substitutingExecutionSource struct {
 	record *wev1alpha1.WorkflowExecution
 }
 
-func (s *substitutingExecutionSource) ListExecutions(_ context.Context, _ string) ([]wev1alpha1.WorkflowExecution, error) {
+func (s *substitutingExecutionSource) ListExecutions(_ context.Context, _ string, _ string) ([]wev1alpha1.WorkflowExecution, error) {
 	return nil, nil
 }
 
@@ -797,6 +799,28 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 			_, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Cursor: cursor})
 			ExpectWithOffset(1, err).To(MatchError(executionread.ErrInvalidQuery), "cursor %q must be rejected", cursor)
 		}
+	})
+
+	It("UT-AF-2766-REV3-001 [BR-API-021, DD-CRD-003]: the service forwards the workflowId filter to the source seam", func() {
+		source := &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", nil)}}
+		deps := baseDeps()
+		deps.Executions = source
+		service := newService(deps)
+		_, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{WorkflowID: "e68cd334-be72-507b-bb81-4ac21dd7bc01"})
+		Expect(err).NotTo(HaveOccurred())
+		// The server-side field-selector bound traversal only happens if
+		// the filter reaches the source; this is the wiring proof for the
+		// bounded-traversal fix itself.
+		Expect(source.forwardedFilters).To(ConsistOf("e68cd334-be72-507b-bb81-4ac21dd7bc01"))
+	})
+
+	It("UT-AF-2766-REV3-002 [BR-API-021]: a source that ignores the filter hint stays correct via the in-memory exact filter", func() {
+		// Defense in depth: the seam contract does not require honoring
+		// the selector, so the service-level filter must still hold.
+		service := newService(baseDeps())
+		page, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{WorkflowID: "00000000-0000-5000-8000-000000000002"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Executions).To(BeEmpty())
 	})
 
 	It("UT-AF-2766-REV2-001 [BR-API-021]: an assessment recording a different correlation is a broken chain, not_found", func() {
