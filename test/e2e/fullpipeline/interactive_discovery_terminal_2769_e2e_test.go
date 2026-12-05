@@ -124,9 +124,12 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 			// result text, not the Go error.
 			selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
 			defer selectCancel()
-			result, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
+			// Selection is its own MCP tool (kubernaut_select_workflow) —
+			// kubernaut_investigate's schema rejects a workflow_id argument,
+			// which would mask the released-session outcome with a schema
+			// validation error.
+			result, selectErr := infrastructure.CallSelectWorkflow(selectCtx, setup.Session, map[string]any{
 				"rr_id":       rrName,
-				"action":      "select_workflow",
 				"workflow_id": "wf-any-2769",
 			})
 			if selectErr != nil {
