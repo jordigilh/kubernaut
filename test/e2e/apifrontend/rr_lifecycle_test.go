@@ -10,6 +10,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -160,13 +161,16 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 		Expect(err).NotTo(HaveOccurred())
 		approverSession, err := initMCPSession(approverTok)
 		Expect(err).NotTo(HaveOccurred())
+		reviewToken, err := fetchReviewToken(approverTok, approverSession, rarName, "g5-01-read")
+		Expect(err).NotTo(HaveOccurred())
 
 		apBody := buildJSONRPC("g5-01-approve", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve",
 			"arguments": map[string]interface{}{
-				"rar_name": rarName,
-				"decision": "Approved",
-				"reason":   "E2E G5 approval",
+				"rar_name":     rarName,
+				"decision":     "Approved",
+				"reason":       "E2E G5 approval",
+				"review_token": reviewToken,
 			},
 		})
 		araw, acode, err := mcpPOST(approverTok, approverSession, apBody)
@@ -190,8 +194,9 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 		body := buildJSONRPC("g5-02", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve",
 			"arguments": map[string]interface{}{
-				"rar_name": "e2e-rar-does-not-exist-xyz",
-				"decision": "Approved",
+				"rar_name":     "e2e-rar-does-not-exist-xyz",
+				"decision":     "Approved",
+				"review_token": "v1:" + strings.Repeat("0", 64),
 			},
 		})
 		raw, code, err := mcpPOST(tok, sid, body)
@@ -227,11 +232,14 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))
 		})
 
+		sreReviewToken, err := fetchReviewToken(sreTok, sreSession, rarName, "g5-03-read")
+		Expect(err).NotTo(HaveOccurred())
 		apBody := buildJSONRPC("g5-03-approve", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve",
 			"arguments": map[string]interface{}{
-				"rar_name": rarName,
-				"decision": "Approved",
+				"rar_name":     rarName,
+				"decision":     "Approved",
+				"review_token": sreReviewToken,
 			},
 		})
 		araw, acode, err := mcpPOST(sreTok, sreSession, apBody)
@@ -268,12 +276,15 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))
 		})
 
+		rejectReviewToken, err := fetchReviewToken(approverTok, approverSession, rarName, "g5-04-read")
+		Expect(err).NotTo(HaveOccurred())
 		rejBody := buildJSONRPC("g5-04-reject", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve",
 			"arguments": map[string]interface{}{
-				"rar_name": rarName,
-				"decision": "Rejected",
-				"reason":   "E2E G5 rejection (#1827)",
+				"rar_name":     rarName,
+				"decision":     "Rejected",
+				"reason":       "E2E G5 rejection (#1827)",
+				"review_token": rejectReviewToken,
 			},
 		})
 		rraw, rcode, err := mcpPOST(approverTok, approverSession, rejBody)
@@ -290,5 +301,90 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			Namespace: rrNamespace, Name: rarName,
 		}, rar)).To(Succeed())
 		Expect(string(rar.Status.Decision)).To(Equal("Rejected"))
+	})
+
+	// E2E-AF-2760-001 (#2760, DD-AF-018): the decision must name the reviewed
+	// instance and content. A RAR deleted and recreated under the same name
+	// between the reviewer's read and the decision must be refused, and only a
+	// re-read of the replacement may be approved.
+	It("E2E-AF-2760-001: a delete/recreate between review and decision is refused and requires a re-read", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		const rrName = "e2e-rr-2760-binding"
+		Expect(createRR(rrNamespace, rrName, "test-deploy-2760")).To(Succeed())
+		DeferCleanup(func() { deleteRR(rrNamespace, rrName) })
+
+		approverTok, err := fetchDEXTokenForPersona("remediation-approver")
+		Expect(err).NotTo(HaveOccurred())
+		approverSession, err := initMCPSession(approverTok)
+		Expect(err).NotTo(HaveOccurred())
+
+		rarName := "e2e-rar-2760-binding"
+		reviewed := buildRAR(rrNamespace, rarName, rrName)
+		Expect(k8sClient.Create(ctx, reviewed)).To(Succeed())
+		DeferCleanup(func() {
+			replacement := &remediationv1alpha1.RemediationApprovalRequest{
+				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
+			}
+			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), replacement))
+		})
+
+		reviewedToken, err := fetchReviewToken(approverTok, approverSession, rarName, "e2e-2760-read")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("replacing the reviewed instance with different content under the same name")
+		Expect(k8sClient.Delete(ctx, reviewed)).To(Succeed())
+		Eventually(func(g Gomega) {
+			gone := &remediationv1alpha1.RemediationApprovalRequest{}
+			g.Expect(apierrors.IsNotFound(k8sClient.Get(ctx, client.ObjectKey{Namespace: rrNamespace, Name: rarName}, gone))).To(BeTrue())
+		}, 20*time.Second, 250*time.Millisecond).Should(Succeed())
+		replacement := buildRAR(rrNamespace, rarName, rrName)
+		replacement.Spec.Reason = "unreviewed replacement content"
+		Expect(k8sClient.Create(ctx, replacement)).To(Succeed())
+
+		By("refusing the stale reviewed token")
+		staleBody := buildJSONRPC("e2e-2760-stale", "tools/call", map[string]interface{}{
+			"name": "kubernaut_approve",
+			"arguments": map[string]interface{}{
+				"rar_name":     rarName,
+				"decision":     "Approved",
+				"reason":       "reviewed the original content",
+				"review_token": reviewedToken,
+			},
+		})
+		staleRaw, staleCode, err := mcpPOST(approverTok, approverSession, staleBody)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(staleCode).To(BeNumerically("<", 400))
+		staleText, staleToolErr, staleParseErr := parseMCPToolPayload(unwrapSSEDataLine(staleRaw), "e2e-2760-stale")
+		Expect(staleParseErr).NotTo(HaveOccurred())
+		Expect(staleToolErr).To(BeTrue(), "stale review must be a tool error: %s", staleText)
+		Expect(strings.ToLower(staleText)).To(ContainSubstring("reviewed content is stale"))
+
+		pending := &remediationv1alpha1.RemediationApprovalRequest{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: rrNamespace, Name: rarName}, pending)).To(Succeed())
+		Expect(string(pending.Status.Decision)).To(BeEmpty())
+		Expect(pending.Status.DecidedBy).To(BeEmpty())
+
+		By("approving only after re-reading the replacement")
+		replacementToken, err := fetchReviewToken(approverTok, approverSession, rarName, "e2e-2760-reread")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(replacementToken).NotTo(Equal(reviewedToken))
+		approvedBody := buildJSONRPC("e2e-2760-approve", "tools/call", map[string]interface{}{
+			"name": "kubernaut_approve",
+			"arguments": map[string]interface{}{
+				"rar_name":     rarName,
+				"decision":     "Approved",
+				"reason":       "reviewed the replacement content",
+				"review_token": replacementToken,
+			},
+		})
+		approvedRaw, approvedCode, err := mcpPOST(approverTok, approverSession, approvedBody)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(approvedCode).To(BeNumerically("<", 400))
+		approvedText, approvedToolErr, approvedParseErr := parseMCPToolPayload(unwrapSSEDataLine(approvedRaw), "e2e-2760-approve")
+		Expect(approvedParseErr).NotTo(HaveOccurred())
+		Expect(approvedToolErr).To(BeFalse(), "re-read approval must succeed: %s", approvedText)
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: rrNamespace, Name: rarName}, pending)).To(Succeed())
+		Expect(string(pending.Status.Decision)).To(Equal("Approved"))
 	})
 })

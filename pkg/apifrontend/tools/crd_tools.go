@@ -333,6 +333,9 @@ type GetApprovalRequestResult struct {
 	TimeRemaining          string                                               `json:"time_remaining,omitempty"`
 	Expired                bool                                                 `json:"expired"`
 	ParentEvidence         *ParentEvidence                                      `json:"parent_evidence,omitempty"`
+	// ReviewToken binds a later decision to exactly this RAR instance and
+	// reviewed spec content (#2760, DD-AF-018). kubernaut_approve requires it.
+	ReviewToken string `json:"review_token"`
 }
 
 const (
@@ -408,6 +411,10 @@ func HandleGetApprovalRequest(ctx context.Context, client crclient.Client, args 
 	}
 	snapshot := rar.DeepCopy()
 	display := buildApprovalRequestDisplay(snapshot)
+	reviewToken, err := remediationapprovalrequest.ReviewToken(snapshot)
+	if err != nil {
+		return GetApprovalRequestResult{}, fmt.Errorf("derive approval review token: %w", err)
+	}
 
 	parameters, err := sharedtypes.TypedParameterMapToJSONValues(snapshot.Spec.Parameters)
 	if err != nil {
@@ -437,6 +444,7 @@ func HandleGetApprovalRequest(ctx context.Context, client crclient.Client, args 
 		DecidedAt:              display.decidedAt,
 		TimeRemaining:          snapshot.Status.TimeRemaining,
 		Expired:                snapshot.Status.Expired,
+		ReviewToken:            reviewToken,
 	}
 	if args.IncludeParentEvidence {
 		result.ParentEvidence = resolveParentEvidence(ctx, client, snapshot)
@@ -671,7 +679,7 @@ func optionalApprovalTime(value *metav1.Time) *string {
 func NewGetApprovalRequestTool(client crclient.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
 		Name:        "kubernaut_get_approval_request",
-		Description: "Get full details of a specific remediation approval request for review before deciding",
+		Description: "Get full details of a specific remediation approval request for review before deciding. The result includes the review_token that kubernaut_approve requires.",
 	}, func(ctx agent.Context, args GetApprovalRequestArgs) (GetApprovalRequestResult, error) {
 		args.Namespace = controllerNS
 		return HandleGetApprovalRequest(ctx, client, args)
@@ -685,6 +693,10 @@ type ApproveArgs struct {
 	Decision         string                          `json:"decision"`
 	Reason           string                          `json:"reason,omitempty"`
 	WorkflowOverride *remediationv1.WorkflowOverride `json:"workflow_override,omitempty"`
+	// ReviewToken is the token returned by kubernaut_get_approval_request for
+	// the reviewed instance. It is required: a decision must name what the
+	// reviewer read (#2760, DD-AF-018).
+	ReviewToken string `json:"review_token"`
 }
 
 // ApproveResult is the output of kubernaut_approve.
@@ -774,6 +786,16 @@ func HandleApprove(ctx context.Context, client crclient.Client, args ApproveArgs
 
 	if rar.DeletionTimestamp != nil {
 		return ApproveResult{}, fmt.Errorf("%w: RemediationApprovalRequest is terminating", ErrAlreadyTerminal)
+	}
+	// Bind the decision to the reviewed instance and content before any other
+	// state branch: a deleted-and-recreated RAR resolves this name to an object
+	// the reviewer never saw, and a replacement instance must not be able to
+	// produce a false "already decided" success either (#2760, DD-AF-018).
+	if err := remediationapprovalrequest.VerifyReviewToken(&rar, args.ReviewToken); err != nil {
+		return ApproveResult{}, &ApprovalDecisionDeniedError{
+			Err:   err,
+			Audit: approvalAuditContext(&rar, args.WorkflowOverride),
+		}
 	}
 	if rar.Status.Decision != remediationv1.ApprovalDecisionPending {
 		if approvalRequestMatches(args, username, &rar) {
@@ -928,6 +950,9 @@ func validateApproveArgs(args ApproveArgs) error {
 	if args.Decision != string(remediationv1.ApprovalDecisionApproved) && args.Decision != string(remediationv1.ApprovalDecisionRejected) {
 		return fmt.Errorf("%w: decision %q is not valid; must be exactly one of: Approved, Rejected", ErrInvalidInput, args.Decision)
 	}
+	if !remediationapprovalrequest.IsWellFormedReviewToken(args.ReviewToken) {
+		return fmt.Errorf("%w: review_token is required and must be the token returned by kubernaut_get_approval_request for this approval request", ErrInvalidInput)
+	}
 	return nil
 }
 
@@ -1021,7 +1046,7 @@ func proveConditionalDecision(ctx context.Context, client crclient.Client, args 
 func NewApproveTool(client crclient.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
 		Name:        "kubernaut_approve",
-		Description: "Approve or reject a pending remediation approval request. The decision field accepts exactly 'Approved' or 'Rejected'.",
+		Description: "Approve or reject a pending remediation approval request. The decision field accepts exactly 'Approved' or 'Rejected'. Pass the review_token returned by kubernaut_get_approval_request; it binds the decision to the reviewed instance and content.",
 		InputSchema: ApproveInputSchema(),
 	}, func(ctx agent.Context, args ApproveArgs) (ApproveResult, error) {
 		args.Namespace = controllerNS
@@ -1048,6 +1073,11 @@ func ApproveInputSchema() *jsonschema.Schema {
 				Type:        "string",
 				Description: "Optional reason for the decision",
 			},
+			"review_token": {
+				Type: "string",
+				Description: "The review_token returned by kubernaut_get_approval_request for this approval request. " +
+					"Required: it binds the decision to the exact instance and content that was reviewed.",
+			},
 			"workflow_override": {
 				Type:        "object",
 				Description: "Optional changes to existing workflow parameter values; workflow selection cannot be changed",
@@ -1065,8 +1095,8 @@ func ApproveInputSchema() *jsonschema.Schema {
 				},
 			},
 		},
-		Required:      []string{"rar_name", "decision"},
-		PropertyOrder: []string{"rar_name", "decision", "reason", "workflow_override"},
+		Required:      []string{"rar_name", "decision", "review_token"},
+		PropertyOrder: []string{"rar_name", "decision", "reason", "review_token", "workflow_override"},
 	}
 }
 

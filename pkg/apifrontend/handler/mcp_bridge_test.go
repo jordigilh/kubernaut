@@ -41,6 +41,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/metrics"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/contenthash"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -153,6 +154,15 @@ func bridgeTestScheme() *runtime.Scheme {
 	_ = eav1alpha1.AddToScheme(s)
 	_ = isv1alpha1.AddToScheme(s)
 	return s
+}
+
+// bridgeReviewToken derives the reviewed-content binding token for a fixture
+// instance, the way kubernaut_get_approval_request returns it (#2760).
+func bridgeReviewToken(rar *remediationv1.RemediationApprovalRequest) string {
+	GinkgoHelper()
+	token, err := remediationapprovalrequest.ReviewToken(rar)
+	Expect(err).NotTo(HaveOccurred())
+	return token
 }
 
 func bridgeVerifiedWorkflow(name string, parameters []remediationworkflowv1.RemediationWorkflowParameter) (*remediationworkflowv1.RemediationWorkflow, string) {
@@ -696,8 +706,10 @@ var _ = Describe("MCP Bridge - Tier 1: Core Dispatch", Label("tier1", "bridge"),
 		})
 
 		It("UT-AF-B-004: kubernaut_approve dispatches correctly", func() {
+			var rar remediationv1.RemediationApprovalRequest
+			Expect(fakeTypedClient.Get(context.Background(), crclient.ObjectKey{Namespace: "default", Name: "test-rar"}, &rar)).To(Succeed())
 			_, body := mcpCallTool(h, sessionID, kubernautApprove,
-				map[string]any{"rar_name": "test-rar", "decision": "Approved"}, testUser)
+				map[string]any{"rar_name": "test-rar", "decision": "Approved", "review_token": bridgeReviewToken(&rar)}, testUser)
 			text := extractTextContent(body)
 			Expect(text).To(ContainSubstring("Approved"))
 		})
@@ -936,7 +948,7 @@ var _ = Describe("MCP Bridge - Tier 2: Security", Label("tier2", "bridge"), func
 			Expect(err).NotTo(HaveOccurred())
 			user := &auth.UserIdentity{Username: "viewer", Groups: []string{"viewer"}, Issuer: "test"}
 			sid := mcpInitialize(h, user)
-			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{"rar_name": rar.Name, "decision": "Approved"}, user)
+			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{"rar_name": rar.Name, "decision": "Approved", "review_token": bridgeReviewToken(rar)}, user)
 			Expect(isErrorResult(body)).To(BeTrue())
 			Expect(extractTextContent(body)).To(ContainSubstring("permission denied"))
 			persisted := &remediationv1.RemediationApprovalRequest{}
@@ -1442,7 +1454,7 @@ var _ = Describe("MCP Bridge - Tier 3: Observability", Label("tier3", "bridge"),
 			user := &auth.UserIdentity{Username: "reviewer", Groups: []string{"sre"}, Issuer: "test"}
 			sid := mcpInitialize(h, user)
 			auditor.Reset()
-			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{"rar_name": rar.Name, "decision": "Approved", "workflow_override": map[string]any{"parameters": map[string]any{"P": json.Number("1.5")}, "rationale": "reviewed"}}, user)
+			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{"rar_name": rar.Name, "decision": "Approved", "review_token": bridgeReviewToken(rar), "workflow_override": map[string]any{"parameters": map[string]any{"P": json.Number("1.5")}, "rationale": "reviewed"}}, user)
 			Expect(body).NotTo(ContainSubstring("isError"))
 			var found bool
 			for _, event := range auditor.Events() {
@@ -1489,7 +1501,7 @@ var _ = Describe("MCP Bridge - Tier 3: Observability", Label("tier3", "bridge"),
 			auditor.Reset()
 
 			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{
-				"rar_name": rar.Name, "decision": "Approved",
+				"rar_name": rar.Name, "decision": "Approved", "review_token": bridgeReviewToken(rar),
 				"workflow_override": map[string]any{"parameters": map[string]any{"P": "not-a-float"}, "rationale": "invalid review"},
 			}, user)
 
@@ -1538,7 +1550,7 @@ var _ = Describe("MCP Bridge - Tier 3: Observability", Label("tier3", "bridge"),
 			auditor.Reset()
 
 			_, body := mcpCallTool(h, sid, kubernautApprove, map[string]any{
-				"rar_name": rar.Name, "decision": "Rejected",
+				"rar_name": rar.Name, "decision": "Rejected", "review_token": bridgeReviewToken(rar),
 				"workflow_override": map[string]any{"parameters": map[string]any{"P": json.Number("1.5")}, "rationale": "not allowed"},
 			}, user)
 

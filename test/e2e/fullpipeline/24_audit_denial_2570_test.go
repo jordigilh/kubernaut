@@ -82,8 +82,11 @@ var _ = Describe("Approval audit read authorization [E2E-AUD-2570-008]", Label("
 		Expect(token).NotTo(BeEmpty())
 		session, err := fpInitMCPSessionExplicit(afHTTPClient, afBaseURL, token)
 		Expect(err).NotTo(HaveOccurred())
+		reviewToken, err := fpFetchReviewToken(afHTTPClient, afBaseURL, token, session, rarKey.Name, "e2e-aud-2570-008-review")
+		Expect(err).NotTo(HaveOccurred())
 		body := fpBuildJSONRPC("e2e-aud-2570-008", "tools/call", map[string]interface{}{"name": "kubernaut_approve", "arguments": map[string]interface{}{
 			"rar_name": rarKey.Name, "decision": "Rejected", "reason": marker,
+			"review_token": reviewToken,
 		}})
 		_, code, err := fpMCPPOST(afHTTPClient, afBaseURL, token, session, body)
 		Expect(err).NotTo(HaveOccurred())

@@ -193,7 +193,7 @@ func registerCRDTools(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semaphore.Weig
 			return tools.HandleListApprovalRequests(ctx, cfg.TypedClient, args)
 		})
 
-	registerTool(srv, cfg, sem, "kubernaut_get_approval_request", "Get full details of a specific remediation approval request",
+	registerTool(srv, cfg, sem, "kubernaut_get_approval_request", "Get full details of a specific remediation approval request, including the review_token that kubernaut_approve requires",
 		func(ctx context.Context, args tools.GetApprovalRequestArgs) (any, error) {
 			args.Namespace = cfg.Namespace
 			return tools.HandleGetApprovalRequest(ctx, cfg.TypedClient, args)
@@ -448,7 +448,7 @@ func registerApprovalTool(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semaphore.
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "kubernaut_approve",
-		Description: "Approve a remediation action",
+		Description: "Approve or reject a remediation approval request. Pass the review_token returned by kubernaut_get_approval_request; it binds the decision to the reviewed instance and content and is rejected if the request changed since review.",
 		InputSchema: schema,
 	}, wrapTool(cfg, sem, "kubernaut_approve", func(ctx context.Context, args tools.ApproveArgs) (any, error) {
 		args.Namespace = cfg.Namespace
@@ -573,10 +573,17 @@ func handleToolExecError[In any](ctx, toolCtx context.Context, cfg *MCPBridgeCon
 
 func handleApprovalDecisionDenied[In any](ctx context.Context, cfg *MCPBridgeConfig, toolName string, start time.Time, input In, err error, denied *tools.ApprovalDecisionDeniedError) *mcp.CallToolResult {
 	recordMetrics(cfg, toolName, "denied", start)
+	errorCode := "invalid_input"
+	if errors.Is(err, tools.ErrStaleReview) {
+		// #2760 / DD-AF-018: a decision that does not name the reviewed
+		// instance and content is a distinct, queryable denial outcome (AU-3,
+		// SOC 2 CC7.2), not a generic validation failure.
+		errorCode = "stale_review"
+	}
 	detail := map[string]string{
 		"tool_outcome":          "denied",
 		"execution_duration_ms": fmt.Sprintf("%d", time.Since(start).Milliseconds()),
-		"error_code":            "invalid_input",
+		"error_code":            errorCode,
 	}
 	enrichAuditFromArgs(detail, input)
 	if args, ok := any(input).(tools.ApproveArgs); ok {

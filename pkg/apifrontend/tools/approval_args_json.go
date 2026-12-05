@@ -17,6 +17,7 @@ func (a *ApproveArgs) UnmarshalJSON(data []byte) error {
 		RARName          string `json:"rar_name"`
 		Decision         string `json:"decision"`
 		Reason           string `json:"reason"`
+		ReviewToken      string `json:"review_token"`
 		WorkflowOverride *struct {
 			WorkflowName string          `json:"workflowName"`
 			Parameters   json.RawMessage `json:"parameters"`
@@ -26,7 +27,7 @@ func (a *ApproveArgs) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
 	}
-	*a = ApproveArgs{RARName: wire.RARName, Decision: wire.Decision, Reason: wire.Reason}
+	*a = ApproveArgs{RARName: wire.RARName, Decision: wire.Decision, Reason: wire.Reason, ReviewToken: wire.ReviewToken}
 	if wire.WorkflowOverride == nil {
 		return nil
 	}

@@ -370,6 +370,10 @@ test-integration-shared: ginkgo ensure-coverage-dirs ## Run integration tests fo
 test-integration-remediationorchestrator-approvalsafety: ## Run Podman-free approval safety envtest
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/remediationorchestrator/approvalsafety -count=1
 
+.PHONY: test-integration-apifrontend-reviewbinding
+test-integration-apifrontend-reviewbinding: ## Run Podman-free RAR reviewed-content binding envtest (#2760)
+	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/apifrontend/reviewbinding -count=1
+
 .PHONY: test-integration-%
 test-integration-%: generate ginkgo setup-envtest ensure-coverage-dirs ## Run integration tests for specified service (e.g., make test-integration-gateway)
 	@echo "════════════════════════════════════════════════════════════════════════"

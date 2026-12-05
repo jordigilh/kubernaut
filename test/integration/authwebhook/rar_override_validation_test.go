@@ -121,9 +121,11 @@ var _ = Describe("BR-ORCH-031: RAR Override Webhook Validation (#594)", Label("i
 		raceCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		errs := make(chan error, 2)
+		reviewToken, tokenErr := remediationapprovalrequest.ReviewToken(rar)
+		Expect(tokenErr).NotTo(HaveOccurred())
 		for _, decision := range []string{"Approved", "Rejected"} {
 			go func() {
-				_, callErr := tools.HandleApprove(raceCtx, barrier, tools.ApproveArgs{Namespace: namespace, RARName: rar.Name, Decision: decision}, "operator-"+decision)
+				_, callErr := tools.HandleApprove(raceCtx, barrier, tools.ApproveArgs{Namespace: namespace, RARName: rar.Name, Decision: decision, ReviewToken: reviewToken}, "operator-"+decision)
 				errs <- callErr
 			}()
 		}
@@ -225,9 +227,11 @@ var _ = Describe("BR-ORCH-031: RAR Override Webhook Validation (#594)", Label("i
 		deniedSession := deniedInit.Header().Get("Mcp-Session-Id")
 		Expect(deniedSession).NotTo(BeEmpty())
 		post(deniedSession, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+		deniedReviewToken, deniedTokenErr := remediationapprovalrequest.ReviewToken(rar)
+		Expect(deniedTokenErr).NotTo(HaveOccurred())
 		deniedRead := post(deniedSession, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubernaut_get_approval_request","arguments":{"name":%q}}}`, rar.Name))
 		Expect(deniedRead.Body.String()).To(ContainSubstring("permission denied"))
-		denied := post(deniedSession, fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved"}}}`, rar.Name))
+		denied := post(deniedSession, fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved","review_token":%q}}}`, rar.Name, deniedReviewToken))
 		Expect(denied.Body.String()).To(ContainSubstring("permission denied"))
 		before := &remediationv1.RemediationApprovalRequest{}
 		Expect(k8sManager.GetAPIReader().Get(ctx, client.ObjectKeyFromObject(rar), before)).To(Succeed())
@@ -238,12 +242,14 @@ var _ = Describe("BR-ORCH-031: RAR Override Webhook Validation (#594)", Label("i
 		session := initialized.Header().Get("Mcp-Session-Id")
 		Expect(session).NotTo(BeEmpty())
 		post(session, `{"jsonrpc":"2.0","method":"notifications/initialized"}`)
+		approvedReviewToken, approvedTokenErr := remediationapprovalrequest.ReviewToken(rar)
+		Expect(approvedTokenErr).NotTo(HaveOccurred())
 		readResponse := post(session, fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kubernaut_get_approval_request","arguments":{"name":%q}}}`, rar.Name))
 		Expect(readResponse.Code).To(Equal(http.StatusOK))
 		Expect(readResponse.Body.String()).NotTo(ContainSubstring(`"isError":true`))
 		Expect(readResponse.Body.String()).To(ContainSubstring("threshold"))
 		Expect(readResponse.Body.String()).To(ContainSubstring("keep"))
-		response := post(session, fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved","workflow_override":{"parameters":{"P":1.5},"rationale":"reviewed"}}}}`, rar.Name))
+		response := post(session, fmt.Sprintf(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"kubernaut_approve","arguments":{"rar_name":%q,"decision":"Approved","review_token":%q,"workflow_override":{"parameters":{"P":1.5},"rationale":"reviewed"}}}}`, rar.Name, approvedReviewToken))
 		Expect(response.Code).To(Equal(http.StatusOK))
 		Expect(response.Body.String()).NotTo(ContainSubstring(`"isError":true`))
 		persisted := &remediationv1.RemediationApprovalRequest{}

@@ -18,6 +18,7 @@ import (
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -71,9 +72,11 @@ var _ = Describe("CRD Tools Integration (tools/ via envtest)", func() {
 			DeferCleanup(func() { _ = k8sClient.Delete(context.Background(), rar) })
 			barrier := &decisionReadBarrier{Client: k8sClient, ready: make(chan struct{})}
 			errs := make(chan error, 2)
+			reviewToken, tokenErr := remediationapprovalrequest.ReviewToken(rar)
+			Expect(tokenErr).NotTo(HaveOccurred())
 			for _, decision := range []string{"Approved", "Rejected"} {
 				go func() {
-					_, err := tools.HandleApprove(ctx, barrier, tools.ApproveArgs{Namespace: defaultFixture, RARName: rar.Name, Decision: decision}, "operator-"+decision)
+					_, err := tools.HandleApprove(ctx, barrier, tools.ApproveArgs{Namespace: defaultFixture, RARName: rar.Name, Decision: decision, ReviewToken: reviewToken}, "operator-"+decision)
 					errs <- err
 				}()
 			}
@@ -119,6 +122,7 @@ var _ = Describe("CRD Tools Integration (tools/ via envtest)", func() {
 			Expect(string(detail["parameter_schema"])).To(ContainSubstring(`"name":"P"`))
 			var args tools.ApproveArgs
 			Expect(json.Unmarshal([]byte(`{"rar_name":"rar-2570-structured","decision":"Approved","workflow_override":{"parameters":{"P":1.0},"rationale":"reviewed"}}`), &args)).To(Succeed())
+			args.ReviewToken = readback.ReviewToken
 			args.Namespace = defaultFixture
 			_, err = tools.HandleApprove(ctx, k8sClient, args, "operator@example.com")
 			Expect(err).NotTo(HaveOccurred())
