@@ -39,6 +39,16 @@ func validateCursor(cursor string) (int, error) {
 	return parsed, nil
 }
 
+// ValidCorrelationID reports whether an id can address the audit-lifecycle
+// read (the target of a Console case link). It is the single validator shared
+// with the link issuer so a server-issued link is never born un-followable.
+func ValidCorrelationID(id string) bool {
+	if id == "" || len(id) > maxCorrelationIDLength {
+		return false
+	}
+	return strings.Trim(id, correlationIDAllowed) == ""
+}
+
 // ValidateQuery checks the client query (SI-10): correlation ID required and
 // bounded, limit within 1-200 (default 50), cursor a well-formed opaque
 // forward cursor.
@@ -49,7 +59,7 @@ func ValidateQuery(query Query) (offset int, limit int, err error) {
 	if len(query.CorrelationID) > maxCorrelationIDLength {
 		return 0, 0, fmt.Errorf("%w: correlation_id exceeds %d characters", ErrInvalidQuery, maxCorrelationIDLength)
 	}
-	if strings.Trim(query.CorrelationID, correlationIDAllowed) != "" {
+	if !ValidCorrelationID(query.CorrelationID) {
 		return 0, 0, fmt.Errorf("%w: correlation_id contains unsupported characters", ErrInvalidQuery)
 	}
 

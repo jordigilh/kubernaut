@@ -22,6 +22,8 @@ const (
 	// consoleWorkflowResponseBytes is the provisional serialized-response
 	// safety guard for the workflow catalog, matching the policyread budget.
 	consoleWorkflowResponseBytes = 2 << 20
+	consoleWorkflowListPath      = "/api/v1/console/workflows"
+	consoleWorkflowDetailPattern = consoleWorkflowListPath + "/{workflowID}"
 )
 
 // ConsoleWorkflowReadHandler serves the authenticated, same-origin Console

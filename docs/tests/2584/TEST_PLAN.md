@@ -341,6 +341,7 @@ that exists to prove it; **NOT QUALIFIED** rows name no owning spec and say so i
 | `UT-AF-2584-009` | Projection allowlist excludes secrets, tokens, private reasoning, raw policy, and arbitrary payloads | **PASS** — exact field-set assertion over the serialized `PolicyScopePage`/item/policy objects (added field fails) plus adapter key scoping |
 | `UT-AF-2584-010` | Missing identity, service-account identity, missing capability, and denied target SAR fail closed | **PASS** — authorization and handler denial tests |
 | `UT-AF-2584-011` | Typed audit details contain actor/action/outcome/request scope but no returned payload or secret | **PASS** — typed audit adapter tests |
+| `UT-AF-2584-013` | A persisted bare 64-character evaluator hash is normalized to `sha256:<hex>`, the same rendering as the policy revision (#2772 shared-schema follow-up) | **PASS** — real-hash assertion in `service_2584_test.go` |
 | `UT-DS-2584-001` | DataStorage preserves `apifrontend` as a bounded metric category instead of normalizing it to `other` | **PASS** — DataStorage metric-category test |
 | `UT-AF-2592-METADATA-001` | Local inventory construction requires the metadata-only client and never falls back to full-object listing | **PASS** |
 | `UT-AF-2592-PAGE-001` | Local inventory traverses Kubernetes metadata pages with `Limit`/`Continue` before canonical sorting and paging | **PASS** |

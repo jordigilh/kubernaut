@@ -178,6 +178,7 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleManagedResourceGetRead:       true,
 	EventConsoleWorkflowListRead:             true,
 	EventConsoleWorkflowGetRead:              true,
+	EventConsolePolicyContextRead:            true,
 	EventConsoleAuditLifecycleRead:           true,
 	EventConsoleClusterListRead:              true,
 	EventConsoleClusterGetRead:               true,
@@ -234,7 +235,7 @@ func isConsoleReadFailure(e *Event) bool {
 	state := consoleResultState(e)
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
-		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead,
+		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead, EventConsolePolicyContextRead,
 		EventConsoleClusterListRead, EventConsoleClusterGetRead:
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
@@ -294,6 +295,7 @@ var actionMap = map[EventType]string{
 	EventConsoleManagedResourceGetRead:       "read",
 	EventConsoleWorkflowListRead:             "read",
 	EventConsoleWorkflowGetRead:              "read",
+	EventConsolePolicyContextRead:            "read",
 	EventConsoleAuditLifecycleRead:           "read",
 	EventConsoleClusterListRead:              "read",
 	EventConsoleClusterGetRead:               "read",
@@ -353,6 +355,7 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleManagedResourceGetRead:       buildConsoleManagedResourceGetReadPayload,
 	EventConsoleWorkflowListRead:             buildConsoleWorkflowListReadPayload,
 	EventConsoleWorkflowGetRead:              buildConsoleWorkflowGetReadPayload,
+	EventConsolePolicyContextRead:            buildConsolePolicyContextReadPayload,
 	EventConsoleAuditLifecycleRead:           buildConsoleAuditLifecycleReadPayload,
 	EventConsoleClusterListRead:              buildConsoleClusterListReadPayload,
 	EventConsoleClusterGetRead:               buildConsoleClusterGetReadPayload,
@@ -585,6 +588,17 @@ func buildConsoleWorkflowGetReadPayload(e *Event) ogenclient.AuditEventRequestEv
 			ResultState:         ogenclient.ApifrontendConsoleWorkflowGetReadPayloadResultState(consoleResultState(e)),
 			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
 			RequestID:           ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsolePolicyContextReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsolePolicyContextReadPayload{
+			EventType:   ogenclient.ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead,
+			ClusterID:   optionalConsoleClusterID(e),
+			ResultState: ogenclient.ApifrontendConsolePolicyContextReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
 		},
 	)
 }

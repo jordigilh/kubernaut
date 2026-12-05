@@ -212,6 +212,7 @@ func registerConsolePolicyReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxB
 		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
 	}
 	mux.Handle("GET /api/v1/console/policies/scope", consoleReadChain)
+	mux.Handle("GET /api/v1/console/policies/context", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources", consoleReadChain)
 	mux.Handle("GET /api/v1/console/inventory/managed-resources/{resourceID}", consoleReadChain)
 }
@@ -228,8 +229,8 @@ func registerConsoleWorkflowReadRoutes(mux *http.ServeMux, cfg *RouterConfig, ma
 	if cfg.PreAuthMiddleware != nil {
 		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
 	}
-	mux.Handle("GET /api/v1/console/workflows", consoleReadChain)
-	mux.Handle("GET /api/v1/console/workflows/{workflowID}", consoleReadChain)
+	mux.Handle("GET "+consoleWorkflowListPath, consoleReadChain)
+	mux.Handle("GET "+consoleWorkflowDetailPattern, consoleReadChain)
 }
 
 // registerConsoleAuditLifecycleRoute registers the #2749 Console correlation-
