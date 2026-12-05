@@ -85,23 +85,24 @@ var _ = Describe("effectiveness event query namespace scope (#2766)", func() {
 		miniRedis.Close()
 	})
 
-	// scopedEffectivenessSQL matches the complete scoped statement: the
-	// namespace predicate is part of the anchored pattern, so its presence
-	// (and position) is asserted, not just the query prefix.
-	scopedEffectivenessSQL := `SELECT event_type, event_data FROM audit_events\s+` +
+	// scopedEffectivenessSQL matches the complete scoped statement,
+	// anchored end to end: the namespace predicate is part of the pattern,
+	// so its presence (and position) is asserted, not just the query
+	// prefix.
+	scopedEffectivenessSQL := `^SELECT event_type, event_data FROM audit_events\s+` +
 		`WHERE correlation_id = \$1\s+` +
 		`AND event_category = 'effectiveness' AND namespace = \$2\s+` +
 		`ORDER BY event_timestamp ASC, event_id ASC\s+` +
-		`LIMIT \$3`
+		`LIMIT \$3$`
 
-	// unscopedEffectivenessSQL matches the complete legacy statement: the
-	// category predicate is directly followed by ORDER BY, proving NO
-	// namespace predicate is present.
-	unscopedEffectivenessSQL := `SELECT event_type, event_data FROM audit_events\s+` +
+	// unscopedEffectivenessSQL matches the complete legacy statement,
+	// anchored end to end: the category predicate is directly followed by
+	// ORDER BY, proving NO namespace predicate is present.
+	unscopedEffectivenessSQL := `^SELECT event_type, event_data FROM audit_events\s+` +
 		`WHERE correlation_id = \$1\s+` +
 		`AND event_category = 'effectiveness'\s+` +
 		`ORDER BY event_timestamp ASC, event_id ASC\s+` +
-		`LIMIT \$2`
+		`LIMIT \$2$`
 
 	It("UT-DS-2766-001 [BR-EM-001, #2766]: a supplied namespace adds the namespace predicate to the SQL", func() {
 		mock.ExpectQuery(scopedEffectivenessSQL).
@@ -128,12 +129,29 @@ var _ = Describe("effectiveness event query namespace scope (#2766)", func() {
 	It("UT-DS-2766-003 [BR-EM-001, #2766]: a same-name request whose events live in another namespace yields no score (404)", func() {
 		// The cross-namespace regression (CodeRabbit #2776): rr-demo exists
 		// in two namespaces and only the OTHER namespace's request has
-		// effectiveness events. The scoped query (namespace = the LOCAL
-		// request's namespace) matches no rows, and the handler answers
-		// 404 — the local execution gets no effectiveness score.
+		// effectiveness events. The scoped query for the LOCAL namespace
+		// returns no rows and the handler answers 404 — the local
+		// execution gets no effectiveness score — while a CONTROL query
+		// for the foreign namespace finds the stored event, proving the
+		// only reason the local query missed it is the namespace
+		// predicate.
+		foreignEvent := `{"event_type":"effectiveness.assessment.completed","correlation_id":"rr-demo","assessed":["health"]}`
+		foreignRows := sqlmock.NewRows([]string{"event_type", "event_data"}).
+			AddRow("effectiveness.assessment.completed", foreignEvent)
+
+		// The local-namespace scoped query: the stored foreign event does
+		// not match, so zero rows come back.
 		mock.ExpectQuery(scopedEffectivenessSQL).
 			WithArgs("rr-demo", "kubernaut-system", sqlmock.AnyArg()).
 			WillReturnRows(sqlmock.NewRows([]string{"event_type", "event_data"})).
+			RowsWillBeClosed()
+
+		// The control query scoped to the foreign namespace finds the
+		// stored event — the event exists; the predicate is what excludes
+		// it from the local read.
+		mock.ExpectQuery(scopedEffectivenessSQL).
+			WithArgs("rr-demo", "payments", sqlmock.AnyArg()).
+			WillReturnRows(foreignRows).
 			RowsWillBeClosed()
 
 		// Route through chi so the correlation_id path parameter is
@@ -141,13 +159,20 @@ var _ = Describe("effectiveness event query namespace scope (#2766)", func() {
 		router := chi.NewMux()
 		router.Get("/api/v1/effectiveness/{correlation_id}", srv.handleGetEffectivenessScore)
 
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/effectiveness/rr-demo?namespace=kubernaut-system", http.NoBody)
-		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, request)
-
-		Expect(recorder.Code).To(Equal(http.StatusNotFound), "no events in the local namespace means no score for the local execution")
+		By("The local execution gets no score")
+		local := httptest.NewRequest(http.MethodGet, "/api/v1/effectiveness/rr-demo?namespace=kubernaut-system", http.NoBody)
+		localRecorder := httptest.NewRecorder()
+		router.ServeHTTP(localRecorder, local)
+		Expect(localRecorder.Code).To(Equal(http.StatusNotFound), "no events in the local namespace means no score for the local execution")
 		var problem map[string]interface{}
-		Expect(json.Unmarshal(recorder.Body.Bytes(), &problem)).To(Succeed())
+		Expect(json.Unmarshal(localRecorder.Body.Bytes(), &problem)).To(Succeed())
 		Expect(problem).To(HaveKeyWithValue("status", float64(http.StatusNotFound)))
+
+		By("The control query in the foreign namespace finds the stored event")
+		control := httptest.NewRequest(http.MethodGet, "/api/v1/effectiveness/rr-demo?namespace=payments", http.NoBody)
+		controlRecorder := httptest.NewRecorder()
+		router.ServeHTTP(controlRecorder, control)
+		Expect(controlRecorder.Code).To(Equal(http.StatusOK), "the foreign event is stored and findable under its own namespace scope")
+		Expect(mock.ExpectationsWereMet()).To(Succeed())
 	})
 })
