@@ -238,8 +238,15 @@ var _ = Describe("BR-SCOPE-001: policy-read dependency wiring", func() {
 		Expect(buildPolicyReadDeps(&config.Config{}, deps, logr.Discard())).To(Succeed())
 		Expect(deps.LocalInventory).NotTo(BeNil())
 		Expect(deps.PolicySource).NotTo(BeNil())
+		Expect(deps.PolicyContextSource).NotTo(BeNil(), "IT-AF-2772-WIRING-004: the #2772 source is constructed by the production factory")
 		Expect(deps.HistorySource).NotTo(BeNil())
 		Expect(deps.RemoteInventory).To(BeNil())
+
+		// IT-AF-2772-WIRING-005: without the policy client the source stays nil
+		// instead of boxing a nil pointer that would panic on the first read.
+		noClient := &backendDeps{}
+		Expect(buildPolicyReadDeps(&config.Config{}, noClient, logr.Discard())).To(Succeed())
+		Expect(noClient.PolicyContextSource).To(BeNil())
 	})
 
 	It("IT-AF-2584-009 [BR-API-001]: keeps existing A2A and MCP routes mounted alongside the Console read routes", func() {

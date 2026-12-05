@@ -132,6 +132,10 @@ type backendDeps struct {
 	RemoteInventory     policyread.InventoryReader
 	PolicySource        policyread.PolicySource
 	CurrentPolicySource policyread.CurrentPolicySource
+	// PolicyContextSource is the #2772 source-inclusive policy read. It is
+	// separate from CurrentPolicySource so the metadata-only policy-scope
+	// contract never starts returning Rego text.
+	PolicyContextSource policyread.PolicyContextSource
 	HistorySource       policyread.HistorySource
 	ReadGuard           *policyread.ReadGuard
 	// WorkflowCatalogSource is the #2751 Console workflow-catalog projection
@@ -253,6 +257,7 @@ func buildPolicyReadDeps(cfg *config.Config, deps *backendDeps, logger logr.Logg
 		}
 		deps.PolicySource = kubernetesSource
 		deps.CurrentPolicySource = kubernetesSource
+		deps.PolicyContextSource = kubernetesSource
 		deps.HistorySource = kubernetesSource
 	}
 	if deps.k8sMetadataClient != nil && deps.k8sPolicyClient != nil {

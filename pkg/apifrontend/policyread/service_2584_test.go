@@ -220,7 +220,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 						PolicyName:   "approval-policy",
 						MatchedRules: []string{"production_requires_review"},
 						Decision:     aianalysisv1.PolicyDecisionManualReviewRequired,
-						PolicyHash:   "ai-policy-hash",
+						PolicyHash:   strings.Repeat("ab", 32),
 					}},
 				},
 				RCAResult: &aianalysisv1.RCAResult{},
@@ -263,6 +263,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		Expect(result.Items[0].HistoricalEvaluations).To(HaveLen(1))
 		Expect(result.Items[0].HistoricalEvaluations[0].Source).To(Equal("AIAnalysis"))
 		Expect(result.Items[0].HistoricalEvaluations[0].MatchedRules).To(ConsistOf("production_requires_review"))
+		Expect(result.Items[0].HistoricalEvaluations[0].PolicyHash).To(Equal("sha256:"+strings.Repeat("ab", 32)), "UT-AF-2584-013: the shared evaluation hash uses the same normalized form as the policy-context read")
 		Expect(result.Items[0].InventoryLink).To(ContainSubstring("/inventory/managed-resources/" + resource.ID))
 
 		encoded, err := json.Marshal(result)

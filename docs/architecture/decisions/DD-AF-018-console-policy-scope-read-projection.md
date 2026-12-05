@@ -239,7 +239,9 @@ fields:
 
 The threshold must be finite and in `(0.0, 1.0]`; the SignalProcessing name/key must
 be present and valid. AF hashes the referenced policy bytes for a revision and never
-returns their contents. Missing, malformed, unauthorized, or inconsistent runtime
+returns their contents **in this projection**; the separate source-inclusive read is
+[DD-AF-021](DD-AF-021-console-policy-context-read.md), which records the design-owner
+decision and its accepted risk. Missing, malformed, unauthorized, or inconsistent runtime
 metadata fails closed for the operation. This validation also applies to empty
 inventory pages: `ListPolicyScope` reads and validates runtime metadata before
 returning an empty result. AF does not cache these ConfigMap reads.

@@ -863,6 +863,7 @@ func newConsolePolicyReadHandler(p routerBuildParams, cfg *config.Config, logger
 			RemoteInventory: p.HDeps.Backends.RemoteInventory,
 			Policies:        p.HDeps.Backends.PolicySource,
 			CurrentPolicies: p.HDeps.Backends.CurrentPolicySource,
+			PolicyContext:   p.HDeps.Backends.PolicyContextSource,
 			History:         p.HDeps.Backends.HistorySource,
 			ScopeChecker:    p.HDeps.Backends.ScopeChecker,
 			ReadGuard:       p.HDeps.Backends.ReadGuard,
@@ -876,6 +877,9 @@ func newConsolePolicyReadHandler(p routerBuildParams, cfg *config.Config, logger
 	projectionService, err := policyread.NewService(policyread.Config{
 		Namespace: cfg.Session.Namespace,
 		BasePath:  "/api/v1/console",
+		// The #2749 audit-lifecycle route is not registered without a DS
+		// client; do not issue links to a route that cannot exist.
+		DisableCaseLinks: p.HDeps.Backends == nil || p.HDeps.Backends.DSClient == nil,
 	}, projectionDeps)
 	if err != nil {
 		return nil, fmt.Errorf("create Console policy-read service: %w", err)
