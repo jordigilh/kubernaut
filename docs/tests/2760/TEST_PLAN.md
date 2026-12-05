@@ -44,7 +44,7 @@ exact reviewed RAR instance and spec content that the reviewer read.
 
 | Metric | Target | Measurement |
 |---|---:|---|
-| Requirements-based scenario coverage | 19/19 | Scenario matrix in §6 |
+| Requirements-based scenario coverage | 19/19 (18 executed locally, 1 in the CI E2E lane) | Scenario matrix in §6 |
 | Critical scenario coverage | 17/17 | Critical rows in §6 |
 | Required wiring coverage | 4/4 (W-01..W-04) | §5 |
 | UT scenario coverage | 100% of in-scope business scenarios | §6 UT rows |

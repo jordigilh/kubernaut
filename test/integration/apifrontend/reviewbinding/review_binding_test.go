@@ -36,9 +36,10 @@ import (
 
 const reviewBindingNamespace = "default"
 
-// reviewBindingRequiredBy is a fixed deadline so fixtures built at different
-// instants produce identical spec content.
-var reviewBindingRequiredBy = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+// reviewBindingRequiredBy is resolved once per process so fixtures built at
+// different instants still produce byte-identical spec content, without a
+// hard-coded date that would silently turn the fixture into an expired request.
+var reviewBindingRequiredBy = time.Now().Add(15 * time.Minute).Truncate(time.Second)
 
 // reviewBoundApprovalRAR builds a CRD-valid approval request for the
 // reviewed-content binding scenarios (#2760, DD-AF-018).
