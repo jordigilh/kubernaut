@@ -116,9 +116,12 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 		// on the AgentSession CRD reaching a terminal phase — AA may cascade-
 		// delete the AgentSession on terminal (BR-INTERACTIVE-010 SC-9) rather
 		// than phase it, so a phase poll can fail on NotFound.
-		selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
-		defer selectCancel()
 		Eventually(func(g Gomega) string {
+			// Fresh per-iteration deadline: the poll itself may run for minutes,
+			// so a single shared context would expire and mask the outcome
+			// (#2771 CodeRabbit).
+			selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
+			defer selectCancel()
 			_, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
 				"rr_id":       rrName,
 				"action":      "select_workflow",
