@@ -399,11 +399,7 @@ func (inv *Investigator) retryForSameKind(ctx context.Context, result *katypes.I
 	retryResult.Reasoning = toReasoningSummary(resp.Message.Reasoning)
 
 	gateEvent.EventOutcome = audit.OutcomeSuccess
-	if usedReminder {
-		gateEvent.Data["retry_outcome"] = string(gateRetryResolvedAfterReminder)
-	} else {
-		gateEvent.Data["retry_outcome"] = string(gateRetryResolved)
-	}
+	gateEvent.Data["retry_outcome"] = string(resolvedGateRetryOutcome(usedReminder))
 	inv.logger.Info("same-kind validation gate: accepted retry result",
 		"original_target", result.RemediationTarget.Kind+"/"+result.RemediationTarget.Name,
 		"retry_target", retryResult.RemediationTarget.Kind+"/"+retryResult.RemediationTarget.Name,
@@ -1496,6 +1492,14 @@ func (inv *Investigator) resolveTargetScopedCorrectionSubmission(
 	}
 }
 
+// resolvedGateRetryOutcome is the audit retry_outcome of an accepted gate retry.
+func resolvedGateRetryOutcome(usedReminder bool) gateRetryOutcome {
+	if usedReminder {
+		return gateRetryResolvedAfterReminder
+	}
+	return gateRetryResolved
+}
+
 func toolCallNames(calls []llm.ToolCall) []string {
 	names := make([]string, 0, len(calls))
 	for _, call := range calls {
@@ -1587,6 +1591,7 @@ func (inv *Investigator) apiVersionValidationGate(
 	return inv.retryForAPIVersion(ctx, retryForAPIVersionParams{
 		Result: result, History: history, Client: client, RuntimeParams: runtimeParams, Tokens: tokens,
 		Kind: kind, GroupList: groupList, CorrelationID: correlationID, GateEvent: gateEvent, RCABudget: llmCtx.rcaBudget,
+		KeepWorkflowSelection: llmCtx.keepWorkflowSelection,
 	})
 }
 
@@ -1665,6 +1670,7 @@ type retryForAPIVersionParams struct {
 	Kind, GroupList, CorrelationID string
 	GateEvent                      *audit.AuditEvent
 	RCABudget                      *rcaLoopBudget
+	KeepWorkflowSelection          bool
 }
 
 type apiVersionCorrectionAttempt struct {
@@ -1784,14 +1790,15 @@ func (inv *Investigator) retryForAPIVersion(ctx context.Context, p retryForAPIVe
 	}
 	markExactTargetAPIVersionValidated(ctx, retryResult, verification.source)
 	recordAPIVersionVerification(gateEvent, retryResult.RemediationTarget, verification, true)
-	preserveGateConfidence(result, retryResult)
 
 	gateEvent.EventOutcome = audit.OutcomeSuccess
-	if usedReminder {
-		gateEvent.Data["retry_outcome"] = string(gateRetryResolvedAfterReminder)
-	} else {
-		gateEvent.Data["retry_outcome"] = string(gateRetryResolved)
+	gateEvent.Data["retry_outcome"] = string(resolvedGateRetryOutcome(usedReminder))
+	if p.KeepWorkflowSelection {
+		// The keep path copies only the verified target from the retry, so
+		// the retry's confidence never matters there.
+		return inv.acceptAPIVersionRetryTarget(result, retryResult, kind, correlationID)
 	}
+	preserveGateConfidence(result, retryResult)
 	// The gate must not erase an unrelated review decision carried by the
 	// accepted result. Normal RCA parsing clears its own provisional review
 	// marker before entering this gate; a non-empty reason here is therefore
@@ -1814,6 +1821,29 @@ func (inv *Investigator) retryForAPIVersion(ctx context.Context, p retryForAPIVe
 		"api_version", retryResult.RemediationTarget.APIVersion,
 		"correlation_id", correlationID)
 	return retryResult
+}
+
+// acceptAPIVersionRetryTarget applies an accepted retry to a finalized Phase 3
+// result (#2745). The retry answers the RCA schema and carries no workflow
+// fields, so only the verified api_version and its provenance are taken from
+// it; workflow selection, confidence and review state stay as finalized.
+// Kind/name/namespace also stay as finalized: sameCorrectionTarget matches
+// kind case-insensitively, so the retry's casing must not replace it.
+func (inv *Investigator) acceptAPIVersionRetryTarget(result, retryResult *katypes.InvestigationResult, kind, correlationID string) *katypes.InvestigationResult {
+	result.RemediationTarget.APIVersion = retryResult.RemediationTarget.APIVersion
+	result.RemediationTarget.APIVersionValidated = retryResult.RemediationTarget.APIVersionValidated
+	result.APIVersionValidation = retryResult.APIVersionValidation
+	// The managed api_version parameter was built while the target had none.
+	if result.Parameters == nil {
+		result.Parameters = make(map[string]interface{})
+	}
+	result.Parameters["TARGET_RESOURCE_API_VERSION"] = result.RemediationTarget.APIVersion
+	inv.logger.Info("apiVersionValidationGate: retry provided api_version, accepted; workflow selection kept",
+		"kind", kind,
+		"api_version", result.RemediationTarget.APIVersion,
+		"workflow_id", result.WorkflowID,
+		"correlation_id", correlationID)
+	return result
 }
 
 // preserveGateConfidence retains the earlier RCA score only when the retry omits it.

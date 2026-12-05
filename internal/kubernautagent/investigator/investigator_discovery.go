@@ -226,6 +226,7 @@ func (inv *Investigator) revalidateFinalizedWorkflowTarget(
 
 	result = inv.apiVersionValidationGate(ctx, result, nil, LLMInvocationContext{
 		Client: client, RuntimeParams: runtimeParams, CorrelationID: correlationID,
+		keepWorkflowSelection: true,
 	})
 	inv.enforceVerifiedWorkflowTarget(ctx, result)
 	return result
