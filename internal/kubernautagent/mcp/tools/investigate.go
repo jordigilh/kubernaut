@@ -427,9 +427,11 @@ func WithAuditStore(store audit.AuditStore, logger logr.Logger) InvestigateOptio
 const DefaultDiscoverWatchdogTimeout = 30 * time.Second
 
 // WithDiscoverWatchdog overrides the discover-level watchdog deadline
-// (#2779). A value <= 0 (including the zero default) means
-// DefaultDiscoverWatchdogTimeout — an explicit zero is NOT honored as
-// "disable". Tests shrink it to observe the timeout close deterministically.
+// (#2779). A value <= 0 means DefaultDiscoverWatchdogTimeout — an explicit
+// zero is NOT honored as "disable" and DOES reset any earlier option's
+// value (stored unconditionally; the default is applied at use time in
+// runWatchedDiscovery, per #2780 CodeRabbit). Tests shrink it to observe
+// the timeout close deterministically.
 //
 // NOTE on the default's tension with other budgets (deliberate, #2779
 // review finding 2): 30s is BELOW the configured ToolCallTimeout (60s
@@ -445,9 +447,10 @@ const DefaultDiscoverWatchdogTimeout = 30 * time.Second
 // field is the natural follow-up if operators need it).
 func WithDiscoverWatchdog(d time.Duration) InvestigateOption {
 	return func(t *InvestigateTool) {
-		if d > 0 {
-			t.discoverWatchdog = d
-		}
+		// #2780 CodeRabbit: store unconditionally — a later nonpositive
+		// value resets to the default at use time instead of being ignored
+		// next to an earlier positive option.
+		t.discoverWatchdog = d
 	}
 }
 

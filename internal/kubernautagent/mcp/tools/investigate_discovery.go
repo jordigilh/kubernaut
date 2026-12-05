@@ -224,8 +224,17 @@ func (t *InvestigateTool) closeInteractiveSessionAsync(rrID, sessionID, reason s
 			return
 		}
 		defer t.sessionCloseOnce.Delete(sessionID)
-		if t.sessions != nil && !t.sessions.IsDriverActive(rrID) {
-			return
+		// #2780 CodeRabbit major + r2-2: gate on the driver being THIS
+		// session, not merely an active driver — a stale watchdog (its
+		// session released out-of-band by the janitor/drainer/disconnect,
+		// then a new takeover for the same RR) must not close the
+		// replacement session. GetDriver covers both the inactive case and
+		// the session-identity mismatch.
+		if t.sessions != nil {
+			driver, driverErr := t.sessions.GetDriver(rrID)
+			if driverErr != nil || driver == nil || driver.SessionID != sessionID {
+				return
+			}
 		}
 
 		if acquireSessionMu {
@@ -290,8 +299,16 @@ func (t *InvestigateTool) runWatchedDiscovery(ctx context.Context, rrID string, 
 
 	discoverCtx, discoverCancel := context.WithTimeout(ctx, watchdog)
 	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, rrID)
+	// #2780 CodeRabbit minor: check the deadline BEFORE cancel() resets
+	// discoverCtx.Err(). A runner that returns a nil-error cancelled result
+	// (Cancelled=true, status started) on deadline would otherwise flow the
+	// success path, disarm the watchdog, and leave the session active until
+	// the blunt inactivity timeout — the zombie the watchdog exists to
+	// prevent. A deadline expiry is uniformly the typed timeout close,
+	// whether the runner returned nil or an error.
+	deadlineExceeded := discoverCtx.Err() == context.DeadlineExceeded
 	discoverCancel()
-	if err != nil {
+	if err != nil || deadlineExceeded {
 		// #2779 review r2-3: acquireSessionMu=true — the handler is alive
 		// here and releases the mutex on return within microseconds, so the
 		// close goroutine briefly waits and the typed error response still
@@ -299,12 +316,49 @@ func (t *InvestigateTool) runWatchedDiscovery(ctx context.Context, rrID string, 
 		// shape). Only the watchdog uses false, where the mutex holder is
 		// the thing that vanished.
 		close(discoverDone)
+		if deadlineExceeded {
+			t.closeInteractiveSessionAsync(rrID, sess.SessionID, "workflow_discovery_timeout",
+				typedDiscoveryTimeoutResult(), true)
+			return nil, nil, fmt.Errorf("workflow discovery exceeded the discover-level deadline (%s)", watchdog)
+		}
+		// #2780 CodeRabbit minor: publish a typed failed result, never nil —
+		// Store.CompleteUserDriving keeps a stored preview when passed nil,
+		// so a failed rerun would complete the session with an EARLIER
+		// run's recommendation under a failure close reason.
 		t.closeInteractiveSessionAsync(rrID, sess.SessionID,
-			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, true)
+			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()),
+			typedDiscoveryFailedResult(err), true)
 		return nil, nil, fmt.Errorf("workflow discovery failed: %w", err)
 	}
 	disarm := func() { close(discoverDone) }
 	return workflowResult, disarm, nil
+}
+
+// typedDiscoveryTimeoutResult is the typed failure result the watchdog and
+// the deadline-expiry close publish (#2779/#2780): human review, typed
+// timeout reason, failed discovery status — never nil, which would let
+// Store.CompleteUserDriving retain an earlier run's preview.
+func typedDiscoveryTimeoutResult() *katypes.InvestigationResult {
+	return &katypes.InvestigationResult{
+		RCASummary:              "workflow discovery did not complete within the discover-level deadline",
+		HumanReviewNeeded:       true,
+		HumanReviewReason:       "workflow_discovery_timeout",
+		TerminalOutcome:         sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+	}
+}
+
+// typedDiscoveryFailedResult is the runner-error close's typed result
+// (#2780 CodeRabbit minor): describes the failure instead of publishing an
+// earlier run's recommendation.
+func typedDiscoveryFailedResult(err error) *katypes.InvestigationResult {
+	return &katypes.InvestigationResult{
+		RCASummary:              "workflow discovery failed: " + sanitizeCloseReasonSuffix(err.Error()),
+		HumanReviewNeeded:       true,
+		HumanReviewReason:       "workflow_discovery_failed",
+		TerminalOutcome:         sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+	}
 }
 
 // runDiscoverWatchdog is the #2779 discover-level watchdog goroutine. It
@@ -324,13 +378,8 @@ func (t *InvestigateTool) runDiscoverWatchdog(rrID, sessionID string, discoverDo
 	}
 	t.logger.Info("discover watchdog expired, terminal-closing interactive session",
 		"rr_id", rrID, "session_id", sessionID, "bound", bound.String())
-	t.closeInteractiveSessionAsync(rrID, sessionID, "workflow_discovery_timeout", &katypes.InvestigationResult{
-		RCASummary:              "workflow discovery did not complete within the discover-level deadline",
-		HumanReviewNeeded:       true,
-		HumanReviewReason:       "workflow_discovery_timeout",
-		TerminalOutcome:         sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
-		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
-	}, false)
+	t.closeInteractiveSessionAsync(rrID, sessionID, "workflow_discovery_timeout",
+		typedDiscoveryTimeoutResult(), false)
 }
 
 // terminalDiscoveryCloseReason classifies a workflow-discovery result into
