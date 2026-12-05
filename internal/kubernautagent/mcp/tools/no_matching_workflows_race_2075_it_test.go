@@ -33,8 +33,8 @@ import (
 
 // IT-KA-2075-001 proves the fix through the REAL production dispatch path for
 // BOTH tools involved in the race: InvestigateTool.Handle(action=
-// discover_workflows) drives the real no_matching_workflows auto-close
-// goroutine (investigate_discovery.go's autoCloseOnNoMatchingWorkflows on
+// discover_workflows) drives the real terminal auto-close
+// goroutine (investigate_discovery.go's autoCloseOnTerminalDiscovery on
 // main -- investigate.go on release/v1.5), which marks the shared
 // AutoCloseTombstone and releases the lease; CompleteNoActionTool.Handle
 // (complete_no_action.go) is then driven through its own real production

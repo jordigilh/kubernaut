@@ -95,6 +95,36 @@ func applyAlternativeOverrides(cs *configScenario, overrides map[string]config.S
 	}
 }
 
+// applyScenarioOverrides rewrites already-registered scenarios from the YAML
+// override set: named or workflow-name-matched config overrides, alternative
+// overrides, and DS-UUID overrides for stateful scenarios that carry their
+// own workflow-ID resolution.
+func applyScenarioOverrides(r *Registry, overrides *config.Overrides) {
+	for _, s := range r.scenarios {
+		switch ts := s.(type) {
+		case *configScenario:
+			if ov, found := overrides.Scenarios[ts.config.ScenarioName]; found {
+				applyOverride(ts, ov)
+			} else if ts.config.WorkflowName != "" {
+				if ov, found := findOverrideByWorkflowName(overrides.Scenarios, ts.config.WorkflowName); found {
+					applyOverride(ts, ov)
+				}
+			}
+			if len(ts.config.Alternatives) > 0 {
+				applyAlternativeOverrides(ts, overrides.Scenarios)
+			}
+		case *paramValidationSelfcorrectScenario:
+			if ov, found := findOverrideByWorkflowName(overrides.Scenarios, "param-validation-test-v1"); found && ov.WorkflowID != "" {
+				ts.overrideWfID = ov.WorkflowID
+			}
+		case *interactiveDiscoveryExhaustionScenario:
+			if ov, found := findOverrideByWorkflowName(overrides.Scenarios, "oomkill-increase-memory-v1"); found && ov.WorkflowID != "" {
+				ts.overrideWfID = ov.WorkflowID
+			}
+		}
+	}
+}
+
 // findOverrideByWorkflowName searches override keys for entries matching the
 // given workflow name. Keys have format "workflow_name:environment". A
 // name-only lookup may resolve multiple environments only when every matching
@@ -131,26 +161,7 @@ func DefaultRegistryFull(overrides *config.Overrides, goldenDir string) *Registr
 		for _, ts := range overrides.TranscriptScenarios {
 			r.Register(newTranscriptScenario(ts))
 		}
-
-		for _, s := range r.scenarios {
-			switch ts := s.(type) {
-			case *configScenario:
-				if ov, found := overrides.Scenarios[ts.config.ScenarioName]; found {
-					applyOverride(ts, ov)
-				} else if ts.config.WorkflowName != "" {
-					if ov, found := findOverrideByWorkflowName(overrides.Scenarios, ts.config.WorkflowName); found {
-						applyOverride(ts, ov)
-					}
-				}
-				if len(ts.config.Alternatives) > 0 {
-					applyAlternativeOverrides(ts, overrides.Scenarios)
-				}
-			case *paramValidationSelfcorrectScenario:
-				if ov, found := findOverrideByWorkflowName(overrides.Scenarios, "param-validation-test-v1"); found && ov.WorkflowID != "" {
-					ts.overrideWfID = ov.WorkflowID
-				}
-			}
-		}
+		applyScenarioOverrides(r, overrides)
 
 		// Register consumer-defined selector scenarios from YAML (issue #1160).
 		// These use the same priority (1.0) as built-in keyword selectors and
@@ -340,6 +351,11 @@ func defaultRegistryWithGoldenDir(goldenDir string) *Registry {
 	// Issue #2586: interactive RCA extraction must retain the correction turn's
 	// reasoning and independent confidence through the real MCP discovery path.
 	r.Register(interactiveRCARetry2586ScenarioFactory())
+
+	// Issue #2769: interactive discovery self-correction exhaustion — the
+	// submit never fixes its invalid parameters, so discovery concludes in
+	// the typed human-review state the terminal auto-close must handle.
+	r.Register(interactiveDiscoveryExhaustionScenarioNew())
 
 	// Issue #1332: AF A2A tests need the mock LLM to call kubernaut_remediate
 	// when the user message contains "create a remediation request" (priority 0.9).

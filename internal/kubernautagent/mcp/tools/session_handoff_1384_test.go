@@ -36,10 +36,10 @@ import (
 // ctxCapturingDiscoveryRunner captures the context passed to RunWorkflowDiscovery
 // for verifying session context propagation (Bug A #1384).
 type ctxCapturingDiscoveryRunner struct {
-	mu                  sync.Mutex
+	mu                   sync.Mutex
 	capturedDiscoveryCtx context.Context
-	rcaResult           *katypes.InvestigationResult
-	discoveryResult     *katypes.InvestigationResult
+	rcaResult            *katypes.InvestigationResult
+	discoveryResult      *katypes.InvestigationResult
 }
 
 func (r *ctxCapturingDiscoveryRunner) RunInteractiveTurn(ctx context.Context, _ []mcptools.LLMMessage, _ string) (string, error) {
@@ -473,7 +473,7 @@ var _ = Describe("Fix #1384 — Wiring Chain IT (discover -> select -> HTTP comp
 			Eventually(func() string {
 				id, _ := completer.getCompleted()
 				return id
-			}).WithTimeout(time.Second).WithPolling(10 * time.Millisecond).Should(Equal("http-sess-it004"),
+			}).WithTimeout(time.Second).WithPolling(10*time.Millisecond).Should(Equal("http-sess-it004"),
 				"IT-KA-1384-004: HTTP session must be completed via CompleteUserDriving")
 
 			_, completedResult := completer.getCompleted()
