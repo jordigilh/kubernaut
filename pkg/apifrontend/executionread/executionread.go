@@ -228,13 +228,16 @@ type ExecutionPaging struct {
 	HasMore    bool   `json:"has_more"`
 }
 
-// ExecutionListPage is the typed list response envelope.
+// ExecutionListPage is the typed list response envelope. Freshness is a
+// per-page observation marker (observed-now direct K8s reads); it does
+// not imply a snapshot across pages.
 type ExecutionListPage struct {
 	State        inventory.State             `json:"state"`
 	RequestID    string                      `json:"request_id,omitempty"`
 	Message      string                      `json:"message,omitempty"`
 	Source       string                      `json:"source"`
 	ObservedAt   time.Time                   `json:"observed_at"`
+	Freshness    inventory.Freshness         `json:"freshness"`
 	Completeness inventory.CompletenessState `json:"completeness"`
 	Executions   []ExecutionSummary          `json:"executions"`
 	Paging       ExecutionPaging             `json:"paging"`
@@ -451,10 +454,12 @@ func (s *Service) slicePage(rows []ExecutionSummary, skipped int, filters Filter
 	if end > len(rows) {
 		end = len(rows)
 	}
+	observedAt := time.Now().UTC()
 	page := ExecutionListPage{
 		State:        inventory.StateSuccess,
 		Source:       SourceName,
-		ObservedAt:   time.Now().UTC(),
+		ObservedAt:   observedAt,
+		Freshness:    inventory.Freshness{State: inventory.FreshnessFresh, AsOf: observedAt},
 		Completeness: inventory.CompletenessComplete,
 		Executions:   []ExecutionSummary{},
 		Paging:       ExecutionPaging{Limit: limit},
@@ -514,6 +519,14 @@ func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, exe
 	if execution == nil || execution.Name != executionID {
 		// Exact-identity binding: the resolved record must be the
 		// requested reference, never a substitution.
+		state = inventory.StateNotFound
+		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
+	if execution.Spec.WorkflowRef.WorkflowID == "" {
+		// Identity qualification: an execution without a recorded
+		// workflow snapshot id cannot satisfy the required snapshot
+		// schema — the list path skips it, and the exact read must not
+		// serve it as a complete record either (CodeRabbit #2776).
 		state = inventory.StateNotFound
 		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
@@ -654,6 +667,13 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 		return nil, nil, err
 	}
 	if rr == nil || rr.Name != rrRef.Name {
+		return nil, nil, notFound()
+	}
+	if rrRef.UID != "" && rr.UID != rrRef.UID {
+		// The execution recorded the parent RR's UID; a same-name RR that
+		// was recreated is a different object, and its assessment must
+		// never be attributed to this execution (CodeRabbit #2776). A
+		// ref without a recorded UID keeps the name-only behavior.
 		return nil, nil, notFound()
 	}
 	eaRef := rr.Status.GetPhaseProgress().EffectivenessAssessmentRef

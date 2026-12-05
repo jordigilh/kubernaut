@@ -854,6 +854,56 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 		Expect(none.Completeness).To(Equal(inventory.CompletenessComplete))
 	})
 
+	It("UT-AF-2766-REV4-001 [BR-API-021]: an exact read of an execution without a recorded workflow id fails closed not_found", func() {
+		// Identity qualification: the list path skips such records; the
+		// exact read must not serve them as complete records with an
+		// empty required snapshot id (CodeRabbit #2776).
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Spec.WorkflowRef.WorkflowID = ""
+		})}}
+		service := newService(deps)
+		detail, err := service.GetExecution(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).To(HaveOccurred())
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+		Expect(detail.State).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV4-002 [BR-API-021]: a recreated same-name parent RR is a broken chain, not_found", func() {
+		// The execution recorded the original RR's UID; a same-name RR
+		// with a different UID is a different object whose assessment
+		// must never be attributed to this execution (CodeRabbit #2776).
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Spec.RemediationRequestRef.UID = k8stypes.UID("rr-uid-original")
+		})}}
+		recreated := newRR("rr-we-demo-01", nil)
+		recreated.UID = "rr-uid-recreated"
+		deps.Cases = &stubCaseSource{requests: []rrv1alpha1.RemediationRequest{*recreated}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV4-003 [BR-API-021]: a matching recorded RR UID resolves the chain unchanged", func() {
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Spec.RemediationRequestRef.UID = k8stypes.UID("rr-uid-rr-we-demo-01")
+		})}}
+		service := newService(deps)
+		detail, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(detail.State).To(Equal(inventory.StateSuccess))
+	})
+
+	It("UT-AF-2766-REV4-004 [BR-API-021, DD-AF-020]: list pages carry a per-page freshness marker", func() {
+		service := newService(baseDeps())
+		page, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Freshness.State).To(Equal(inventory.FreshnessFresh))
+		Expect(page.Freshness.AsOf).To(Equal(page.ObservedAt), "freshness.as_of is the same observation time as observed_at")
+	})
+
 	It("UT-AF-2766-REV2-001 [BR-API-021]: an assessment recording a different correlation is a broken chain, not_found", func() {
 		deps := baseDeps()
 		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{

@@ -2549,7 +2549,7 @@ components:
 
     ConsoleExecutionListPage:
       type: object
-      required: [state, source, observed_at, completeness, executions, paging]
+      required: [state, source, observed_at, freshness, completeness, executions, paging]
       additionalProperties: false
       properties:
         state:
@@ -2565,6 +2565,18 @@ components:
         observed_at:
           type: string
           format: date-time
+        freshness:
+          type: object
+          required: [state, as_of]
+          additionalProperties: false
+          description: Per-page observation marker (observed-now direct K8s reads); does not imply a snapshot across pages
+          properties:
+            state:
+              type: string
+              enum: [fresh, stale]
+            as_of:
+              type: string
+              format: date-time
         completeness:
           type: string
           enum: [complete, partial]
