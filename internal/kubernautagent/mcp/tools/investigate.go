@@ -311,13 +311,17 @@ type InvestigateTool struct {
 	// discoverWatchdog bounds an interactive discover: if RunWorkflowDiscovery
 	// has not completed within it, the watchdog goroutine terminal-closes the
 	// session with the typed workflow_discovery_timeout reason (#2779).
-	// Zero means DefaultDiscoverWatchdogTimeout.
+	// Zero or negative means DefaultDiscoverWatchdogTimeout.
 	discoverWatchdog time.Duration
+	// sessionCloseOnce fences concurrent terminal closes for one session ID
+	// (#2779): the watchdog and the handler's auto-close can race for a
+	// slow-then-failing discover; entries live only for the close duration.
+	sessionCloseOnce sync.Map
 	logger           logr.Logger
-	notifyFn           func(sessionID, msg string) // optional: delivers timeout warnings to client
-	sessionMu          sync.Map                    // rrID -> *sync.Mutex (per-session serialization)
-	reconHistory       sync.Map                    // rrID -> []LLMMessage (reconstructed context for LLM)
-	interactiveTurns   sync.Map                    // rrID -> struct{} (current session has a successful user turn)
+	notifyFn         func(sessionID, msg string) // optional: delivers timeout warnings to client
+	sessionMu        sync.Map                    // rrID -> *sync.Mutex (per-session serialization)
+	reconHistory     sync.Map                    // rrID -> []LLMMessage (reconstructed context for LLM)
+	interactiveTurns sync.Map                    // rrID -> struct{} (current session has a successful user turn)
 }
 
 // InvestigateOption configures optional dependencies for InvestigateTool.
@@ -423,8 +427,20 @@ func WithAuditStore(store audit.AuditStore, logger logr.Logger) InvestigateOptio
 const DefaultDiscoverWatchdogTimeout = 30 * time.Second
 
 // WithDiscoverWatchdog overrides the discover-level watchdog deadline
-// (#2779). Production uses the default; tests shrink it to observe the
-// timeout close deterministically.
+// (#2779). A value <= 0 (including the zero default) means
+// DefaultDiscoverWatchdogTimeout — an explicit zero is NOT honored as
+// "disable". Tests shrink it to observe the timeout close deterministically.
+//
+// NOTE on the default's tension with other budgets (deliberate, #2779
+// review finding 2): 30s is BELOW the configured ToolCallTimeout (60s
+// default) and the alignment VerdictTimeout (30s). A legitimately slow
+// single tool call can therefore be terminal-closed as
+// workflow_discovery_timeout while still working. This is the accepted
+// tradeoff: the console lane's 60s phase-label window requires the close
+// to fire well inside it, the healthy observed p99 is single-digit
+// seconds, and a typed terminal close is strictly better than the zombie
+// the vanish class produces. Operators running legitimately slow
+// discovery paths should raise this via config.
 func WithDiscoverWatchdog(d time.Duration) InvestigateOption {
 	return func(t *InvestigateTool) {
 		if d > 0 {

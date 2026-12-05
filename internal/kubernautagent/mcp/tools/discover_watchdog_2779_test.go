@@ -23,9 +23,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
+	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 )
 
@@ -37,29 +37,49 @@ import (
 // typed terminal class: session_ended with workflow_discovery_timeout,
 // #1438 ordering, lease release — never a zombie until the blunt
 // inactivity timeout.
+//
+// Fixture fidelity note (#2779 review finding 6): this fake models the
+// ctx-aware WEDGE (returns on ctx.Done), not the pure vanish (goroutine
+// gone — never returns even after ctx cancel). The watchdog fires on the
+// wall-clock deadline regardless of runner behavior, which is what the
+// assertion proves; the pure-vanish shape needs no runner cooperation by
+// construction (the watchdog goroutine survives the handler). In the pure
+// vanish the handler goroutine leaks forever — unfixable by design; the
+// watchdog's job is the session's terminal transition, not the goroutine's.
 type hangingInvestigatorRunner struct {
 	mockInvestigatorRunner
 	block chan struct{}
 }
 
-func (r *hangingInvestigatorRunner) RunWorkflowDiscovery(ctx context.Context, _ katypes.SignalContext, _ *katypes.InvestigationResult, _ *prompt.EnrichmentData, _ string) (*katypes.InvestigationResult, error) {
-	select {
-	case <-r.block:
-		return nil, context.Canceled
-	case <-ctx.Done():
-		// The watchdog's context deadline also bounds the runner call
-		// (belt-and-braces for ctx-aware blocks); the watchdog goroutine
-		// owns the terminal close either way.
-		return nil, ctx.Err()
-	}
+func (r *hangingInvestigatorRunner) RunWorkflowDiscovery(_ context.Context, _ katypes.SignalContext, _ *katypes.InvestigationResult, _ *prompt.EnrichmentData, _ string) (*katypes.InvestigationResult, error) {
+	// Pure wedge: ignores the discover context entirely (models the shape
+	// where ctx-awareness fails — closest unit-tier stand-in for the
+	// vanish). This also keeps the test deterministic: the runner never
+	// returns, so the watchdog's close is the ONLY one that fires (no race
+	// with the error-path close). The error-return close is covered by
+	// UT-KA-2779-003 below.
+	<-r.block
+	return nil, context.Canceled
 }
 
-// IT-KA-2779-001 (#2779, BR-INTERACTIVE-010, BR-KA-267/#1949, AU-2/AU-3):
+// failingInvestigatorRunner models an errored discover (ctx-aware block or
+// runner failure) for UT-KA-2779-002: the error return must terminal-close
+// the session (#2779 review finding 1(a) — previously the error path
+// performed no close at all).
+type failingInvestigatorRunner struct {
+	mockInvestigatorRunner
+}
+
+func (r *failingInvestigatorRunner) RunWorkflowDiscovery(_ context.Context, _ katypes.SignalContext, _ *katypes.InvestigationResult, _ *prompt.EnrichmentData, _ string) (*katypes.InvestigationResult, error) {
+	return nil, context.DeadlineExceeded
+}
+
+// UT-KA-2779-001 (#2779, BR-INTERACTIVE-010, BR-KA-267/#1949, AU-2/AU-3):
 // an interactive discover whose handler never returns still
 // terminal-transitions the session within the discover-level watchdog
 // bound.
 var _ = Describe("#2779: discover-level watchdog converts a vanished discover into a typed terminal close", func() {
-	It("IT-KA-2779-001: a hanging discover closes the session with workflow_discovery_timeout and #1438 ordering", func() {
+	It("UT-KA-2779-001: a hanging discover closes the session with workflow_discovery_timeout and #1438 ordering", func() {
 		order := &orderRecorder{}
 		completer := &orderedHTTPCompleter{foundID: "http-sess-2779-001", found: true, order: order}
 		autoMgr := &mockAutoMgrDW2013{
@@ -120,9 +140,50 @@ var _ = Describe("#2779: discover-level watchdog converts a vanished discover in
 
 		Expect(order.snapshot()).To(Equal([]string{"emit_session_ended", "complete_user_driving"}),
 			"#1438: session_ended must be emitted BEFORE the HTTP session completes")
+
+		By("the close is idempotent — no second session_ended races in")
+		Consistently(func(g Gomega) {
+			g.Expect(autoMgr.getEmitCalls()).To(HaveLen(1),
+				"#2779 review finding 4: the once-guard must fence double closes")
+		}).WithTimeout(300 * time.Millisecond).WithPolling(50 * time.Millisecond).Should(Succeed())
 	})
 
-	It("IT-KA-2779-002: a discover completing within the bound never triggers the watchdog (regression guard)", func() {
+	It("UT-KA-2779-002: an errored discover terminal-closes with the typed runner-error reason", func() {
+		autoMgr := &mockAutoMgrDW2013{
+			rcaResult: &katypes.InvestigationResult{RCASummary: "OOM crash"},
+		}
+		completer := &orderedHTTPCompleter{foundID: "http-sess-2779-003", found: true}
+		sessionMgr := &mockSessionManager{
+			isActive: true,
+			getDriverResult: &mcpinternal.InteractiveSession{
+				SessionID:  "sess-2779-003",
+				ActingUser: mcpinternal.UserInfo{Username: "alice"},
+			},
+		}
+		runner := &failingInvestigatorRunner{}
+		recon := &mockContextReconstructor{}
+
+		tool := mcptools.NewInvestigateTool(sessionMgr, runner, recon, autoMgr,
+			mcptools.WithHTTPCompleter(completer),
+			mcptools.WithWorkflowCatalog(&mockWorkflowCatalog{}),
+			mcptools.WithDiscoverWatchdog(10*time.Second),
+		)
+
+		_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+			RRID:   "rr-2779-003",
+			Action: mcptools.ActionDiscoverWorkflows,
+		}, mcpinternal.UserInfo{Username: "alice"})
+		Expect(err).To(HaveOccurred(), "the runner error surfaces to the MCP caller")
+
+		Eventually(func(g Gomega) {
+			calls := autoMgr.getEmitCalls()
+			g.Expect(calls).To(HaveLen(1))
+			g.Expect(calls[0].Reason).To(ContainSubstring("workflow_discovery_failed:"),
+				"#2779 review finding 1(a): an errored discover must terminal-close the session")
+		}, 2*time.Second, 25*time.Millisecond).Should(Succeed())
+	})
+
+	It("UT-KA-2779-003: a discover completing within the bound never triggers the watchdog (regression guard)", func() {
 		autoMgr := &mockAutoMgrDW2013{
 			rcaResult: &katypes.InvestigationResult{RCASummary: "OOM crash"},
 		}
@@ -136,7 +197,7 @@ var _ = Describe("#2779: discover-level watchdog converts a vanished discover in
 		}
 		runner := &mockInvestigatorRunner{
 			workflowDiscoveryResult: &katypes.InvestigationResult{
-				RCASummary:  "OOM crash",
+				RCASummary: "OOM crash",
 				WorkflowID: "wf-recommended-2779",
 				Confidence: 0.9,
 			},

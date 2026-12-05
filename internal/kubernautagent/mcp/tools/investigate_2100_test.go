@@ -62,7 +62,7 @@ var _ = Describe("Fix #2100: handleStart fail-closed on fallback exhaustion", fu
 				},
 			}
 			autoMgr := &fallbackAutoMgr{
-				findOK:   false, // no autonomous session at all for this RR
+				findOK:   false,                                              // no autonomous session at all for this RR
 				startErr: fmt.Errorf("simulated StartInvestigation failure"), // reattachOrCreateFallback -> ""
 				forceErr: fmt.Errorf("simulated ForceTransitionToUserDriving failure"),
 			}

@@ -97,14 +97,32 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	if watchdog <= 0 {
 		watchdog = DefaultDiscoverWatchdogTimeout
 	}
+	// #2779 review finding 1: the watchdog may ONLY be disarmed on handler
+	// exit paths that have already established a terminal/selectable
+	// outcome. A vanished handler goroutine runs its defers while going
+	// away — a deferred close(discoverDone) would disarm the watchdog for
+	// precisely the vanish shape the live dump documents (handler absent,
+	// SDK reader idle). So: no defer here. The success path closes
+	// discoverDone explicitly below (its auto-close/persist steps decide
+	// the session's fate); the error path terminal-closes with the typed
+	// runner-error reason and then disarms.
+	t.logger.Info("discover watchdog armed",
+		"rr_id", input.RRID, "session_id", sess.SessionID, "bound", watchdog.String())
 	discoverDone := make(chan struct{})
-	defer close(discoverDone)
 	go t.runDiscoverWatchdog(input.RRID, sess.SessionID, discoverDone, watchdog)
 
 	discoverCtx, discoverCancel := context.WithTimeout(ctx, watchdog)
-	defer discoverCancel()
 	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, input.RRID)
+	discoverCancel()
 	if err != nil {
+		// #2779 review findings 1(a)/7: an errored discover previously left
+		// the session open with no terminal close — terminal-close it with
+		// the typed runner-error reason so the console observes the
+		// transition, then disarm the watchdog (its close would race this
+		// one; the idempotent once-guard fences any residual overlap).
+		close(discoverDone)
+		t.closeInteractiveSessionAsync(input.RRID, sess.SessionID,
+			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, false)
 		return InvestigateOutput{}, fmt.Errorf("workflow discovery failed: %w", err)
 	}
 
@@ -160,8 +178,21 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// Build the JSON response for the user.
 	discoveryJSON, err := json.Marshal(sess.DiscoveryResult)
 	if err != nil {
+		// #2779: marshal failure is a terminal outcome of this discover —
+		// close and disarm like the runner-error path.
+		close(discoverDone)
+		t.closeInteractiveSessionAsync(input.RRID, sess.SessionID,
+			"workflow_discovery_failed:marshal_error", nil, false)
 		return InvestigateOutput{}, fmt.Errorf("marshal discovery result: %w", err)
 	}
+
+	// #2779: success path — the discover produced an outcome (the
+	// auto-close/persist steps above decided the session's fate), so the
+	// watchdog is disarmed here and ONLY here (plus the terminal error
+	// returns). A handler that vanishes before reaching this line leaves
+	// the watchdog armed, and its 30s close converts the vanish into the
+	// typed terminal class.
+	close(discoverDone)
 
 	return InvestigateOutput{
 		SessionID: sess.SessionID,
@@ -218,6 +249,17 @@ func (t *InvestigateTool) closeInteractiveSessionAsync(rrID, sessionID, reason s
 	tombstone := t.autoCloseTombstone
 	logger := t.logger
 	go func() {
+		// #2779 review finding 4: the close must be idempotent per session —
+		// the watchdog and the handler's own auto-close can both fire for a
+		// slow-then-failing discover. LoadOrStore on the session ID fences
+		// concurrent starts (exactly the race window); the deferred delete
+		// keeps the map bounded and lets a later, different session for the
+		// same RR (new takeover, new session ID) close normally.
+		if _, alreadyClosing := t.sessionCloseOnce.LoadOrStore(sessionID, struct{}{}); alreadyClosing {
+			return
+		}
+		defer t.sessionCloseOnce.Delete(sessionID)
+
 		if acquireSessionMu {
 			// KA-HIGH-3: re-acquire the session mutex to prevent TOCTOU between
 			// response delivery and HTTP/lease cleanup.
@@ -261,10 +303,10 @@ func (t *InvestigateTool) runDiscoverWatchdog(rrID, sessionID string, discoverDo
 	t.logger.Info("discover watchdog expired, terminal-closing interactive session",
 		"rr_id", rrID, "session_id", sessionID, "bound", bound.String())
 	t.closeInteractiveSessionAsync(rrID, sessionID, "workflow_discovery_timeout", &katypes.InvestigationResult{
-		RCASummary:             "workflow discovery did not complete within the discover-level deadline",
-		HumanReviewNeeded:      true,
-		HumanReviewReason:      "workflow_discovery_timeout",
-		TerminalOutcome:        sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
+		RCASummary:              "workflow discovery did not complete within the discover-level deadline",
+		HumanReviewNeeded:       true,
+		HumanReviewReason:       "workflow_discovery_timeout",
+		TerminalOutcome:         sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
 		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
 	}, false)
 }

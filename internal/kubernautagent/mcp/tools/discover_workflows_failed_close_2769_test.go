@@ -56,10 +56,10 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			}
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:        "OOM crash",
-					HumanReviewNeeded: true,
-					HumanReviewReason: "llm_parsing_error",
-					Reason:            "self-correction exhausted after 3 attempts",
+					RCASummary:              "OOM crash",
+					HumanReviewNeeded:       true,
+					HumanReviewReason:       "llm_parsing_error",
+					Reason:                  "self-correction exhausted after 3 attempts",
 					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
 				},
 			}
@@ -122,10 +122,10 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			// failed + human review — nothing is selectable.
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:             "OOM crash",
-					HumanReviewNeeded:      true,
-					HumanReviewReason:      "catalog_unavailable",
-					WorkflowID:             "wf-unselectable-2769",
+					RCASummary:              "OOM crash",
+					HumanReviewNeeded:       true,
+					HumanReviewReason:       "catalog_unavailable",
+					WorkflowID:              "wf-unselectable-2769",
 					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
 				},
 			}
@@ -172,9 +172,9 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			}
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:             "OOM crash",
-					HumanReviewNeeded:      true,
-					HumanReviewReason:      "llm_parsing_error",
+					RCASummary:              "OOM crash",
+					HumanReviewNeeded:       true,
+					HumanReviewReason:       "llm_parsing_error",
 					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
 					AlternativeWorkflows: []katypes.AlternativeWorkflow{
 						{WorkflowID: "wf-alt-2769", Confidence: 0.7, Rationale: "viable alternative"},
@@ -220,7 +220,7 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			}
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:             "OOM crash",
+					RCASummary:              "OOM crash",
 					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedNoMatch,
 				},
 			}
@@ -260,7 +260,7 @@ var _ = Describe("#2769: failed interactive discovery terminates the session (BR
 			}
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:  "OOM crash",
+					RCASummary: "OOM crash",
 					WorkflowID: "wf-recommended-2769",
 					Confidence: 0.9,
 				},
