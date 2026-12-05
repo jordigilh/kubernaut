@@ -125,8 +125,7 @@ func (h *ConsoleExecutionReadHandler) ServeHTTP(w http.ResponseWriter, r *http.R
 func (h *ConsoleExecutionReadHandler) serveExecutionList(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, filters executionread.Filters) inventory.State {
 	result, err := h.service.ListExecutions(r.Context(), user, filters)
 	if err != nil {
-		h.writeServiceError(w, r, err)
-		return executionReadState(err)
+		return h.writeServiceError(w, r, err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -138,8 +137,7 @@ func (h *ConsoleExecutionReadHandler) serveExecutionGet(w http.ResponseWriter, r
 			h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid execution id")
 			return inventory.StateUnavailable
 		}
-		h.writeServiceError(w, r, err)
-		return executionReadState(err)
+		return h.writeServiceError(w, r, err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -151,8 +149,7 @@ func (h *ConsoleExecutionReadHandler) serveExecutionVerification(w http.Response
 			h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid execution id")
 			return inventory.StateUnavailable
 		}
-		h.writeServiceError(w, r, err)
-		return executionReadState(err)
+		return h.writeServiceError(w, r, err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -221,19 +218,24 @@ func rejectAnyExecutionQueryParam(r *http.Request) error {
 	return nil
 }
 
-func (h *ConsoleExecutionReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
+// writeServiceError writes the fail-closed state envelope and returns the
+// FINAL wire state: a failed response write (encoding, budget, socket)
+// downgrades the reported state to unavailable so the deferred audit
+// records what the caller actually received, not what was intended
+// (CodeRabbit #2776).
+func (h *ConsoleExecutionReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) inventory.State {
 	if errors.Is(err, executionread.ErrInvalidQuery) {
 		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console execution query")
-		return
+		return inventory.StateUnavailable
 	}
 	state := policyread.StateOf(err)
 	if state == "" {
 		state = inventory.StateUnavailable
 	}
-	h.writeState(w, r, state)
 	if status := executionReadStatus(state); status >= http.StatusInternalServerError {
 		h.logger.Error(err, "Console execution projection read failed", "state", state)
 	}
+	return h.writeState(w, r, state)
 }
 
 func (h *ConsoleExecutionReadHandler) writeInvalidQuery(w http.ResponseWriter, r *http.Request) inventory.State {
@@ -252,8 +254,10 @@ func (h *ConsoleExecutionReadHandler) writeProblem(w http.ResponseWriter, r *htt
 	httputil.WriteProblemFull(w, httpProblem)
 }
 
-func (h *ConsoleExecutionReadHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
-	_ = h.writeJSON(w, r, executionReadStatus(state), consoleStateEnvelope{
+// writeState writes the state-only envelope and returns the final wire
+// state (a failed write reports unavailable).
+func (h *ConsoleExecutionReadHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) inventory.State {
+	return h.writeJSON(w, r, executionReadStatus(state), consoleStateEnvelope{
 		State: state, RequestID: requestid.FromContext(r.Context()), Message: executionReadMessage(state),
 	}, state)
 }
@@ -287,14 +291,6 @@ func consoleExecutionReadEventType(path, executionID string) audit.EventType {
 // (#2763 review finding pattern).
 func isExecutionVerificationRoute(path, executionID string) bool {
 	return executionID != "" && path == consoleExecutionListPath+"/"+executionID+"/verification"
-}
-
-func executionReadState(err error) inventory.State {
-	state := policyread.StateOf(err)
-	if state == "" {
-		return inventory.StateUnavailable
-	}
-	return state
 }
 
 // executionReadStatus maps projection states to wire responses. Unlisted
