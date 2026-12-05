@@ -129,6 +129,43 @@ func (c *OgenClient) GetEffectiveness(ctx context.Context, opts EffectivenessOpt
 	return report, nil
 }
 
+// GetCorrelationEffectiveness queries the DS for the per-correlation
+// (per-remediation) effectiveness score (#2766). A DS 404 — no component
+// events for the correlation — is an explicit absence (nil, nil), never an
+// error: the Console renders the effectiveness dimension nullable.
+func (c *OgenClient) GetCorrelationEffectiveness(ctx context.Context, correlationID string) (*CorrelationEffectiveness, error) {
+	params := ogenclient.GetEffectivenessScoreParams{
+		CorrelationID: correlationID,
+	}
+
+	resp, err := c.client.GetEffectivenessScore(ctx, params)
+	if err == nil {
+		if _, notFound := resp.(*ogenclient.GetEffectivenessScoreNotFound); notFound {
+			return nil, nil //nolint:nilnil // DS 404 is an explicit absence, never an error
+		}
+	}
+	err = ogenx.ToError(resp, err)
+	if err != nil {
+		return nil, fmt.Errorf("ds: get correlation effectiveness: %w", err)
+	}
+
+	result, ok := resp.(*ogenclient.EffectivenessScoreResponse)
+	if !ok {
+		return nil, fmt.Errorf("ds: unexpected response type %T", resp)
+	}
+
+	report := &CorrelationEffectiveness{
+		AssessmentStatus: string(result.AssessmentStatus),
+	}
+	computedAt := result.ComputedAt
+	report.ComputedAt = &computedAt
+	if result.Score.Set && !result.Score.Null {
+		score := result.Score.Value
+		report.Score = &score
+	}
+	return report, nil
+}
+
 // GetAuditTrail queries the DS for audit events matching the given options.
 func (c *OgenClient) GetAuditTrail(ctx context.Context, opts AuditTrailOpts) ([]AuditEvent, error) {
 	params := ogenclient.QueryAuditEventsParams{
