@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -567,6 +568,43 @@ var _ = Describe("BR-AI-014 / BR-AI-030 / BR-API-001: policy-context projection 
 			_, err = service.ListPolicyContext(context.Background(), &auth.UserIdentity{Username: "alice"})
 			Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable), name)
 			Expect(history.calls).To(BeZero(), "%s must fail before the history scan", name)
+		}
+	})
+
+	It("UT-AF-2772-CONTEXT-023 [CC7.2]: matched-rule ties never collide when joined by a delimiter", func() {
+		// CodeRabbit finding: ["a\x00b"] and ["a","b"] compare equal under a
+		// delimiter join. With 19 newer records, the 20-item bound retains
+		// exactly one of the tied pair; element-wise comparison must retain the
+		// same one regardless of source traversal order.
+		base := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+		newer := make([]aianalysisv1.AIAnalysis, 0, 19)
+		for i := 0; i < 19; i++ {
+			newer = append(newer, aiEvaluationRecord(
+				"ai-newer-"+strconv.Itoa(i),
+				"rr-newer-"+strconv.Itoa(i),
+				base.Add(time.Duration(i+1)*time.Hour),
+				false,
+				aianalysisv1.PolicyDecisionApproved,
+				nil,
+			))
+		}
+		tieDelimited := aiEvaluationRecord("ai-tie-a", "rr-tie", base, false, aianalysisv1.PolicyDecisionApproved, []string{"a\x00b"})
+		tieSplit := aiEvaluationRecord("ai-tie-b", "rr-tie", base, false, aianalysisv1.PolicyDecisionApproved, []string{"a", "b"})
+
+		for _, ties := range [][]aianalysisv1.AIAnalysis{{tieDelimited, tieSplit}, {tieSplit, tieDelimited}} {
+			records := append(append([]aianalysisv1.AIAnalysis{}, newer...), ties...)
+			service := policyContextService(GinkgoT(), []policyread.PolicyConfig{aiConfig("package approval"), spConfig()}, records, &policyContextAuthorizer{allowed: true}, &policyReadAuditRecorder{})
+
+			page, err := service.ListPolicyContext(context.Background(), &auth.UserIdentity{Username: "alice"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Engines[0].RecentEvaluations).To(HaveLen(policyread.DefaultHistoryLimit))
+			var retained []string
+			for _, evaluation := range page.Engines[0].RecentEvaluations {
+				if evaluation.CaseID == "rr-tie" {
+					retained = evaluation.MatchedRules
+				}
+			}
+			Expect(retained).To(Equal([]string{"a", "b"}), "the element-wise order is traversal-independent")
 		}
 	})
 

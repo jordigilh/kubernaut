@@ -53,6 +53,7 @@
 | UT-AF-2772-CONTEXT-020 | DS-less deployment keeps caseId but omits the link to the unregistered audit route | AU-3 |
 | UT-AF-2772-CONTEXT-021 | Matched-rule bounds never split UTF-8 | ASVS V8 |
 | UT-AF-2772-CONTEXT-022 | Missing AI threshold, SP threshold or unpaired update metadata fails before the history scan | ASVS V7 |
+| UT-AF-2772-CONTEXT-023 | Matched-rule tie-break is element-wise and traversal-order independent | CC7.2 |
 | UT-AF-2772-AUDIT-001 | Deferred service audit records success and failure states | AU-2/AU-3 |
 | UT-AF-2772-AUDIT-002 | Handler-boundary emitter records the final wire state | AU-2/AU-3 |
 | UT-AF-2772-AUDIT-UNION-001 | Generated event union validates the policy-context payload | AU-2/AU-3 |
@@ -76,7 +77,7 @@
 
 ## 4. Scenario coverage
 
-33 unit scenarios + 12 integration scenarios defined; all critical (auth, fail-closed,
+34 unit scenarios + 12 integration scenarios defined; all critical (auth, fail-closed,
 source-integrity, audit) are required passing. Target: ≥90% of defined scenarios with proving
 assertions (100% critical). The audit persist path is additionally proven against the embedded
 DataStorage spec (`IT-AF-2772-PERSIST`), not only the generated ogen validator.
