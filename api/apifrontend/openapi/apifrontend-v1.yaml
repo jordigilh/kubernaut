@@ -2784,7 +2784,12 @@ components:
             - "null"
           minimum: 0
           maximum: 1
-          description: Weighted DS effectiveness score; explicit null when DS has no component scores (OpenAPI 3.1 union type)
+          description: |
+            Weighted DS effectiveness score; explicit null when DS has no
+            component scores (OpenAPI 3.1 union type). SpecDrift exception:
+            a SpecDrift assessment completion with no scored components
+            yields a RECORDED 0, not null — attribution-invalid drift data
+            (DD-EM-002 v1.1), never missing data.
         assessment_status:
           type: string
         computed_at:
