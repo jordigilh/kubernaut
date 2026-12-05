@@ -119,21 +119,23 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 		Eventually(func(g Gomega) string {
 			// Fresh per-iteration deadline: the poll itself may run for minutes,
 			// so a single shared context would expire and mask the outcome
-			// (#2771 CodeRabbit).
+			// (#2771 CodeRabbit). MCP tool errors arrive as IsError results with
+			// the message in the content, not as transport errors — read the
+			// result text, not the Go error.
 			selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
 			defer selectCancel()
-			_, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
+			result, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
 				"rr_id":       rrName,
 				"action":      "select_workflow",
 				"workflow_id": "wf-any-2769",
 			})
-			if selectErr == nil {
-				return ""
+			if selectErr != nil {
+				return selectErr.Error()
 			}
-			return selectErr.Error()
+			return infrastructure.ExtractToolResultText(result)
 		}, timeout, 2*time.Second).Should(ContainSubstring("No active interactive session"),
 			"#2769 (CodeRabbit): select_workflow must eventually fail with the released-session "+
 				"error (no_session) — an active session would instead fail with invalid_workflow "+
-				"for an unknown workflow ID; a nil error means the session survived the close")
+				"for an unknown workflow ID")
 	})
 })
