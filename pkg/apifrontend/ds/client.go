@@ -59,6 +59,17 @@ type EffectivenessReport struct {
 	SampleSize  int     `json:"sample_size"`
 }
 
+// CorrelationEffectiveness is the per-correlation (per-remediation) DS
+// effectiveness projection (GET /api/v1/effectiveness/{correlation_id},
+// DD-017 v2.1). Score is the nullable weighted score: nil when DS has no
+// component scores for the correlation — an explicit absence, never a
+// zero-value (#2766).
+type CorrelationEffectiveness struct {
+	Score            *float64   `json:"score"`
+	AssessmentStatus string     `json:"assessment_status"`
+	ComputedAt       *time.Time `json:"computed_at,omitempty"`
+}
+
 // AuditTrailOpts are the query options for audit trail.
 type AuditTrailOpts struct {
 	RRID      string
