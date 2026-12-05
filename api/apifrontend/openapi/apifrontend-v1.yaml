@@ -1224,7 +1224,7 @@ paths:
             that population is the records matching the exact id —
             records with an unrecorded workflow id are outside the
             filtered population and do not affect completeness, so a
-            filtered read with no matches is state empty with
+            filtered FIRST page with no matches is state empty with
             completeness complete. Without a filter, the population is
             the whole history: when no record can be projected (for
             example it lacks a recorded workflow id), the response is
