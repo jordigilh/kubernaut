@@ -102,6 +102,11 @@ func waitForConsoleExecutionReaderRBAC(ctx context.Context, kubeconfigPath, grou
 	// starts just before the deadline (CodeRabbit #2776).
 	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
+	// Retain the last observed probe outcome so the final diagnostic
+	// distinguishes an API failure from a persistent authorization denial
+	// (CodeRabbit #2776: never swallow the SubjectAccessReview error).
+	var lastSARErr error
+	var lastDenied bool
 	for {
 		// Bound each SAR call so a stalled API request cannot outlast the
 		// wait deadline (the child context also inherits caller
@@ -120,16 +125,33 @@ func waitForConsoleExecutionReaderRBAC(ctx context.Context, kubeconfigPath, grou
 			},
 		}, metav1.CreateOptions{})
 		probeCancel()
+		lastSARErr, lastDenied = sarErr, sarErr == nil && !result.Status.Allowed
 		if sarErr == nil && result.Status.Allowed {
 			_, _ = fmt.Fprintf(writer, "  ✅ Console execution-reader SAR verified for %s/%s\n", group, consoleExecutionReaderCapabilities[0])
 			return nil
 		}
 		select {
 		case <-waitCtx.Done():
-			return fmt.Errorf("timed out waiting for Console execution reader RBAC: %w", waitCtx.Err())
+			return executionReaderRBACWaitError("timed out waiting for Console execution reader RBAC", waitCtx.Err(), lastSARErr, lastDenied, group)
 		case <-ctx.Done():
-			return fmt.Errorf("timed out waiting for Console execution reader RBAC: %w", ctx.Err())
+			return executionReaderRBACWaitError("timed out waiting for Console execution reader RBAC", ctx.Err(), lastSARErr, lastDenied, group)
 		case <-time.After(2 * time.Second):
 		}
+	}
+}
+
+// executionReaderRBACWaitError folds the last observed probe outcome into
+// the wait's terminal diagnostic: the deadline cause plus either the last
+// SAR API error or the persistent denial, so an operator can tell an
+// apiserver failure from an authorization denial.
+func executionReaderRBACWaitError(message string, cause, lastSARErr error, lastDenied bool, group string) error {
+	diagnostic := fmt.Errorf("%s: %w", message, cause)
+	switch {
+	case lastSARErr != nil:
+		return fmt.Errorf("%w (last SAR error: %w)", diagnostic, lastSARErr)
+	case lastDenied:
+		return fmt.Errorf("%w (capability SAR %s still denied for group %q)", diagnostic, consoleExecutionReaderCapabilities[0], group)
+	default:
+		return diagnostic
 	}
 }

@@ -1229,7 +1229,10 @@ paths:
             the whole history: when no record can be projected (for
             example it lacks a recorded workflow id), the response is
             state success with completeness partial — an incomplete read,
-            not a confirmed empty result.
+            not a confirmed empty result. An empty continuation page (a
+            cursor advanced past records deleted between pages) is state
+            success — page drift — while only a confirmed-empty first
+            page (offset 0, no skipped records) is state empty.
           content:
             application/json:
               schema:
