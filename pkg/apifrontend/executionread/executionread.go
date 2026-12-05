@@ -407,6 +407,16 @@ func (s *Service) ListExecutions(ctx context.Context, user *auth.UserIdentity, f
 		return stateOnlyList(state), err
 	}
 
+	// Completeness is scoped to the population the request defines
+	// (CodeRabbit #2776): with a workflowId filter, records that do not
+	// match the exact id — including unprojectable ones with no recorded
+	// workflow id — are outside the filtered population and must not
+	// degrade completeness. The raw-record pre-filter enforces that scope
+	// before projection; applyWorkflowFilter below stays as defense in
+	// depth for sources that ignore the filter hint.
+	if filters.WorkflowID != "" {
+		executions = filterExecutionsByWorkflowID(executions, filters.WorkflowID)
+	}
 	rows, skipped := projectExecutions(executions)
 	rows = applyWorkflowFilter(rows, filters)
 	sortExecutions(rows)
@@ -848,6 +858,19 @@ func workflowRefFor(execution *wev1alpha1.WorkflowExecution) WorkflowRefRead {
 		ActionType:   execution.Spec.WorkflowRef.ActionType,
 		Version:      execution.Spec.WorkflowRef.Version,
 	}
+}
+
+// filterExecutionsByWorkflowID narrows the raw records to the filtered
+// population (exact recorded workflow id match) before projection, so
+// records outside the population never affect the completeness signal.
+func filterExecutionsByWorkflowID(executions []wev1alpha1.WorkflowExecution, workflowID string) []wev1alpha1.WorkflowExecution {
+	kept := make([]wev1alpha1.WorkflowExecution, 0, len(executions))
+	for i := range executions {
+		if executions[i].Spec.WorkflowRef.WorkflowID == workflowID {
+			kept = append(kept, executions[i])
+		}
+	}
+	return kept
 }
 
 func applyWorkflowFilter(rows []ExecutionSummary, filters Filters) []ExecutionSummary {

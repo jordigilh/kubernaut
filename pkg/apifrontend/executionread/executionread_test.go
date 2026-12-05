@@ -823,6 +823,37 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 		Expect(page.Executions).To(BeEmpty())
 	})
 
+	It("UT-AF-2766-REV3-003 [BR-API-021]: filtered completeness is scoped to the filtered population, not the whole history", func() {
+		// A hint-ignoring source returns both the matching record and an
+		// unprojectable one (no recorded workflow id). The unprojectable
+		// record is OUTSIDE the filtered population: the read stays
+		// complete, unlike the unfiltered path which reports partial
+		// (CodeRabbit #2776 round 3).
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{
+			*newExecution("we-demo-01", nil),
+			*newExecution("we-broken", func(w *wev1alpha1.WorkflowExecution) {
+				w.Spec.WorkflowRef.WorkflowID = ""
+			}),
+		}}
+		service := newService(deps)
+		page, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{WorkflowID: "e68cd334-be72-507b-bb81-4ac21dd7bc01"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Executions).To(HaveLen(1))
+		Expect(page.Completeness).To(Equal(inventory.CompletenessComplete), "records outside the filtered population do not degrade completeness")
+
+		By("The unfiltered read over the same source still reports partial")
+		unfiltered, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(unfiltered.Completeness).To(Equal(inventory.CompletenessPartial))
+
+		By("A filtered read with no matches in the population is a confirmed empty, complete result")
+		none, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{WorkflowID: "00000000-0000-5000-8000-000000000009"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(none.State).To(Equal(inventory.StateEmpty))
+		Expect(none.Completeness).To(Equal(inventory.CompletenessComplete))
+	})
+
 	It("UT-AF-2766-REV2-001 [BR-API-021]: an assessment recording a different correlation is a broken chain, not_found", func() {
 		deps := baseDeps()
 		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{

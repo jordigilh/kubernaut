@@ -1219,13 +1219,17 @@ paths:
       responses:
         "200":
           description: |
-            Filtered, paged execution summaries. state empty applies only
-            when no records match and no records were skipped: when no
-            visible execution matches workflowId but a record could not be
-            projected (for example it lacks a recorded workflow id), the
-            response is state success with completeness partial and an
-            empty executions array — an incomplete read, not a confirmed
-            empty result.
+            Filtered, paged execution summaries. Completeness is scoped to
+            the population the request defines: with a workflowId filter,
+            that population is the records matching the exact id —
+            records with an unrecorded workflow id are outside the
+            filtered population and do not affect completeness, so a
+            filtered read with no matches is state empty with
+            completeness complete. Without a filter, the population is
+            the whole history: when no record can be projected (for
+            example it lacks a recorded workflow id), the response is
+            state success with completeness partial — an incomplete read,
+            not a confirmed empty result.
           content:
             application/json:
               schema:
@@ -2465,17 +2469,16 @@ components:
         workflow_id:
           type: string
           minLength: 1
-          maxLength: 64
-          description: Catalog content-hash id recorded at selection time
+          description: Catalog content-hash id recorded at selection time; no maxLength — the CRD's WorkflowSnapshot carries none
         workflow_name:
           type: string
-          maxLength: 253
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
         action_type:
           type: string
-          maxLength: 255
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
         version:
           type: string
-          maxLength: 64
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
 
     ConsoleExecutionTarget:
       type: object
@@ -2488,8 +2491,7 @@ components:
           description: Canonical target resource identity (#2658), recorded verbatim at creation; no maxLength — the CRD pattern composes unbounded kind/name parts
         cluster_id:
           type: string
-          maxLength: 253
-          description: Recorded execution cluster; empty means the local hub cluster
+          description: Recorded execution cluster; empty means the local hub cluster; no maxLength — the CRD carries none
 
     ConsoleExecutionSummary:
       type: object
