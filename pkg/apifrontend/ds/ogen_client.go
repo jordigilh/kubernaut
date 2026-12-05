@@ -3,6 +3,7 @@ package ds
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -139,13 +140,18 @@ func (c *OgenClient) GetCorrelationEffectiveness(ctx context.Context, correlatio
 	}
 
 	resp, err := c.client.GetEffectivenessScore(ctx, params)
-	if err == nil {
+	err = ogenx.ToError(resp, err)
+	if err != nil {
+		// A DS 404 arrives either as the typed not-found response (err ==
+		// nil) or as ogen's convenient-error wrapper — both are the
+		// explicit-absence signal, never a runtime failure (#2766).
+		var httpErr *ogenx.HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusNotFound {
+			return nil, nil //nolint:nilnil // DS 404 is an explicit absence, never an error
+		}
 		if _, notFound := resp.(*ogenclient.GetEffectivenessScoreNotFound); notFound {
 			return nil, nil //nolint:nilnil // DS 404 is an explicit absence, never an error
 		}
-	}
-	err = ogenx.ToError(resp, err)
-	if err != nil {
 		return nil, fmt.Errorf("ds: get correlation effectiveness: %w", err)
 	}
 

@@ -57,7 +57,7 @@ type RouterConfig struct {
 	// reads (#2766). Registered only when non-nil, same authenticated
 	// middleware tier as the other Console reads.
 	ConsoleExecutionReadHandler http.Handler
-	Draining                      *atomic.Bool
+	Draining                    *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console

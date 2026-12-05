@@ -254,8 +254,24 @@ func (h *ConsoleRemediationCaseHandler) writeState(w http.ResponseWriter, r *htt
 	}, state)
 }
 
-func (h *ConsoleRemediationCaseHandler) writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any, state inventory.State) inventory.State {
-	return writeConsoleProjectionJSON(h.logger, w, status, value, state, consoleRemediationCaseResponseBytes, "remediation case")
+func (h *ConsoleRemediationCaseHandler) writeJSON(w http.ResponseWriter, request *http.Request, status int, value any, state inventory.State) inventory.State {
+	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
+		logger: h.logger, w: w, status: status, value: value, state: state,
+		budget: consoleRemediationCaseResponseBytes, label: "remediation case", requestID: requestid.FromContext(request.Context()),
+	})
+}
+
+// consoleProjectionJSONParams bundles the shared Console projection
+// response-writer inputs (revive argument-limit).
+type consoleProjectionJSONParams struct {
+	logger    logr.Logger
+	w         http.ResponseWriter
+	status    int
+	value     any
+	state     inventory.State
+	budget    int64
+	label     string
+	requestID string
 }
 
 // writeConsoleProjectionJSON marshals and writes one bounded Console
@@ -263,34 +279,48 @@ func (h *ConsoleRemediationCaseHandler) writeJSON(w http.ResponseWriter, _ *http
 // #2766 refactor: every Console read handler serializes its response with
 // the same encoding-failure fallback, serialized-response budget guard
 // (checked before the first write so an oversized projection cannot become
-// a partial success response) and write-failure observation.
-func writeConsoleProjectionJSON(logger logr.Logger, w http.ResponseWriter, status int, value any, state inventory.State, budget int64, label string) inventory.State {
-	body, err := json.Marshal(value)
+// a partial success response) and write-failure observation. The two
+// fail-safe 503 bodies carry the request id so the Console client can
+// correlate the failure to its request (#2766 review round 1).
+func writeConsoleProjectionJSON(p consoleProjectionJSONParams) inventory.State {
+	body, err := json.Marshal(p.value)
 	if err != nil {
-		logger.Error(err, "encode Console "+label+" response")
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		if _, writeErr := w.Write([]byte(`{"state":"unavailable","message":"` + consoleProjectionUnavailableMessage + `"}`)); writeErr != nil {
-			logger.Error(writeErr, "write Console "+label+" encoding failure")
-		}
+		p.logger.Error(err, "encode Console "+p.label+" response")
+		writeConsoleProjectionFallback(p.logger, p.w, p.label, "encoding failure", p.requestID)
 		return inventory.StateUnavailable
 	}
-	if int64(len(body)) > budget {
-		logger.Error(errors.New("serialized Console "+label+" projection exceeds provisional response budget"), "reject Console "+label+" response", "bytes", len(body), "budget", budget)
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		if _, writeErr := w.Write([]byte(`{"state":"unavailable","message":"` + consoleProjectionUnavailableMessage + `"}`)); writeErr != nil {
-			logger.Error(writeErr, "write Console "+label+" budget-rejection failure")
-		}
+	if int64(len(body)) > p.budget {
+		p.logger.Error(errors.New("serialized Console "+p.label+" projection exceeds provisional response budget"), "reject Console "+p.label+" response", "bytes", len(body), "budget", p.budget)
+		writeConsoleProjectionFallback(p.logger, p.w, p.label, "budget rejection", p.requestID)
 		return inventory.StateUnavailable
+	}
+	p.w.Header().Set("Content-Type", "application/json")
+	p.w.WriteHeader(p.status)
+	if _, err := p.w.Write(body); err != nil {
+		p.logger.Error(err, "write Console "+p.label+" response")
+		return inventory.StateUnavailable
+	}
+	return p.state
+}
+
+// writeConsoleProjectionFallback writes the state-only unavailable
+// envelope shared by the encoding-failure and budget-rejection paths.
+func writeConsoleProjectionFallback(logger logr.Logger, w http.ResponseWriter, label, cause, requestID string) {
+	envelope := consoleStateEnvelope{
+		State:     inventory.StateUnavailable,
+		RequestID: requestID,
+		Message:   consoleProjectionUnavailableMessage,
+	}
+	body, err := json.Marshal(envelope)
+	if err != nil {
+		logger.Error(err, "encode Console "+label+" "+cause+" fallback envelope")
+		body = []byte(`{"state":"unavailable","message":"` + consoleProjectionUnavailableMessage + `"}`)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
+	w.WriteHeader(http.StatusServiceUnavailable)
 	if _, err := w.Write(body); err != nil {
-		logger.Error(err, "write Console "+label+" response")
-		return inventory.StateUnavailable
+		logger.Error(err, "write Console "+label+" "+cause+" fallback")
 	}
-	return state
 }
 
 // consoleRemediationCaseEventType resolves the audit event type from the

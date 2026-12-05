@@ -251,8 +251,11 @@ func (h *ConsoleExecutionReadHandler) writeState(w http.ResponseWriter, r *http.
 	}, state)
 }
 
-func (h *ConsoleExecutionReadHandler) writeJSON(w http.ResponseWriter, _ *http.Request, status int, value any, state inventory.State) inventory.State {
-	return writeConsoleProjectionJSON(h.logger, w, status, value, state, consoleExecutionResponseBytes, "execution")
+func (h *ConsoleExecutionReadHandler) writeJSON(w http.ResponseWriter, request *http.Request, status int, value any, state inventory.State) inventory.State {
+	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
+		logger: h.logger, w: w, status: status, value: value, state: state,
+		budget: consoleExecutionResponseBytes, label: "execution", requestID: requestid.FromContext(request.Context()),
+	})
 }
 
 // consoleExecutionReadEventType resolves the audit event type from the

@@ -92,9 +92,9 @@ var _ = Describe("IT-AF-2766-AUDIT / IT-AF-2766-AUDIT-ADAPTER: typed Console exe
 
 		for _, eventType := range []EventType{EventConsoleExecutionListRead, EventConsoleExecutionGetRead, EventConsoleExecutionVerificationRead} {
 			adapter.Emit(context.Background(), &Event{
-				Type:     eventType,
-				UserID:   "alice",
-				Detail:   map[string]string{"result_state": "success"},
+				Type:   eventType,
+				UserID: "alice",
+				Detail: map[string]string{"result_state": "success"},
 			})
 		}
 

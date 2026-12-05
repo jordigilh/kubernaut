@@ -484,10 +484,11 @@ func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, exe
 		return stateOnlyDetail(state), err
 	}
 	if err := ValidateExecutionID(executionID); err != nil {
-		// The deferred audit must record the same not_found outcome the
-		// caller receives for an invalid id, not the fail-safe default.
-		state = inventory.StateNotFound
-		return stateOnlyDetail(state), err
+		// A malformed id is a permanent caller defect (SI-10): the handler
+		// maps it to RFC 7807 400 and audits it as unavailable, the same
+		// bounded state every sibling Console read uses for rejected
+		// requests (#2766 review round 1).
+		return stateOnlyDetail(inventory.StateUnavailable), err
 	}
 
 	execution, err := s.getExecution(ctx, executionID)
@@ -535,8 +536,11 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 		return stateOnlyVerification(state), err
 	}
 	if err := ValidateExecutionID(executionID); err != nil {
-		state = inventory.StateNotFound
-		return stateOnlyVerification(state), err
+		// A malformed id is a permanent caller defect (SI-10): the handler
+		// maps it to RFC 7807 400 and audits it as unavailable, the same
+		// bounded state every sibling Console read uses for rejected
+		// requests (#2766 review round 1).
+		return stateOnlyVerification(inventory.StateUnavailable), err
 	}
 
 	execution, err := s.getExecution(ctx, executionID)
@@ -599,6 +603,20 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 // reference (substitution guard) — fails closed not_found; a source error
 // fails closed unavailable. A nil execution return is not reachable here:
 // the caller resolves the execution first.
+// chainRefScope enforces ADR-057 namespace scoping for one recorded chain
+// reference: an empty namespace falls back to the projection's namespace,
+// a namespace outside it fails closed (out of scope, never a widened
+// read).
+func (s *Service) chainRefScope(namespace string) (string, error) {
+	if namespace == "" {
+		return s.dependencies.Namespace, nil
+	}
+	if namespace != s.dependencies.Namespace {
+		return "", &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
+	return namespace, nil
+}
+
 func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1alpha1.WorkflowExecution, executionID string) (*rrv1alpha1.RemediationRequest, *eav1alpha1.EffectivenessAssessment, error) {
 	notFound := func() error {
 		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
@@ -612,7 +630,11 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 		// qualified verification record: fail closed, never guess.
 		return nil, nil, notFound()
 	}
-	rr, err := s.getRequest(ctx, rrRef.Namespace, rrRef.Name)
+	rrNamespace, err := s.chainRefScope(rrRef.Namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+	rr, err := s.getRequest(ctx, rrNamespace, rrRef.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -626,7 +648,11 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 		// exact, never another case's).
 		return nil, nil, notFound()
 	}
-	ea, err := s.getAssessment(ctx, eaRef.Namespace, eaRef.Name)
+	eaNamespace, err := s.chainRefScope(eaRef.Namespace)
+	if err != nil {
+		return nil, nil, err
+	}
+	ea, err := s.getAssessment(ctx, eaNamespace, eaRef.Name)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -987,8 +1013,11 @@ func decodeCursor(cursor string) (int, error) {
 		}
 	}
 	offset, err := strconv.Atoi(offsetDigits)
-	if err != nil || offset < 0 {
-		return 0, errors.New("cursor offset is invalid")
+	if err != nil || offset < 1 {
+		// A nonempty cursor must be a forward offset: v1:0 is rejected
+		// because an omitted cursor is the first page (published contract,
+		// #2766 review round 1).
+		return 0, errors.New("cursor offset is not a forward offset")
 	}
 	return offset, nil
 }

@@ -65,8 +65,8 @@ type EffectivenessReport struct {
 // component scores for the correlation — an explicit absence, never a
 // zero-value (#2766).
 type CorrelationEffectiveness struct {
-	Score            *float64 `json:"score"`
-	AssessmentStatus string   `json:"assessment_status"`
+	Score            *float64   `json:"score"`
+	AssessmentStatus string     `json:"assessment_status"`
 	ComputedAt       *time.Time `json:"computed_at,omitempty"`
 }
 

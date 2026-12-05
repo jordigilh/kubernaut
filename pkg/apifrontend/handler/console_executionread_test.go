@@ -113,10 +113,10 @@ func erExecution(name string) *wev1alpha1.WorkflowExecution {
 		Spec: wev1alpha1.WorkflowExecutionSpec{
 			RemediationRequestRef: corev1.ObjectReference{Name: "rr-alpha", Namespace: "kubernaut-system"},
 			WorkflowRef: wev1alpha1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
-				WorkflowID: "e68cd334-be72-507b-bb81-4ac21dd7bc01",
-				WorkflowName:   "restart-unhealthy-pods",
-				ActionType:     "RestartPod",
-				Version:        "1.0.7",
+				WorkflowID:   "e68cd334-be72-507b-bb81-4ac21dd7bc01",
+				WorkflowName: "restart-unhealthy-pods",
+				ActionType:   "RestartPod",
+				Version:      "1.0.7",
 			}},
 			TargetResource: "default/apps/v1/Deployment/web",
 		},

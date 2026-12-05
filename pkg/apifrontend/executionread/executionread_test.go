@@ -126,6 +126,28 @@ type stubEffectivenessSource struct {
 	calls  []string
 }
 
+// substitutingCaseSource deliberately misbehaves: GetRequest returns its
+// record regardless of the requested name, proving the service's
+// exact-identity binding guard on the parent case link.
+type substitutingCaseSource struct {
+	record *rrv1alpha1.RemediationRequest
+}
+
+func (s *substitutingCaseSource) GetRequest(_ context.Context, _, _ string) (*rrv1alpha1.RemediationRequest, error) {
+	return s.record, nil
+}
+
+// substitutingAssessmentSource deliberately misbehaves: GetAssessment
+// returns its record regardless of the requested name, proving the
+// service's exact-identity binding guard on the assessment link.
+type substitutingAssessmentSource struct {
+	record *eav1alpha1.EffectivenessAssessment
+}
+
+func (s *substitutingAssessmentSource) GetAssessment(_ context.Context, _, _ string) (*eav1alpha1.EffectivenessAssessment, error) {
+	return s.record, nil
+}
+
 func (s *stubEffectivenessSource) GetCorrelationEffectiveness(_ context.Context, correlationID string) (*ds.CorrelationEffectiveness, error) {
 	s.calls = append(s.calls, correlationID)
 	if s.err != nil {
@@ -167,17 +189,17 @@ func newExecution(name string, mutate func(*wev1alpha1.WorkflowExecution)) *wev1
 		Spec: wev1alpha1.WorkflowExecutionSpec{
 			RemediationRequestRef: corev1.ObjectReference{Name: "rr-" + name, Namespace: testNamespace},
 			WorkflowRef: wev1alpha1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
-				WorkflowID:     "e68cd334-be72-507b-bb81-4ac21dd7bc01",
-				WorkflowName:   "restart-unhealthy-pods",
-				ActionType:     "RestartPod",
-				Version:        "1.0.7",
+				WorkflowID:      "e68cd334-be72-507b-bb81-4ac21dd7bc01",
+				WorkflowName:    "restart-unhealthy-pods",
+				ActionType:      "RestartPod",
+				Version:         "1.0.7",
 				ExecutionBundle: "registry.example.com/workflows/restart-unhealthy-pods@sha256:abcd",
 			}},
 			TargetResource: "payment/apps/v1/Deployment/payment-api",
 		},
 		Status: wev1alpha1.WorkflowExecutionStatus{
-			Phase:      wev1alpha1.PhaseCompleted,
-			StartTime:  &metav1.Time{Time: time.Date(2026, 12, 1, 10, 0, 5, 0, time.UTC)},
+			Phase:          wev1alpha1.PhaseCompleted,
+			StartTime:      &metav1.Time{Time: time.Date(2026, 12, 1, 10, 0, 5, 0, time.UTC)},
 			CompletionTime: &metav1.Time{Time: time.Date(2026, 12, 1, 10, 2, 5, 0, time.UTC)},
 		},
 	}
@@ -209,13 +231,13 @@ func newEA(name string, mutate func(*eav1alpha1.EffectivenessAssessment)) *eav1a
 	ea := &eav1alpha1.EffectivenessAssessment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: k8stypes.UID("ea-uid-" + name)},
 		Spec: eav1alpha1.EffectivenessAssessmentSpec{
-			CorrelationID:            name,
-			RemediationRequestPhase:  "Verifying",
-			SignalTarget:             eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
-			RemediationTarget:        eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
+			CorrelationID:           name,
+			RemediationRequestPhase: "Verifying",
+			SignalTarget:            eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
+			RemediationTarget:       eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
 		},
 		Status: eav1alpha1.EffectivenessAssessmentStatus{
-			Phase:           eav1alpha1.PhaseCompleted,
+			Phase:            eav1alpha1.PhaseCompleted,
 			AssessmentReason: eav1alpha1.AssessmentReasonFull,
 			CompletedAt:      &metav1.Time{Time: time.Date(2026, 12, 1, 10, 30, 0, 0, time.UTC)},
 			Components: eav1alpha1.EAComponents{
@@ -432,11 +454,11 @@ var _ = Describe("Console execution detail read", func() {
 			Executions: &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
 				w.Status.Phase = wev1alpha1.PhaseFailed
 				w.Status.FailureDetails = &wev1alpha1.FailureDetails{
-					Reason:                 wev1alpha1.FailureReasonTaskFailed,
-					Message:                "task restart-pod exited 1",
-					FailedTaskName:         "restart-pod",
-					FailedStepName:         "kubectl-delete",
-					WasExecutionFailure:    true,
+					Reason:              wev1alpha1.FailureReasonTaskFailed,
+					Message:             "task restart-pod exited 1",
+					FailedTaskName:      "restart-pod",
+					FailedStepName:      "kubectl-delete",
+					WasExecutionFailure: true,
 				}
 			})}},
 			Authorizer: allowAll(),
@@ -489,7 +511,7 @@ var _ = Describe("Console execution verification read", func() {
 	fullDeps := func() executionread.Dependencies {
 		return executionread.Dependencies{
 			Executions: &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", nil)}},
-			Cases: &stubCaseSource{requests: []rrv1alpha1.RemediationRequest{*newRR("rr-we-demo-01", nil)}},
+			Cases:      &stubCaseSource{requests: []rrv1alpha1.RemediationRequest{*newRR("rr-we-demo-01", nil)}},
 			Assessments: &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
 				*newEA("ea-rr-we-demo-01", nil),
 			}},
@@ -603,9 +625,9 @@ var _ = Describe("Console execution verification read", func() {
 			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
 				ea.Status.AssessmentReason = eav1alpha1.AssessmentReasonSpecDrift
 				ea.Status.Components = eav1alpha1.EAComponents{
-					HashComputed:         true,
+					HashComputed:            true,
 					PostRemediationSpecHash: "sha256:aaa",
-					CurrentSpecHash:      "sha256:bbb",
+					CurrentSpecHash:         "sha256:bbb",
 				}
 			}),
 		}}
@@ -667,7 +689,110 @@ var _ = Describe("Console execution read audit", func() {
 	})
 })
 
+// ─── Round-1 review gaps (UT-AF-2766-REV1-001..008) ─────────────────────────
+
+var _ = Describe("Console execution read review-round-1 scenarios", func() {
+	baseDeps := func() executionread.Dependencies {
+		return executionread.Dependencies{
+			Executions: &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", nil)}},
+			Cases:      &stubCaseSource{requests: []rrv1alpha1.RemediationRequest{*newRR("rr-we-demo-01", nil)}},
+			Assessments: &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+				*newEA("ea-rr-we-demo-01", nil),
+			}},
+			Effectiveness: &stubEffectivenessSource{},
+			Authorizer:    allowAll(),
+		}
+	}
+
+	It("UT-AF-2766-REV1-001 [BR-API-021]: a nil-DS deployment serves success with an explicit effectiveness missing-field", func() {
+		deps := baseDeps()
+		deps.Effectiveness = nil
+		service := newService(deps)
+		detail, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(detail.State).To(Equal(inventory.StateSuccess))
+		Expect(detail.Completeness).To(Equal(inventory.CompletenessComplete))
+		Expect(detail.Verification.Effectiveness).To(BeNil())
+		Expect(detail.MissingFields).To(ContainElement("effectiveness"))
+	})
+
+	It("UT-AF-2766-REV1-002 [BR-API-021, AC-6]: a substituted parent RR is rejected not_found", func() {
+		deps := baseDeps()
+		deps.Cases = &substitutingCaseSource{record: newRR("rr-other", nil)}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV1-003 [BR-API-021, AC-6]: a substituted assessment is rejected not_found", func() {
+		deps := baseDeps()
+		deps.Assessments = &substitutingAssessmentSource{record: newEA("ea-other", nil)}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV1-004 [BR-API-021, ADR-057]: a cross-namespace parent reference fails closed not_found, never widening", func() {
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Spec.RemediationRequestRef.Namespace = "foreign-namespace"
+		})}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV1-005 [BR-API-021, ADR-057]: a cross-namespace assessment reference fails closed not_found", func() {
+		deps := baseDeps()
+		deps.Cases = &stubCaseSource{requests: []rrv1alpha1.RemediationRequest{*newRR("rr-we-demo-01", func(rr *rrv1alpha1.RemediationRequest) {
+			rr.Status.PhaseProgress.EffectivenessAssessmentRef.Namespace = "foreign-namespace"
+		})}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV1-006 [BR-AUTH-001, AC-6]: service accounts are rejected on the exact and verification reads too", func() {
+		service := newService(baseDeps())
+		user := consoleUser()
+		user.IsServiceAccount = true
+		_, err := service.GetExecution(context.Background(), user, "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateForbidden))
+		_, err = service.GetVerification(context.Background(), user, "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateForbidden))
+	})
+
+	It("UT-AF-2766-REV1-007 [BR-API-021]: a page that is exactly full reports has_more conservatively and the next page is empty", func() {
+		executions := make([]wev1alpha1.WorkflowExecution, 0, 2)
+		for i, name := range []string{"we-a", "we-b"} {
+			executions = append(executions, *newExecution(name, func(w *wev1alpha1.WorkflowExecution) {
+				w.CreationTimestamp = metav1.NewTime(time.Date(2026, 12, 1, 10, 0, i, 0, time.UTC))
+			}))
+		}
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: executions}
+		service := newService(deps)
+		page, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Limit: 2})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(page.Executions).To(HaveLen(2))
+		Expect(page.Paging.HasMore).To(BeTrue(), "a full page conservatively reports has_more across a re-list")
+		next, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Limit: 2, Cursor: page.Paging.NextCursor})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(next.Executions).To(BeEmpty())
+		Expect(next.Paging.HasMore).To(BeFalse())
+		Expect(next.State).To(Equal(inventory.StateSuccess), "an exhausted cursor is drift, not an error or a first-page empty")
+	})
+
+	It("UT-AF-2766-REV1-008 [SI-10]: malformed cursors are rejected, including a supplied v1:0", func() {
+		service := newService(baseDeps())
+		for _, cursor := range []string{"v1:0", "v1:", "v1:-1", "v1:+1", "v1:1x", "nope"} {
+			_, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Cursor: cursor})
+			ExpectWithOffset(1, err).To(MatchError(executionread.ErrInvalidQuery), "cursor %q must be rejected", cursor)
+		}
+	})
+})
+
 // ─── helpers ────────────────────────────────────────────────────────────────
 
-func float64Ptr(v float64) *float64 { return &v }
+func float64Ptr(v float64) *float64  { return &v }
 func timePtr(v time.Time) *time.Time { return &v }

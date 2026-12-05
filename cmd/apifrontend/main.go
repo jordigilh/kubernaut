@@ -28,13 +28,13 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/clusterread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/metrics"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/streaming"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
@@ -852,7 +852,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		ConsoleAuditLifecycleHandler:  consoleAuditLifecycleHandler,
 		ConsoleClusterReadHandler:     consoleClusterReadHandler,
 		ConsoleRemediationCaseHandler: consoleRemediationCaseHandler,
-		ConsoleExecutionReadHandler:    consoleExecutionReadHandler,
+		ConsoleExecutionReadHandler:   consoleExecutionReadHandler,
 		Draining:                      p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
