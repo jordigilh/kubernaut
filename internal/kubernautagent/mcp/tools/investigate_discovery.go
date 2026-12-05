@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
@@ -79,7 +80,30 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// Step 4: Run Phase 3 workflow discovery using the structured RCA.
 	// The investigator resolves enrichment internally when its enricher is wired,
 	// falling back to nil when not available.
-	workflowResult, err := t.runner.RunWorkflowDiscovery(ctx, signal, rcaResult, nil, input.RRID)
+	//
+	// #2779: the discover-level watchdog. The live dump and the post-#2771
+	// gate-bracket evidence show the discover handler can VANISH without
+	// failing (handler goroutine absent, SDK reader idle, no gate entry on
+	// discover #2) — no result ever comes back, so #2771's typed terminal
+	// auto-close never fires and the session zombies until the 10-minute
+	// inactivity timeout. The watchdog converts that class into the typed
+	// terminal close: a separate goroutine (it must survive the handler —
+	// the vanish is precisely the handler going away) terminal-closes the
+	// session with workflow_discovery_timeout if the runner has not
+	// completed within the bound. The same deadline also bounds the runner
+	// context (belt-and-braces for ctx-aware blocks, whose error return
+	// then flows the normal typed-failure path).
+	watchdog := t.discoverWatchdog
+	if watchdog <= 0 {
+		watchdog = DefaultDiscoverWatchdogTimeout
+	}
+	discoverDone := make(chan struct{})
+	defer close(discoverDone)
+	go t.runDiscoverWatchdog(input.RRID, sess.SessionID, discoverDone, watchdog)
+
+	discoverCtx, discoverCancel := context.WithTimeout(ctx, watchdog)
+	defer discoverCancel()
+	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, input.RRID)
 	if err != nil {
 		return InvestigateOutput{}, fmt.Errorf("workflow discovery failed: %w", err)
 	}
@@ -165,6 +189,20 @@ func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, w
 	if reason == "" {
 		return
 	}
+	t.closeInteractiveSessionAsync(rrID, sessionID, reason, workflowResult, true)
+}
+
+// closeInteractiveSessionAsync is the shared terminal-close sequence
+// (#2013/#2769/#2779): session_ended with #1438 ordering, HTTP completion,
+// tombstone, lease release. With acquireSessionMu, the goroutine re-acquires
+// the per-RR session mutex first (KA-HIGH-3 TOCTOU guard between response
+// delivery and cleanup) — correct for closes initiated by the handler's own
+// completion path, where the handler has already returned and released it.
+// The #2779 watchdog passes acquireSessionMu=false: the watchdog exists
+// precisely because the handler holding that mutex vanished or wedged, so
+// waiting for the mutex would reproduce the hang; a late-arriving response
+// to a closed transport is the accepted degradation of the timeout case.
+func (t *InvestigateTool) closeInteractiveSessionAsync(rrID, sessionID, reason string, result *katypes.InvestigationResult, acquireSessionMu bool) {
 	if t.httpCompleter == nil {
 		// #2769 review: check the completer BEFORE StopTracking — stopping
 		// the inactivity tracker and then bailing would leave an active
@@ -178,14 +216,15 @@ func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, w
 	completer := t.httpCompleter
 	sessions := t.sessions
 	tombstone := t.autoCloseTombstone
-	result := workflowResult
 	logger := t.logger
 	go func() {
-		// KA-HIGH-3: re-acquire the session mutex to prevent TOCTOU between
-		// response delivery and HTTP/lease cleanup.
-		mu := t.getSessionMutex(rrID)
-		mu.Lock()
-		defer mu.Unlock()
+		if acquireSessionMu {
+			// KA-HIGH-3: re-acquire the session mutex to prevent TOCTOU between
+			// response delivery and HTTP/lease cleanup.
+			mu := t.getSessionMutex(rrID)
+			mu.Lock()
+			defer mu.Unlock()
+		}
 
 		autoMgr.EmitSessionEndedByRR(rrID, reason)
 		CompleteHTTPSession(completer, rrID, result, logger, reason)
@@ -202,6 +241,32 @@ func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, w
 			}
 		}
 	}()
+}
+
+// runDiscoverWatchdog is the #2779 discover-level watchdog goroutine. It
+// must run OUTSIDE the handler: the vanish class is exactly the handler
+// goroutine going away, so an in-handler timer would die with it. On
+// discoverDone (normal completion or handler return) it exits silently; on
+// the deadline it terminal-closes the session with the typed
+// workflow_discovery_timeout reason through the same #1438-ordered close
+// sequence #2771 shipped for typed failures.
+func (t *InvestigateTool) runDiscoverWatchdog(rrID, sessionID string, discoverDone <-chan struct{}, bound time.Duration) {
+	timer := time.NewTimer(bound)
+	defer timer.Stop()
+	select {
+	case <-discoverDone:
+		return
+	case <-timer.C:
+	}
+	t.logger.Info("discover watchdog expired, terminal-closing interactive session",
+		"rr_id", rrID, "session_id", sessionID, "bound", bound.String())
+	t.closeInteractiveSessionAsync(rrID, sessionID, "workflow_discovery_timeout", &katypes.InvestigationResult{
+		RCASummary:             "workflow discovery did not complete within the discover-level deadline",
+		HumanReviewNeeded:      true,
+		HumanReviewReason:      "workflow_discovery_timeout",
+		TerminalOutcome:        sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed,
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusFailed,
+	}, false)
 }
 
 // terminalDiscoveryCloseReason classifies a workflow-discovery result into

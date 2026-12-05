@@ -308,7 +308,12 @@ type InvestigateTool struct {
 	timeoutTracker     TimeoutTracker
 	auditStore         audit.AuditStore
 	autoCloseTombstone AutoCloseTombstone
-	logger             logr.Logger
+	// discoverWatchdog bounds an interactive discover: if RunWorkflowDiscovery
+	// has not completed within it, the watchdog goroutine terminal-closes the
+	// session with the typed workflow_discovery_timeout reason (#2779).
+	// Zero means DefaultDiscoverWatchdogTimeout.
+	discoverWatchdog time.Duration
+	logger           logr.Logger
 	notifyFn           func(sessionID, msg string) // optional: delivers timeout warnings to client
 	sessionMu          sync.Map                    // rrID -> *sync.Mutex (per-session serialization)
 	reconHistory       sync.Map                    // rrID -> []LLMMessage (reconstructed context for LLM)
@@ -405,6 +410,25 @@ func WithAuditStore(store audit.AuditStore, logger logr.Logger) InvestigateOptio
 		if store != nil {
 			t.auditStore = store
 			t.logger = logger
+		}
+	}
+}
+
+// DefaultDiscoverWatchdogTimeout is the discover-level deadline (#2779):
+// the healthy interactive discovery path completes in ~1.4s (live repro and
+// CI; p99 single-digit seconds), so 30s is ~20x margin while still landing
+// inside the console lane's 60s phase-label window — the session
+// terminal-transitions visibly instead of zombieing until the 10-minute
+// inactivity timeout.
+const DefaultDiscoverWatchdogTimeout = 30 * time.Second
+
+// WithDiscoverWatchdog overrides the discover-level watchdog deadline
+// (#2779). Production uses the default; tests shrink it to observe the
+// timeout close deterministically.
+func WithDiscoverWatchdog(d time.Duration) InvestigateOption {
+	return func(t *InvestigateTool) {
+		if d > 0 {
+			t.discoverWatchdog = d
 		}
 	}
 }
