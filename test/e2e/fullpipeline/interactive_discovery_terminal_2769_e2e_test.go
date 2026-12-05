@@ -109,32 +109,28 @@ var _ = Describe("E2E-KA-2769: interactive discovery terminal-state safety", Lab
 			"#2769: the terminal auto-close must propagate so the RR leaves Analyzing "+
 				"instead of zombieing in Decision pending until the inactivity timeout")
 
-		By("Waiting for the AgentSession to reach its terminal phase (deterministic close signal)")
-		Eventually(func(g Gomega) string {
-			phaseCmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
-				"get", "agentsession", "as-"+rrName, "-n", namespace,
-				"-o", "jsonpath={.status.phase}")
-			out, cmdErr := phaseCmd.CombinedOutput()
-			g.Expect(cmdErr).NotTo(HaveOccurred(), "kubectl get AgentSession: %s", string(out))
-			return strings.TrimSpace(string(out))
-		}, timeout, 5*time.Second).Should(BeElementOf("Completed", "Failed"),
-			"the terminal auto-close must complete the AgentSession — a human-review "+
-				"result maps to Failed, a resolved one to Completed; Pending/Investigating "+
-				"would mean the session zombied")
-
 		By("Asserting the session is no longer selectable after the terminal close")
+		// The auto-close is fire-and-forget (response precedes teardown, mirroring
+		// #2013), so the lease release can trail the RR phase transition by
+		// moments: poll for the released-session outcome. Note: do NOT gate this
+		// on the AgentSession CRD reaching a terminal phase — AA may cascade-
+		// delete the AgentSession on terminal (BR-INTERACTIVE-010 SC-9) rather
+		// than phase it, so a phase poll can fail on NotFound.
 		selectCtx, selectCancel := context.WithTimeout(ctx, 30*time.Second)
 		defer selectCancel()
-		_, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
-			"rr_id":       rrName,
-			"action":      "select_workflow",
-			"workflow_id": "wf-any-2769",
-		})
-		// #2769 (CodeRabbit): one-shot deterministic check after the Completed
-		// phase — an active session would fail with invalid_workflow for an
-		// unknown workflow ID; the released session fails with no_session.
-		Expect(selectErr).To(HaveOccurred())
-		Expect(selectErr.Error()).To(ContainSubstring("No active interactive session"),
-			"select_workflow must fail with the released-session error (no_session), not invalid_workflow")
+		Eventually(func(g Gomega) string {
+			_, selectErr := infrastructure.CallInvestigate(selectCtx, setup.Session, map[string]any{
+				"rr_id":       rrName,
+				"action":      "select_workflow",
+				"workflow_id": "wf-any-2769",
+			})
+			if selectErr == nil {
+				return ""
+			}
+			return selectErr.Error()
+		}, timeout, 2*time.Second).Should(ContainSubstring("No active interactive session"),
+			"#2769 (CodeRabbit): select_workflow must eventually fail with the released-session "+
+				"error (no_session) — an active session would instead fail with invalid_workflow "+
+				"for an unknown workflow ID; a nil error means the session survived the close")
 	})
 })
