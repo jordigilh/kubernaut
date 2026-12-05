@@ -61,11 +61,36 @@ type LiveSelectionAssessment struct {
 
 // LiveSelectionFromResult projects only trusted result fields. It never uses
 // Confidence as a substitute for an unknown WorkflowSelectionConfidence.
+// withDemotedWorkflowID returns a shallow copy with the failed selection
+// demoted to ProposedWorkflowID (#2769) — the projection-local equivalent of
+// validator.SelfCorrect's exhaustion demotion.
+func (r *InvestigationResult) withDemotedWorkflowID() *InvestigationResult {
+	if r == nil {
+		return r
+	}
+	copyResult := *r
+	copyResult.ProposedWorkflowID = r.WorkflowID
+	copyResult.WorkflowID = ""
+	return &copyResult
+}
+
 func LiveSelectionFromResult(result *InvestigationResult) LiveSelectionContext {
 	if result == nil {
 		return LiveSelectionContext{}
 	}
 	context := LiveSelectionContext{}
+	// #2769 final adversarial review: a failed discovery result can retain
+	// WorkflowID+WorkflowName (Validate sets the name before parameter
+	// validation fails; the outer ExhaustedResult path marks the status
+	// failed without clearing the fields). A non-confirmed selection must
+	// project to the rejected-proposal assessment, never SelectedWorkflow —
+	// this choke point feeds the discover_workflows wire response, the
+	// session RCA event payload, and the validation audit event.
+	failedSelection := result.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		result.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
+	if failedSelection && result.WorkflowID != "" && result.ProposedWorkflowID == "" {
+		result = result.withDemotedWorkflowID()
+	}
 	if result.WorkflowID != "" && result.WorkflowName != "" {
 		context.SelectedWorkflow = &LiveSelectedWorkflow{
 			WorkflowID: result.WorkflowID, WorkflowName: result.WorkflowName,

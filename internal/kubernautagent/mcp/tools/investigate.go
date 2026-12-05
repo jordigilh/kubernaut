@@ -224,7 +224,7 @@ type TimeoutTracker interface {
 // auto-closed on its own, so a racing kubernaut_complete_no_action call can
 // recognize "already resolved" instead of erroring (#2076, v1.6 clone of
 // #2075). Implemented by *mcp.AutoCloseTombstone; written by
-// autoCloseOnNoMatchingWorkflows (investigate_discovery.go), read by
+// autoCloseOnTerminalDiscovery (investigate_discovery.go), read by
 // CompleteNoActionTool.Handle.
 type AutoCloseTombstone interface {
 	Mark(rrID string)

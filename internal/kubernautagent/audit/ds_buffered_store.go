@@ -23,7 +23,6 @@ import (
 
 	"github.com/go-logr/logr"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
-	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // BufferedDSAuditStore wraps pkg/audit.BufferedAuditStore to implement KA's
@@ -88,51 +87,10 @@ func NewBufferedDSAuditStore(dsClient sharedaudit.DataStorageClient, logger logr
 }
 
 func (s *BufferedDSAuditStore) StoreAudit(ctx context.Context, event *AuditEvent) error {
-	if err := canonicalizeEventID(event); err != nil {
+	req, err := buildAuditEventRequest(event)
+	if err != nil {
 		return fmt.Errorf("buffered audit store: %w", err)
 	}
-	req := &ogenclient.AuditEventRequest{
-		Version:        "1.0",
-		EventType:      event.EventType,
-		EventTimestamp: time.Now().UTC(),
-		EventCategory:  ogenclient.AuditEventRequestEventCategory(event.EventCategory),
-		EventAction:    event.EventAction,
-		EventOutcome:   ogenclient.AuditEventRequestEventOutcome(event.EventOutcome),
-		CorrelationID:  event.CorrelationID,
-	}
-	req.EventID.SetTo(event.EventID)
-	if event.ActingUser != "" {
-		req.ActorType.SetTo("user")
-		req.ActorID.SetTo(event.ActingUser)
-	} else {
-		bActorType := "service"
-		bActorID := "kubernaut-agent"
-		if event.ActorID != "" {
-			bActorID = event.ActorID
-		}
-		if event.ActorType != "" {
-			bActorType = event.ActorType
-		}
-		req.ActorType.SetTo(bActorType)
-		req.ActorID.SetTo(bActorID)
-	}
-	if event.ParentEventID != nil {
-		req.ParentEventID.SetTo(*event.ParentEventID)
-	}
-	if event.ClusterID != "" {
-		req.ClusterID.SetTo(event.ClusterID)
-	}
-	if event.ResourceType != "" {
-		req.ResourceType.SetTo(event.ResourceType)
-	}
-	if event.ResourceID != "" {
-		req.ResourceID.SetTo(event.ResourceID)
-	}
-
-	if ed, ok := buildEventData(event); ok {
-		req.EventData = ed
-	}
-
 	return s.inner.StoreAudit(ctx, req)
 }
 

@@ -40,8 +40,23 @@ func NewDSAuditStore(client AuditCreator) *DSAuditStore {
 }
 
 func (s *DSAuditStore) StoreAudit(ctx context.Context, event *AuditEvent) error {
-	if err := canonicalizeEventID(event); err != nil {
+	req, err := buildAuditEventRequest(event)
+	if err != nil {
 		return fmt.Errorf("audit store: %w", err)
+	}
+	if _, err := s.client.CreateAuditEvent(ctx, req); err != nil {
+		return fmt.Errorf("audit store: %w", err)
+	}
+	return nil
+}
+
+// buildAuditEventRequest translates one AuditEvent into the DataStorage
+// wire request. Shared by DSAuditStore and BufferedDSAuditStore — the two
+// previously carried byte-identical copies of this translation (#2769
+// refactor: dedupe before the bounded wrapper layered on top).
+func buildAuditEventRequest(event *AuditEvent) (*ogenclient.AuditEventRequest, error) {
+	if err := canonicalizeEventID(event); err != nil {
+		return nil, err
 	}
 	req := &ogenclient.AuditEventRequest{
 		Version:        "1.0",
@@ -80,15 +95,10 @@ func (s *DSAuditStore) StoreAudit(ctx context.Context, event *AuditEvent) error 
 	if event.ResourceID != "" {
 		req.ResourceID.SetTo(event.ResourceID)
 	}
-
 	if ed, ok := buildEventData(event); ok {
 		req.EventData = ed
 	}
-
-	if _, err := s.client.CreateAuditEvent(ctx, req); err != nil {
-		return fmt.Errorf("audit store: %w", err)
-	}
-	return nil
+	return req, nil
 }
 
 // eventDataBuilder builds a typed event-data payload for one EventType*

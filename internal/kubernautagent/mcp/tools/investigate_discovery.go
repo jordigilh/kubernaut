@@ -21,11 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input InvestigateInput, user mcpinternal.UserInfo) (InvestigateOutput, error) {
@@ -91,7 +93,14 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// safety net, #1438) is waiting on. Auto-close here so the console's
 	// "Investigating" phase resolves promptly instead of hanging for up to
 	// 10 minutes (BR-INTERACTIVE-010, AU-3, SI-4).
-	t.autoCloseOnNoMatchingWorkflows(input.RRID, sess.SessionID, workflowResult)
+	//
+	// #2769: the same zombie applies to every typed terminal discovery
+	// FAILURE — a failed or human-review workflow discovery (self-correction
+	// exhausted, catalog unavailable, gate rejection) leaves the console
+	// stuck on "Decision pending" with nothing selectable until the blunt
+	// inactivity timeout. Auto-close those too, with a distinct reason so
+	// the terminal event remains diagnosable (AU-3).
+	t.autoCloseOnTerminalDiscovery(input.RRID, sess.SessionID, workflowResult)
 	t.persistPendingDecision(input.RRID, workflowResult)
 
 	// Step 5: Store results on the interactive session.
@@ -137,10 +146,11 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	}, nil
 }
 
-// autoCloseOnNoMatchingWorkflows releases the interactive session when
-// discovery concludes with no_matching_workflows (#2013). No-op for every
-// other outcome (a legitimate recommendation leaves the session active so
-// the user can select a workflow).
+// autoCloseOnTerminalDiscovery releases the interactive session when
+// discovery concludes in a terminal state with nothing selectable (#2013
+// no_matching_workflows; #2769 typed failures). No-op for every other
+// outcome (a legitimate recommendation leaves the session active so the
+// user can select a workflow).
 //
 // Mirrors completeSelectionAsync's (select_workflow.go) fire-and-forget
 // goroutine pattern so the discover_workflows response reaches the caller
@@ -150,15 +160,19 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 // event to AF before the channel closes -- see cmd/kubernautagent/routes.go's
 // inactivity-timeout and disconnect handlers, the only other two call sites,
 // both carrying the identical ordering comment.
-func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string, workflowResult *katypes.InvestigationResult) {
-	if workflowResult == nil || !workflowResult.HumanReviewNeeded || workflowResult.HumanReviewReason != "no_matching_workflows" {
+func (t *InvestigateTool) autoCloseOnTerminalDiscovery(rrID, sessionID string, workflowResult *katypes.InvestigationResult) {
+	reason := terminalDiscoveryCloseReason(workflowResult)
+	if reason == "" {
+		return
+	}
+	if t.httpCompleter == nil {
+		// #2769 review: check the completer BEFORE StopTracking — stopping
+		// the inactivity tracker and then bailing would leave an active
+		// session with no tracker and no janitor untrack.
 		return
 	}
 	if t.timeoutTracker != nil {
 		t.timeoutTracker.StopTracking(sessionID)
-	}
-	if t.httpCompleter == nil {
-		return
 	}
 	autoMgr := t.autoMgr
 	completer := t.httpCompleter
@@ -173,8 +187,8 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 		mu.Lock()
 		defer mu.Unlock()
 
-		autoMgr.EmitSessionEndedByRR(rrID, "no_matching_workflows")
-		CompleteHTTPSession(completer, rrID, result, logger, "no_matching_workflows")
+		autoMgr.EmitSessionEndedByRR(rrID, reason)
+		CompleteHTTPSession(completer, rrID, result, logger, reason)
 		// #2076 (v1.6 clone of #2075): mark BEFORE releasing the lease, so a
 		// complete_no_action call that observes IsDriverActive==false can
 		// never find a tombstone miss for a release that already happened
@@ -182,12 +196,83 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 		if tombstone != nil {
 			tombstone.Mark(rrID)
 		}
-		if releaseErr := sessions.Release(sessionID, "no_matching_workflows"); releaseErr != nil {
+		if releaseErr := sessions.Release(sessionID, reason); releaseErr != nil {
 			if !errors.Is(releaseErr, mcpinternal.ErrSessionNotFound) {
 				logger.Error(releaseErr, "failed to release MCP lease", "session_id", sessionID)
 			}
 		}
 	}()
+}
+
+// terminalDiscoveryCloseReason classifies a workflow-discovery result into
+// the session-close reason an auto-close should carry, or "" when discovery
+// leaves something selectable (or is not terminal) and the session must stay
+// active (#2013, #2769).
+//
+// Failure taxonomy (#2769 review): a populated WorkflowID on a FAILED result
+// is not selectable (markWorkflowDiscoveryFailed keeps the field on the
+// catalog-unavailable and self-correction-exhausted paths), so HumanReviewNeeded
+// alone is sufficient to close those. Alternatives that survived a failure
+// are still presented by the discovery response, so a result carrying them
+// keeps the session alive. Transient infrastructure failures
+// (catalog_unavailable) also close: the alternative is the #2013-class
+// zombie until the blunt inactivity timeout, and the terminal reason
+// carries the cause so the console can prompt a re-investigate.
+func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) string {
+	if workflowResult == nil {
+		return ""
+	}
+	if workflowResult.HumanReviewNeeded && workflowResult.HumanReviewReason == "no_matching_workflows" {
+		return "no_matching_workflows"
+	}
+	nothingSelectable := workflowResult.WorkflowID == "" && len(workflowResult.AlternativeWorkflows) == 0
+	terminalFailure := workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
+	if terminalFailure && len(workflowResult.AlternativeWorkflows) == 0 &&
+		(workflowResult.HumanReviewNeeded || nothingSelectable) {
+		// Vocabulary coupling (#2769 review): the HumanReviewReason literal
+		// is appended as the close-reason suffix and surfaces in
+		// session_ended events, AF phase strings, and session.Reason —
+		// consumers treat it as free-form (verified), but new reason
+		// literals inherit this path. The reason is parser-extracted LLM
+		// output, so sanitize before embedding (ASVS V8: no log forging
+		// via reason strings — strip control characters, cap length).
+		reason := "workflow_discovery_failed"
+		if suffix := sanitizeCloseReasonSuffix(workflowResult.HumanReviewReason); suffix != "" {
+			reason += ":" + suffix
+		}
+		return reason
+	}
+	// #2769 review: completed_no_match without the no_matching_workflows
+	// reason (problem_resolved / not-actionable) is equally terminal with
+	// nothing selectable — previously the same zombie class.
+	if workflowResult.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedNoMatch &&
+		nothingSelectable && !workflowResult.HumanReviewNeeded {
+		return "workflow_discovery_no_match"
+	}
+	return ""
+}
+
+// sanitizeCloseReasonSuffix makes an LLM-extracted HumanReviewReason safe to
+// embed in session-close reasons, session_ended events, AF phase strings, and
+// session.Reason: printable ASCII only, no control characters (newline
+// injection would forge log/event lines — ASVS V8), capped at a bounded
+// length. Empty input yields the empty suffix.
+func sanitizeCloseReasonSuffix(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	var b strings.Builder
+	for _, r := range reason {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		b.WriteRune(r)
+		if b.Len() >= 64 {
+			break
+		}
+	}
+	return b.String()
 }
 
 // persistPendingDecision preserves a discovered-and-about-to-be-presented
@@ -201,11 +286,11 @@ func (t *InvestigateTool) autoCloseOnNoMatchingWorkflows(rrID, sessionID string,
 // confirmed outcome, since Store.CompleteUserDriving only skips the
 // overwrite when passed a nil result.
 //
-// No-op for the no_matching_workflows outcome -- that terminal case is
-// already handled by autoCloseOnNoMatchingWorkflows, which proactively
-// closes the session instead of leaving a decision pending.
+// No-op for terminal auto-close outcomes (#2013 no_matching_workflows,
+// #2769 workflow_discovery_failed) -- those are proactively closed by
+// autoCloseOnTerminalDiscovery instead of leaving a decision pending.
 func (t *InvestigateTool) persistPendingDecision(rrID string, workflowResult *katypes.InvestigationResult) {
-	if workflowResult == nil || (workflowResult.HumanReviewNeeded && workflowResult.HumanReviewReason == "no_matching_workflows") {
+	if terminalDiscoveryCloseReason(workflowResult) != "" {
 		return
 	}
 	if t.httpCompleter == nil {
@@ -489,7 +574,12 @@ func extractDiscoveryResult(result *katypes.InvestigationResult) *mcpinternal.Wo
 		FullResult:           result,
 	}
 
-	if result.WorkflowID != "" {
+	// #2769 (CodeRabbit major): a failed discovery result can retain its
+	// WorkflowID (catalog-unavailable, self-correction exhaustion) — it is
+	// not a confirmed recommendation and must not be presented as one.
+	if result.WorkflowID != "" &&
+		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusFailed &&
+		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure {
 		dr.Recommended = &mcpinternal.DiscoveredWorkflow{
 			WorkflowID:      result.WorkflowID,
 			ExecutionBundle: result.ExecutionBundle,
@@ -541,6 +631,19 @@ func (t *InvestigateTool) resolveWorkflowName(ctx context.Context, workflowID st
 	if err != nil {
 		t.logger.V(1).Info("catalog lookup failed for workflow name enrichment",
 			"workflow_id", workflowID, "error", err)
+		return ""
+	}
+	// #2769: defense-in-depth for WorkflowCatalog implementations that follow
+	// the cache layer's (nil, nil) not-found convention
+	// (workflowcatalog/cache.go). In production the catalog's
+	// discovery-cache layer converts not-found to ErrNotFound before it
+	// reaches this interface (workflowcatalog/discovery_cache.go), but a
+	// discovery result can carry a workflow ID any implementation may not
+	// resolve — name enrichment is cosmetic, so degrade to the raw ID,
+	// never crash the session.
+	if wf == nil {
+		t.logger.V(1).Info("workflow not found in catalog for name enrichment; keeping workflow_id",
+			"workflow_id", workflowID)
 		return ""
 	}
 	return wf.WorkflowName

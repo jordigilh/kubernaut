@@ -458,8 +458,18 @@ func StoreBestEffort(ctx context.Context, store AuditStore, event *AuditEvent, l
 			event.ClusterID = cn
 		}
 	}
-	if err := store.StoreAudit(ctx, event); err != nil {
-		logger.Error(err, "audit store failure (best-effort)", "event_type", event.EventType)
+	// ADR-038 / final adversarial review (#2771): audit emission must never be
+	// dropped because the caller's request context ended — the codebase's own
+	// convention (investigator_loop.go, investigator_gates.go,
+	// investigator_audit.go) detaches precisely so cancellation cannot drop
+	// events, and the security middleware emits AU-12 auth-denied events after
+	// next.ServeHTTP returns, when a disconnecting client has already cancelled
+	// r.Context(). Detach here so every best-effort caller inherits the
+	// guarantee; deadline bounds (BoundedDSAuditStore) still apply because they
+	// derive their own WithTimeout from this context.
+	if err := store.StoreAudit(context.WithoutCancel(ctx), event); err != nil {
+		logger.Error(err, "audit store failure (best-effort)", "event_type", event.EventType,
+			"correlation_id", event.CorrelationID)
 	}
 }
 
