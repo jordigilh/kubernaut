@@ -77,53 +77,13 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// events to the subscriber (#1384: Bug A fix).
 	ctx = t.enrichLiveEventContext(ctx, input.RRID, "discover_workflows")
 
-	// Step 4: Run Phase 3 workflow discovery using the structured RCA.
-	// The investigator resolves enrichment internally when its enricher is wired,
-	// falling back to nil when not available.
-	//
-	// #2779: the discover-level watchdog. The live dump and the post-#2771
-	// gate-bracket evidence show the discover handler can VANISH without
-	// failing (handler goroutine absent, SDK reader idle, no gate entry on
-	// discover #2) — no result ever comes back, so #2771's typed terminal
-	// auto-close never fires and the session zombies until the 10-minute
-	// inactivity timeout. The watchdog converts that class into the typed
-	// terminal close: a separate goroutine (it must survive the handler —
-	// the vanish is precisely the handler going away) terminal-closes the
-	// session with workflow_discovery_timeout if the runner has not
-	// completed within the bound. The same deadline also bounds the runner
-	// context (belt-and-braces for ctx-aware blocks, whose error return
-	// then flows the normal typed-failure path).
-	watchdog := t.discoverWatchdog
-	if watchdog <= 0 {
-		watchdog = DefaultDiscoverWatchdogTimeout
-	}
-	// #2779 review finding 1: the watchdog may ONLY be disarmed on handler
-	// exit paths that have already established a terminal/selectable
-	// outcome. A vanished handler goroutine runs its defers while going
-	// away — a deferred close(discoverDone) would disarm the watchdog for
-	// precisely the vanish shape the live dump documents (handler absent,
-	// SDK reader idle). So: no defer here. The success path closes
-	// discoverDone explicitly below (its auto-close/persist steps decide
-	// the session's fate); the error path terminal-closes with the typed
-	// runner-error reason and then disarms.
-	t.logger.Info("discover watchdog armed",
-		"rr_id", input.RRID, "session_id", sess.SessionID, "bound", watchdog.String())
-	discoverDone := make(chan struct{})
-	go t.runDiscoverWatchdog(input.RRID, sess.SessionID, discoverDone, watchdog)
-
-	discoverCtx, discoverCancel := context.WithTimeout(ctx, watchdog)
-	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, input.RRID)
-	discoverCancel()
+	// Step 4 (#2779): run Phase 3 workflow discovery under the
+	// discover-level watchdog. See runWatchedDiscovery for the arm/disarm
+	// semantics — the returned disarm must be invoked on the success path
+	// only.
+	workflowResult, disarmWatchdog, err := t.runWatchedDiscovery(ctx, input.RRID, sess, signal, rcaResult)
 	if err != nil {
-		// #2779 review findings 1(a)/7: an errored discover previously left
-		// the session open with no terminal close — terminal-close it with
-		// the typed runner-error reason so the console observes the
-		// transition, then disarm the watchdog (its close would race this
-		// one; the idempotent once-guard fences any residual overlap).
-		close(discoverDone)
-		t.closeInteractiveSessionAsync(input.RRID, sess.SessionID,
-			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, false)
-		return InvestigateOutput{}, fmt.Errorf("workflow discovery failed: %w", err)
+		return InvestigateOutput{}, err
 	}
 
 	// #2013: When discovery concludes with no_matching_workflows, nothing
@@ -180,7 +140,7 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	if err != nil {
 		// #2779: marshal failure is a terminal outcome of this discover —
 		// close and disarm like the runner-error path.
-		close(discoverDone)
+		disarmWatchdog()
 		t.closeInteractiveSessionAsync(input.RRID, sess.SessionID,
 			"workflow_discovery_failed:marshal_error", nil, false)
 		return InvestigateOutput{}, fmt.Errorf("marshal discovery result: %w", err)
@@ -192,7 +152,7 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	// returns). A handler that vanishes before reaching this line leaves
 	// the watchdog armed, and its 30s close converts the vanish into the
 	// typed terminal class.
-	close(discoverDone)
+	disarmWatchdog()
 
 	return InvestigateOutput{
 		SessionID: sess.SessionID,
@@ -283,6 +243,54 @@ func (t *InvestigateTool) closeInteractiveSessionAsync(rrID, sessionID, reason s
 			}
 		}
 	}()
+}
+
+// runWatchedDiscovery runs Phase 3 workflow discovery under the #2779
+// discover-level watchdog (#2779 review finding 1: extracted so the handler
+// stays within funlen).
+//
+// Arm/disarm semantics: the live dump and the post-#2771 gate-bracket
+// evidence show the discover handler can VANISH without failing (handler
+// goroutine absent, SDK reader idle, no gate entry on discover #2) — no
+// result ever comes back, so #2771's typed terminal auto-close never fires
+// and the session zombies until the 10-minute inactivity timeout. The
+// watchdog is a separate goroutine (it must survive the handler — the
+// vanish is precisely the handler going away) that terminal-closes the
+// session with workflow_discovery_timeout if the runner has not completed
+// within the bound. The same deadline also bounds the runner context
+// (belt-and-braces for ctx-aware blocks, whose error return then flows the
+// typed-failure path).
+//
+// CRITICAL: the watchdog may ONLY be disarmed on exit paths that have
+// already established a terminal/selectable outcome. A vanished handler
+// goroutine runs its defers while going away — a deferred close would
+// disarm the watchdog for precisely the vanish shape the live dump
+// documents. The error path here terminal-closes with the typed
+// runner-error reason (previously the error path performed no close at
+// all) and disarms; the SUCCESS path's disarm is returned to the caller,
+// which must invoke it only after the auto-close/persist steps have
+// decided the session's fate.
+func (t *InvestigateTool) runWatchedDiscovery(ctx context.Context, rrID string, sess *mcpinternal.InteractiveSession, signal katypes.SignalContext, rcaResult *katypes.InvestigationResult) (*katypes.InvestigationResult, func(), error) {
+	watchdog := t.discoverWatchdog
+	if watchdog <= 0 {
+		watchdog = DefaultDiscoverWatchdogTimeout
+	}
+	t.logger.Info("discover watchdog armed",
+		"rr_id", rrID, "session_id", sess.SessionID, "bound", watchdog.String())
+	discoverDone := make(chan struct{})
+	go t.runDiscoverWatchdog(rrID, sess.SessionID, discoverDone, watchdog)
+
+	discoverCtx, discoverCancel := context.WithTimeout(ctx, watchdog)
+	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, rrID)
+	discoverCancel()
+	if err != nil {
+		close(discoverDone)
+		t.closeInteractiveSessionAsync(rrID, sess.SessionID,
+			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, false)
+		return nil, nil, fmt.Errorf("workflow discovery failed: %w", err)
+	}
+	disarm := func() { close(discoverDone) }
+	return workflowResult, disarm, nil
 }
 
 // runDiscoverWatchdog is the #2779 discover-level watchdog goroutine. It
