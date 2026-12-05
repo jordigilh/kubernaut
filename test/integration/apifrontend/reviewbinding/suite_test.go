@@ -41,14 +41,22 @@ func TestReviewBinding(t *testing.T) {
 }
 
 // startReviewBindingEnvironment installs the Kubernaut CRDs and returns a
-// client plus the matching stop function. Each spec owns its API server so the
-// suite stays parallel-safe.
-func startReviewBindingEnvironment() (client.Client, func()) {
+// client. Each spec owns its API server so the suite stays parallel-safe.
+//
+// The environment stop is registered as a DeferCleanup here, before any spec
+// registers resource cleanup, so Ginkgo's LIFO cleanup order deletes fixtures
+// while the API server is still running. A Go defer would run before every
+// DeferCleanup node and silently fail the deletes against a stopped server.
+func startReviewBindingEnvironment() client.Client {
 	GinkgoHelper()
 	env := &envtest.Environment{
 		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "..", "..", "config", "crd", "bases")},
 		ErrorIfCRDPathMissing: true,
 	}
+	// Register the stop before Start so a partially started control plane is
+	// still torn down when Start fails. Registered before any fixture cleanup,
+	// so Ginkgo's LIFO order deletes fixtures while the server is running.
+	DeferCleanup(func() { Expect(env.Stop()).To(Succeed()) })
 	cfg, err := env.Start()
 	Expect(err).NotTo(HaveOccurred())
 	s := runtime.NewScheme()
@@ -57,5 +65,5 @@ func startReviewBindingEnvironment() (client.Client, func()) {
 	Expect(remediationworkflowv1.AddToScheme(s)).To(Succeed())
 	c, err := client.New(cfg, client.Options{Scheme: s})
 	Expect(err).NotTo(HaveOccurred())
-	return c, func() { Expect(env.Stop()).To(Succeed()) }
+	return c
 }

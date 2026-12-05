@@ -154,7 +154,7 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			rar := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
 			}
-			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))
+			Expect(client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))).To(Succeed())
 		})
 
 		approverTok, err := fetchDEXTokenForPersona("remediation-approver")
@@ -229,7 +229,7 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			rar := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
 			}
-			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))
+			Expect(client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))).To(Succeed())
 		})
 
 		sreReviewToken, err := fetchReviewToken(sreTok, sreSession, rarName, "g5-03-read")
@@ -273,7 +273,7 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			rar := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
 			}
-			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))
+			Expect(client.IgnoreNotFound(k8sClient.Delete(context.Background(), rar))).To(Succeed())
 		})
 
 		rejectReviewToken, err := fetchReviewToken(approverTok, approverSession, rarName, "g5-04-read")
@@ -326,7 +326,7 @@ var _ = Describe("RAR Flow (G5)", Label("e2e", "phase2", "g5"), func() {
 			replacement := &remediationv1alpha1.RemediationApprovalRequest{
 				ObjectMeta: metav1.ObjectMeta{Name: rarName, Namespace: rrNamespace},
 			}
-			_ = client.IgnoreNotFound(k8sClient.Delete(context.Background(), replacement))
+			Expect(client.IgnoreNotFound(k8sClient.Delete(context.Background(), replacement))).To(Succeed())
 		})
 
 		reviewedToken, err := fetchReviewToken(approverTok, approverSession, rarName, "e2e-2760-read")

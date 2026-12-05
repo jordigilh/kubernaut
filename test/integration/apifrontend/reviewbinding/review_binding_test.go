@@ -72,12 +72,11 @@ var _ = Describe("RAR reviewed-content binding (#2760)", func() {
 	It("IT-AF-2760-001: BR-ORCH-025/026 a reviewed token commits the decision on a real API server", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		c, stop := startReviewBindingEnvironment()
-		defer stop()
+		c := startReviewBindingEnvironment()
 
 		rar := reviewBoundApprovalRAR("rar-2760-binding", "reviewed change")
 		Expect(c.Create(ctx, rar)).To(Succeed())
-		DeferCleanup(func() { _ = c.Delete(context.Background(), rar) })
+		DeferCleanup(func() { Expect(crclient.IgnoreNotFound(c.Delete(context.Background(), rar))).To(Succeed()) })
 
 		read, err := tools.HandleGetApprovalRequest(ctx, c, tools.GetApprovalRequestArgs{Namespace: reviewBindingNamespace, Name: rar.Name})
 		Expect(err).NotTo(HaveOccurred())
@@ -99,8 +98,7 @@ var _ = Describe("RAR reviewed-content binding (#2760)", func() {
 	It("IT-AF-2760-002: SI-7, ASVS 5.0 2.3.1 a delete/recreate between review and decision is refused", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		c, stop := startReviewBindingEnvironment()
-		defer stop()
+		c := startReviewBindingEnvironment()
 		const rarName = "rar-2760-recreated"
 
 		reviewed := reviewBoundApprovalRAR(rarName, "reviewed change")
@@ -120,7 +118,7 @@ var _ = Describe("RAR reviewed-content binding (#2760)", func() {
 		// differs, so this spec proves the delete/recreate guard alone.
 		replacement := reviewBoundApprovalRAR(rarName, "reviewed change")
 		Expect(c.Create(ctx, replacement)).To(Succeed())
-		DeferCleanup(func() { _ = c.Delete(context.Background(), replacement) })
+		DeferCleanup(func() { Expect(crclient.IgnoreNotFound(c.Delete(context.Background(), replacement))).To(Succeed()) })
 		Expect(replacement.UID).NotTo(Equal(reviewedUID), "recreate must produce a new instance identity")
 		Expect(replacement.Spec).To(Equal(reviewed.Spec), "the replacement must carry byte-identical reviewed content")
 
