@@ -28,7 +28,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 )
 
-// IT-AF-2766-DS-001..003 [BR-API-021]: the per-correlation DS
+// IT-AF-2766-DS-001..004 [BR-API-021]: the per-correlation DS
 // effectiveness seam (#2766) pins the generated client's wire behavior
 // against a real HTTP server — a 200 maps the nullable score and status, a
 // 404 is an explicit absence (nil, nil, never an error), and any other
@@ -87,7 +87,7 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 		Expect(report).To(BeNil())
 	})
 
-	It("IT-AF-2766-DS-002 [BR-API-021]: a 200 with a null score maps to a nil score", func() {
+	It("IT-AF-2766-DS-004 [BR-API-021]: a 200 with a null score maps to a nil score", func() {
 		client := newClient(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -111,7 +111,7 @@ var _ = Describe("IT-AF-2766-DS: GetCorrelationEffectiveness wire behavior", fun
 		client := newClient(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/problem+json")
 			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"title":"Internal Server Error","status":500}`))
+			_, _ = w.Write([]byte(`{"type":"https://kubernaut.ai/problems/effectiveness/query-error","title":"Internal Server Error","status":500}`))
 		})
 
 		report, err := client.GetCorrelationEffectiveness(context.Background(), "rr-alpha")
