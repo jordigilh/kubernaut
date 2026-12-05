@@ -440,7 +440,9 @@ const DefaultDiscoverWatchdogTimeout = 30 * time.Second
 // to fire well inside it, the healthy observed p99 is single-digit
 // seconds, and a typed terminal close is strictly better than the zombie
 // the vanish class produces. Operators running legitimately slow
-// discovery paths should raise this via config.
+// discovery paths should raise it by constructing the tool with
+// WithDiscoverWatchdog (currently test-only wiring; a first-class config
+// field is the natural follow-up if operators need it).
 func WithDiscoverWatchdog(d time.Duration) InvestigateOption {
 	return func(t *InvestigateTool) {
 		if d > 0 {

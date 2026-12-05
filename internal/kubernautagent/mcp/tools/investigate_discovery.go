@@ -139,10 +139,12 @@ func (t *InvestigateTool) handleDiscoverWorkflows(ctx context.Context, input Inv
 	discoveryJSON, err := json.Marshal(sess.DiscoveryResult)
 	if err != nil {
 		// #2779: marshal failure is a terminal outcome of this discover —
-		// close and disarm like the runner-error path.
+		// close and disarm like the runner-error path (acquireSessionMu=true
+		// for the same r2-3 reason: the handler is alive and about to
+		// return).
 		disarmWatchdog()
 		t.closeInteractiveSessionAsync(input.RRID, sess.SessionID,
-			"workflow_discovery_failed:marshal_error", nil, false)
+			"workflow_discovery_failed:marshal_error", nil, true)
 		return InvestigateOutput{}, fmt.Errorf("marshal discovery result: %w", err)
 	}
 
@@ -209,16 +211,22 @@ func (t *InvestigateTool) closeInteractiveSessionAsync(rrID, sessionID, reason s
 	tombstone := t.autoCloseTombstone
 	logger := t.logger
 	go func() {
-		// #2779 review finding 4: the close must be idempotent per session —
-		// the watchdog and the handler's own auto-close can both fire for a
-		// slow-then-failing discover. LoadOrStore on the session ID fences
-		// concurrent starts (exactly the race window); the deferred delete
-		// keeps the map bounded and lets a later, different session for the
-		// same RR (new takeover, new session ID) close normally.
+		// #2779 review findings 4 + r2-2: the close must be idempotent per
+		// session — the watchdog and the handler's own auto-close can both
+		// fire for a slow-then-failing discover. LoadOrStore on the session
+		// ID fences CONCURRENT starts; the deferred delete keeps the map
+		// bounded but re-opens a sequential window, so the driver-active
+		// gate below is the second fence: once the lease is released, a
+		// late close (e.g. the handler's auto-close arriving after the
+		// watchdog already closed) finds no active driver and exits before
+		// emitting anything.
 		if _, alreadyClosing := t.sessionCloseOnce.LoadOrStore(sessionID, struct{}{}); alreadyClosing {
 			return
 		}
 		defer t.sessionCloseOnce.Delete(sessionID)
+		if t.sessions != nil && !t.sessions.IsDriverActive(rrID) {
+			return
+		}
 
 		if acquireSessionMu {
 			// KA-HIGH-3: re-acquire the session mutex to prevent TOCTOU between
@@ -284,9 +292,15 @@ func (t *InvestigateTool) runWatchedDiscovery(ctx context.Context, rrID string, 
 	workflowResult, err := t.runner.RunWorkflowDiscovery(discoverCtx, signal, rcaResult, nil, rrID)
 	discoverCancel()
 	if err != nil {
+		// #2779 review r2-3: acquireSessionMu=true — the handler is alive
+		// here and releases the mutex on return within microseconds, so the
+		// close goroutine briefly waits and the typed error response still
+		// reaches the caller before teardown (matching the #2769 auto-close
+		// shape). Only the watchdog uses false, where the mutex holder is
+		// the thing that vanished.
 		close(discoverDone)
 		t.closeInteractiveSessionAsync(rrID, sess.SessionID,
-			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, false)
+			"workflow_discovery_failed:"+sanitizeCloseReasonSuffix(err.Error()), nil, true)
 		return nil, nil, fmt.Errorf("workflow discovery failed: %w", err)
 	}
 	disarm := func() { close(discoverDone) }
@@ -368,18 +382,20 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 	return ""
 }
 
-// sanitizeCloseReasonSuffix makes an LLM-extracted HumanReviewReason safe to
-// embed in session-close reasons, session_ended events, AF phase strings, and
-// session.Reason: printable ASCII only, no control characters (newline
-// injection would forge log/event lines — ASVS V8), capped at a bounded
-// length. Empty input yields the empty suffix.
+// sanitizeCloseReasonSuffix makes an LLM-extracted HumanReviewReason (or a
+// wrapped runner error chain) safe to embed in session-close reasons,
+// session_ended events, AF phase strings, and session.Reason: printable
+// ASCII only — control characters AND non-ASCII runes are dropped, so
+// newline injection via ASCII controls or Unicode line separators
+// (U+0085/U+2028/U+2029) cannot forge log/event lines (ASVS V8) — capped at
+// a bounded length. Empty input yields the empty suffix.
 func sanitizeCloseReasonSuffix(reason string) string {
 	if reason == "" {
 		return ""
 	}
 	var b strings.Builder
 	for _, r := range reason {
-		if r < 0x20 || r == 0x7f {
+		if r < 0x20 || r > 0x7e {
 			continue
 		}
 		b.WriteRune(r)
