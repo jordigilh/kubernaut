@@ -44,7 +44,7 @@ exact reviewed RAR instance and spec content that the reviewer read.
 
 | Metric | Target | Measurement |
 |---|---:|---|
-| Requirements-based scenario coverage | 20/20 | Scenario matrix in §6 |
+| Requirements-based scenario coverage | 19/19 | Scenario matrix in §6 |
 | Critical scenario coverage | 17/17 | Critical rows in §6 |
 | Required wiring coverage | 4/4 (W-01..W-04) | §5 |
 | UT scenario coverage | 100% of in-scope business scenarios | §6 UT rows |
@@ -197,8 +197,10 @@ Commands run on `fix/2760-rar-reviewed-content-binding`:
 | `golangci-lint run` on the touched packages | 0 issues |
 | `scripts/validation/check-test-anti-patterns.sh --verbose` / `check-tdd-compliance.sh --verbose` | No finding on this change's files |
 
-Coverage note: unit coverage is scenario-based (19/20 rows in §6 have a proving
-UT/IT/E2E assertion). No test exists solely to raise a line percentage. The
+Coverage note: unit coverage is scenario-based. 18 of the 19 rows in §6 have a
+passing proving UT/IT assertion; the remaining row is E2E-AF-2760-001, which is
+implemented and runs in the CI E2E lane. No test exists solely to raise a line
+percentage. The
 full `test/integration/apifrontend` and E2E lanes need Podman/Kind images and
 are exercised by CI; the podman-free envtest suite is the local integration
 proof for the binding itself.

@@ -36,6 +36,10 @@ import (
 
 const reviewBindingNamespace = "default"
 
+// reviewBindingRequiredBy is a fixed deadline so fixtures built at different
+// instants produce identical spec content.
+var reviewBindingRequiredBy = time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC)
+
 // reviewBoundApprovalRAR builds a CRD-valid approval request for the
 // reviewed-content binding scenarios (#2760, DD-AF-018).
 func reviewBoundApprovalRAR(name, reason string) *remediationv1.RemediationApprovalRequest {
@@ -53,10 +57,12 @@ func reviewBoundApprovalRAR(name, reason string) *remediationv1.RemediationAppro
 			WhyApprovalRequired:  "production change",
 			RecommendedWorkflow:  remediationv1.RecommendedWorkflowSummary{WorkflowID: "wf-2760", Version: "1.0.0", ExecutionBundle: "example.test/workflow:v1", Rationale: "review"},
 			RecommendedActions:   []remediationv1.ApprovalRecommendedAction{{Action: "restart", Rationale: "unhealthy"}},
-			RequiredBy:           metav1.NewTime(time.Now().Add(15 * time.Minute)),
-			Parameters:           parameters,
-			ParameterEvidence:    evidence,
-			TargetContext:        &remediationv1.ApprovalTargetContext{SignalTarget: remediationv1.ResourceIdentifier{Kind: "Pod", Name: "pod"}},
+			// Pinned so a recreated fixture has a byte-identical spec and
+			// IT-AF-2760-002 isolates the instance-identity (UID) guard.
+			RequiredBy:        metav1.NewTime(reviewBindingRequiredBy),
+			Parameters:        parameters,
+			ParameterEvidence: evidence,
+			TargetContext:     &remediationv1.ApprovalTargetContext{SignalTarget: remediationv1.ResourceIdentifier{Kind: "Pod", Name: "pod"}},
 		},
 	}
 }
@@ -115,6 +121,7 @@ var _ = Describe("RAR reviewed-content binding (#2760)", func() {
 		Expect(c.Create(ctx, replacement)).To(Succeed())
 		DeferCleanup(func() { _ = c.Delete(context.Background(), replacement) })
 		Expect(replacement.UID).NotTo(Equal(reviewedUID), "recreate must produce a new instance identity")
+		Expect(replacement.Spec).To(Equal(reviewed.Spec), "the replacement must carry byte-identical reviewed content")
 
 		_, err = tools.HandleApprove(ctx, c, tools.ApproveArgs{
 			Namespace: reviewBindingNamespace, RARName: rarName, Decision: "Approved",

@@ -396,7 +396,7 @@ The AF review read therefore returns an opaque `review_token` derived from the
 instance identity (`metadata.uid`) and the immutable spec content, and
 `kubernaut_approve` requires it. Missing or malformed tokens are input
 validation denials (SI-10, ASVS 5.0 2.2.1/2.2.2); a mismatch is a stale-review
-denial with a distinct audit `error_code` (SI-7, ASVS 5.0 2.3.1, SOC 2 CC7.2).
+denial with a distinct audit `error_code` (SI-7, ASVS 5.0 2.2.3, SOC 2 CC7.2).
 The token excludes status, so status updates between review and decision do not
 invalidate a legitimate review. It is derived, never persisted: no CRD, RBAC,
 webhook or audit-payload change is introduced. See DD-AF-018.

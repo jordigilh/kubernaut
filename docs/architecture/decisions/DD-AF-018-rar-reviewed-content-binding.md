@@ -111,7 +111,8 @@ Adopt Alternative A.
 - `kubernaut_get_approval_request` returns `review_token`.
 - `kubernaut_approve` requires `review_token`; missing/malformed is an input
   validation denial (ASVS 5.0 2.2.1/2.2.2, SI-10) and a mismatch is a
-  stale-review denial (SI-7, ASVS 5.0 2.3.1).
+  stale-review denial (SI-7, ASVS 5.0 2.2.3: the combined request name and
+  token must name the same instance).
 - The field is documented as required but is **not** listed in the MCP JSON
   schema's `required` array. The SDK validates the schema before the bridge's
   audit hook runs, so a schema-required field would produce a protocol error
@@ -122,9 +123,16 @@ Adopt Alternative A.
   the approval correlation id: missing/malformed uses
   `error_code: invalid_input`, a mismatch uses `error_code: stale_review`
   (AU-2/AU-3, CC7.2). This is verified by IT-AF-2760-003 and IT-AF-2760-004.
+  The guarantee covers a string-typed token that is absent or malformed. A
+  token sent with a non-string JSON type is rejected by the MCP schema before
+  the audit hook, and a bad `decision`/`rar_name` value is still a generic
+  input error; both are pre-existing generic-validation paths, not this
+  contract's denial. A separate follow-up should decide whether the SDK schema
+  rejection itself must emit an audit event.
 - The token is verified after the read and before the deletion, override,
-  terminal-state and idempotent-replay branches, so a replacement instance
-  cannot produce a false "already approved" success.
+  terminal-state and idempotent-replay branches (ASVS 5.0 2.3.1: the
+  read-then-decide sequence cannot be skipped or reordered), so a replacement
+  instance cannot produce a false "already approved" success.
 - `reviewTokenVersion` is both the wire prefix and a hashed field: bump it
   whenever the hashed field set or canonicalization changes, because the read
   and the decision derive the token independently (see the constant's comment).
@@ -158,7 +166,7 @@ Adopt Alternative A.
 
 ## Validation
 
-See `docs/tests/2760/TEST_PLAN.md` (20 scenarios, W-01..W-04).
+See `docs/tests/2760/TEST_PLAN.md` (19 scenarios, W-01..W-04).
 
 ## References
 
