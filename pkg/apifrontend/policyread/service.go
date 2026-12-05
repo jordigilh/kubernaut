@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
@@ -46,6 +47,9 @@ func NewService(cfg Config, deps Dependencies) (*Service, error) {
 	}
 	if service.dependencies.ReadGuard == nil {
 		service.dependencies.ReadGuard = NewReadGuard(DefaultInventoryMaxConcurrentReads)
+	}
+	if service.dependencies.PolicyContextReadGuard == nil {
+		service.dependencies.PolicyContextReadGuard = NewReadGuard(DefaultInventoryMaxConcurrentReads)
 	}
 	if service.config.BasePath == "" {
 		service.config.BasePath = "/api/v1/console"
@@ -262,7 +266,9 @@ func (s *Service) readerFor(clusterID string) (InventoryReader, error) {
 	return s.dependencies.RemoteInventory, nil
 }
 
-func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capability string, filters inventory.Filters, exact bool) error {
+// authorizeCapability enforces the shared Console identity rules and the named
+// capability SAR. It never touches a reader.
+func (s *Service) authorizeCapability(ctx context.Context, user *auth.UserIdentity, capability string) error {
 	if user == nil || user.Username == "" {
 		return stateError(inventory.StateForbidden, errors.New("authentication required"))
 	}
@@ -279,6 +285,13 @@ func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capabi
 	if !allowed {
 		return stateError(inventory.StateForbidden, errors.New("console capability denied"))
 	}
+	return nil
+}
+
+func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capability string, filters inventory.Filters, exact bool) error {
+	if err := s.authorizeCapability(ctx, user, capability); err != nil {
+		return err
+	}
 
 	if filters.ClusterID == LocalClusterID {
 		if exact {
@@ -291,9 +304,9 @@ func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capabi
 			return stateError(inventory.StateForbidden, errors.New("console target list denied"))
 		}
 		for _, target := range targets {
-			allowed, err = s.dependencies.Authorizer.CheckTarget(ctx, user.Username, user.Groups, target)
-			if err != nil {
-				return stateError(inventory.StateUnavailable, err)
+			allowed, checkErr := s.dependencies.Authorizer.CheckTarget(ctx, user.Username, user.Groups, target)
+			if checkErr != nil {
+				return stateError(inventory.StateUnavailable, checkErr)
 			}
 			if !allowed {
 				return stateError(inventory.StateForbidden, errors.New("console target list denied"))
@@ -515,7 +528,7 @@ func (s *Service) addAIHistoryRecord(record aianalysisv1.AIAnalysis, targets map
 	evaluation := HistoricalEvaluation{Source: "AIAnalysis", ObservedAt: objectTime(record.CreationTimestamp, record.Status.CompletedAt)}
 	if record.Status.Approval != nil && record.Status.Approval.ApprovalContext != nil && record.Status.Approval.ApprovalContext.PolicyEvaluation != nil {
 		policy := record.Status.Approval.ApprovalContext.PolicyEvaluation
-		evaluation.PolicyHash = bounded(policy.PolicyHash, 128)
+		evaluation.PolicyHash = normalizedPolicyHash(bounded(policy.PolicyHash, 128))
 		evaluation.MatchedRules = boundedStrings(policy.MatchedRules, 16, 128)
 		evaluation.Decision = string(policy.Decision)
 	}
@@ -604,10 +617,14 @@ func revision(value []byte) string {
 }
 
 func bounded(value string, maxLength int) string {
-	if len(value) > maxLength {
-		return value[:maxLength]
+	if len(value) <= maxLength {
+		return value
 	}
-	return value
+	truncated := value[:maxLength]
+	for i := 0; i < utf8.UTFMax && len(truncated) > 0 && !utf8.ValidString(truncated); i++ {
+		truncated = truncated[:len(truncated)-1]
+	}
+	return truncated
 }
 
 func boundedStrings(values []string, maxValues, maxLength int) []string {

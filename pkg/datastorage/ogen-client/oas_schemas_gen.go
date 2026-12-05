@@ -8332,6 +8332,172 @@ func (s *ApifrontendConsoleManagedResourceListReadPayloadResultState) UnmarshalT
 	}
 }
 
+// Authenticated Console policy-context read result (BR-AUDIT-005, BR-AI-014, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsolePolicyContextReadPayload
+type ApifrontendConsolePolicyContextReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsolePolicyContextReadPayloadEventType `json:"event_type"`
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected
+	// before a cluster identity could be validated.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsolePolicyContextReadPayloadResultState `json:"result_state"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetEventType() ApifrontendConsolePolicyContextReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetResultState() ApifrontendConsolePolicyContextReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetEventType(val ApifrontendConsolePolicyContextReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetResultState(val ApifrontendConsolePolicyContextReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsolePolicyContextReadPayloadEventType string
+
+const (
+	ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead ApifrontendConsolePolicyContextReadPayloadEventType = "apifrontend.console.policy_context_read"
+)
+
+// AllValues returns all ApifrontendConsolePolicyContextReadPayloadEventType values.
+func (ApifrontendConsolePolicyContextReadPayloadEventType) AllValues() []ApifrontendConsolePolicyContextReadPayloadEventType {
+	return []ApifrontendConsolePolicyContextReadPayloadEventType{
+		ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsolePolicyContextReadPayloadEventType(data) {
+	case ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead:
+		*s = ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsolePolicyContextReadPayloadResultState string
+
+const (
+	ApifrontendConsolePolicyContextReadPayloadResultStateSuccess     ApifrontendConsolePolicyContextReadPayloadResultState = "success"
+	ApifrontendConsolePolicyContextReadPayloadResultStateEmpty       ApifrontendConsolePolicyContextReadPayloadResultState = "empty"
+	ApifrontendConsolePolicyContextReadPayloadResultStatePartial     ApifrontendConsolePolicyContextReadPayloadResultState = "partial"
+	ApifrontendConsolePolicyContextReadPayloadResultStateStale       ApifrontendConsolePolicyContextReadPayloadResultState = "stale"
+	ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable ApifrontendConsolePolicyContextReadPayloadResultState = "unavailable"
+	ApifrontendConsolePolicyContextReadPayloadResultStateForbidden   ApifrontendConsolePolicyContextReadPayloadResultState = "forbidden"
+	ApifrontendConsolePolicyContextReadPayloadResultStateNotFound    ApifrontendConsolePolicyContextReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsolePolicyContextReadPayloadResultState values.
+func (ApifrontendConsolePolicyContextReadPayloadResultState) AllValues() []ApifrontendConsolePolicyContextReadPayloadResultState {
+	return []ApifrontendConsolePolicyContextReadPayloadResultState{
+		ApifrontendConsolePolicyContextReadPayloadResultStateSuccess,
+		ApifrontendConsolePolicyContextReadPayloadResultStateEmpty,
+		ApifrontendConsolePolicyContextReadPayloadResultStatePartial,
+		ApifrontendConsolePolicyContextReadPayloadResultStateStale,
+		ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable,
+		ApifrontendConsolePolicyContextReadPayloadResultStateForbidden,
+		ApifrontendConsolePolicyContextReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsolePolicyContextReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsolePolicyContextReadPayloadResultState(data) {
+	case ApifrontendConsolePolicyContextReadPayloadResultStateSuccess:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateEmpty:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStatePartial:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateStale:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateForbidden:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateNotFound:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Authenticated Console policy/scope read result (BR-AUDIT-005, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsolePolicyScopeReadPayload
 type ApifrontendConsolePolicyScopeReadPayload struct {
@@ -13123,6 +13289,7 @@ type AuditEventEventData struct {
 	ApifrontendConsoleManagedResourceGetReadPayload       ApifrontendConsoleManagedResourceGetReadPayload
 	ApifrontendConsoleWorkflowListReadPayload             ApifrontendConsoleWorkflowListReadPayload
 	ApifrontendConsoleWorkflowGetReadPayload              ApifrontendConsoleWorkflowGetReadPayload
+	ApifrontendConsolePolicyContextReadPayload            ApifrontendConsolePolicyContextReadPayload
 	ApifrontendConsoleAuditLifecycleReadPayload           ApifrontendConsoleAuditLifecycleReadPayload
 	ApifrontendConsoleClusterListReadPayload              ApifrontendConsoleClusterListReadPayload
 	ApifrontendConsoleClusterGetReadPayload               ApifrontendConsoleClusterGetReadPayload
@@ -13307,6 +13474,7 @@ const (
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventEventData               AuditEventEventDataType = "apifrontend.console.managed_resource_get_read"
 	ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.console.workflow_list_read"
 	ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.workflow_get_read"
+	ApifrontendConsolePolicyContextReadPayloadAuditEventEventData                    AuditEventEventDataType = "apifrontend.console.policy_context_read"
 	ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData                   AuditEventEventDataType = "apifrontend.console.audit_lifecycle_read"
 	ApifrontendConsoleClusterListReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.cluster_list_read"
 	ApifrontendConsoleClusterGetReadPayloadAuditEventEventData                       AuditEventEventDataType = "apifrontend.console.cluster_get_read"
@@ -13909,6 +14077,11 @@ func (s AuditEventEventData) IsApifrontendConsoleWorkflowListReadPayload() bool 
 // IsApifrontendConsoleWorkflowGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleWorkflowGetReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleWorkflowGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsolePolicyContextReadPayload reports whether AuditEventEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventEventData) IsApifrontendConsolePolicyContextReadPayload() bool {
+	return s.Type == ApifrontendConsolePolicyContextReadPayloadAuditEventEventData
 }
 
 // IsApifrontendConsoleAuditLifecycleReadPayload reports whether AuditEventEventData is ApifrontendConsoleAuditLifecycleReadPayload.
@@ -16586,6 +16759,27 @@ func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData(v Apifronten
 	return s
 }
 
+// SetApifrontendConsolePolicyContextReadPayload sets AuditEventEventData to ApifrontendConsolePolicyContextReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsolePolicyContextReadPayload(v ApifrontendConsolePolicyContextReadPayload) {
+	s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventEventData
+	s.ApifrontendConsolePolicyContextReadPayload = v
+}
+
+// GetApifrontendConsolePolicyContextReadPayload returns ApifrontendConsolePolicyContextReadPayload and true boolean if AuditEventEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventEventData) GetApifrontendConsolePolicyContextReadPayload() (v ApifrontendConsolePolicyContextReadPayload, ok bool) {
+	if !s.IsApifrontendConsolePolicyContextReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsolePolicyContextReadPayload, true
+}
+
+// NewApifrontendConsolePolicyContextReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsolePolicyContextReadPayload.
+func NewApifrontendConsolePolicyContextReadPayloadAuditEventEventData(v ApifrontendConsolePolicyContextReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsolePolicyContextReadPayload(v)
+	return s
+}
+
 // SetApifrontendConsoleAuditLifecycleReadPayload sets AuditEventEventData to ApifrontendConsoleAuditLifecycleReadPayload.
 func (s *AuditEventEventData) SetApifrontendConsoleAuditLifecycleReadPayload(v ApifrontendConsoleAuditLifecycleReadPayload) {
 	s.Type = ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData
@@ -17764,6 +17958,7 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsoleManagedResourceGetReadPayload       ApifrontendConsoleManagedResourceGetReadPayload
 	ApifrontendConsoleWorkflowListReadPayload             ApifrontendConsoleWorkflowListReadPayload
 	ApifrontendConsoleWorkflowGetReadPayload              ApifrontendConsoleWorkflowGetReadPayload
+	ApifrontendConsolePolicyContextReadPayload            ApifrontendConsolePolicyContextReadPayload
 	ApifrontendConsoleAuditLifecycleReadPayload           ApifrontendConsoleAuditLifecycleReadPayload
 	ApifrontendConsoleClusterListReadPayload              ApifrontendConsoleClusterListReadPayload
 	ApifrontendConsoleClusterGetReadPayload               ApifrontendConsoleClusterGetReadPayload
@@ -17948,6 +18143,7 @@ const (
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData                      AuditEventRequestEventDataType = "apifrontend.console.managed_resource_get_read"
 	ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.console.workflow_list_read"
 	ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.workflow_get_read"
+	ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData                           AuditEventRequestEventDataType = "apifrontend.console.policy_context_read"
 	ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData                          AuditEventRequestEventDataType = "apifrontend.console.audit_lifecycle_read"
 	ApifrontendConsoleClusterListReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.cluster_list_read"
 	ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData                              AuditEventRequestEventDataType = "apifrontend.console.cluster_get_read"
@@ -18550,6 +18746,11 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleWorkflowListReadPayload(
 // IsApifrontendConsoleWorkflowGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleWorkflowGetReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleWorkflowGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsolePolicyContextReadPayload reports whether AuditEventRequestEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsolePolicyContextReadPayload() bool {
+	return s.Type == ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData
 }
 
 // IsApifrontendConsoleAuditLifecycleReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleAuditLifecycleReadPayload.
@@ -21224,6 +21425,27 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleWorkflowGetReadPayload(
 func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleWorkflowGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleWorkflowGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsolePolicyContextReadPayload sets AuditEventRequestEventData to ApifrontendConsolePolicyContextReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsolePolicyContextReadPayload(v ApifrontendConsolePolicyContextReadPayload) {
+	s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsolePolicyContextReadPayload = v
+}
+
+// GetApifrontendConsolePolicyContextReadPayload returns ApifrontendConsolePolicyContextReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsolePolicyContextReadPayload() (v ApifrontendConsolePolicyContextReadPayload, ok bool) {
+	if !s.IsApifrontendConsolePolicyContextReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsolePolicyContextReadPayload, true
+}
+
+// NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsolePolicyContextReadPayload.
+func NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData(v ApifrontendConsolePolicyContextReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsolePolicyContextReadPayload(v)
 	return s
 }
 

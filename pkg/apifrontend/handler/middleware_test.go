@@ -91,8 +91,13 @@ func TestNormalizePath_ConsoleRoutes_BoundedCardinality(t *testing.T) {
 	fixed := map[string]string{
 		consoleAuditLifecyclePath:                       consoleAuditLifecyclePath,
 		consolePolicyScopePath:                          consolePolicyScopePath,
+		consolePolicyContextPath:                        consolePolicyContextPath,
 		consoleInventoryListPath:                        consoleInventoryListPath,
 		consoleInventoryListPath + "/r-opaque-resource": consoleInventoryListPath + "/{resourceID}",
+		consoleClusterListPath:                          consoleClusterListPath,
+		consoleClusterListPath + "/prod-east":           consoleClusterListPath + "/{clusterID}",
+		consoleWorkflowListPath:                         consoleWorkflowListPath,
+		consoleWorkflowListPath + "/wf-1":               consoleWorkflowDetailPattern,
 	}
 	for path, want := range fixed {
 		if got := normalizePath(path); got != want {
