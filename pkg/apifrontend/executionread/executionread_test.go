@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -231,7 +232,10 @@ func newEA(name string, mutate func(*eav1alpha1.EffectivenessAssessment)) *eav1a
 	ea := &eav1alpha1.EffectivenessAssessment{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace, UID: k8stypes.UID("ea-uid-" + name)},
 		Spec: eav1alpha1.EffectivenessAssessmentSpec{
-			CorrelationID:           name,
+			// Ground truth: the RO creator records the parent RR name as
+			// the correlation id (the fixture convention "ea-<rr name>"
+			// strips the ea- prefix to recover it).
+			CorrelationID:           strings.TrimPrefix(name, "ea-"),
 			RemediationRequestPhase: "Verifying",
 			SignalTarget:            eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
 			RemediationTarget:       eav1alpha1.TargetResource{Kind: "Deployment", Name: "payment-api", Namespace: "payment", APIVersion: "apps/v1"},
@@ -412,10 +416,14 @@ var _ = Describe("Console execution list read", func() {
 		Expect(next.Executions).To(HaveLen(1))
 		Expect(next.Executions[0].ID).To(Equal("we-old"))
 
-		// Drift past the end is an empty success page, not an error.
-		drifted, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Limit: 2, Cursor: page.Paging.NextCursor})
+		// Drift past the end is an empty success page, not an error, and
+		// never reports has_more (CodeRabbit #2776: exercise an exhausted
+		// cursor beyond the fixture, not a replay of the last page).
+		drifted, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Limit: 2, Cursor: "v1:99"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(drifted.State).To(Equal(inventory.StateSuccess))
+		Expect(drifted.Executions).To(BeEmpty())
+		Expect(drifted.Paging.HasMore).To(BeFalse())
 	})
 
 	It("UT-AF-2766-LIST-007 [BR-API-021]: unprojectable records report partial completeness, never silent shrinkage", func() {
@@ -783,12 +791,56 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 		Expect(next.State).To(Equal(inventory.StateSuccess), "an exhausted cursor is drift, not an error or a first-page empty")
 	})
 
-	It("UT-AF-2766-REV1-008 [SI-10]: malformed cursors are rejected, including a supplied v1:0", func() {
+	It("UT-AF-2766-REV1-008 [SI-10]: malformed cursors are rejected, including a supplied v1:0 and noncanonical offsets", func() {
 		service := newService(baseDeps())
-		for _, cursor := range []string{"v1:0", "v1:", "v1:-1", "v1:+1", "v1:1x", "nope"} {
+		for _, cursor := range []string{"v1:0", "v1:", "v1:-1", "v1:+1", "v1:1x", "v1:01", "nope"} {
 			_, err := service.ListExecutions(context.Background(), consoleUser(), executionread.Filters{Cursor: cursor})
 			ExpectWithOffset(1, err).To(MatchError(executionread.ErrInvalidQuery), "cursor %q must be rejected", cursor)
 		}
+	})
+
+	It("UT-AF-2766-REV2-001 [BR-API-021]: an assessment recording a different correlation is a broken chain, not_found", func() {
+		deps := baseDeps()
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.Spec.CorrelationID = "rr-someone-else"
+			}),
+		}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV2-002 [BR-API-021]: an EA whose lifecycle phase is not yet recorded fails closed not_found, never coercing a phase", func() {
+		deps := baseDeps()
+		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
+			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
+				ea.Status.Phase = ""
+			}),
+		}}
+		service := newService(deps)
+		_, err := service.GetVerification(context.Background(), consoleUser(), "we-demo-01")
+		Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+	})
+
+	It("UT-AF-2766-REV2-003 [BR-API-021]: a pre-execution failure keeps its false classification on the wire and no raw message is projected", func() {
+		deps := baseDeps()
+		deps.Executions = &stubExecutionSource{executions: []wev1alpha1.WorkflowExecution{*newExecution("we-demo-01", func(w *wev1alpha1.WorkflowExecution) {
+			w.Status.Phase = wev1alpha1.PhaseFailed
+			w.Status.FailureDetails = &wev1alpha1.FailureDetails{
+				Reason:              wev1alpha1.FailureReasonImagePullBackOff,
+				Message:             "raw step output with secret tok=abc123 and user@corp.com",
+				WasExecutionFailure: false,
+			}
+		})}}
+		service := newService(deps)
+		detail, err := service.GetExecution(context.Background(), consoleUser(), "we-demo-01")
+		Expect(err).NotTo(HaveOccurred())
+		encoded, err := json.Marshal(detail.Execution.Failure)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(encoded)).To(ContainSubstring(`"was_execution_failure":false`), "false is a recorded classification, never omitted")
+		Expect(string(encoded)).NotTo(ContainSubstring("message"), "the raw controller failure message is never projected")
+		Expect(string(encoded)).NotTo(ContainSubstring("tok=abc123"))
 	})
 })
 

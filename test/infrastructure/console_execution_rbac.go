@@ -97,12 +97,16 @@ func waitForConsoleExecutionReaderRBAC(ctx context.Context, kubeconfigPath, grou
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for Console execution reader RBAC verification: %w", err)
 	}
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
+	// A 60-second child context bounds the whole wait — probes and sleeps
+	// alike — so the deadline guarantee holds even when an iteration
+	// starts just before the deadline (CodeRabbit #2776).
+	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	for {
 		// Bound each SAR call so a stalled API request cannot outlast the
 		// wait deadline (the child context also inherits caller
 		// cancellation).
-		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(waitCtx, 5*time.Second)
 		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(probeCtx, &authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
 				User:   demoConsoleSARUser,
@@ -115,16 +119,17 @@ func waitForConsoleExecutionReaderRBAC(ctx context.Context, kubeconfigPath, grou
 				},
 			},
 		}, metav1.CreateOptions{})
-		cancel()
+		probeCancel()
 		if sarErr == nil && result.Status.Allowed {
 			_, _ = fmt.Fprintf(writer, "  ✅ Console execution-reader SAR verified for %s/%s\n", group, consoleExecutionReaderCapabilities[0])
 			return nil
 		}
 		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("timed out waiting for Console execution reader RBAC: %w", waitCtx.Err())
 		case <-ctx.Done():
 			return fmt.Errorf("timed out waiting for Console execution reader RBAC: %w", ctx.Err())
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return fmt.Errorf("console execution reader capability SAR still denied after 60s for group %q", group)
 }

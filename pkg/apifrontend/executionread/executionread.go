@@ -237,14 +237,15 @@ type ExecutionListPage struct {
 }
 
 // FailureRead is the sanitized structured failure projection. Only the
-// bounded classification fields are exposed — never raw logs, bundle
-// contents or credentials (screen contract executions.detail).
+// bounded DD-CONTRACT-001 classification fields are exposed — never raw
+// logs, bundle contents or credentials, and deliberately never the free-
+// text controller message, which can carry raw step failure output
+// (CodeRabbit #2776: the read must not return unredacted failure text).
 type FailureRead struct {
 	Reason              string `json:"reason"`
-	Message             string `json:"message,omitempty"`
 	FailedTask          string `json:"failed_task,omitempty"`
 	FailedStep          string `json:"failed_step,omitempty"`
-	WasExecutionFailure bool   `json:"was_execution_failure,omitempty"`
+	WasExecutionFailure bool   `json:"was_execution_failure"`
 }
 
 // ExecutionRecord is the typed exact-execution projection.
@@ -656,10 +657,37 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 	if err != nil {
 		return nil, nil, err
 	}
-	if ea == nil || ea.Name != eaRef.Name {
-		return nil, nil, notFound()
+	if err := verifyAssessmentChainLink(ea, eaRef.Name, rr.Name); err != nil {
+		return nil, nil, err
 	}
 	return rr, ea, nil
+}
+
+// verifyAssessmentChainLink applies the exact-identity and integrity
+// guards on the resolved assessment link: the record must be the exact
+// referenced EA, carry a recorded lifecycle phase (an EM-unreconciled EA
+// is not yet qualified to serve — coercing an empty phase would fabricate
+// a state), and record the same remediation correlation as the resolved
+// parent case (a different correlation is a broken chain whose
+// effectiveness data must never be attributed to this execution).
+func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName, rrName string) error {
+	if ea == nil || ea.Name != eaRefName {
+		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
+	if ea.Status.Phase == "" {
+		// The EA exists but the Effectiveness Monitor has not yet recorded
+		// a lifecycle phase; an empty phase is outside the published enum
+		// (CodeRabbit #2776).
+		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
+	if ea.Spec.CorrelationID != "" && ea.Spec.CorrelationID != rrName {
+		// The linked assessment records a different remediation
+		// correlation than the resolved parent case (CodeRabbit #2776).
+		// An empty legacy correlation stays accepted and falls back to
+		// the RR name at the DS query.
+		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+	}
+	return nil
 }
 
 // readEffectiveness runs the single bounded DS per-correlation
@@ -797,7 +825,6 @@ func recordFor(execution *wev1alpha1.WorkflowExecution) ExecutionRecord {
 	if failure := execution.Status.FailureDetails; failure != nil {
 		record.Failure = &FailureRead{
 			Reason:              failure.Reason,
-			Message:             failure.Message,
 			FailedTask:          failure.FailedTaskName,
 			FailedStep:          failure.FailedStepName,
 			WasExecutionFailure: failure.WasExecutionFailure,
@@ -1011,6 +1038,13 @@ func decodeCursor(cursor string) (int, error) {
 		if offsetDigits[i] < '0' || offsetDigits[i] > '9' {
 			return 0, errors.New("cursor offset is not a forward offset")
 		}
+	}
+	// Reject noncanonical offsets with a leading zero (v1:01): the
+	// published request pattern accepts only canonical server-issued
+	// cursors, so the server must agree with the schema (CodeRabbit
+	// #2776).
+	if len(offsetDigits) > 1 && offsetDigits[0] == '0' {
+		return 0, errors.New("cursor offset is not canonical")
 	}
 	offset, err := strconv.Atoi(offsetDigits)
 	if err != nil || offset < 1 {

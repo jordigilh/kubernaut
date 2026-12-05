@@ -66,6 +66,13 @@ func NewConsoleExecutionReadHandler(service *executionread.Service, logger logr.
 }
 
 func (h *ConsoleExecutionReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// GET-only contract (AU-9): the Go method-pattern mux matches HEAD
+	// for GET patterns, so an explicit guard is required — a HEAD request
+	// must never perform the projection read (CodeRabbit #2776).
+	if r.Method != http.MethodGet {
+		h.writeProblem(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", "Console execution reads are GET-only")
+		return
+	}
 	user := auth.UserIdentityFromContext(r.Context())
 	if user == nil {
 		h.writeProblem(w, r, http.StatusUnauthorized, "Unauthorized", "authentication required")

@@ -99,6 +99,31 @@ var _ = Describe("IT-AF-2766-OPENAPI: Console execution read OpenAPI contract", 
 		Expect(schema.VisitJSON(body)).NotTo(Succeed())
 	})
 
+	It("validates an explicit null DS effectiveness score against the OpenAPI 3.1 union type", func() {
+		doc := loadConsoleOpenAPI()
+		schema := consoleResponseSchema(doc, "/api/v1/console/executions/{executionID}/verification", "application/json", http.StatusOK)
+
+		// A DS 200 with a null score serializes "score": null; the 3.1
+		// union type [number, "null"] must accept it (CodeRabbit #2776).
+		computedAt := time.Date(2026, 12, 3, 9, 30, 0, 0, time.UTC)
+		handler := erMux(newExecutionReadHandler(&clusterAuthorizerStub{allow: true}, &clusterAuditRecorder{}, &erEffectivenessStub{report: &ds.CorrelationEffectiveness{
+			Score:            nil,
+			AssessmentStatus: "no_data",
+			ComputedAt:       &computedAt,
+		}}))
+		response := erGet(handler, "/api/v1/console/executions/we-alpha/verification")
+		Expect(response.Code).To(Equal(http.StatusOK))
+
+		body := decodeConsoleBody(response)
+		verification, ok := body["verification"].(map[string]any)
+		Expect(ok).To(BeTrue())
+		effectiveness, ok := verification["effectiveness"].(map[string]any)
+		Expect(ok).To(BeTrue())
+		Expect(effectiveness).To(HaveKey("score"))
+		Expect(effectiveness["score"]).To(BeNil(), "an explicit null DS score serializes as JSON null")
+		Expect(schema.VisitJSON(body)).To(Succeed(), "an explicit null DS score must validate against the union type")
+	})
+
 	It("serves schema-valid fail-closed state envelopes and a problem+json 400", func() {
 		doc := loadConsoleOpenAPI()
 		forbiddenSchema := consoleResponseSchema(doc, "/api/v1/console/executions/{executionID}", "application/json", http.StatusForbidden)

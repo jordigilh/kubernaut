@@ -1218,7 +1218,14 @@ paths:
             pattern: "^v1:[1-9][0-9]*$"
       responses:
         "200":
-          description: Filtered, paged execution summaries (state empty on a first page with no matching executions)
+          description: |
+            Filtered, paged execution summaries. state empty applies only
+            when no records match and no records were skipped: when no
+            visible execution matches workflowId but a record could not be
+            projected (for example it lacks a recorded workflow id), the
+            response is state success with completeness partial and an
+            empty executions array — an incomplete read, not a confirmed
+            empty result.
           content:
             application/json:
               schema:
@@ -2568,25 +2575,24 @@ components:
 
     ConsoleExecutionFailure:
       type: object
-      required: [reason]
+      required: [reason, was_execution_failure]
       additionalProperties: false
       description: |
         Sanitized structured failure projection (DD-CONTRACT-001 v1.3
-        classification fields only — never raw logs, bundle contents or
-        credentials).
+        classification fields only — never raw logs, bundle contents,
+        credentials, or the controller's free-text failure message, which
+        can carry raw step output).
       properties:
         reason:
           type: string
           enum: [OOMKilled, DeadlineExceeded, Forbidden, ResourceExhausted, ConfigurationError, ImagePullBackOff, TaskFailed, UnsupportedEngine, Unknown, Deduplicated]
-        message:
-          type: string
         failed_task:
           type: string
         failed_step:
           type: string
         was_execution_failure:
           type: boolean
-          description: true = the workflow ran and failed; false = pre-execution failure
+          description: true = the workflow ran and failed; false = pre-execution failure (always serialized — false is a recorded classification, not an unknown)
 
     ConsoleExecutionRecord:
       type: object
@@ -2695,15 +2701,15 @@ components:
       type: object
       required: [assessed]
       additionalProperties: false
-      description: One independently supplied assessment component; score is nullable (absent when not assessed)
+      description: One independently supplied assessment component; the score is omitted when not assessed (never emitted as explicit null)
       properties:
         assessed:
           type: boolean
         score:
           type: number
-          nullable: true
           minimum: 0
           maximum: 1
+          description: Recorded component score; absent when the component was not assessed
 
     ConsoleExecutionHashComponent:
       type: object
@@ -2756,11 +2762,12 @@ components:
         instead (nullable DS effectiveness).
       properties:
         score:
-          type: number
-          nullable: true
+          type:
+            - number
+            - "null"
           minimum: 0
           maximum: 1
-          description: Weighted DS effectiveness score; null when DS has no component scores
+          description: Weighted DS effectiveness score; explicit null when DS has no component scores (OpenAPI 3.1 union type)
         assessment_status:
           type: string
         computed_at:
@@ -2820,7 +2827,7 @@ components:
 
     ConsoleExecutionVerificationDetail:
       type: object
-      required: [state, source, observed_at, completeness, execution_id]
+      required: [state, source, observed_at, completeness, execution_id, verification]
       additionalProperties: false
       properties:
         state:

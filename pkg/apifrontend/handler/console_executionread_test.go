@@ -284,4 +284,18 @@ var _ = Describe("BR-API-021: Console execution-history dispatch (Issue #2766)",
 		mux.ServeHTTP(recorder, req)
 		Expect(recorder.Code).To(Equal(http.StatusMethodNotAllowed))
 	})
+
+	It("IT-AF-2766-ROUTER-008 [BR-API-021, AU-9]: HEAD is rejected 405 and never performs the read", func() {
+		// The Go method-pattern mux matches HEAD for GET patterns, so the
+		// handler's explicit GET-only guard is the enforcement point
+		// (CodeRabbit #2776).
+		mux := erMux(newExecutionReadHandler(&clusterAuthorizerStub{allow: true}, auditor, nil))
+		req := httptest.NewRequest(http.MethodHead, "/api/v1/console/executions", http.NoBody)
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, req)
+		Expect(recorder.Code).To(Equal(http.StatusMethodNotAllowed))
+		// A HEAD request must not produce an audit read event: no read ran.
+		Expect(auditor.events).To(BeEmpty())
+	})
 })
