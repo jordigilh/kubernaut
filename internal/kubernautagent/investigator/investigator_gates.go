@@ -1779,13 +1779,15 @@ func (inv *Investigator) retryForAPIVersion(ctx context.Context, p retryForAPIVe
 	}
 	markExactTargetAPIVersionValidated(ctx, retryResult, verification.source)
 	recordAPIVersionVerification(gateEvent, retryResult.RemediationTarget, verification, true)
-	preserveGateConfidence(result, retryResult)
 
 	gateEvent.EventOutcome = audit.OutcomeSuccess
 	gateEvent.Data["retry_outcome"] = string(resolvedGateRetryOutcome(usedReminder))
 	if p.KeepWorkflowSelection {
+		// The keep path copies only the verified target from the retry, so
+		// the retry's confidence never matters there.
 		return inv.acceptAPIVersionRetryTarget(result, retryResult, kind, correlationID)
 	}
+	preserveGateConfidence(result, retryResult)
 	// The gate must not erase an unrelated review decision carried by the
 	// accepted result. Normal RCA parsing clears its own provisional review
 	// marker before entering this gate; a non-empty reason here is therefore
