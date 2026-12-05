@@ -1186,7 +1186,7 @@ func TestBuildMCPHandler_WiresSessionInitializer(t *testing.T) {
 			SessionService: session.NewCRDSessionService(
 				adksession.InMemoryService(), nil, nil, "test-ns",
 			),
-			Healthy:  &atomic.Bool{},
+			Healthy:  newSessionReadiness(),
 			StopFunc: func() {},
 		}
 	})
@@ -1210,9 +1210,9 @@ func TestBuildMCPHandler_WiresSessionInitializer(t *testing.T) {
 
 func TestSessionInfra_HealthyFalseBeforeSync(t *testing.T) {
 	t.Parallel()
-	healthy := &atomic.Bool{}
+	healthy := newSessionReadiness()
 	infra := &sessionInfra{Healthy: healthy, StopFunc: func() {}}
-	if infra.Healthy.Load() {
+	if infra.Healthy.isReady() {
 		t.Fatal("UT-AF-1272-001: health flag must report degraded (false) before cache sync completes — /readyz would incorrectly return 200")
 	}
 }
@@ -1226,10 +1226,12 @@ func TestSessionInfra_HealthyFalseBeforeSync(t *testing.T) {
 
 func TestSessionInfra_HealthyTrueAfterSync(t *testing.T) {
 	t.Parallel()
-	healthy := &atomic.Bool{}
+	healthy := newSessionReadiness()
 	infra := &sessionInfra{Healthy: healthy, StopFunc: func() {}}
-	infra.Healthy.Store(true)
-	if !infra.Healthy.Load() {
+	// Route through the guarded setter, mirroring production (#2763
+	// G1/G2: no direct write-to-ready outside the CAS setter).
+	infra.Healthy.markHealthyIfRunning()
+	if !infra.Healthy.isReady() {
 		t.Fatal("UT-AF-1272-002: health flag must report ready (true) after cache sync — /readyz would incorrectly return 503")
 	}
 }
@@ -1916,8 +1918,8 @@ func TestNewLLMTriagerFromConfig_AcceptsOpenAICompatible(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func testRouterBuildParams(authorizer auth.ToolAuthorizer) routerBuildParams {
-	healthy := &atomic.Bool{}
-	healthy.Store(true)
+	healthy := newSessionReadiness()
+	healthy.markHealthyIfRunning()
 	draining := &atomic.Bool{}
 	return routerBuildParams{
 		HDeps: &handlerDeps{

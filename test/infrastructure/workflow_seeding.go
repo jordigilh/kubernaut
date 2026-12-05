@@ -53,13 +53,13 @@ type TestWorkflow struct {
 	WorkflowID      string // Must match Mock LLM workflow_id in scenarios registry
 	Name            string
 	Description     string
-	ActionType      string // DD-WORKFLOW-016: FK to action_type_taxonomy (e.g., "ScaleReplicas", "RestartPod")
-	Severity        string // Metadata only: "critical", "high", "warning", "info" (ADR-066 canonical values)
+	ActionType      string   // DD-WORKFLOW-016: FK to action_type_taxonomy (e.g., "ScaleReplicas", "RestartPod")
+	Severity        string   // Metadata only: "critical", "high", "warning", "info" (ADR-066 canonical values)
 	Component       []string // Metadata only: e.g. []string{"deployment"}, []string{"pod"} (actual value from fixture)
-	Environment     string // Metadata only + map key: "staging", "production", "test" (actual value from fixture)
-	Priority        string // Metadata only: "P0", "P1", "P2", "P3" (actual value from fixture)
-	SchemaImage     string // Legacy: retained for fixture directory name mapping
-	ExecutionEngine string // "tekton" or "job" - defaults to "tekton" if empty (BR-WE-014)
+	Environment     string   // Metadata only + map key: "staging", "production", "test" (actual value from fixture)
+	Priority        string   // Metadata only: "P0", "P1", "P2", "P3" (actual value from fixture)
+	SchemaImage     string   // Legacy: retained for fixture directory name mapping
+	ExecutionEngine string   // "tekton" or "job" - defaults to "tekton" if empty (BR-WE-014)
 	// SchemaParameters defines workflow input parameters per ADR-043 (BR-KA-191)
 	// Used to generate valid workflow-schema.yaml content that DataStorage will parse
 	// and store in the parameters JSONB column for KA validation and MCP tool results

@@ -262,9 +262,17 @@ func buildAuditStore(cfg *kaconfig.Config, dsTokenSource *auth.TokenSource, logg
 		logger.Error(err, "failed to create buffered audit store, falling back to nop")
 		return audit.NopAuditStore{}, nop
 	}
+	// #2769: bound every synchronous best-effort audit write so a wedged DS
+	// or token-transport call can never park a request goroutine that holds
+	// the per-RR interactive session mutex (fail-open safety, GA dimension
+	// 12; BR-KA-267/#1949; FedRAMP AU-9). The bound sits below the buffered
+	// store's own retry cadence and far below the interactive inactivity
+	// timeout; a fired bound degrades to a logged drop, never a hang.
+	bounded := audit.NewBoundedDSAuditStore(store, audit.DefaultAuditWriteBound)
 	logger.Info("audit store enabled (buffered, DD-AUDIT-002 aligned)",
-		"ds_url", cfg.Integrations.DataStorage.URL)
-	return store, func() {
+		"ds_url", cfg.Integrations.DataStorage.URL,
+		"write_bound", audit.DefaultAuditWriteBound)
+	return bounded, func() {
 		if closeErr := store.Close(); closeErr != nil {
 			logger.Error(closeErr, "audit store close error")
 		}

@@ -14148,6 +14148,235 @@ func (s *ApifrontendConsoleManagedResourceListReadPayloadResultState) UnmarshalJ
 }
 
 // Encode implements json.Marshaler.
+func (s *ApifrontendConsolePolicyContextReadPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendConsolePolicyContextReadPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("cluster_id")
+		s.ClusterID.Encode(e)
+	}
+	{
+		e.FieldStart("result_state")
+		s.ResultState.Encode(e)
+	}
+	{
+		if s.RequestID.Set {
+			e.FieldStart("request_id")
+			s.RequestID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendConsolePolicyContextReadPayload = [4]string{
+	0: "event_type",
+	1: "cluster_id",
+	2: "result_state",
+	3: "request_id",
+}
+
+// Decode decodes ApifrontendConsolePolicyContextReadPayload from json.
+func (s *ApifrontendConsolePolicyContextReadPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsolePolicyContextReadPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "cluster_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.ClusterID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"cluster_id\"")
+			}
+		case "result_state":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.ResultState.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"result_state\"")
+			}
+		case "request_id":
+			if err := func() error {
+				s.RequestID.Reset()
+				if err := s.RequestID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"request_id\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendConsolePolicyContextReadPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendConsolePolicyContextReadPayload) {
+					name = jsonFieldsNameOfApifrontendConsolePolicyContextReadPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendConsolePolicyContextReadPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsolePolicyContextReadPayloadEventType as json.
+func (s ApifrontendConsolePolicyContextReadPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsolePolicyContextReadPayloadEventType from json.
+func (s *ApifrontendConsolePolicyContextReadPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsolePolicyContextReadPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsolePolicyContextReadPayloadEventType(v) {
+	case ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead:
+		*s = ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead
+	default:
+		*s = ApifrontendConsolePolicyContextReadPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsolePolicyContextReadPayloadResultState as json.
+func (s ApifrontendConsolePolicyContextReadPayloadResultState) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsolePolicyContextReadPayloadResultState from json.
+func (s *ApifrontendConsolePolicyContextReadPayloadResultState) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsolePolicyContextReadPayloadResultState to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsolePolicyContextReadPayloadResultState(v) {
+	case ApifrontendConsolePolicyContextReadPayloadResultStateSuccess:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateSuccess
+	case ApifrontendConsolePolicyContextReadPayloadResultStateEmpty:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateEmpty
+	case ApifrontendConsolePolicyContextReadPayloadResultStatePartial:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStatePartial
+	case ApifrontendConsolePolicyContextReadPayloadResultStateStale:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateStale
+	case ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable
+	case ApifrontendConsolePolicyContextReadPayloadResultStateForbidden:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateForbidden
+	case ApifrontendConsolePolicyContextReadPayloadResultStateNotFound:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateNotFound
+	default:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultState(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadResultState) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadResultState) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *ApifrontendConsolePolicyScopeReadPayload) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -14389,6 +14618,693 @@ func (s ApifrontendConsolePolicyScopeReadPayloadResultState) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *ApifrontendConsolePolicyScopeReadPayloadResultState) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_name")
+		s.RrName.Encode(e)
+	}
+	{
+		e.FieldStart("result_state")
+		s.ResultState.Encode(e)
+	}
+	{
+		if s.RequestID.Set {
+			e.FieldStart("request_id")
+			s.RequestID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendConsoleRemediationCaseGetReadPayload = [4]string{
+	0: "event_type",
+	1: "rr_name",
+	2: "result_state",
+	3: "request_id",
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseGetReadPayload from json.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseGetReadPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_name":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.RrName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_name\"")
+			}
+		case "result_state":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.ResultState.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"result_state\"")
+			}
+		case "request_id":
+			if err := func() error {
+				s.RequestID.Reset()
+				if err := s.RequestID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"request_id\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendConsoleRemediationCaseGetReadPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendConsoleRemediationCaseGetReadPayload) {
+					name = jsonFieldsNameOfApifrontendConsoleRemediationCaseGetReadPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseGetReadPayloadEventType as json.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseGetReadPayloadEventType from json.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseGetReadPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseGetReadPayloadEventType(v) {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead
+	default:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseGetReadPayloadResultState as json.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadResultState) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseGetReadPayloadResultState from json.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadResultState) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseGetReadPayloadResultState to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseGetReadPayloadResultState(v) {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound
+	default:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultState(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadResultState) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadResultState) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_name")
+		s.RrName.Encode(e)
+	}
+	{
+		e.FieldStart("result_state")
+		s.ResultState.Encode(e)
+	}
+	{
+		if s.RequestID.Set {
+			e.FieldStart("request_id")
+			s.RequestID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendConsoleRemediationCaseListReadPayload = [4]string{
+	0: "event_type",
+	1: "rr_name",
+	2: "result_state",
+	3: "request_id",
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseListReadPayload from json.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseListReadPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_name":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.RrName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_name\"")
+			}
+		case "result_state":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.ResultState.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"result_state\"")
+			}
+		case "request_id":
+			if err := func() error {
+				s.RequestID.Reset()
+				if err := s.RequestID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"request_id\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendConsoleRemediationCaseListReadPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendConsoleRemediationCaseListReadPayload) {
+					name = jsonFieldsNameOfApifrontendConsoleRemediationCaseListReadPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseListReadPayloadEventType as json.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseListReadPayloadEventType from json.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseListReadPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseListReadPayloadEventType(v) {
+	case ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead
+	default:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseListReadPayloadResultState as json.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadResultState) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseListReadPayloadResultState from json.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadResultState) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseListReadPayloadResultState to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseListReadPayloadResultState(v) {
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound
+	default:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultState(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadResultState) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadResultState) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_name")
+		s.RrName.Encode(e)
+	}
+	{
+		e.FieldStart("result_state")
+		s.ResultState.Encode(e)
+	}
+	{
+		if s.RequestID.Set {
+			e.FieldStart("request_id")
+			s.RequestID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendConsoleRemediationCaseWorkspaceReadPayload = [4]string{
+	0: "event_type",
+	1: "rr_name",
+	2: "result_state",
+	3: "request_id",
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseWorkspaceReadPayload from json.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseWorkspaceReadPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_name":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				if err := s.RrName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_name\"")
+			}
+		case "result_state":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				if err := s.ResultState.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"result_state\"")
+			}
+		case "request_id":
+			if err := func() error {
+				s.RequestID.Reset()
+				if err := s.RequestID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"request_id\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendConsoleRemediationCaseWorkspaceReadPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendConsoleRemediationCaseWorkspaceReadPayload) {
+					name = jsonFieldsNameOfApifrontendConsoleRemediationCaseWorkspaceReadPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType as json.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType from json.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType(v) {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead
+	default:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState as json.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState from json.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState(v) {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound
+	default:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -25665,6 +26581,26 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
+	case ApifrontendConsolePolicyContextReadPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.policy_context_read")
+		{
+			s := s.ApifrontendConsolePolicyContextReadPayload
+			{
+				e.FieldStart("cluster_id")
+				s.ClusterID.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
 	case ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData:
 		e.FieldStart("event_type")
 		e.Str("apifrontend.console.audit_lifecycle_read")
@@ -25727,6 +26663,66 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("cluster_id")
 				s.ClusterID.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_list_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseListReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_get_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseGetReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_workspace_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
 			}
 			{
 				e.FieldStart("result_state")
@@ -26543,6 +27539,9 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 				case "apifrontend.console.workflow_get_read":
 					s.Type = ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData
 					found = true
+				case "apifrontend.console.policy_context_read":
+					s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventEventData
+					found = true
 				case "apifrontend.console.audit_lifecycle_read":
 					s.Type = ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData
 					found = true
@@ -26551,6 +27550,15 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 					found = true
 				case "apifrontend.console.cluster_get_read":
 					s.Type = ApifrontendConsoleClusterGetReadPayloadAuditEventEventData
+					found = true
+				case "apifrontend.console.remediation_case_list_read":
+					s.Type = ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData
+					found = true
+				case "apifrontend.console.remediation_case_get_read":
+					s.Type = ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData
+					found = true
+				case "apifrontend.console.remediation_case_workspace_read":
+					s.Type = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData
 					found = true
 				case "datastorage.ratelimit.denied":
 					s.Type = DatastorageRatelimitDeniedPayloadAuditEventEventData
@@ -27041,6 +28049,10 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		if err := s.ApifrontendConsoleWorkflowGetReadPayload.Decode(d); err != nil {
 			return err
 		}
+	case ApifrontendConsolePolicyContextReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsolePolicyContextReadPayload.Decode(d); err != nil {
+			return err
+		}
 	case ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData:
 		if err := s.ApifrontendConsoleAuditLifecycleReadPayload.Decode(d); err != nil {
 			return err
@@ -27051,6 +28063,18 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		}
 	case ApifrontendConsoleClusterGetReadPayloadAuditEventEventData:
 		if err := s.ApifrontendConsoleClusterGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseListReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData:
+		if err := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload.Decode(d); err != nil {
 			return err
 		}
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
@@ -32167,6 +33191,26 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
+	case ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.policy_context_read")
+		{
+			s := s.ApifrontendConsolePolicyContextReadPayload
+			{
+				e.FieldStart("cluster_id")
+				s.ClusterID.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
 	case ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData:
 		e.FieldStart("event_type")
 		e.Str("apifrontend.console.audit_lifecycle_read")
@@ -32229,6 +33273,66 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("cluster_id")
 				s.ClusterID.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_list_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseListReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_get_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseGetReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
+			}
+			{
+				e.FieldStart("result_state")
+				s.ResultState.Encode(e)
+			}
+			{
+				if s.RequestID.Set {
+					e.FieldStart("request_id")
+					s.RequestID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.console.remediation_case_workspace_read")
+		{
+			s := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload
+			{
+				e.FieldStart("rr_name")
+				s.RrName.Encode(e)
 			}
 			{
 				e.FieldStart("result_state")
@@ -33045,6 +34149,9 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 				case "apifrontend.console.workflow_get_read":
 					s.Type = ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData
 					found = true
+				case "apifrontend.console.policy_context_read":
+					s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData
+					found = true
 				case "apifrontend.console.audit_lifecycle_read":
 					s.Type = ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData
 					found = true
@@ -33053,6 +34160,15 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 					found = true
 				case "apifrontend.console.cluster_get_read":
 					s.Type = ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.console.remediation_case_list_read":
+					s.Type = ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.console.remediation_case_get_read":
+					s.Type = ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.console.remediation_case_workspace_read":
+					s.Type = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData
 					found = true
 				case "datastorage.ratelimit.denied":
 					s.Type = DatastorageRatelimitDeniedPayloadAuditEventRequestEventData
@@ -33543,6 +34659,10 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		if err := s.ApifrontendConsoleWorkflowGetReadPayload.Decode(d); err != nil {
 			return err
 		}
+	case ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsolePolicyContextReadPayload.Decode(d); err != nil {
+			return err
+		}
 	case ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleAuditLifecycleReadPayload.Decode(d); err != nil {
 			return err
@@ -33553,6 +34673,18 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		}
 	case ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleClusterGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseListReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload.Decode(d); err != nil {
 			return err
 		}
 	case DatastorageRatelimitDeniedPayloadAuditEventRequestEventData:

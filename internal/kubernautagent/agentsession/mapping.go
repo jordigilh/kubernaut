@@ -37,6 +37,47 @@ import (
 
 const humanReviewReasonParameterValidationFailed = "parameter_validation_failed"
 
+// isFailedDiscoveryStatus reports whether a workflow-discovery status is a
+// terminal failure: a result carrying such a status was never confirmed as a
+// selectable selection, whatever its WorkflowID field still holds (#2769).
+func isFailedDiscoveryStatus(status sharedtypes.WorkflowDiscoveryStatus) bool {
+	return status == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		status == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
+}
+
+// synthesizeNilResultPlaceholder returns the curated placeholder used when
+// MapInvestigationResultToAgentSessionResult is called with a nil result —
+// a legitimate call pattern (nil-result completion paths, #2222/#2233); see
+// the caller's doc comment for the full rationale and the mirror it keeps
+// with the retired HTTP handler's synthesizeNilResult default branch.
+func synthesizeNilResultPlaceholder(log logr.Logger, incidentID string) *katypes.InvestigationResult {
+	log.Info("MapInvestigationResultToAgentSessionResult: nil InvestigationResult, synthesizing curated placeholder", "incidentID", incidentID)
+	return &katypes.InvestigationResult{
+		RCASummary:              "Investigation completed without result",
+		TerminalOutcome:         sharedtypes.TerminalOutcomeRCAIncomplete,
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
+		HistoryStatus:           sharedtypes.HistoryStatusNotRequested,
+	}
+}
+
+// demoteFailedSelection implements the #2769 CodeRabbit major at this
+// boundary: a failed discovery result can retain its WorkflowID
+// (catalog-unavailable, self-correction exhaustion —
+// markWorkflowDiscoveryFailed only sets the status). A non-confirmed
+// workflow must never surface as SelectedWorkflow on the completed session:
+// demote it to the rejected-proposal field, mirroring the
+// parameter-rejection path in MapInvestigationResultToAgentSessionResult and
+// validator.SelfCorrect's exhaustion behavior.
+func demoteFailedSelection(r *katypes.InvestigationResult) *katypes.InvestigationResult {
+	if r == nil || r.WorkflowID == "" || !isFailedDiscoveryStatus(r.WorkflowDiscoveryStatus) {
+		return r
+	}
+	copyResult := *r
+	copyResult.ProposedWorkflowID = r.WorkflowID
+	copyResult.WorkflowID = ""
+	return &copyResult
+}
+
 // MapSpecToSignal converts an AgentSession's Spec (AA's 1:1 translation of
 // the retired agentclient.IncidentRequest, BR-AA-KA-065.2) into KA's
 // internal SignalContext. Mirrors
@@ -146,13 +187,7 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	// SubReason=InvestigationInconclusive, so no AA-side change is needed
 	// to correctly surface this outcome.
 	if r == nil {
-		log.Info("MapInvestigationResultToAgentSessionResult: nil InvestigationResult, synthesizing curated placeholder", "incidentID", incidentID)
-		r = &katypes.InvestigationResult{
-			RCASummary:              "Investigation completed without result",
-			TerminalOutcome:         sharedtypes.TerminalOutcomeRCAIncomplete,
-			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
-			HistoryStatus:           sharedtypes.HistoryStatusNotRequested,
-		}
+		r = synthesizeNilResultPlaceholder(log, incidentID)
 	} else {
 		// Typed compatibility projection must not mutate the investigator's
 		// authoritative result. The same result is retained for audit and
@@ -188,6 +223,8 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	}
 
 	applyHumanReviewReason(res, log, r)
+
+	r = demoteFailedSelection(r)
 
 	if r.WorkflowID != "" {
 		selected, err := buildTypedSelectedWorkflow(r)
@@ -375,6 +412,14 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 	switch {
 	case r.Cancelled:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeCancelled
+	// #2771 (CodeRabbit): an explicit failure status outranks a retained
+	// WorkflowID — a failed result can still carry the ID
+	// (catalog-unavailable, self-correction exhaustion), and demoting the
+	// selection further down must not leave a stale workflow_selected
+	// terminal outcome behind.
+	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
+		r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure:
+		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
 	case r.WorkflowID != "":
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowSelected
 	case r.InvestigationOutcome == katypes.InvestigationOutcomeProblemResolved:
@@ -383,8 +428,6 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 		// This is the only legacy-compatible no-match projection: the
 		// phase-aware discovery gate is explicit.
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeNoMatchingWorkflows
-	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed:
-		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
 	default:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
 	}
@@ -541,6 +584,7 @@ var exactHumanReviewReasons = map[string]string{
 	humanReviewReasonParameterValidationFailed: humanReviewReasonParameterValidationFailed,
 	"low_confidence":                           "low_confidence",
 	"llm_parsing_error":                        "llm_parsing_error",
+	"workflow_discovery_timeout":               "workflow_discovery_timeout",
 	"alignment_check_failed":                   "alignment_check_failed",
 	"operator_escalation":                      "operator_escalation",
 	"decision_expired":                         "decision_expired",

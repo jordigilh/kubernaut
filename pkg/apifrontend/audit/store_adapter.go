@@ -141,46 +141,50 @@ func errorDetails(e *Event) ogenclient.ErrorDetails {
 }
 
 var typedPayloadEvents = map[EventType]bool{
-	EventAuthSuccess:                    true,
-	EventAuthFailure:                    true,
-	EventRateLimitDenied:                true,
-	EventCircuitBreakerTrip:             true,
-	EventJWTDelegation:                  true,
-	EventSessionCreated:                 true,
-	EventSessionPhaseChanged:            true,
-	EventSessionDeleted:                 true,
-	EventSessionAutoCancelled:           true,
-	EventSessionRetentionDeleted:        true,
-	EventSessionCompleted:               true,
-	EventA2ATaskStarted:                 true,
-	EventA2ATaskCompleted:               true,
-	EventA2ATaskFailed:                  true,
-	EventMCPToolFailed:                  true,
-	EventMCPSessionInit:                 true,
-	EventConfigReloaded:                 true,
-	EventConfigRejected:                 true,
-	EventSeverityTriageCompleted:        true,
-	EventSeverityTriageFailed:           true,
-	EventSeverityTriageAmbiguous:        true,
-	EventTriageStarted:                  true,
-	EventTriageCompleted:                true,
-	EventRRCreated:                      true,
-	EventRRDeduplicated:                 true,
-	EventKADelegated:                    true,
-	EventKAResultReceived:               true,
-	EventUserDecision:                   true,
-	EventAuthAccessDenied:               true,
-	EventToolExecuted:                   true,
-	EventWorkflowDiscovery:              true,
-	EventInteractiveSignalFailed:        true,
-	EventConsolePolicyScopeRead:         true,
-	EventConsoleManagedResourceListRead: true,
-	EventConsoleManagedResourceGetRead:  true,
-	EventConsoleWorkflowListRead:        true,
-	EventConsoleWorkflowGetRead:         true,
-	EventConsoleAuditLifecycleRead:      true,
-	EventConsoleClusterListRead:         true,
-	EventConsoleClusterGetRead:          true,
+	EventAuthSuccess:                         true,
+	EventAuthFailure:                         true,
+	EventRateLimitDenied:                     true,
+	EventCircuitBreakerTrip:                  true,
+	EventJWTDelegation:                       true,
+	EventSessionCreated:                      true,
+	EventSessionPhaseChanged:                 true,
+	EventSessionDeleted:                      true,
+	EventSessionAutoCancelled:                true,
+	EventSessionRetentionDeleted:             true,
+	EventSessionCompleted:                    true,
+	EventA2ATaskStarted:                      true,
+	EventA2ATaskCompleted:                    true,
+	EventA2ATaskFailed:                       true,
+	EventMCPToolFailed:                       true,
+	EventMCPSessionInit:                      true,
+	EventConfigReloaded:                      true,
+	EventConfigRejected:                      true,
+	EventSeverityTriageCompleted:             true,
+	EventSeverityTriageFailed:                true,
+	EventSeverityTriageAmbiguous:             true,
+	EventTriageStarted:                       true,
+	EventTriageCompleted:                     true,
+	EventRRCreated:                           true,
+	EventRRDeduplicated:                      true,
+	EventKADelegated:                         true,
+	EventKAResultReceived:                    true,
+	EventUserDecision:                        true,
+	EventAuthAccessDenied:                    true,
+	EventToolExecuted:                        true,
+	EventWorkflowDiscovery:                   true,
+	EventInteractiveSignalFailed:             true,
+	EventConsolePolicyScopeRead:              true,
+	EventConsoleManagedResourceListRead:      true,
+	EventConsoleManagedResourceGetRead:       true,
+	EventConsoleWorkflowListRead:             true,
+	EventConsoleWorkflowGetRead:              true,
+	EventConsolePolicyContextRead:            true,
+	EventConsoleAuditLifecycleRead:           true,
+	EventConsoleClusterListRead:              true,
+	EventConsoleClusterGetRead:               true,
+	EventConsoleRemediationCaseListRead:      true,
+	EventConsoleRemediationCaseGetRead:       true,
+	EventConsoleRemediationCaseWorkspaceRead: true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -231,13 +235,19 @@ func isConsoleReadFailure(e *Event) bool {
 	state := consoleResultState(e)
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
-		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead,
+		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead, EventConsolePolicyContextRead,
 		EventConsoleClusterListRead, EventConsoleClusterGetRead:
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
 		// #2749 review finding 2: a partial page (has_more=true) is normal
 		// paging behavior, not a failed read -- persisting it as failure
 		// would corrupt the CC7.2 monitoring signal on every paged read.
+		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+	case EventConsoleRemediationCaseListRead, EventConsoleRemediationCaseGetRead, EventConsoleRemediationCaseWorkspaceRead:
+		// #2757: a partial case read (degraded-optional DS attribution
+		// enrichment) still served the primary K8s source -- the same
+		// honest-degradation precedent as #2749's paged reads, not a
+		// failed read.
 		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
 	default:
 		return false
@@ -265,29 +275,33 @@ var actionMap = map[EventType]string{
 	EventConfigRejected:          "rejected",
 	EventCircuitBreakerTrip:      "tripped",
 	// EventImpersonation removed (ADR-022: impersonation deprecated)
-	EventJWTDelegation:                  "delegated",
-	EventSeverityTriageCompleted:        "completed",
-	EventSeverityTriageFailed:           "failed",
-	EventSeverityTriageAmbiguous:        "ambiguous",
-	EventWorkflowDiscovery:              "discovered",
-	EventTriageStarted:                  "started",
-	EventTriageCompleted:                "completed",
-	EventRRCreated:                      "created",
-	EventRRDeduplicated:                 "deduplicated",
-	EventKADelegated:                    "delegated",
-	EventKAResultReceived:               "received",
-	EventUserDecision:                   "decided",
-	EventAgentCardAccessed:              "accessed",
-	EventInvestigationTimeout:           "timed_out",
-	EventInteractiveSignalFailed:        "failed",
-	EventConsolePolicyScopeRead:         "read",
-	EventConsoleManagedResourceListRead: "read",
-	EventConsoleManagedResourceGetRead:  "read",
-	EventConsoleWorkflowListRead:        "read",
-	EventConsoleWorkflowGetRead:         "read",
-	EventConsoleAuditLifecycleRead:      "read",
-	EventConsoleClusterListRead:         "read",
-	EventConsoleClusterGetRead:          "read",
+	EventJWTDelegation:                       "delegated",
+	EventSeverityTriageCompleted:             "completed",
+	EventSeverityTriageFailed:                "failed",
+	EventSeverityTriageAmbiguous:             "ambiguous",
+	EventWorkflowDiscovery:                   "discovered",
+	EventTriageStarted:                       "started",
+	EventTriageCompleted:                     "completed",
+	EventRRCreated:                           "created",
+	EventRRDeduplicated:                      "deduplicated",
+	EventKADelegated:                         "delegated",
+	EventKAResultReceived:                    "received",
+	EventUserDecision:                        "decided",
+	EventAgentCardAccessed:                   "accessed",
+	EventInvestigationTimeout:                "timed_out",
+	EventInteractiveSignalFailed:             "failed",
+	EventConsolePolicyScopeRead:              "read",
+	EventConsoleManagedResourceListRead:      "read",
+	EventConsoleManagedResourceGetRead:       "read",
+	EventConsoleWorkflowListRead:             "read",
+	EventConsoleWorkflowGetRead:              "read",
+	EventConsolePolicyContextRead:            "read",
+	EventConsoleAuditLifecycleRead:           "read",
+	EventConsoleClusterListRead:              "read",
+	EventConsoleClusterGetRead:               "read",
+	EventConsoleRemediationCaseListRead:      "read",
+	EventConsoleRemediationCaseGetRead:       "read",
+	EventConsoleRemediationCaseWorkspaceRead: "read",
 }
 
 func eventAction(t EventType) string {
@@ -304,46 +318,50 @@ func eventAction(t EventType) string {
 type eventDataBuilder func(e *Event) ogenclient.AuditEventRequestEventData
 
 var eventDataBuilders = map[EventType]eventDataBuilder{
-	EventAuthSuccess:                    buildAuthSuccessPayload,
-	EventAuthFailure:                    buildAuthFailurePayload,
-	EventRateLimitDenied:                buildRateLimitDeniedPayload,
-	EventCircuitBreakerTrip:             buildCircuitBreakerTripPayload,
-	EventJWTDelegation:                  buildJWTDelegationPayload,
-	EventSessionCreated:                 buildSessionCreatedPayload,
-	EventSessionPhaseChanged:            buildSessionPhaseChangedPayload,
-	EventSessionDeleted:                 buildSessionDeletedPayload,
-	EventSessionAutoCancelled:           buildSessionAutoCancelledPayload,
-	EventSessionRetentionDeleted:        buildSessionRetentionDeletedPayload,
-	EventSessionCompleted:               buildSessionCompletedPayload,
-	EventA2ATaskStarted:                 buildA2ATaskStartedPayload,
-	EventA2ATaskCompleted:               buildA2ATaskCompletedPayload,
-	EventA2ATaskFailed:                  buildA2ATaskFailedPayload,
-	EventMCPToolFailed:                  buildMCPToolFailedPayload,
-	EventMCPSessionInit:                 buildMCPSessionInitPayload,
-	EventConfigReloaded:                 buildConfigReloadedPayload,
-	EventConfigRejected:                 buildConfigRejectedPayload,
-	EventSeverityTriageCompleted:        buildSeverityTriageCompletedPayload,
-	EventSeverityTriageFailed:           buildSeverityTriageFailedPayload,
-	EventSeverityTriageAmbiguous:        buildSeverityTriageAmbiguousPayload,
-	EventTriageStarted:                  buildTriageStartedPayload,
-	EventTriageCompleted:                buildTriageCompletedPayload,
-	EventRRCreated:                      buildRRCreatedPayload,
-	EventRRDeduplicated:                 buildRRDeduplicatedPayload,
-	EventKADelegated:                    buildKADelegatedPayload,
-	EventKAResultReceived:               buildKAResultReceivedPayload,
-	EventUserDecision:                   buildUserDecisionPayload,
-	EventAuthAccessDenied:               buildAuthAccessDeniedPayload,
-	EventToolExecuted:                   buildToolExecutedPayload,
-	EventWorkflowDiscovery:              buildWorkflowDiscoveryPayload,
-	EventInteractiveSignalFailed:        buildInteractiveSignalFailedPayload,
-	EventConsolePolicyScopeRead:         buildConsolePolicyScopeReadPayload,
-	EventConsoleManagedResourceListRead: buildConsoleManagedResourceListReadPayload,
-	EventConsoleManagedResourceGetRead:  buildConsoleManagedResourceGetReadPayload,
-	EventConsoleWorkflowListRead:        buildConsoleWorkflowListReadPayload,
-	EventConsoleWorkflowGetRead:         buildConsoleWorkflowGetReadPayload,
-	EventConsoleAuditLifecycleRead:      buildConsoleAuditLifecycleReadPayload,
-	EventConsoleClusterListRead:         buildConsoleClusterListReadPayload,
-	EventConsoleClusterGetRead:          buildConsoleClusterGetReadPayload,
+	EventAuthSuccess:                         buildAuthSuccessPayload,
+	EventAuthFailure:                         buildAuthFailurePayload,
+	EventRateLimitDenied:                     buildRateLimitDeniedPayload,
+	EventCircuitBreakerTrip:                  buildCircuitBreakerTripPayload,
+	EventJWTDelegation:                       buildJWTDelegationPayload,
+	EventSessionCreated:                      buildSessionCreatedPayload,
+	EventSessionPhaseChanged:                 buildSessionPhaseChangedPayload,
+	EventSessionDeleted:                      buildSessionDeletedPayload,
+	EventSessionAutoCancelled:                buildSessionAutoCancelledPayload,
+	EventSessionRetentionDeleted:             buildSessionRetentionDeletedPayload,
+	EventSessionCompleted:                    buildSessionCompletedPayload,
+	EventA2ATaskStarted:                      buildA2ATaskStartedPayload,
+	EventA2ATaskCompleted:                    buildA2ATaskCompletedPayload,
+	EventA2ATaskFailed:                       buildA2ATaskFailedPayload,
+	EventMCPToolFailed:                       buildMCPToolFailedPayload,
+	EventMCPSessionInit:                      buildMCPSessionInitPayload,
+	EventConfigReloaded:                      buildConfigReloadedPayload,
+	EventConfigRejected:                      buildConfigRejectedPayload,
+	EventSeverityTriageCompleted:             buildSeverityTriageCompletedPayload,
+	EventSeverityTriageFailed:                buildSeverityTriageFailedPayload,
+	EventSeverityTriageAmbiguous:             buildSeverityTriageAmbiguousPayload,
+	EventTriageStarted:                       buildTriageStartedPayload,
+	EventTriageCompleted:                     buildTriageCompletedPayload,
+	EventRRCreated:                           buildRRCreatedPayload,
+	EventRRDeduplicated:                      buildRRDeduplicatedPayload,
+	EventKADelegated:                         buildKADelegatedPayload,
+	EventKAResultReceived:                    buildKAResultReceivedPayload,
+	EventUserDecision:                        buildUserDecisionPayload,
+	EventAuthAccessDenied:                    buildAuthAccessDeniedPayload,
+	EventToolExecuted:                        buildToolExecutedPayload,
+	EventWorkflowDiscovery:                   buildWorkflowDiscoveryPayload,
+	EventInteractiveSignalFailed:             buildInteractiveSignalFailedPayload,
+	EventConsolePolicyScopeRead:              buildConsolePolicyScopeReadPayload,
+	EventConsoleManagedResourceListRead:      buildConsoleManagedResourceListReadPayload,
+	EventConsoleManagedResourceGetRead:       buildConsoleManagedResourceGetReadPayload,
+	EventConsoleWorkflowListRead:             buildConsoleWorkflowListReadPayload,
+	EventConsoleWorkflowGetRead:              buildConsoleWorkflowGetReadPayload,
+	EventConsolePolicyContextRead:            buildConsolePolicyContextReadPayload,
+	EventConsoleAuditLifecycleRead:           buildConsoleAuditLifecycleReadPayload,
+	EventConsoleClusterListRead:              buildConsoleClusterListReadPayload,
+	EventConsoleClusterGetRead:               buildConsoleClusterGetReadPayload,
+	EventConsoleRemediationCaseListRead:      buildConsoleRemediationCaseListReadPayload,
+	EventConsoleRemediationCaseGetRead:       buildConsoleRemediationCaseGetReadPayload,
+	EventConsoleRemediationCaseWorkspaceRead: buildConsoleRemediationCaseWorkspaceReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -574,6 +592,17 @@ func buildConsoleWorkflowGetReadPayload(e *Event) ogenclient.AuditEventRequestEv
 	)
 }
 
+func buildConsolePolicyContextReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsolePolicyContextReadPayload{
+			EventType:   ogenclient.ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead,
+			ClusterID:   optionalConsoleClusterID(e),
+			ResultState: ogenclient.ApifrontendConsolePolicyContextReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
 func buildConsolePolicyScopeReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	return ogenclient.NewApifrontendConsolePolicyScopeReadPayloadAuditEventRequestEventData(
 		ogenclient.ApifrontendConsolePolicyScopeReadPayload{
@@ -649,6 +678,55 @@ func buildConsoleClusterGetReadPayload(e *Event) ogenclient.AuditEventRequestEve
 			RequestID:   ogenclient.NewOptString(e.RequestID),
 		},
 	)
+}
+
+func buildConsoleRemediationCaseListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleRemediationCaseListReadPayload{
+			EventType:   ogenclient.ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead,
+			RrName:      optionalConsoleRRName(e),
+			ResultState: ogenclient.ApifrontendConsoleRemediationCaseListReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleRemediationCaseGetReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleRemediationCaseGetReadPayload{
+			EventType:   ogenclient.ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead,
+			RrName:      optionalConsoleRRName(e),
+			ResultState: ogenclient.ApifrontendConsoleRemediationCaseGetReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleRemediationCaseWorkspaceReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleRemediationCaseWorkspaceReadPayload{
+			EventType:   ogenclient.ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead,
+			RrName:      optionalConsoleRRName(e),
+			ResultState: ogenclient.ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState(consoleResultState(e)),
+			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+// optionalConsoleRRName carries the bounded remediation request name (the
+// DS payload schema bounds rr_name at 253 characters); a rejected or
+// over-long reference is recorded as null rather than echoed (mirroring
+// the service-level emitRead bound), so an adversarial value cannot fail
+// DataStorage-side validation and lose the AU-2/AU-3 record of the
+// attempt itself.
+func optionalConsoleRRName(e *Event) ogenclient.NilString {
+	rrName := detailStr(e.Detail, "rr_name")
+	if rrName == "" || len(rrName) > 253 {
+		var result ogenclient.NilString
+		result.SetToNull()
+		return result
+	}
+	return ogenclient.NewNilString(rrName)
 }
 
 func consoleClusterID(e *Event) string {

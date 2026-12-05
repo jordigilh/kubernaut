@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 const (
 	consolePolicyScopePath   = "/api/v1/console/policies/scope"
+	consolePolicyContextPath = "/api/v1/console/policies/context"
 	consoleInventoryListPath = "/api/v1/console/inventory/managed-resources"
 )
 
@@ -31,7 +33,7 @@ type ConsolePolicyReadHandler struct {
 	logger  logr.Logger
 }
 
-// NewConsolePolicyReadHandler constructs the three Console read operations.
+// NewConsolePolicyReadHandler constructs the four Console read operations.
 func NewConsolePolicyReadHandler(service *policyread.Service, logger logr.Logger) http.Handler {
 	if logger.GetSink() == nil {
 		logger = logr.Discard()
@@ -58,12 +60,24 @@ func (h *ConsolePolicyReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	ctx = policyread.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
-		if eventType != "" {
-			h.service.EmitReadAudit(ctx, user, eventType, filters, resourceID, state)
+		if eventType == "" {
+			return
 		}
+		if eventType == audit.EventConsolePolicyContextRead {
+			h.service.EmitPolicyContextAudit(ctx, user, state)
+			return
+		}
+		h.service.EmitReadAudit(ctx, user, eventType, filters, resourceID, state)
 	}()
 
 	switch {
+	case r.URL.Path == consolePolicyContextPath:
+		if err := rejectConsolePolicyContextQuery(r); err != nil {
+			h.writeInvalidFilter(w, r)
+			state = inventory.StateUnavailable
+			return
+		}
+		state = h.servePolicyContext(w, r, user)
 	case r.URL.Path == consolePolicyScopePath:
 		var err error
 		filters, err = parseConsoleFilters(r, false)
@@ -91,6 +105,29 @@ func (h *ConsolePolicyReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	default:
 		h.writeProblem(w, r, http.StatusNotFound, "Not Found", "Console read route not found")
 	}
+}
+
+func (h *ConsolePolicyReadHandler) servePolicyContext(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity) inventory.State {
+	result, err := h.service.ListPolicyContext(r.Context(), user)
+	if err != nil {
+		h.writeServiceError(w, r, err)
+		return unavailableState(err)
+	}
+	return writeConsoleJSON(h, w, r, http.StatusOK, result, result.State)
+}
+
+// rejectConsolePolicyContextQuery enforces the policy-context read's closed,
+// empty query set (SI-10). There is no cluster/filter surface: both engines
+// are hub-local, so any parameter is a malformed request.
+func rejectConsolePolicyContextQuery(r *http.Request) error {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return fmt.Errorf("%w: malformed query encoding", inventory.ErrInvalidFilter)
+	}
+	for key := range values {
+		return fmt.Errorf("%w: policy-context reads accept no query parameters (unknown %q)", inventory.ErrInvalidFilter, key)
+	}
+	return nil
 }
 
 func (h *ConsolePolicyReadHandler) servePolicyScope(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, filters inventory.Filters) inventory.State {
@@ -291,6 +328,8 @@ func consoleReadEventType(path string) audit.EventType {
 	switch path {
 	case consolePolicyScopePath:
 		return audit.EventConsolePolicyScopeRead
+	case consolePolicyContextPath:
+		return audit.EventConsolePolicyContextRead
 	case consoleInventoryListPath:
 		return audit.EventConsoleManagedResourceListRead
 	case "":

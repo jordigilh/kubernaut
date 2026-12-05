@@ -8332,6 +8332,172 @@ func (s *ApifrontendConsoleManagedResourceListReadPayloadResultState) UnmarshalT
 	}
 }
 
+// Authenticated Console policy-context read result (BR-AUDIT-005, BR-AI-014, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsolePolicyContextReadPayload
+type ApifrontendConsolePolicyContextReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsolePolicyContextReadPayloadEventType `json:"event_type"`
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected
+	// before a cluster identity could be validated.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsolePolicyContextReadPayloadResultState `json:"result_state"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetEventType() ApifrontendConsolePolicyContextReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetResultState() ApifrontendConsolePolicyContextReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsolePolicyContextReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetEventType(val ApifrontendConsolePolicyContextReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetResultState(val ApifrontendConsolePolicyContextReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsolePolicyContextReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsolePolicyContextReadPayloadEventType string
+
+const (
+	ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead ApifrontendConsolePolicyContextReadPayloadEventType = "apifrontend.console.policy_context_read"
+)
+
+// AllValues returns all ApifrontendConsolePolicyContextReadPayloadEventType values.
+func (ApifrontendConsolePolicyContextReadPayloadEventType) AllValues() []ApifrontendConsolePolicyContextReadPayloadEventType {
+	return []ApifrontendConsolePolicyContextReadPayloadEventType{
+		ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsolePolicyContextReadPayloadEventType(data) {
+	case ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead:
+		*s = ApifrontendConsolePolicyContextReadPayloadEventTypeApifrontendConsolePolicyContextRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsolePolicyContextReadPayloadResultState string
+
+const (
+	ApifrontendConsolePolicyContextReadPayloadResultStateSuccess     ApifrontendConsolePolicyContextReadPayloadResultState = "success"
+	ApifrontendConsolePolicyContextReadPayloadResultStateEmpty       ApifrontendConsolePolicyContextReadPayloadResultState = "empty"
+	ApifrontendConsolePolicyContextReadPayloadResultStatePartial     ApifrontendConsolePolicyContextReadPayloadResultState = "partial"
+	ApifrontendConsolePolicyContextReadPayloadResultStateStale       ApifrontendConsolePolicyContextReadPayloadResultState = "stale"
+	ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable ApifrontendConsolePolicyContextReadPayloadResultState = "unavailable"
+	ApifrontendConsolePolicyContextReadPayloadResultStateForbidden   ApifrontendConsolePolicyContextReadPayloadResultState = "forbidden"
+	ApifrontendConsolePolicyContextReadPayloadResultStateNotFound    ApifrontendConsolePolicyContextReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsolePolicyContextReadPayloadResultState values.
+func (ApifrontendConsolePolicyContextReadPayloadResultState) AllValues() []ApifrontendConsolePolicyContextReadPayloadResultState {
+	return []ApifrontendConsolePolicyContextReadPayloadResultState{
+		ApifrontendConsolePolicyContextReadPayloadResultStateSuccess,
+		ApifrontendConsolePolicyContextReadPayloadResultStateEmpty,
+		ApifrontendConsolePolicyContextReadPayloadResultStatePartial,
+		ApifrontendConsolePolicyContextReadPayloadResultStateStale,
+		ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable,
+		ApifrontendConsolePolicyContextReadPayloadResultStateForbidden,
+		ApifrontendConsolePolicyContextReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsolePolicyContextReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsolePolicyContextReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsolePolicyContextReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsolePolicyContextReadPayloadResultState(data) {
+	case ApifrontendConsolePolicyContextReadPayloadResultStateSuccess:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateEmpty:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStatePartial:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateStale:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateForbidden:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsolePolicyContextReadPayloadResultStateNotFound:
+		*s = ApifrontendConsolePolicyContextReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Authenticated Console policy/scope read result (BR-AUDIT-005, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsolePolicyScopeReadPayload
 type ApifrontendConsolePolicyScopeReadPayload struct {
@@ -8504,6 +8670,506 @@ func (s *ApifrontendConsolePolicyScopeReadPayloadResultState) UnmarshalText(data
 		return nil
 	case ApifrontendConsolePolicyScopeReadPayloadResultStateNotFound:
 		*s = ApifrontendConsolePolicyScopeReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Authenticated Console remediation-case exact read result (BR-API-021, BR-CRD-001, BR-AUDIT-005,
+// AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleRemediationCaseGetReadPayload
+type ApifrontendConsoleRemediationCaseGetReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleRemediationCaseGetReadPayloadEventType `json:"event_type"`
+	// Remediation request name used for the read; null when the authenticated request was rejected
+	// before a reference could be validated.
+	RrName NilString `json:"rr_name"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleRemediationCaseGetReadPayloadResultState `json:"result_state"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) GetEventType() ApifrontendConsoleRemediationCaseGetReadPayloadEventType {
+	return s.EventType
+}
+
+// GetRrName returns the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) GetRrName() NilString {
+	return s.RrName
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) GetResultState() ApifrontendConsoleRemediationCaseGetReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) SetEventType(val ApifrontendConsoleRemediationCaseGetReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrName sets the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) SetRrName(val NilString) {
+	s.RrName = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) SetResultState(val ApifrontendConsoleRemediationCaseGetReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleRemediationCaseGetReadPayloadEventType string
+
+const (
+	ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead ApifrontendConsoleRemediationCaseGetReadPayloadEventType = "apifrontend.console.remediation_case_get_read"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseGetReadPayloadEventType values.
+func (ApifrontendConsoleRemediationCaseGetReadPayloadEventType) AllValues() []ApifrontendConsoleRemediationCaseGetReadPayloadEventType {
+	return []ApifrontendConsoleRemediationCaseGetReadPayloadEventType{
+		ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseGetReadPayloadEventType(data) {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadEventTypeApifrontendConsoleRemediationCaseGetRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleRemediationCaseGetReadPayloadResultState string
+
+const (
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess     ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "success"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty       ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "empty"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial     ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "partial"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale       ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "stale"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "unavailable"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden   ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "forbidden"
+	ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound    ApifrontendConsoleRemediationCaseGetReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseGetReadPayloadResultState values.
+func (ApifrontendConsoleRemediationCaseGetReadPayloadResultState) AllValues() []ApifrontendConsoleRemediationCaseGetReadPayloadResultState {
+	return []ApifrontendConsoleRemediationCaseGetReadPayloadResultState{
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden,
+		ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseGetReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseGetReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseGetReadPayloadResultState(data) {
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseGetReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Authenticated Console remediation-case list result (BR-API-021, BR-CRD-001, BR-AUDIT-005,
+// AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleRemediationCaseListReadPayload
+type ApifrontendConsoleRemediationCaseListReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleRemediationCaseListReadPayloadEventType `json:"event_type"`
+	// Remediation request name when a request-scoped reference applies; null for the unscoped list read.
+	RrName NilString `json:"rr_name"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleRemediationCaseListReadPayloadResultState `json:"result_state"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) GetEventType() ApifrontendConsoleRemediationCaseListReadPayloadEventType {
+	return s.EventType
+}
+
+// GetRrName returns the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) GetRrName() NilString {
+	return s.RrName
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) GetResultState() ApifrontendConsoleRemediationCaseListReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) SetEventType(val ApifrontendConsoleRemediationCaseListReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrName sets the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) SetRrName(val NilString) {
+	s.RrName = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) SetResultState(val ApifrontendConsoleRemediationCaseListReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseListReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleRemediationCaseListReadPayloadEventType string
+
+const (
+	ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead ApifrontendConsoleRemediationCaseListReadPayloadEventType = "apifrontend.console.remediation_case_list_read"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseListReadPayloadEventType values.
+func (ApifrontendConsoleRemediationCaseListReadPayloadEventType) AllValues() []ApifrontendConsoleRemediationCaseListReadPayloadEventType {
+	return []ApifrontendConsoleRemediationCaseListReadPayloadEventType{
+		ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseListReadPayloadEventType(data) {
+	case ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadEventTypeApifrontendConsoleRemediationCaseListRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleRemediationCaseListReadPayloadResultState string
+
+const (
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess     ApifrontendConsoleRemediationCaseListReadPayloadResultState = "success"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty       ApifrontendConsoleRemediationCaseListReadPayloadResultState = "empty"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial     ApifrontendConsoleRemediationCaseListReadPayloadResultState = "partial"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale       ApifrontendConsoleRemediationCaseListReadPayloadResultState = "stale"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable ApifrontendConsoleRemediationCaseListReadPayloadResultState = "unavailable"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden   ApifrontendConsoleRemediationCaseListReadPayloadResultState = "forbidden"
+	ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound    ApifrontendConsoleRemediationCaseListReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseListReadPayloadResultState values.
+func (ApifrontendConsoleRemediationCaseListReadPayloadResultState) AllValues() []ApifrontendConsoleRemediationCaseListReadPayloadResultState {
+	return []ApifrontendConsoleRemediationCaseListReadPayloadResultState{
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden,
+		ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseListReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseListReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseListReadPayloadResultState(data) {
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseListReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Authenticated Console remediation-case workspace-relationship read result (BR-API-021, BR-CRD-001,
+// BR-AUDIT-005, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleRemediationCaseWorkspaceReadPayload
+type ApifrontendConsoleRemediationCaseWorkspaceReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType `json:"event_type"`
+	// Remediation request name whose workspace relationship was read; null when the authenticated
+	// request was rejected before a reference could be validated.
+	RrName NilString `json:"rr_name"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState `json:"result_state"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) GetEventType() ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType {
+	return s.EventType
+}
+
+// GetRrName returns the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) GetRrName() NilString {
+	return s.RrName
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) GetResultState() ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) SetEventType(val ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrName sets the value of RrName.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) SetRrName(val NilString) {
+	s.RrName = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) SetResultState(val ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType string
+
+const (
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType = "apifrontend.console.remediation_case_workspace_read"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType values.
+func (ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) AllValues() []ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType {
+	return []ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType{
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType(data) {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventTypeApifrontendConsoleRemediationCaseWorkspaceRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState string
+
+const (
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess     ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "success"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty       ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "empty"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial     ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "partial"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale       ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "stale"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "unavailable"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden   ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "forbidden"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound    ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState values.
+func (ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) AllValues() []ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState {
+	return []ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState{
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden,
+		ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState(data) {
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultStateNotFound
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -12519,134 +13185,138 @@ func (s *AuditEventEventCategory) UnmarshalText(data []byte) error {
 // See DD-AUDIT-004 for structured type requirements.
 // AuditEventEventData represents sum type.
 type AuditEventEventData struct {
-	Type                                             AuditEventEventDataType // switch on this field
-	GatewayAuditPayload                              GatewayAuditPayload
-	RemediationOrchestratorAuditPayload              RemediationOrchestratorAuditPayload
-	SignalProcessingAuditPayload                     SignalProcessingAuditPayload
-	AIAnalysisAuditPayload                           AIAnalysisAuditPayload
-	WorkflowExecutionAuditPayload                    WorkflowExecutionAuditPayload
-	NotificationAuditPayload                         NotificationAuditPayload
-	WorkflowExecutionWebhookAuditPayload             WorkflowExecutionWebhookAuditPayload
-	RemediationApprovalAuditPayload                  RemediationApprovalAuditPayload
-	WorkflowActionsListedAuditPayload                WorkflowActionsListedAuditPayload
-	WorkflowCandidatesListedAuditPayload             WorkflowCandidatesListedAuditPayload
-	WorkflowDiscoveryAuditPayload                    WorkflowDiscoveryAuditPayload
-	WorkflowCatalogCreatedPayload                    WorkflowCatalogCreatedPayload
-	WorkflowCatalogUpdatedPayload                    WorkflowCatalogUpdatedPayload
-	AIAnalysisPhaseTransitionPayload                 AIAnalysisPhaseTransitionPayload
-	AIAnalysisAIAgentCallPayload                     AIAnalysisAIAgentCallPayload
-	AIAnalysisApprovalDecisionPayload                AIAnalysisApprovalDecisionPayload
-	AIAnalysisRegoEvaluationPayload                  AIAnalysisRegoEvaluationPayload
-	AIAnalysisErrorPayload                           AIAnalysisErrorPayload
-	NotificationMessageSentPayload                   NotificationMessageSentPayload
-	NotificationMessageFailedPayload                 NotificationMessageFailedPayload
-	NotificationMessageAcknowledgedPayload           NotificationMessageAcknowledgedPayload
-	NotificationMessageEscalatedPayload              NotificationMessageEscalatedPayload
-	AIAgentResponsePayload                           AIAgentResponsePayload
-	AIAgentRCACompletePayload                        AIAgentRCACompletePayload
-	AIAgentInvestigationDecisionPayload              AIAgentInvestigationDecisionPayload
-	AIAgentResponseFailedPayload                     AIAgentResponseFailedPayload
-	AIAgentEnrichmentCompletedPayload                AIAgentEnrichmentCompletedPayload
-	AIAgentEnrichmentFailedPayload                   AIAgentEnrichmentFailedPayload
-	LLMRequestPayload                                LLMRequestPayload
-	LLMResponsePayload                               LLMResponsePayload
-	LLMToolCallPayload                               LLMToolCallPayload
-	WorkflowValidationPayload                        WorkflowValidationPayload
-	AIAgentSessionStartedPayload                     AIAgentSessionStartedPayload
-	AIAgentSessionCompletedPayload                   AIAgentSessionCompletedPayload
-	AIAgentSessionFailedPayload                      AIAgentSessionFailedPayload
-	AIAgentSessionCancelledPayload                   AIAgentSessionCancelledPayload
-	AIAgentSessionSuspendedPayload                   AIAgentSessionSuspendedPayload
-	AIAgentSessionResumedPayload                     AIAgentSessionResumedPayload
-	AIAgentInteractiveStartedPayload                 AIAgentInteractiveStartedPayload
-	AIAgentInteractiveCompletedPayload               AIAgentInteractiveCompletedPayload
-	AIAgentInteractiveK8sCallPayload                 AIAgentInteractiveK8sCallPayload
-	AIAgentSecretAccessedPayload                     AIAgentSecretAccessedPayload
-	AIAgentSessionObservedPayload                    AIAgentSessionObservedPayload
-	AIAgentSessionAccessDeniedPayload                AIAgentSessionAccessDeniedPayload
-	AIAgentInvestigationCancelledPayload             AIAgentInvestigationCancelledPayload
-	AIAgentAlignmentStepPayload                      AIAgentAlignmentStepPayload
-	AIAgentAlignmentVerdictPayload                   AIAgentAlignmentVerdictPayload
-	AIAgentFleetOverlayFailedPayload                 AIAgentFleetOverlayFailedPayload
-	AIAgentFleetOverlayUnavailablePayload            AIAgentFleetOverlayUnavailablePayload
-	ShadowLLMRequestPayload                          ShadowLLMRequestPayload
-	ShadowLLMResponsePayload                         ShadowLLMResponsePayload
-	AIAgentRatelimitDeniedPayload                    AIAgentRatelimitDeniedPayload
-	AIAgentAuthFailurePayload                        AIAgentAuthFailurePayload
-	AIAgentAuthDeniedPayload                         AIAgentAuthDeniedPayload
-	RemediationRequestWebhookAuditPayload            RemediationRequestWebhookAuditPayload
-	RemediationWorkflowWebhookAuditPayload           RemediationWorkflowWebhookAuditPayload
-	AuthwebhookWorkflowRegistrationFailedPayload     AuthwebhookWorkflowRegistrationFailedPayload
-	EffectivenessAssessmentAuditPayload              EffectivenessAssessmentAuditPayload
-	ActionTypeCatalogCreatedPayload                  ActionTypeCatalogCreatedPayload
-	ActionTypeCatalogUpdatedPayload                  ActionTypeCatalogUpdatedPayload
-	ActionTypeCatalogDisabledPayload                 ActionTypeCatalogDisabledPayload
-	ActionTypeCatalogReenabledPayload                ActionTypeCatalogReenabledPayload
-	ActionTypeCatalogDisableDeniedPayload            ActionTypeCatalogDisableDeniedPayload
-	ActionTypeWebhookAuditPayload                    ActionTypeWebhookAuditPayload
-	AgentSessionWebhookAuditPayload                  AgentSessionWebhookAuditPayload
-	ApifrontendTriageStartedPayload                  ApifrontendTriageStartedPayload
-	ApifrontendTriageCompletedPayload                ApifrontendTriageCompletedPayload
-	ApifrontendRRCreatedPayload                      ApifrontendRRCreatedPayload
-	ApifrontendRRDeduplicatedPayload                 ApifrontendRRDeduplicatedPayload
-	ApifrontendSessionCreatedPayload                 ApifrontendSessionCreatedPayload
-	ApifrontendSessionCompletedPayload               ApifrontendSessionCompletedPayload
-	ApifrontendKADelegatedPayload                    ApifrontendKADelegatedPayload
-	ApifrontendKAResultReceivedPayload               ApifrontendKAResultReceivedPayload
-	ApifrontendUserDecisionPayload                   ApifrontendUserDecisionPayload
-	ApifrontendAuthAccessDeniedPayload               ApifrontendAuthAccessDeniedPayload
-	ApifrontendToolExecutedPayload                   ApifrontendToolExecutedPayload
-	ApifrontendWorkflowDiscoveryPayload              ApifrontendWorkflowDiscoveryPayload
-	ApifrontendAuthSuccessPayload                    ApifrontendAuthSuccessPayload
-	ApifrontendAuthFailurePayload                    ApifrontendAuthFailurePayload
-	ApifrontendRatelimitDeniedPayload                ApifrontendRatelimitDeniedPayload
-	ApifrontendCircuitbreakerTripPayload             ApifrontendCircuitbreakerTripPayload
-	ApifrontendImpersonationCreatedPayload           ApifrontendImpersonationCreatedPayload
-	ApifrontendJWTDelegationPayload                  ApifrontendJWTDelegationPayload
-	ApifrontendSessionPhaseChangedPayload            ApifrontendSessionPhaseChangedPayload
-	ApifrontendSessionDeletedPayload                 ApifrontendSessionDeletedPayload
-	ApifrontendSessionAutoCancelledPayload           ApifrontendSessionAutoCancelledPayload
-	ApifrontendSessionRetentionDeletedPayload        ApifrontendSessionRetentionDeletedPayload
-	ApifrontendA2ATaskStartedPayload                 ApifrontendA2ATaskStartedPayload
-	ApifrontendA2ATaskCompletedPayload               ApifrontendA2ATaskCompletedPayload
-	ApifrontendA2ATaskFailedPayload                  ApifrontendA2ATaskFailedPayload
-	ApifrontendMCPToolFailedPayload                  ApifrontendMCPToolFailedPayload
-	ApifrontendMCPSessionInitPayload                 ApifrontendMCPSessionInitPayload
-	ApifrontendSeverityTriageCompletedPayload        ApifrontendSeverityTriageCompletedPayload
-	ApifrontendSeverityTriageFailedPayload           ApifrontendSeverityTriageFailedPayload
-	ApifrontendSeverityTriageAmbiguousPayload        ApifrontendSeverityTriageAmbiguousPayload
-	ApifrontendConfigReloadedPayload                 ApifrontendConfigReloadedPayload
-	ApifrontendConfigRejectedPayload                 ApifrontendConfigRejectedPayload
-	ApifrontendInteractiveSignalFailedPayload        ApifrontendInteractiveSignalFailedPayload
-	ApifrontendConsolePolicyScopeReadPayload         ApifrontendConsolePolicyScopeReadPayload
-	ApifrontendConsoleManagedResourceListReadPayload ApifrontendConsoleManagedResourceListReadPayload
-	ApifrontendConsoleManagedResourceGetReadPayload  ApifrontendConsoleManagedResourceGetReadPayload
-	ApifrontendConsoleWorkflowListReadPayload        ApifrontendConsoleWorkflowListReadPayload
-	ApifrontendConsoleWorkflowGetReadPayload         ApifrontendConsoleWorkflowGetReadPayload
-	ApifrontendConsoleAuditLifecycleReadPayload      ApifrontendConsoleAuditLifecycleReadPayload
-	ApifrontendConsoleClusterListReadPayload         ApifrontendConsoleClusterListReadPayload
-	ApifrontendConsoleClusterGetReadPayload          ApifrontendConsoleClusterGetReadPayload
-	DatastorageRatelimitDeniedPayload                DatastorageRatelimitDeniedPayload
-	GatewayConfigReloadedPayload                     GatewayConfigReloadedPayload
-	GatewayConfigRejectedPayload                     GatewayConfigRejectedPayload
-	AIAnalysisConfigReloadedPayload                  AIAnalysisConfigReloadedPayload
-	AIAnalysisConfigRejectedPayload                  AIAnalysisConfigRejectedPayload
-	EffectivenessConfigReloadedPayload               EffectivenessConfigReloadedPayload
-	EffectivenessConfigRejectedPayload               EffectivenessConfigRejectedPayload
-	NotificationConfigReloadedPayload                NotificationConfigReloadedPayload
-	NotificationConfigRejectedPayload                NotificationConfigRejectedPayload
-	RemediationOrchestratorConfigReloadedPayload     RemediationOrchestratorConfigReloadedPayload
-	RemediationOrchestratorConfigRejectedPayload     RemediationOrchestratorConfigRejectedPayload
-	SignalProcessingConfigReloadedPayload            SignalProcessingConfigReloadedPayload
-	SignalProcessingConfigRejectedPayload            SignalProcessingConfigRejectedPayload
-	WorkflowExecutionConfigReloadedPayload           WorkflowExecutionConfigReloadedPayload
-	WorkflowExecutionConfigRejectedPayload           WorkflowExecutionConfigRejectedPayload
-	AuthwebhookConfigReloadedPayload                 AuthwebhookConfigReloadedPayload
-	AuthwebhookConfigRejectedPayload                 AuthwebhookConfigRejectedPayload
-	AIAgentConfigReloadedPayload                     AIAgentConfigReloadedPayload
-	AIAgentConfigRejectedPayload                     AIAgentConfigRejectedPayload
-	DatastorageConfigReloadedPayload                 DatastorageConfigReloadedPayload
-	DatastorageConfigRejectedPayload                 DatastorageConfigRejectedPayload
+	Type                                                  AuditEventEventDataType // switch on this field
+	GatewayAuditPayload                                   GatewayAuditPayload
+	RemediationOrchestratorAuditPayload                   RemediationOrchestratorAuditPayload
+	SignalProcessingAuditPayload                          SignalProcessingAuditPayload
+	AIAnalysisAuditPayload                                AIAnalysisAuditPayload
+	WorkflowExecutionAuditPayload                         WorkflowExecutionAuditPayload
+	NotificationAuditPayload                              NotificationAuditPayload
+	WorkflowExecutionWebhookAuditPayload                  WorkflowExecutionWebhookAuditPayload
+	RemediationApprovalAuditPayload                       RemediationApprovalAuditPayload
+	WorkflowActionsListedAuditPayload                     WorkflowActionsListedAuditPayload
+	WorkflowCandidatesListedAuditPayload                  WorkflowCandidatesListedAuditPayload
+	WorkflowDiscoveryAuditPayload                         WorkflowDiscoveryAuditPayload
+	WorkflowCatalogCreatedPayload                         WorkflowCatalogCreatedPayload
+	WorkflowCatalogUpdatedPayload                         WorkflowCatalogUpdatedPayload
+	AIAnalysisPhaseTransitionPayload                      AIAnalysisPhaseTransitionPayload
+	AIAnalysisAIAgentCallPayload                          AIAnalysisAIAgentCallPayload
+	AIAnalysisApprovalDecisionPayload                     AIAnalysisApprovalDecisionPayload
+	AIAnalysisRegoEvaluationPayload                       AIAnalysisRegoEvaluationPayload
+	AIAnalysisErrorPayload                                AIAnalysisErrorPayload
+	NotificationMessageSentPayload                        NotificationMessageSentPayload
+	NotificationMessageFailedPayload                      NotificationMessageFailedPayload
+	NotificationMessageAcknowledgedPayload                NotificationMessageAcknowledgedPayload
+	NotificationMessageEscalatedPayload                   NotificationMessageEscalatedPayload
+	AIAgentResponsePayload                                AIAgentResponsePayload
+	AIAgentRCACompletePayload                             AIAgentRCACompletePayload
+	AIAgentInvestigationDecisionPayload                   AIAgentInvestigationDecisionPayload
+	AIAgentResponseFailedPayload                          AIAgentResponseFailedPayload
+	AIAgentEnrichmentCompletedPayload                     AIAgentEnrichmentCompletedPayload
+	AIAgentEnrichmentFailedPayload                        AIAgentEnrichmentFailedPayload
+	LLMRequestPayload                                     LLMRequestPayload
+	LLMResponsePayload                                    LLMResponsePayload
+	LLMToolCallPayload                                    LLMToolCallPayload
+	WorkflowValidationPayload                             WorkflowValidationPayload
+	AIAgentSessionStartedPayload                          AIAgentSessionStartedPayload
+	AIAgentSessionCompletedPayload                        AIAgentSessionCompletedPayload
+	AIAgentSessionFailedPayload                           AIAgentSessionFailedPayload
+	AIAgentSessionCancelledPayload                        AIAgentSessionCancelledPayload
+	AIAgentSessionSuspendedPayload                        AIAgentSessionSuspendedPayload
+	AIAgentSessionResumedPayload                          AIAgentSessionResumedPayload
+	AIAgentInteractiveStartedPayload                      AIAgentInteractiveStartedPayload
+	AIAgentInteractiveCompletedPayload                    AIAgentInteractiveCompletedPayload
+	AIAgentInteractiveK8sCallPayload                      AIAgentInteractiveK8sCallPayload
+	AIAgentSecretAccessedPayload                          AIAgentSecretAccessedPayload
+	AIAgentSessionObservedPayload                         AIAgentSessionObservedPayload
+	AIAgentSessionAccessDeniedPayload                     AIAgentSessionAccessDeniedPayload
+	AIAgentInvestigationCancelledPayload                  AIAgentInvestigationCancelledPayload
+	AIAgentAlignmentStepPayload                           AIAgentAlignmentStepPayload
+	AIAgentAlignmentVerdictPayload                        AIAgentAlignmentVerdictPayload
+	AIAgentFleetOverlayFailedPayload                      AIAgentFleetOverlayFailedPayload
+	AIAgentFleetOverlayUnavailablePayload                 AIAgentFleetOverlayUnavailablePayload
+	ShadowLLMRequestPayload                               ShadowLLMRequestPayload
+	ShadowLLMResponsePayload                              ShadowLLMResponsePayload
+	AIAgentRatelimitDeniedPayload                         AIAgentRatelimitDeniedPayload
+	AIAgentAuthFailurePayload                             AIAgentAuthFailurePayload
+	AIAgentAuthDeniedPayload                              AIAgentAuthDeniedPayload
+	RemediationRequestWebhookAuditPayload                 RemediationRequestWebhookAuditPayload
+	RemediationWorkflowWebhookAuditPayload                RemediationWorkflowWebhookAuditPayload
+	AuthwebhookWorkflowRegistrationFailedPayload          AuthwebhookWorkflowRegistrationFailedPayload
+	EffectivenessAssessmentAuditPayload                   EffectivenessAssessmentAuditPayload
+	ActionTypeCatalogCreatedPayload                       ActionTypeCatalogCreatedPayload
+	ActionTypeCatalogUpdatedPayload                       ActionTypeCatalogUpdatedPayload
+	ActionTypeCatalogDisabledPayload                      ActionTypeCatalogDisabledPayload
+	ActionTypeCatalogReenabledPayload                     ActionTypeCatalogReenabledPayload
+	ActionTypeCatalogDisableDeniedPayload                 ActionTypeCatalogDisableDeniedPayload
+	ActionTypeWebhookAuditPayload                         ActionTypeWebhookAuditPayload
+	AgentSessionWebhookAuditPayload                       AgentSessionWebhookAuditPayload
+	ApifrontendTriageStartedPayload                       ApifrontendTriageStartedPayload
+	ApifrontendTriageCompletedPayload                     ApifrontendTriageCompletedPayload
+	ApifrontendRRCreatedPayload                           ApifrontendRRCreatedPayload
+	ApifrontendRRDeduplicatedPayload                      ApifrontendRRDeduplicatedPayload
+	ApifrontendSessionCreatedPayload                      ApifrontendSessionCreatedPayload
+	ApifrontendSessionCompletedPayload                    ApifrontendSessionCompletedPayload
+	ApifrontendKADelegatedPayload                         ApifrontendKADelegatedPayload
+	ApifrontendKAResultReceivedPayload                    ApifrontendKAResultReceivedPayload
+	ApifrontendUserDecisionPayload                        ApifrontendUserDecisionPayload
+	ApifrontendAuthAccessDeniedPayload                    ApifrontendAuthAccessDeniedPayload
+	ApifrontendToolExecutedPayload                        ApifrontendToolExecutedPayload
+	ApifrontendWorkflowDiscoveryPayload                   ApifrontendWorkflowDiscoveryPayload
+	ApifrontendAuthSuccessPayload                         ApifrontendAuthSuccessPayload
+	ApifrontendAuthFailurePayload                         ApifrontendAuthFailurePayload
+	ApifrontendRatelimitDeniedPayload                     ApifrontendRatelimitDeniedPayload
+	ApifrontendCircuitbreakerTripPayload                  ApifrontendCircuitbreakerTripPayload
+	ApifrontendImpersonationCreatedPayload                ApifrontendImpersonationCreatedPayload
+	ApifrontendJWTDelegationPayload                       ApifrontendJWTDelegationPayload
+	ApifrontendSessionPhaseChangedPayload                 ApifrontendSessionPhaseChangedPayload
+	ApifrontendSessionDeletedPayload                      ApifrontendSessionDeletedPayload
+	ApifrontendSessionAutoCancelledPayload                ApifrontendSessionAutoCancelledPayload
+	ApifrontendSessionRetentionDeletedPayload             ApifrontendSessionRetentionDeletedPayload
+	ApifrontendA2ATaskStartedPayload                      ApifrontendA2ATaskStartedPayload
+	ApifrontendA2ATaskCompletedPayload                    ApifrontendA2ATaskCompletedPayload
+	ApifrontendA2ATaskFailedPayload                       ApifrontendA2ATaskFailedPayload
+	ApifrontendMCPToolFailedPayload                       ApifrontendMCPToolFailedPayload
+	ApifrontendMCPSessionInitPayload                      ApifrontendMCPSessionInitPayload
+	ApifrontendSeverityTriageCompletedPayload             ApifrontendSeverityTriageCompletedPayload
+	ApifrontendSeverityTriageFailedPayload                ApifrontendSeverityTriageFailedPayload
+	ApifrontendSeverityTriageAmbiguousPayload             ApifrontendSeverityTriageAmbiguousPayload
+	ApifrontendConfigReloadedPayload                      ApifrontendConfigReloadedPayload
+	ApifrontendConfigRejectedPayload                      ApifrontendConfigRejectedPayload
+	ApifrontendInteractiveSignalFailedPayload             ApifrontendInteractiveSignalFailedPayload
+	ApifrontendConsolePolicyScopeReadPayload              ApifrontendConsolePolicyScopeReadPayload
+	ApifrontendConsoleManagedResourceListReadPayload      ApifrontendConsoleManagedResourceListReadPayload
+	ApifrontendConsoleManagedResourceGetReadPayload       ApifrontendConsoleManagedResourceGetReadPayload
+	ApifrontendConsoleWorkflowListReadPayload             ApifrontendConsoleWorkflowListReadPayload
+	ApifrontendConsoleWorkflowGetReadPayload              ApifrontendConsoleWorkflowGetReadPayload
+	ApifrontendConsolePolicyContextReadPayload            ApifrontendConsolePolicyContextReadPayload
+	ApifrontendConsoleAuditLifecycleReadPayload           ApifrontendConsoleAuditLifecycleReadPayload
+	ApifrontendConsoleClusterListReadPayload              ApifrontendConsoleClusterListReadPayload
+	ApifrontendConsoleClusterGetReadPayload               ApifrontendConsoleClusterGetReadPayload
+	ApifrontendConsoleRemediationCaseListReadPayload      ApifrontendConsoleRemediationCaseListReadPayload
+	ApifrontendConsoleRemediationCaseGetReadPayload       ApifrontendConsoleRemediationCaseGetReadPayload
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayload ApifrontendConsoleRemediationCaseWorkspaceReadPayload
+	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
+	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
+	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
+	AIAnalysisConfigReloadedPayload                       AIAnalysisConfigReloadedPayload
+	AIAnalysisConfigRejectedPayload                       AIAnalysisConfigRejectedPayload
+	EffectivenessConfigReloadedPayload                    EffectivenessConfigReloadedPayload
+	EffectivenessConfigRejectedPayload                    EffectivenessConfigRejectedPayload
+	NotificationConfigReloadedPayload                     NotificationConfigReloadedPayload
+	NotificationConfigRejectedPayload                     NotificationConfigRejectedPayload
+	RemediationOrchestratorConfigReloadedPayload          RemediationOrchestratorConfigReloadedPayload
+	RemediationOrchestratorConfigRejectedPayload          RemediationOrchestratorConfigRejectedPayload
+	SignalProcessingConfigReloadedPayload                 SignalProcessingConfigReloadedPayload
+	SignalProcessingConfigRejectedPayload                 SignalProcessingConfigRejectedPayload
+	WorkflowExecutionConfigReloadedPayload                WorkflowExecutionConfigReloadedPayload
+	WorkflowExecutionConfigRejectedPayload                WorkflowExecutionConfigRejectedPayload
+	AuthwebhookConfigReloadedPayload                      AuthwebhookConfigReloadedPayload
+	AuthwebhookConfigRejectedPayload                      AuthwebhookConfigRejectedPayload
+	AIAgentConfigReloadedPayload                          AIAgentConfigReloadedPayload
+	AIAgentConfigRejectedPayload                          AIAgentConfigRejectedPayload
+	DatastorageConfigReloadedPayload                      DatastorageConfigReloadedPayload
+	DatastorageConfigRejectedPayload                      DatastorageConfigRejectedPayload
 }
 
 // AuditEventEventDataType is oneOf type of AuditEventEventData.
@@ -12804,9 +13474,13 @@ const (
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventEventData               AuditEventEventDataType = "apifrontend.console.managed_resource_get_read"
 	ApifrontendConsoleWorkflowListReadPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.console.workflow_list_read"
 	ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.workflow_get_read"
+	ApifrontendConsolePolicyContextReadPayloadAuditEventEventData                    AuditEventEventDataType = "apifrontend.console.policy_context_read"
 	ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData                   AuditEventEventDataType = "apifrontend.console.audit_lifecycle_read"
 	ApifrontendConsoleClusterListReadPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.console.cluster_list_read"
 	ApifrontendConsoleClusterGetReadPayloadAuditEventEventData                       AuditEventEventDataType = "apifrontend.console.cluster_get_read"
+	ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.remediation_case_list_read"
+	ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData               AuditEventEventDataType = "apifrontend.console.remediation_case_get_read"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData         AuditEventEventDataType = "apifrontend.console.remediation_case_workspace_read"
 	DatastorageRatelimitDeniedPayloadAuditEventEventData                             AuditEventEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.rejected"
@@ -13405,6 +14079,11 @@ func (s AuditEventEventData) IsApifrontendConsoleWorkflowGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData
 }
 
+// IsApifrontendConsolePolicyContextReadPayload reports whether AuditEventEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventEventData) IsApifrontendConsolePolicyContextReadPayload() bool {
+	return s.Type == ApifrontendConsolePolicyContextReadPayloadAuditEventEventData
+}
+
 // IsApifrontendConsoleAuditLifecycleReadPayload reports whether AuditEventEventData is ApifrontendConsoleAuditLifecycleReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleAuditLifecycleReadPayload() bool {
 	return s.Type == ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData
@@ -13418,6 +14097,21 @@ func (s AuditEventEventData) IsApifrontendConsoleClusterListReadPayload() bool {
 // IsApifrontendConsoleClusterGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleClusterGetReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleClusterGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleClusterGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleRemediationCaseListReadPayload reports whether AuditEventEventData is ApifrontendConsoleRemediationCaseListReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleRemediationCaseListReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleRemediationCaseGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleRemediationCaseGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleRemediationCaseWorkspaceReadPayload reports whether AuditEventEventData is ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleRemediationCaseWorkspaceReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventEventData is DatastorageRatelimitDeniedPayload.
@@ -16065,6 +16759,27 @@ func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventEventData(v Apifronten
 	return s
 }
 
+// SetApifrontendConsolePolicyContextReadPayload sets AuditEventEventData to ApifrontendConsolePolicyContextReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsolePolicyContextReadPayload(v ApifrontendConsolePolicyContextReadPayload) {
+	s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventEventData
+	s.ApifrontendConsolePolicyContextReadPayload = v
+}
+
+// GetApifrontendConsolePolicyContextReadPayload returns ApifrontendConsolePolicyContextReadPayload and true boolean if AuditEventEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventEventData) GetApifrontendConsolePolicyContextReadPayload() (v ApifrontendConsolePolicyContextReadPayload, ok bool) {
+	if !s.IsApifrontendConsolePolicyContextReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsolePolicyContextReadPayload, true
+}
+
+// NewApifrontendConsolePolicyContextReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsolePolicyContextReadPayload.
+func NewApifrontendConsolePolicyContextReadPayloadAuditEventEventData(v ApifrontendConsolePolicyContextReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsolePolicyContextReadPayload(v)
+	return s
+}
+
 // SetApifrontendConsoleAuditLifecycleReadPayload sets AuditEventEventData to ApifrontendConsoleAuditLifecycleReadPayload.
 func (s *AuditEventEventData) SetApifrontendConsoleAuditLifecycleReadPayload(v ApifrontendConsoleAuditLifecycleReadPayload) {
 	s.Type = ApifrontendConsoleAuditLifecycleReadPayloadAuditEventEventData
@@ -16125,6 +16840,69 @@ func (s AuditEventEventData) GetApifrontendConsoleClusterGetReadPayload() (v Api
 func NewApifrontendConsoleClusterGetReadPayloadAuditEventEventData(v ApifrontendConsoleClusterGetReadPayload) AuditEventEventData {
 	var s AuditEventEventData
 	s.SetApifrontendConsoleClusterGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseListReadPayload sets AuditEventEventData to ApifrontendConsoleRemediationCaseListReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleRemediationCaseListReadPayload(v ApifrontendConsoleRemediationCaseListReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData
+	s.ApifrontendConsoleRemediationCaseListReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseListReadPayload returns ApifrontendConsoleRemediationCaseListReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleRemediationCaseListReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleRemediationCaseListReadPayload() (v ApifrontendConsoleRemediationCaseListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseListReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleRemediationCaseListReadPayload.
+func NewApifrontendConsoleRemediationCaseListReadPayloadAuditEventEventData(v ApifrontendConsoleRemediationCaseListReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleRemediationCaseListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseGetReadPayload sets AuditEventEventData to ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleRemediationCaseGetReadPayload(v ApifrontendConsoleRemediationCaseGetReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData
+	s.ApifrontendConsoleRemediationCaseGetReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseGetReadPayload returns ApifrontendConsoleRemediationCaseGetReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleRemediationCaseGetReadPayload() (v ApifrontendConsoleRemediationCaseGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseGetReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleRemediationCaseGetReadPayload.
+func NewApifrontendConsoleRemediationCaseGetReadPayloadAuditEventEventData(v ApifrontendConsoleRemediationCaseGetReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleRemediationCaseGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseWorkspaceReadPayload sets AuditEventEventData to ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleRemediationCaseWorkspaceReadPayload(v ApifrontendConsoleRemediationCaseWorkspaceReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData
+	s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseWorkspaceReadPayload returns ApifrontendConsoleRemediationCaseWorkspaceReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleRemediationCaseWorkspaceReadPayload() (v ApifrontendConsoleRemediationCaseWorkspaceReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseWorkspaceReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func NewApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventEventData(v ApifrontendConsoleRemediationCaseWorkspaceReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleRemediationCaseWorkspaceReadPayload(v)
 	return s
 }
 
@@ -17076,134 +17854,138 @@ func (s *AuditEventRequestEventCategory) UnmarshalText(data []byte) error {
 // See DD-AUDIT-004 for structured type requirements.
 // AuditEventRequestEventData represents sum type.
 type AuditEventRequestEventData struct {
-	Type                                             AuditEventRequestEventDataType // switch on this field
-	GatewayAuditPayload                              GatewayAuditPayload
-	RemediationOrchestratorAuditPayload              RemediationOrchestratorAuditPayload
-	SignalProcessingAuditPayload                     SignalProcessingAuditPayload
-	AIAnalysisAuditPayload                           AIAnalysisAuditPayload
-	WorkflowExecutionAuditPayload                    WorkflowExecutionAuditPayload
-	NotificationAuditPayload                         NotificationAuditPayload
-	WorkflowExecutionWebhookAuditPayload             WorkflowExecutionWebhookAuditPayload
-	RemediationApprovalAuditPayload                  RemediationApprovalAuditPayload
-	WorkflowActionsListedAuditPayload                WorkflowActionsListedAuditPayload
-	WorkflowCandidatesListedAuditPayload             WorkflowCandidatesListedAuditPayload
-	WorkflowDiscoveryAuditPayload                    WorkflowDiscoveryAuditPayload
-	WorkflowCatalogCreatedPayload                    WorkflowCatalogCreatedPayload
-	WorkflowCatalogUpdatedPayload                    WorkflowCatalogUpdatedPayload
-	AIAnalysisPhaseTransitionPayload                 AIAnalysisPhaseTransitionPayload
-	AIAnalysisAIAgentCallPayload                     AIAnalysisAIAgentCallPayload
-	AIAnalysisApprovalDecisionPayload                AIAnalysisApprovalDecisionPayload
-	AIAnalysisRegoEvaluationPayload                  AIAnalysisRegoEvaluationPayload
-	AIAnalysisErrorPayload                           AIAnalysisErrorPayload
-	NotificationMessageSentPayload                   NotificationMessageSentPayload
-	NotificationMessageFailedPayload                 NotificationMessageFailedPayload
-	NotificationMessageAcknowledgedPayload           NotificationMessageAcknowledgedPayload
-	NotificationMessageEscalatedPayload              NotificationMessageEscalatedPayload
-	AIAgentResponsePayload                           AIAgentResponsePayload
-	AIAgentRCACompletePayload                        AIAgentRCACompletePayload
-	AIAgentInvestigationDecisionPayload              AIAgentInvestigationDecisionPayload
-	AIAgentResponseFailedPayload                     AIAgentResponseFailedPayload
-	AIAgentEnrichmentCompletedPayload                AIAgentEnrichmentCompletedPayload
-	AIAgentEnrichmentFailedPayload                   AIAgentEnrichmentFailedPayload
-	LLMRequestPayload                                LLMRequestPayload
-	LLMResponsePayload                               LLMResponsePayload
-	LLMToolCallPayload                               LLMToolCallPayload
-	WorkflowValidationPayload                        WorkflowValidationPayload
-	AIAgentSessionStartedPayload                     AIAgentSessionStartedPayload
-	AIAgentSessionCompletedPayload                   AIAgentSessionCompletedPayload
-	AIAgentSessionFailedPayload                      AIAgentSessionFailedPayload
-	AIAgentSessionCancelledPayload                   AIAgentSessionCancelledPayload
-	AIAgentSessionSuspendedPayload                   AIAgentSessionSuspendedPayload
-	AIAgentSessionResumedPayload                     AIAgentSessionResumedPayload
-	AIAgentInteractiveStartedPayload                 AIAgentInteractiveStartedPayload
-	AIAgentInteractiveCompletedPayload               AIAgentInteractiveCompletedPayload
-	AIAgentInteractiveK8sCallPayload                 AIAgentInteractiveK8sCallPayload
-	AIAgentSecretAccessedPayload                     AIAgentSecretAccessedPayload
-	AIAgentSessionObservedPayload                    AIAgentSessionObservedPayload
-	AIAgentSessionAccessDeniedPayload                AIAgentSessionAccessDeniedPayload
-	AIAgentInvestigationCancelledPayload             AIAgentInvestigationCancelledPayload
-	AIAgentAlignmentStepPayload                      AIAgentAlignmentStepPayload
-	AIAgentAlignmentVerdictPayload                   AIAgentAlignmentVerdictPayload
-	AIAgentFleetOverlayFailedPayload                 AIAgentFleetOverlayFailedPayload
-	AIAgentFleetOverlayUnavailablePayload            AIAgentFleetOverlayUnavailablePayload
-	ShadowLLMRequestPayload                          ShadowLLMRequestPayload
-	ShadowLLMResponsePayload                         ShadowLLMResponsePayload
-	AIAgentRatelimitDeniedPayload                    AIAgentRatelimitDeniedPayload
-	AIAgentAuthFailurePayload                        AIAgentAuthFailurePayload
-	AIAgentAuthDeniedPayload                         AIAgentAuthDeniedPayload
-	RemediationRequestWebhookAuditPayload            RemediationRequestWebhookAuditPayload
-	RemediationWorkflowWebhookAuditPayload           RemediationWorkflowWebhookAuditPayload
-	AuthwebhookWorkflowRegistrationFailedPayload     AuthwebhookWorkflowRegistrationFailedPayload
-	EffectivenessAssessmentAuditPayload              EffectivenessAssessmentAuditPayload
-	ActionTypeCatalogCreatedPayload                  ActionTypeCatalogCreatedPayload
-	ActionTypeCatalogUpdatedPayload                  ActionTypeCatalogUpdatedPayload
-	ActionTypeCatalogDisabledPayload                 ActionTypeCatalogDisabledPayload
-	ActionTypeCatalogReenabledPayload                ActionTypeCatalogReenabledPayload
-	ActionTypeCatalogDisableDeniedPayload            ActionTypeCatalogDisableDeniedPayload
-	ActionTypeWebhookAuditPayload                    ActionTypeWebhookAuditPayload
-	AgentSessionWebhookAuditPayload                  AgentSessionWebhookAuditPayload
-	ApifrontendTriageStartedPayload                  ApifrontendTriageStartedPayload
-	ApifrontendTriageCompletedPayload                ApifrontendTriageCompletedPayload
-	ApifrontendRRCreatedPayload                      ApifrontendRRCreatedPayload
-	ApifrontendRRDeduplicatedPayload                 ApifrontendRRDeduplicatedPayload
-	ApifrontendSessionCreatedPayload                 ApifrontendSessionCreatedPayload
-	ApifrontendSessionCompletedPayload               ApifrontendSessionCompletedPayload
-	ApifrontendKADelegatedPayload                    ApifrontendKADelegatedPayload
-	ApifrontendKAResultReceivedPayload               ApifrontendKAResultReceivedPayload
-	ApifrontendUserDecisionPayload                   ApifrontendUserDecisionPayload
-	ApifrontendAuthAccessDeniedPayload               ApifrontendAuthAccessDeniedPayload
-	ApifrontendToolExecutedPayload                   ApifrontendToolExecutedPayload
-	ApifrontendWorkflowDiscoveryPayload              ApifrontendWorkflowDiscoveryPayload
-	ApifrontendAuthSuccessPayload                    ApifrontendAuthSuccessPayload
-	ApifrontendAuthFailurePayload                    ApifrontendAuthFailurePayload
-	ApifrontendRatelimitDeniedPayload                ApifrontendRatelimitDeniedPayload
-	ApifrontendCircuitbreakerTripPayload             ApifrontendCircuitbreakerTripPayload
-	ApifrontendImpersonationCreatedPayload           ApifrontendImpersonationCreatedPayload
-	ApifrontendJWTDelegationPayload                  ApifrontendJWTDelegationPayload
-	ApifrontendSessionPhaseChangedPayload            ApifrontendSessionPhaseChangedPayload
-	ApifrontendSessionDeletedPayload                 ApifrontendSessionDeletedPayload
-	ApifrontendSessionAutoCancelledPayload           ApifrontendSessionAutoCancelledPayload
-	ApifrontendSessionRetentionDeletedPayload        ApifrontendSessionRetentionDeletedPayload
-	ApifrontendA2ATaskStartedPayload                 ApifrontendA2ATaskStartedPayload
-	ApifrontendA2ATaskCompletedPayload               ApifrontendA2ATaskCompletedPayload
-	ApifrontendA2ATaskFailedPayload                  ApifrontendA2ATaskFailedPayload
-	ApifrontendMCPToolFailedPayload                  ApifrontendMCPToolFailedPayload
-	ApifrontendMCPSessionInitPayload                 ApifrontendMCPSessionInitPayload
-	ApifrontendSeverityTriageCompletedPayload        ApifrontendSeverityTriageCompletedPayload
-	ApifrontendSeverityTriageFailedPayload           ApifrontendSeverityTriageFailedPayload
-	ApifrontendSeverityTriageAmbiguousPayload        ApifrontendSeverityTriageAmbiguousPayload
-	ApifrontendConfigReloadedPayload                 ApifrontendConfigReloadedPayload
-	ApifrontendConfigRejectedPayload                 ApifrontendConfigRejectedPayload
-	ApifrontendInteractiveSignalFailedPayload        ApifrontendInteractiveSignalFailedPayload
-	ApifrontendConsolePolicyScopeReadPayload         ApifrontendConsolePolicyScopeReadPayload
-	ApifrontendConsoleManagedResourceListReadPayload ApifrontendConsoleManagedResourceListReadPayload
-	ApifrontendConsoleManagedResourceGetReadPayload  ApifrontendConsoleManagedResourceGetReadPayload
-	ApifrontendConsoleWorkflowListReadPayload        ApifrontendConsoleWorkflowListReadPayload
-	ApifrontendConsoleWorkflowGetReadPayload         ApifrontendConsoleWorkflowGetReadPayload
-	ApifrontendConsoleAuditLifecycleReadPayload      ApifrontendConsoleAuditLifecycleReadPayload
-	ApifrontendConsoleClusterListReadPayload         ApifrontendConsoleClusterListReadPayload
-	ApifrontendConsoleClusterGetReadPayload          ApifrontendConsoleClusterGetReadPayload
-	DatastorageRatelimitDeniedPayload                DatastorageRatelimitDeniedPayload
-	GatewayConfigReloadedPayload                     GatewayConfigReloadedPayload
-	GatewayConfigRejectedPayload                     GatewayConfigRejectedPayload
-	AIAnalysisConfigReloadedPayload                  AIAnalysisConfigReloadedPayload
-	AIAnalysisConfigRejectedPayload                  AIAnalysisConfigRejectedPayload
-	EffectivenessConfigReloadedPayload               EffectivenessConfigReloadedPayload
-	EffectivenessConfigRejectedPayload               EffectivenessConfigRejectedPayload
-	NotificationConfigReloadedPayload                NotificationConfigReloadedPayload
-	NotificationConfigRejectedPayload                NotificationConfigRejectedPayload
-	RemediationOrchestratorConfigReloadedPayload     RemediationOrchestratorConfigReloadedPayload
-	RemediationOrchestratorConfigRejectedPayload     RemediationOrchestratorConfigRejectedPayload
-	SignalProcessingConfigReloadedPayload            SignalProcessingConfigReloadedPayload
-	SignalProcessingConfigRejectedPayload            SignalProcessingConfigRejectedPayload
-	WorkflowExecutionConfigReloadedPayload           WorkflowExecutionConfigReloadedPayload
-	WorkflowExecutionConfigRejectedPayload           WorkflowExecutionConfigRejectedPayload
-	AuthwebhookConfigReloadedPayload                 AuthwebhookConfigReloadedPayload
-	AuthwebhookConfigRejectedPayload                 AuthwebhookConfigRejectedPayload
-	AIAgentConfigReloadedPayload                     AIAgentConfigReloadedPayload
-	AIAgentConfigRejectedPayload                     AIAgentConfigRejectedPayload
-	DatastorageConfigReloadedPayload                 DatastorageConfigReloadedPayload
-	DatastorageConfigRejectedPayload                 DatastorageConfigRejectedPayload
+	Type                                                  AuditEventRequestEventDataType // switch on this field
+	GatewayAuditPayload                                   GatewayAuditPayload
+	RemediationOrchestratorAuditPayload                   RemediationOrchestratorAuditPayload
+	SignalProcessingAuditPayload                          SignalProcessingAuditPayload
+	AIAnalysisAuditPayload                                AIAnalysisAuditPayload
+	WorkflowExecutionAuditPayload                         WorkflowExecutionAuditPayload
+	NotificationAuditPayload                              NotificationAuditPayload
+	WorkflowExecutionWebhookAuditPayload                  WorkflowExecutionWebhookAuditPayload
+	RemediationApprovalAuditPayload                       RemediationApprovalAuditPayload
+	WorkflowActionsListedAuditPayload                     WorkflowActionsListedAuditPayload
+	WorkflowCandidatesListedAuditPayload                  WorkflowCandidatesListedAuditPayload
+	WorkflowDiscoveryAuditPayload                         WorkflowDiscoveryAuditPayload
+	WorkflowCatalogCreatedPayload                         WorkflowCatalogCreatedPayload
+	WorkflowCatalogUpdatedPayload                         WorkflowCatalogUpdatedPayload
+	AIAnalysisPhaseTransitionPayload                      AIAnalysisPhaseTransitionPayload
+	AIAnalysisAIAgentCallPayload                          AIAnalysisAIAgentCallPayload
+	AIAnalysisApprovalDecisionPayload                     AIAnalysisApprovalDecisionPayload
+	AIAnalysisRegoEvaluationPayload                       AIAnalysisRegoEvaluationPayload
+	AIAnalysisErrorPayload                                AIAnalysisErrorPayload
+	NotificationMessageSentPayload                        NotificationMessageSentPayload
+	NotificationMessageFailedPayload                      NotificationMessageFailedPayload
+	NotificationMessageAcknowledgedPayload                NotificationMessageAcknowledgedPayload
+	NotificationMessageEscalatedPayload                   NotificationMessageEscalatedPayload
+	AIAgentResponsePayload                                AIAgentResponsePayload
+	AIAgentRCACompletePayload                             AIAgentRCACompletePayload
+	AIAgentInvestigationDecisionPayload                   AIAgentInvestigationDecisionPayload
+	AIAgentResponseFailedPayload                          AIAgentResponseFailedPayload
+	AIAgentEnrichmentCompletedPayload                     AIAgentEnrichmentCompletedPayload
+	AIAgentEnrichmentFailedPayload                        AIAgentEnrichmentFailedPayload
+	LLMRequestPayload                                     LLMRequestPayload
+	LLMResponsePayload                                    LLMResponsePayload
+	LLMToolCallPayload                                    LLMToolCallPayload
+	WorkflowValidationPayload                             WorkflowValidationPayload
+	AIAgentSessionStartedPayload                          AIAgentSessionStartedPayload
+	AIAgentSessionCompletedPayload                        AIAgentSessionCompletedPayload
+	AIAgentSessionFailedPayload                           AIAgentSessionFailedPayload
+	AIAgentSessionCancelledPayload                        AIAgentSessionCancelledPayload
+	AIAgentSessionSuspendedPayload                        AIAgentSessionSuspendedPayload
+	AIAgentSessionResumedPayload                          AIAgentSessionResumedPayload
+	AIAgentInteractiveStartedPayload                      AIAgentInteractiveStartedPayload
+	AIAgentInteractiveCompletedPayload                    AIAgentInteractiveCompletedPayload
+	AIAgentInteractiveK8sCallPayload                      AIAgentInteractiveK8sCallPayload
+	AIAgentSecretAccessedPayload                          AIAgentSecretAccessedPayload
+	AIAgentSessionObservedPayload                         AIAgentSessionObservedPayload
+	AIAgentSessionAccessDeniedPayload                     AIAgentSessionAccessDeniedPayload
+	AIAgentInvestigationCancelledPayload                  AIAgentInvestigationCancelledPayload
+	AIAgentAlignmentStepPayload                           AIAgentAlignmentStepPayload
+	AIAgentAlignmentVerdictPayload                        AIAgentAlignmentVerdictPayload
+	AIAgentFleetOverlayFailedPayload                      AIAgentFleetOverlayFailedPayload
+	AIAgentFleetOverlayUnavailablePayload                 AIAgentFleetOverlayUnavailablePayload
+	ShadowLLMRequestPayload                               ShadowLLMRequestPayload
+	ShadowLLMResponsePayload                              ShadowLLMResponsePayload
+	AIAgentRatelimitDeniedPayload                         AIAgentRatelimitDeniedPayload
+	AIAgentAuthFailurePayload                             AIAgentAuthFailurePayload
+	AIAgentAuthDeniedPayload                              AIAgentAuthDeniedPayload
+	RemediationRequestWebhookAuditPayload                 RemediationRequestWebhookAuditPayload
+	RemediationWorkflowWebhookAuditPayload                RemediationWorkflowWebhookAuditPayload
+	AuthwebhookWorkflowRegistrationFailedPayload          AuthwebhookWorkflowRegistrationFailedPayload
+	EffectivenessAssessmentAuditPayload                   EffectivenessAssessmentAuditPayload
+	ActionTypeCatalogCreatedPayload                       ActionTypeCatalogCreatedPayload
+	ActionTypeCatalogUpdatedPayload                       ActionTypeCatalogUpdatedPayload
+	ActionTypeCatalogDisabledPayload                      ActionTypeCatalogDisabledPayload
+	ActionTypeCatalogReenabledPayload                     ActionTypeCatalogReenabledPayload
+	ActionTypeCatalogDisableDeniedPayload                 ActionTypeCatalogDisableDeniedPayload
+	ActionTypeWebhookAuditPayload                         ActionTypeWebhookAuditPayload
+	AgentSessionWebhookAuditPayload                       AgentSessionWebhookAuditPayload
+	ApifrontendTriageStartedPayload                       ApifrontendTriageStartedPayload
+	ApifrontendTriageCompletedPayload                     ApifrontendTriageCompletedPayload
+	ApifrontendRRCreatedPayload                           ApifrontendRRCreatedPayload
+	ApifrontendRRDeduplicatedPayload                      ApifrontendRRDeduplicatedPayload
+	ApifrontendSessionCreatedPayload                      ApifrontendSessionCreatedPayload
+	ApifrontendSessionCompletedPayload                    ApifrontendSessionCompletedPayload
+	ApifrontendKADelegatedPayload                         ApifrontendKADelegatedPayload
+	ApifrontendKAResultReceivedPayload                    ApifrontendKAResultReceivedPayload
+	ApifrontendUserDecisionPayload                        ApifrontendUserDecisionPayload
+	ApifrontendAuthAccessDeniedPayload                    ApifrontendAuthAccessDeniedPayload
+	ApifrontendToolExecutedPayload                        ApifrontendToolExecutedPayload
+	ApifrontendWorkflowDiscoveryPayload                   ApifrontendWorkflowDiscoveryPayload
+	ApifrontendAuthSuccessPayload                         ApifrontendAuthSuccessPayload
+	ApifrontendAuthFailurePayload                         ApifrontendAuthFailurePayload
+	ApifrontendRatelimitDeniedPayload                     ApifrontendRatelimitDeniedPayload
+	ApifrontendCircuitbreakerTripPayload                  ApifrontendCircuitbreakerTripPayload
+	ApifrontendImpersonationCreatedPayload                ApifrontendImpersonationCreatedPayload
+	ApifrontendJWTDelegationPayload                       ApifrontendJWTDelegationPayload
+	ApifrontendSessionPhaseChangedPayload                 ApifrontendSessionPhaseChangedPayload
+	ApifrontendSessionDeletedPayload                      ApifrontendSessionDeletedPayload
+	ApifrontendSessionAutoCancelledPayload                ApifrontendSessionAutoCancelledPayload
+	ApifrontendSessionRetentionDeletedPayload             ApifrontendSessionRetentionDeletedPayload
+	ApifrontendA2ATaskStartedPayload                      ApifrontendA2ATaskStartedPayload
+	ApifrontendA2ATaskCompletedPayload                    ApifrontendA2ATaskCompletedPayload
+	ApifrontendA2ATaskFailedPayload                       ApifrontendA2ATaskFailedPayload
+	ApifrontendMCPToolFailedPayload                       ApifrontendMCPToolFailedPayload
+	ApifrontendMCPSessionInitPayload                      ApifrontendMCPSessionInitPayload
+	ApifrontendSeverityTriageCompletedPayload             ApifrontendSeverityTriageCompletedPayload
+	ApifrontendSeverityTriageFailedPayload                ApifrontendSeverityTriageFailedPayload
+	ApifrontendSeverityTriageAmbiguousPayload             ApifrontendSeverityTriageAmbiguousPayload
+	ApifrontendConfigReloadedPayload                      ApifrontendConfigReloadedPayload
+	ApifrontendConfigRejectedPayload                      ApifrontendConfigRejectedPayload
+	ApifrontendInteractiveSignalFailedPayload             ApifrontendInteractiveSignalFailedPayload
+	ApifrontendConsolePolicyScopeReadPayload              ApifrontendConsolePolicyScopeReadPayload
+	ApifrontendConsoleManagedResourceListReadPayload      ApifrontendConsoleManagedResourceListReadPayload
+	ApifrontendConsoleManagedResourceGetReadPayload       ApifrontendConsoleManagedResourceGetReadPayload
+	ApifrontendConsoleWorkflowListReadPayload             ApifrontendConsoleWorkflowListReadPayload
+	ApifrontendConsoleWorkflowGetReadPayload              ApifrontendConsoleWorkflowGetReadPayload
+	ApifrontendConsolePolicyContextReadPayload            ApifrontendConsolePolicyContextReadPayload
+	ApifrontendConsoleAuditLifecycleReadPayload           ApifrontendConsoleAuditLifecycleReadPayload
+	ApifrontendConsoleClusterListReadPayload              ApifrontendConsoleClusterListReadPayload
+	ApifrontendConsoleClusterGetReadPayload               ApifrontendConsoleClusterGetReadPayload
+	ApifrontendConsoleRemediationCaseListReadPayload      ApifrontendConsoleRemediationCaseListReadPayload
+	ApifrontendConsoleRemediationCaseGetReadPayload       ApifrontendConsoleRemediationCaseGetReadPayload
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayload ApifrontendConsoleRemediationCaseWorkspaceReadPayload
+	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
+	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
+	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
+	AIAnalysisConfigReloadedPayload                       AIAnalysisConfigReloadedPayload
+	AIAnalysisConfigRejectedPayload                       AIAnalysisConfigRejectedPayload
+	EffectivenessConfigReloadedPayload                    EffectivenessConfigReloadedPayload
+	EffectivenessConfigRejectedPayload                    EffectivenessConfigRejectedPayload
+	NotificationConfigReloadedPayload                     NotificationConfigReloadedPayload
+	NotificationConfigRejectedPayload                     NotificationConfigRejectedPayload
+	RemediationOrchestratorConfigReloadedPayload          RemediationOrchestratorConfigReloadedPayload
+	RemediationOrchestratorConfigRejectedPayload          RemediationOrchestratorConfigRejectedPayload
+	SignalProcessingConfigReloadedPayload                 SignalProcessingConfigReloadedPayload
+	SignalProcessingConfigRejectedPayload                 SignalProcessingConfigRejectedPayload
+	WorkflowExecutionConfigReloadedPayload                WorkflowExecutionConfigReloadedPayload
+	WorkflowExecutionConfigRejectedPayload                WorkflowExecutionConfigRejectedPayload
+	AuthwebhookConfigReloadedPayload                      AuthwebhookConfigReloadedPayload
+	AuthwebhookConfigRejectedPayload                      AuthwebhookConfigRejectedPayload
+	AIAgentConfigReloadedPayload                          AIAgentConfigReloadedPayload
+	AIAgentConfigRejectedPayload                          AIAgentConfigRejectedPayload
+	DatastorageConfigReloadedPayload                      DatastorageConfigReloadedPayload
+	DatastorageConfigRejectedPayload                      DatastorageConfigRejectedPayload
 }
 
 // AuditEventRequestEventDataType is oneOf type of AuditEventRequestEventData.
@@ -17361,9 +18143,13 @@ const (
 	ApifrontendConsoleManagedResourceGetReadPayloadAuditEventRequestEventData                      AuditEventRequestEventDataType = "apifrontend.console.managed_resource_get_read"
 	ApifrontendConsoleWorkflowListReadPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.console.workflow_list_read"
 	ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.workflow_get_read"
+	ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData                           AuditEventRequestEventDataType = "apifrontend.console.policy_context_read"
 	ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData                          AuditEventRequestEventDataType = "apifrontend.console.audit_lifecycle_read"
 	ApifrontendConsoleClusterListReadPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.console.cluster_list_read"
 	ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData                              AuditEventRequestEventDataType = "apifrontend.console.cluster_get_read"
+	ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.remediation_case_list_read"
+	ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData                      AuditEventRequestEventDataType = "apifrontend.console.remediation_case_get_read"
+	ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData                AuditEventRequestEventDataType = "apifrontend.console.remediation_case_workspace_read"
 	DatastorageRatelimitDeniedPayloadAuditEventRequestEventData                                    AuditEventRequestEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.rejected"
@@ -17962,6 +18748,11 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleWorkflowGetReadPayload()
 	return s.Type == ApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData
 }
 
+// IsApifrontendConsolePolicyContextReadPayload reports whether AuditEventRequestEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsolePolicyContextReadPayload() bool {
+	return s.Type == ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData
+}
+
 // IsApifrontendConsoleAuditLifecycleReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleAuditLifecycleReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleAuditLifecycleReadPayload() bool {
 	return s.Type == ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData
@@ -17975,6 +18766,21 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleClusterListReadPayload()
 // IsApifrontendConsoleClusterGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleClusterGetReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleClusterGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleRemediationCaseListReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleRemediationCaseListReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleRemediationCaseListReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleRemediationCaseGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleRemediationCaseGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleRemediationCaseWorkspaceReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleRemediationCaseWorkspaceReadPayload() bool {
+	return s.Type == ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventRequestEventData is DatastorageRatelimitDeniedPayload.
@@ -20622,6 +21428,27 @@ func NewApifrontendConsoleWorkflowGetReadPayloadAuditEventRequestEventData(v Api
 	return s
 }
 
+// SetApifrontendConsolePolicyContextReadPayload sets AuditEventRequestEventData to ApifrontendConsolePolicyContextReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsolePolicyContextReadPayload(v ApifrontendConsolePolicyContextReadPayload) {
+	s.Type = ApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsolePolicyContextReadPayload = v
+}
+
+// GetApifrontendConsolePolicyContextReadPayload returns ApifrontendConsolePolicyContextReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsolePolicyContextReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsolePolicyContextReadPayload() (v ApifrontendConsolePolicyContextReadPayload, ok bool) {
+	if !s.IsApifrontendConsolePolicyContextReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsolePolicyContextReadPayload, true
+}
+
+// NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsolePolicyContextReadPayload.
+func NewApifrontendConsolePolicyContextReadPayloadAuditEventRequestEventData(v ApifrontendConsolePolicyContextReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsolePolicyContextReadPayload(v)
+	return s
+}
+
 // SetApifrontendConsoleAuditLifecycleReadPayload sets AuditEventRequestEventData to ApifrontendConsoleAuditLifecycleReadPayload.
 func (s *AuditEventRequestEventData) SetApifrontendConsoleAuditLifecycleReadPayload(v ApifrontendConsoleAuditLifecycleReadPayload) {
 	s.Type = ApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData
@@ -20682,6 +21509,69 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleClusterGetReadPayload()
 func NewApifrontendConsoleClusterGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleClusterGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleClusterGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseListReadPayload sets AuditEventRequestEventData to ApifrontendConsoleRemediationCaseListReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleRemediationCaseListReadPayload(v ApifrontendConsoleRemediationCaseListReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleRemediationCaseListReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseListReadPayload returns ApifrontendConsoleRemediationCaseListReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleRemediationCaseListReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleRemediationCaseListReadPayload() (v ApifrontendConsoleRemediationCaseListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseListReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleRemediationCaseListReadPayload.
+func NewApifrontendConsoleRemediationCaseListReadPayloadAuditEventRequestEventData(v ApifrontendConsoleRemediationCaseListReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleRemediationCaseListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseGetReadPayload sets AuditEventRequestEventData to ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleRemediationCaseGetReadPayload(v ApifrontendConsoleRemediationCaseGetReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleRemediationCaseGetReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseGetReadPayload returns ApifrontendConsoleRemediationCaseGetReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleRemediationCaseGetReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleRemediationCaseGetReadPayload() (v ApifrontendConsoleRemediationCaseGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseGetReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleRemediationCaseGetReadPayload.
+func NewApifrontendConsoleRemediationCaseGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleRemediationCaseGetReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleRemediationCaseGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleRemediationCaseWorkspaceReadPayload sets AuditEventRequestEventData to ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleRemediationCaseWorkspaceReadPayload(v ApifrontendConsoleRemediationCaseWorkspaceReadPayload) {
+	s.Type = ApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload = v
+}
+
+// GetApifrontendConsoleRemediationCaseWorkspaceReadPayload returns ApifrontendConsoleRemediationCaseWorkspaceReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleRemediationCaseWorkspaceReadPayload() (v ApifrontendConsoleRemediationCaseWorkspaceReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleRemediationCaseWorkspaceReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleRemediationCaseWorkspaceReadPayload, true
+}
+
+// NewApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleRemediationCaseWorkspaceReadPayload.
+func NewApifrontendConsoleRemediationCaseWorkspaceReadPayloadAuditEventRequestEventData(v ApifrontendConsoleRemediationCaseWorkspaceReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleRemediationCaseWorkspaceReadPayload(v)
 	return s
 }
 

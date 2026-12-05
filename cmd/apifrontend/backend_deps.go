@@ -43,6 +43,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/metrics"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/resilience"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tlswiring"
@@ -131,6 +132,10 @@ type backendDeps struct {
 	RemoteInventory     policyread.InventoryReader
 	PolicySource        policyread.PolicySource
 	CurrentPolicySource policyread.CurrentPolicySource
+	// PolicyContextSource is the #2772 source-inclusive policy read. It is
+	// separate from CurrentPolicySource so the metadata-only policy-scope
+	// contract never starts returning Rego text.
+	PolicyContextSource policyread.PolicyContextSource
 	HistorySource       policyread.HistorySource
 	ReadGuard           *policyread.ReadGuard
 	// WorkflowCatalogSource is the #2751 Console workflow-catalog projection
@@ -138,6 +143,12 @@ type backendDeps struct {
 	// client). Consumed only by the authenticated /api/v1/console/workflows
 	// routes; nil fails those reads closed unavailable.
 	WorkflowCatalogSource *workflowread.KubernetesSource
+	// RemediationCaseRequestSource is the #2757 Console remediation-case
+	// projection source (RemediationRequest CRDs through the bounded typed
+	// client). Consumed only by the authenticated
+	// /api/v1/console/remediation-cases routes; nil fails those reads
+	// closed unavailable.
+	RemediationCaseRequestSource remediationcase.RequestSource
 }
 
 // FleetResilientClient returns the MCP Gateway connection backing
@@ -213,6 +224,8 @@ func buildBackendDeps(ctx context.Context, cfg *config.Config, metricsReg *metri
 
 	buildWorkflowReadDeps(deps, logger)
 
+	buildRemediationCaseDeps(deps, logger)
+
 	if err := buildSeverityTriageDeps(ctx, cfg, deps, auditor, logger); err != nil {
 		return nil, err
 	}
@@ -244,6 +257,7 @@ func buildPolicyReadDeps(cfg *config.Config, deps *backendDeps, logger logr.Logg
 		}
 		deps.PolicySource = kubernetesSource
 		deps.CurrentPolicySource = kubernetesSource
+		deps.PolicyContextSource = kubernetesSource
 		deps.HistorySource = kubernetesSource
 	}
 	if deps.k8sMetadataClient != nil && deps.k8sPolicyClient != nil {
@@ -296,6 +310,26 @@ func buildWorkflowReadDeps(deps *backendDeps, logger logr.Logger) {
 	}
 	deps.WorkflowCatalogSource = source
 	logger.Info("Console workflow catalog source initialized over RemediationWorkflow/ActionType CRDs (#2751)")
+}
+
+// buildRemediationCaseDeps wires the #2757 Console remediation-case RR read
+// source. It reads RemediationRequests through the same bounded typed
+// Kubernetes client the workflow catalog uses. Construction failure
+// degrades to a nil source so the Console remediation-case routes fail
+// closed unavailable rather than blocking AF startup, mirroring
+// buildWorkflowReadDeps.
+func buildRemediationCaseDeps(deps *backendDeps, logger logr.Logger) {
+	if deps.k8sPolicyClient == nil {
+		logger.Error(nil, "bounded K8s policy-read client unavailable — Console remediation case reads will be unavailable (#2757)")
+		return
+	}
+	source, err := remediationcase.NewKubernetesSource(deps.k8sPolicyClient)
+	if err != nil {
+		logger.Error(err, "Console remediation case source creation failed — Console remediation case reads will be unavailable (#2757)")
+		return
+	}
+	deps.RemediationCaseRequestSource = source
+	logger.Info("Console remediation case source initialized over RemediationRequest CRDs (#2757)")
 }
 
 // buildScopeCheckerDeps wires the ADR-053/#2025 scope checker used by
