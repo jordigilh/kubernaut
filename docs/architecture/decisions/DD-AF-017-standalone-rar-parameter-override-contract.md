@@ -89,6 +89,7 @@ structured parameter-only object.
 ```json
 {
   "rar_name": "rar-example",
+  "review_token": "v1:<64-hex reviewed-instance-and-content digest>",
   "decision": "Approved",
   "reason": "Reviewed the proposed parameter change",
   "workflow_override": {
@@ -174,8 +175,17 @@ The RR-derived RAR name identifies the reviewed immutable spec. Kubernetes
 `resourceVersion` guards concurrent status updates; no separate selection
 revision is required.
 
+`review_token` is required and is returned by `kubernaut_get_approval_request`
+(#2760, DD-AF-018). It binds the decision to the exact RAR instance
+(`metadata.uid`) and reviewed spec content, closing the read-to-write window
+where a delete/recreate under the same name would otherwise be decided against
+unseen content. A missing or malformed token is an input validation denial; a
+mismatch is a stale-review denial.
+
 The RAR is the single RO-created request for its RR; the RR-derived name is
-the review identifier and AF does not require a RAR UID. The creation and
+the human-facing review identifier. AF carries no reviewer-facing UID field, but
+the required `review_token` binds the decision to the instance UID internally
+(#2760, DD-AF-018), so a same-name replacement cannot be decided. The creation and
 missing-request lifecycle is enforced by ADR-076: an `AlreadyExists` collision or a
 missing RAR after approval begins fails the RR and routes it to manual review,
 not a same-name replacement. Test this production boundary, including a retry

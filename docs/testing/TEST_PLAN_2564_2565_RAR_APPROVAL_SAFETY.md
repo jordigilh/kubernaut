@@ -67,7 +67,9 @@ acceptance rather than durable persistence.
   `ApprovalDecisionExpired` are system-only outcomes.
 - Kubernetes `resourceVersion` is the concurrency guard. Reviewer UID, opaque
   review token, content digest, selection revision, and full replacement-race
-  prevention are explicitly deferred residual risks.
+  prevention were explicitly deferred residual risks; #2760 now implements
+  instance+content binding as a required `review_token` on `kubernaut_approve`
+  under DD-AF-018 (see `docs/tests/2760/TEST_PLAN.md`).
 - RR cancellation fan-out, child shutdown, cancellation notification delivery,
   and cancellation parent finalizers belong to #2588, not this baseline.
 - `AuditRecorded` proves acceptance/enqueue into the shared buffer only. No test
@@ -90,7 +92,8 @@ acceptance rather than durable persistence.
 ### Out of scope
 
 - Reviewer UID/content/digest/revision binding or universal delete/recreate
-  protection; these remain explicit residual risks under the approved contract.
+  protection; these remain explicit residual risks for this baseline and are
+  implemented by #2760 / DD-AF-018 in a separate change.
 - RR cancellation propagation, cooperative child shutdown, cancellation
   notification delivery, and cancellation finalizer orchestration; owned by #2588.
 - #2570 parameter-only override expansion, workflow editing, or selection changes.

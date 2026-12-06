@@ -315,7 +315,7 @@ var _ = Describe("A2A Handler (E2E)", Label("e2e", "a2a"), func() {
 			if err == nil && obsSID != "" {
 				body := buildJSONRPC("met04-rbac-deny", "tools/call", map[string]interface{}{
 					"name":      "kubernaut_approve",
-					"arguments": map[string]interface{}{"rar_name": "x", "decision": "Approved"},
+					"arguments": map[string]interface{}{"rar_name": "x", "decision": "Approved", "review_token": "v1:" + strings.Repeat("0", 64)},
 				})
 				_, _, _ = mcpPOST(obsToken, obsSID, body)
 			}

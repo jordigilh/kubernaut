@@ -11,6 +11,7 @@ import (
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
+	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/remediationrequest"
 )
 
@@ -52,6 +53,11 @@ var ErrK8sUnavailable = errors.New("kubernetes cluster is not available — cont
 
 // ErrInvalidInput indicates input validation failed (RFC 1123, empty fields, etc.).
 var ErrInvalidInput = errors.New("invalid input")
+
+// ErrStaleReview indicates the approval decision does not name the RAR
+// instance and reviewed content the reviewer read (#2760, DD-AF-018). The wire
+// layer reports it as a denial, not as a retryable error.
+var ErrStaleReview = remediationapprovalrequest.ErrStaleReview
 
 // ErrResourceNotManaged indicates the target resource is outside Kubernaut's
 // management scope (ADR-053) — rejected before RR/session creation
