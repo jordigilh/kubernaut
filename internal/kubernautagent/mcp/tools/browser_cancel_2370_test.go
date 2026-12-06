@@ -41,7 +41,7 @@ import (
 // wrong-user rejection.
 var _ = Describe("UT-KA-2370: browser-safe cancellation contract", func() {
 	Describe("UT-KA-2370-003: repeated cancel after a successful cancel", func() {
-		It("releases exactly once and surfaces the typed not_found the AF route maps to idempotent success", func() {
+		It("releases exactly once and answers the retry from committed-cancel evidence (AVNb9)", func() {
 			sessionMgr := &mockSessionManager{
 				getDriverResult: &mcpinternal.InteractiveSession{
 					SessionID:     "sess-2370-repeat",
@@ -61,19 +61,33 @@ var _ = Describe("UT-KA-2370: browser-safe cancellation contract", func() {
 			Expect(out.Status).To(Equal("cancelled"))
 			Expect(sessionMgr.releaseCount()).To(Equal(1))
 
-			// The unload path may re-send the cancel: no active driver
-			// remains. KA's contract is the typed not_found error — AF's
-			// browser-safe route classifies it as the idempotent
-			// "already cancelled" 200, never as a server fault.
+			// The unload path may re-send the cancel after KA's reply was
+			// lost in transport: no active driver remains, but the
+			// committed-cancel evidence answers the retry with the
+			// idempotent success carrying the original session identity —
+			// the authoritative signal AF's retry finalizes on.
 			sessionMgr.isActive = false
-			_, err2 := tool.Handle(context.Background(), mcptools.InvestigateInput{
+			out2, err2 := tool.Handle(context.Background(), mcptools.InvestigateInput{
 				RRID: "rr-2370-repeat", Action: mcptools.ActionCancel,
 			}, alice)
-			Expect(err2).To(HaveOccurred())
-			var mcpErr *mcptools.MCPError
-			Expect(errors.As(err2, &mcpErr)).To(BeTrue())
-			Expect(mcpErr.Code).To(Equal("not_found"))
+			Expect(err2).NotTo(HaveOccurred(), "a committed cancel answers retries with success, not an error")
+			Expect(out2.Status).To(Equal("cancelled"))
+			Expect(out2.SessionID).To(Equal("sess-2370-repeat"))
 			Expect(sessionMgr.releaseCount()).To(Equal(1), "no second release may occur")
+		})
+
+		It("returns typed not_found when no cancel was ever committed (expiry, another driver)", func() {
+			sessionMgr := &mockSessionManager{isActive: false}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, &mockInvestigatorRunner{}, &mockContextReconstructor{}, mcptools.NopAutonomousManager{})
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID: "rr-2370-never", Action: mcptools.ActionCancel,
+			}, mcpinternal.UserInfo{Username: "alice"})
+			Expect(err).To(HaveOccurred())
+			var mcpErr *mcptools.MCPError
+			Expect(errors.As(err, &mcpErr)).To(BeTrue())
+			Expect(mcpErr.Code).To(Equal("not_found"),
+				"without committed-cancel evidence the investigation's own terminal record stands")
 		})
 	})
 

@@ -22,8 +22,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"sync"
-	"time"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -90,23 +88,7 @@ type ConsoleInvestigationCancelHandler struct {
 	finalizer  ISPhaseFinalizer
 	auditor    audit.Emitter
 	logger     logr.Logger
-
-	// attemptsMu/attempts track RRs for which this process dispatched a
-	// cancel to KA WITHOUT receiving a definitive typed denial — the cancel
-	// may have committed even though the reply was lost (transport error,
-	// 503). A later retry's typed not_found is then most plausibly our own
-	// committed-but-unacknowledged cancel, so the retry finalizes the IS
-	// (#2370 CodeRabbit round 3, AUrHP). Entries expire after
-	// cancelAttemptTTL and are cleared on definitive denials (KA provably
-	// did not commit) and on finalized outcomes.
-	attemptsMu sync.Mutex
-	attempts   map[string]time.Time
 }
-
-// cancelAttemptTTL bounds how long a lost-reply attempt can influence a
-// retry. The browser's unload retry storm spans seconds; ten minutes covers
-// reconnect-driven retries while keeping the map small.
-const cancelAttemptTTL = 10 * time.Minute
 
 // NewConsoleInvestigationCancelHandler constructs the Console
 // investigation-cancel route handler. A nil ka client or nil K8s reader is a
@@ -128,46 +110,7 @@ func NewConsoleInvestigationCancelHandler(client ka.MCPClient, reader crclient.C
 		finalizer:  finalizer,
 		auditor:    auditor,
 		logger:     logger.WithName("console-investigation-cancel"),
-		attempts:   make(map[string]time.Time),
 	}
-}
-
-// markCancelAttempt records that a cancel was dispatched to KA for rrID
-// before the outcome is known.
-func (h *ConsoleInvestigationCancelHandler) markCancelAttempt(rrID string) {
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
-	if h.attempts == nil {
-		h.attempts = make(map[string]time.Time)
-	}
-	// Prune expired entries so the map stays bounded by live attempts.
-	now := time.Now()
-	for id, at := range h.attempts {
-		if now.Sub(at) > cancelAttemptTTL {
-			delete(h.attempts, id)
-		}
-	}
-	h.attempts[rrID] = now
-}
-
-// clearCancelAttempt drops the marker on definitive non-commitment.
-func (h *ConsoleInvestigationCancelHandler) clearCancelAttempt(rrID string) {
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
-	delete(h.attempts, rrID)
-}
-
-// consumeCancelAttempt reports (and drops) whether this process dispatched
-// an unresolved cancel attempt for rrID.
-func (h *ConsoleInvestigationCancelHandler) consumeCancelAttempt(rrID string) bool {
-	h.attemptsMu.Lock()
-	defer h.attemptsMu.Unlock()
-	at, ok := h.attempts[rrID]
-	if !ok {
-		return false
-	}
-	delete(h.attempts, rrID)
-	return time.Since(at) <= cancelAttemptTTL
 }
 
 // consoleInvestigationCancelResponse is the success wire shape.
@@ -269,7 +212,6 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 		status = "cancelled"
 	}
 	h.emitAudit(r.Context(), user, rrID, result.SessionID, status, "success")
-	h.clearCancelAttempt(rrID)
 
 	// #2370 CodeRabbit F4: record the InvestigationSession as Cancelled
 	// after a successful authorized cancel — the route bypasses the MCP
@@ -329,10 +271,7 @@ func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWrit
 		case "session_active":
 			// SEC-CRIT-01 / AC-6: only the active driver may cancel. The
 			// session is unchanged; the other driver's identity is logged
-			// server-side only, never echoed to the caller. A definitive
-			// denial: KA did NOT commit our cancel, so a later not_found
-			// must not be attributed to us (#2370 CodeRabbit AUrHP).
-			h.clearCancelAttempt(rrID)
+			// server-side only, never echoed to the caller.
 			h.logger.Info("investigation cancellation rejected: caller is not the active driver",
 				"rr_id", rrID, "username", user.Username)
 			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
@@ -340,39 +279,24 @@ func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWrit
 			return
 		case "forbidden":
 			// KA-side RBAC denial (ErrCodeForbidden): fail closed as 403, not
-			// the generic 503 (#2370 review finding 7). Definitive
-			// non-commitment — clear the attempt marker (AUrHP).
-			h.clearCancelAttempt(rrID)
+			// the generic 503 (#2370 review finding 7).
 			h.logger.Info("investigation cancellation rejected: KA-side RBAC denial",
 				"rr_id", rrID, "username", user.Username)
 			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
 			h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "not authorized to cancel investigations")
 			return
 		case "not_found":
-			// No active driver session: already cancelled / terminal — the
-			// safe idempotent result (#2370). If this process previously
-			// dispatched a cancel whose reply was lost (AUrHP), that
-			// not_found is most plausibly our own committed cancel: finalize
-			// the IS now — a retry is the only repair path, because this
-			// branch is where a lost reply's retry lands. Without a prior
-			// attempt, the session ended without this request's
-			// cancellation (expiry, another driver) and is left to its own
-			// terminal record.
-			if h.consumeCancelAttempt(rrID) {
-				finalizeCtx, cancelFinalize := context.WithTimeout(context.WithoutCancel(r.Context()), tools.PooledToolCallTimeout)
-				defer cancelFinalize()
-				h.finalizeCancelled(finalizeCtx, rrID)
-			}
+			// No active driver session and NO committed-cancel evidence
+			// from KA (a committed cancel returns the idempotent success
+			// above, carrying the original session identity — #2370
+			// CodeRabbit AVNb9). The investigation ended without this
+			// request's cancellation (expiry, another driver) and keeps
+			// its own terminal record.
 			h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", "success")
 			h.writeCancelled(w, r, user, rrID, "", true)
 			return
 		}
 	}
-	// #2370 CodeRabbit round 3 (AUrHP): the outcome is UNKNOWN — KA may
-	// have committed the cancel before the transport failed (or returned a
-	// reply we could not parse). Mark the attempt so a retry's typed
-	// not_found finalizes the IS; that retry is the only repair path.
-	h.markCancelAttempt(rrID)
 	h.logger.Error(err, "investigation cancellation KA invocation failed (fail closed)", "rr_id", rrID)
 	h.emitAudit(r.Context(), user, rrID, "", "unavailable", "failure")
 	h.writeProblem(w, r, http.StatusServiceUnavailable, "Unavailable", "investigation cancellation unavailable")

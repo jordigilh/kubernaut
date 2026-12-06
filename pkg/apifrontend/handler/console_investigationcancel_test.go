@@ -407,8 +407,8 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		})
 	})
 
-	Describe("UT-AF-2370-026: a committed-but-unacknowledged cancel is finalized on retry (CodeRabbit AUrHP)", func() {
-		It("finalizes on the retry's not_found after a lost reply, and only then", func() {
+	Describe("UT-AF-2370-026: a committed cancel whose reply was lost is finalized on retry (CodeRabbit AUrHP/AVNb9)", func() {
+		It("finalizes when KA answers the retry from committed-cancel evidence, and only then", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
 
 			By("first attempt: KA commits but the reply is lost (transport error)")
@@ -417,32 +417,41 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 			Expect(response.Code).To(Equal(http.StatusServiceUnavailable))
 			Expect(finalizer.forceCalls).To(Equal(0), "an unacknowledged cancel must not finalize on the error path")
 
-			By("retry: KA reports no driver — our committed cancel is the cause")
+			By("retry: KA answers from its committed-cancel evidence (idempotent success)")
+			kaError = nil
+			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(response.Body.String()).To(ContainSubstring(`"idempotent":false`),
+				"KA's evidence-backed answer is a real success result")
+			Expect(finalizer.forceCalls).To(Equal(1),
+				"the retry is the only repair path for a lost cancel reply: it must finalize Cancelled")
+			Expect(finalizer.lastRR).To(Equal("rr-2370"))
+		})
+
+		It("does not finalize when KA reports not_found without committed-cancel evidence", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+
+			By("first attempt fails before KA receives the request")
+			kaError = fmt.Errorf("MCP call kubernaut_investigate: connection refused")
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusServiceUnavailable))
+
+			By("retry: the driver completed or expired on its own — KA has no cancel evidence")
 			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
 			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 			Expect(response.Code).To(Equal(http.StatusOK))
 			Expect(response.Body.String()).To(ContainSubstring(`"idempotent":true`))
-			Expect(finalizer.forceCalls).To(Equal(1),
-				"the retry is the only repair path for a lost cancel reply: it must finalize Cancelled")
-			Expect(finalizer.lastRR).To(Equal("rr-2370"))
-
-			By("a third request with no prior attempt: plain idempotent, no finalization")
-			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
-			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
-			Expect(response.Code).To(Equal(http.StatusOK))
-			Expect(finalizer.forceCalls).To(Equal(1),
-				"a session that ended without this request's cancellation keeps its own terminal record")
+			Expect(finalizer.forceCalls).To(Equal(0),
+				"an unresolved attempt is not proof of cancellation: the investigation's own terminal record stands")
 		})
 
-		It("does not attribute another driver's terminal state to us after a denial", func() {
+		It("does not finalize after a denial even when the driver later finishes", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
 
-			By("definitive denial: KA did not commit our cancel")
 			kaError = ka.NewToolError("session_active", "Investigation is being driven by another user")
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 			Expect(response.Code).To(Equal(http.StatusForbidden))
 
-			By("later not_found (the other driver finished): not our cancellation")
 			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
 			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 			Expect(response.Code).To(Equal(http.StatusOK))
