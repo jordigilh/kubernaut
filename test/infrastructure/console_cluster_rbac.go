@@ -101,25 +101,33 @@ func BindConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group str
 	return waitForConsoleClusterReaderRBAC(ctx, kubeconfigPath, group, writer)
 }
 
+// consoleReaderSARWaitTimeout bounds how long the capability SAR wait
+// polls before failing. The error message reports actual elapsed time
+// rather than this literal, because probe cycles can outlast it.
+const consoleReaderSARWaitTimeout = 60 * time.Second
+
 func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
 	clientset, err := getKubernetesClient(kubeconfigPath)
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for Console cluster reader RBAC verification: %w", err)
 	}
+	if len(consoleClusterReaderCapabilities) == 0 {
+		return fmt.Errorf("no Console cluster reader capabilities configured to verify for group %q", group)
+	}
+	start := time.Now()
+	deadline := start.Add(consoleReaderSARWaitTimeout)
 	// Probe every granted capability (not just the first): the role is one
 	// object applied atomically by `kubectl auth reconcile`, but asserting
 	// each capability SAR keeps the wait's success message proof that the
 	// full rule — including newly added capabilities — actually landed.
-	allowed := make(map[string]bool, len(consoleClusterReaderCapabilities))
-	for _, capability := range consoleClusterReaderCapabilities {
-		allowed[capability] = false
-	}
-	deadline := time.Now().Add(60 * time.Second)
+	// SAR API errors are kept distinct from plain denials so the timeout
+	// error does not misdiagnose a broken API as RBAC denial (the
+	// waitForDemoConsoleRBAC pattern).
+	var lastSARErr error
+	denied := make([]string, 0, len(consoleClusterReaderCapabilities))
 	for time.Now().Before(deadline) {
+		denied = denied[:0]
 		for _, capability := range consoleClusterReaderCapabilities {
-			if allowed[capability] {
-				continue
-			}
 			// Bound each SAR call so a stalled API request cannot outlast
 			// the wait deadline (the child context also inherits caller
 			// cancellation).
@@ -137,12 +145,17 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 				},
 			}, metav1.CreateOptions{})
 			cancel()
-			if sarErr == nil && result.Status.Allowed {
-				allowed[capability] = true
+			switch {
+			case sarErr != nil:
+				lastSARErr = sarErr
+				denied = append(denied, capability)
+			case result.Status.Allowed:
 				_, _ = fmt.Fprintf(writer, "  ✅ Console cluster-reader SAR verified for %s/%s\n", group, capability)
+			default:
+				denied = append(denied, capability)
 			}
 		}
-		if allCapabilitiesAllowed(allowed) {
+		if len(denied) == 0 {
 			return nil
 		}
 		select {
@@ -151,20 +164,10 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 		case <-time.After(2 * time.Second):
 		}
 	}
-	denied := make([]string, 0, len(allowed))
-	for _, capability := range consoleClusterReaderCapabilities {
-		if !allowed[capability] {
-			denied = append(denied, capability)
-		}
+	if lastSARErr != nil {
+		return fmt.Errorf("console cluster reader capability SARs not allowed for group %q after %s: %v (last SAR error: %w)",
+			group, time.Since(start).Round(time.Second), denied, lastSARErr)
 	}
-	return fmt.Errorf("console cluster reader capability SARs still denied after 60s for group %q: %v", group, denied)
-}
-
-func allCapabilitiesAllowed(allowed map[string]bool) bool {
-	for _, ok := range allowed {
-		if !ok {
-			return false
-		}
-	}
-	return true
+	return fmt.Errorf("console cluster reader capability SARs still denied for group %q after %s: %v",
+		group, time.Since(start).Round(time.Second), denied)
 }

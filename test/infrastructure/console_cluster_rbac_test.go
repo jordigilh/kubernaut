@@ -109,7 +109,7 @@ var _ = Describe("Console cluster-reader RBAC manifest (UT-INFRA-2782-001)", fun
 // harness-owned bindings -- the fleet E2E lane bootstrap and the manual
 // make target. Runtime dispatch proof is the SAR wait inside
 // BindConsoleClusterReaderRBAC itself.
-var consoleClusterReaderWiringCallPattern = regexp.MustCompile(`(?m)^\s*(if err := )?(infrastructure\.)?BindConsoleClusterReaderRBAC\(`)
+var consoleClusterReaderWiringCallPattern = regexp.MustCompile(`(?m)^\s*((if err := )|(defer\s+))?(infrastructure\.)?BindConsoleClusterReaderRBAC\(`)
 
 var _ = Describe("Console cluster-reader RBAC wiring (UT-INFRA-2782-002)", func() {
 	It("the fleet E2E lane bootstrap applies the bindings", func() {
