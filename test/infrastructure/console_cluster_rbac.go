@@ -125,8 +125,10 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 	// waitForDemoConsoleRBAC pattern).
 	var lastSARErr error
 	denied := make([]string, 0, len(consoleClusterReaderCapabilities))
+	verified := make(map[string]bool, len(consoleClusterReaderCapabilities))
 	for time.Now().Before(deadline) {
 		denied = denied[:0]
+		lastSARErr = nil
 		for _, capability := range consoleClusterReaderCapabilities {
 			// Bound each SAR call so a stalled API request cannot outlast
 			// the wait deadline (the child context also inherits caller
@@ -150,7 +152,13 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 				lastSARErr = sarErr
 				denied = append(denied, capability)
 			case result.Status.Allowed:
-				_, _ = fmt.Fprintf(writer, "  ✅ Console cluster-reader SAR verified for %s/%s\n", group, capability)
+				// Report each capability's first verification only, so retry
+				// cycles while other capabilities are still denied do not
+				// re-print the same ✅ line.
+				if !verified[capability] {
+					verified[capability] = true
+					_, _ = fmt.Fprintf(writer, "  ✅ Console cluster-reader SAR verified for %s/%s\n", group, capability)
+				}
 			default:
 				denied = append(denied, capability)
 			}
