@@ -773,3 +773,57 @@ func fpPostSignalToGateway(reason, podName, podNamespace string) string {
 		"Gateway response must include remediationRequestName for signal %q", reason)
 	return rrName
 }
+
+// fpFetchReviewToken reads the approval request through the deployed AF MCP
+// read tool and returns its reviewed-content binding token (#2760, DD-AF-018).
+// Approvals must carry it, so the E2E journey exercises the real read-then-
+// decide sequence.
+func fpFetchReviewToken(httpClient *http.Client, baseURL, token, sessionID, rarName, rpcID string) (string, error) {
+	body := fpBuildJSONRPC(rpcID, "tools/call", map[string]interface{}{
+		"name":      "kubernaut_get_approval_request",
+		"arguments": map[string]interface{}{"name": rarName},
+	})
+	raw, code, err := fpMCPPOST(httpClient, baseURL, token, sessionID, body)
+	if err != nil {
+		return "", fmt.Errorf("read approval request: %w", err)
+	}
+	if code != http.StatusOK {
+		return "", fmt.Errorf("read approval request returned HTTP %d: %s", code, raw)
+	}
+	payload := strings.TrimSpace(string(raw))
+	if strings.HasPrefix(payload, "event:") || strings.HasPrefix(payload, "data:") {
+		for _, line := range strings.Split(payload, "\n") {
+			if strings.HasPrefix(line, "data:") {
+				payload = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+				break
+			}
+		}
+	}
+	var response struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(payload), &response); err != nil {
+		return "", fmt.Errorf("decode approval read response: %w (raw: %s)", err, raw)
+	}
+	if response.Result.IsError {
+		return "", fmt.Errorf("approval read returned a tool error: %s", payload)
+	}
+	if len(response.Result.Content) == 0 {
+		return "", fmt.Errorf("approval read returned no content: %s", payload)
+	}
+	var read struct {
+		ReviewToken string `json:"review_token"`
+	}
+	if err := json.Unmarshal([]byte(response.Result.Content[0].Text), &read); err != nil {
+		return "", fmt.Errorf("decode approval read payload: %w", err)
+	}
+	if read.ReviewToken == "" {
+		return "", fmt.Errorf("approval read payload has no review_token")
+	}
+	return read.ReviewToken, nil
+}

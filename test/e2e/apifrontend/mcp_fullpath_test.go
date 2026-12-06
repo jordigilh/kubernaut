@@ -104,12 +104,15 @@ var _ = Describe("MCP Full-Path Validation (G1)", Label("e2e", "phase2", "g1"), 
 		Expect(err).NotTo(HaveOccurred())
 		approverSession, err := initMCPSession(approverTok)
 		Expect(err).NotTo(HaveOccurred())
+		reviewToken, err := fetchReviewToken(approverTok, approverSession, rarName, "mcp-full-04-read")
+		Expect(err).NotTo(HaveOccurred())
 		apBody := buildJSONRPC("mcp-full-04-approve", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve",
 			"arguments": map[string]interface{}{
-				"rar_name": rarName,
-				"decision": "Approved",
-				"reason":   "MCP G1 full-path E2E",
+				"rar_name":     rarName,
+				"decision":     "Approved",
+				"reason":       "MCP G1 full-path E2E",
+				"review_token": reviewToken,
 			},
 		})
 		araw, acode, err := mcpPOST(approverTok, approverSession, apBody)

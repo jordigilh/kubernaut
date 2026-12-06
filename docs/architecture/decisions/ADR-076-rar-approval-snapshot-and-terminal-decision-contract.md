@@ -2,7 +2,7 @@
 
 **Status**: 📋 Proposed — design-only, pending document review and merge
 **Date**: 2026-10-29
-**Version**: 1.0
+**Version**: 1.1
 **Confidence**: 90%
 **Deciders**: Project owner; API Frontend, Auth Webhook, AIAnalysis and RemediationOrchestrator maintainers
 
@@ -386,6 +386,21 @@ The AF review read and approval input use the RR-derived unique RAR name. The
 immutable RAR spec is the reviewed selection, and Kubernetes `resourceVersion`
 guards concurrent status updates. No separate selection revision is required.
 
+### Reviewed-content binding for the decision write (#2760, DD-AF-018)
+
+`resourceVersion` protects the write, not the read-to-write window: a RAR
+deleted and recreated under the same name resolves to a different instance, and
+a decision issued from the earlier read would apply to unreviewed content.
+
+The AF review read therefore returns an opaque `review_token` derived from the
+instance identity (`metadata.uid`) and the immutable spec content, and
+`kubernaut_approve` requires it. Missing or malformed tokens are input
+validation denials (SI-10, ASVS 5.0 2.2.1/2.2.2); a mismatch is a stale-review
+denial with a distinct audit `error_code` (SI-7, ASVS 5.0 2.2.3, SOC 2 CC7.2).
+The token excludes status, so status updates between review and decision do not
+invalidate a legitimate review. It is derived, never persisted: no CRD, RBAC,
+webhook or audit-payload change is introduced. See DD-AF-018.
+
 The final field set is derived from ADR-034, DD-AUDIT-003, BR-AUDIT-005,
 BR-AUDIT-006 and the applicable AU/AC/SI control objectives.
 
@@ -462,5 +477,5 @@ implementation remains deferred until the documents are reviewed and approved.
 
 ---
 
-**Document Version**: 1.0
-**Last Updated**: 2026-10-29
+**Document Version**: 1.1
+**Last Updated**: 2026-12-04

@@ -111,8 +111,11 @@ var _ = Describe("Approved parameter execution [E2E-2570-001]", Label("e2e", "fu
 		Expect(token).NotTo(BeEmpty())
 		session, err := fpInitMCPSessionExplicit(afHTTPClient, afBaseURL, token)
 		Expect(err).NotTo(HaveOccurred())
+		reviewToken, err := fpFetchReviewToken(afHTTPClient, afBaseURL, token, session, rarKey.Name, "e2e-2570-001-review")
+		Expect(err).NotTo(HaveOccurred())
 		body := fpBuildJSONRPC("e2e-2570-001", "tools/call", map[string]interface{}{"name": "kubernaut_approve", "arguments": map[string]interface{}{
 			"rar_name": rarKey.Name, "decision": "Approved", "workflow_override": map[string]interface{}{"parameters": map[string]string{"CONFIGMAP_NAME": alternate}},
+			"review_token": reviewToken,
 		}})
 		raw, code, err := fpMCPPOST(afHTTPClient, afBaseURL, token, session, body)
 		Expect(err).NotTo(HaveOccurred())

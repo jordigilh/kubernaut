@@ -93,10 +93,13 @@ var _ = Describe("Approval parameter denial [E2E-2570-002]", Label("e2e", "fullp
 		Expect(token).NotTo(BeEmpty())
 		sessionID, err := fpInitMCPSessionExplicit(afHTTPClient, afBaseURL, token)
 		Expect(err).NotTo(HaveOccurred())
+		reviewToken, err := fpFetchReviewToken(afHTTPClient, afBaseURL, token, sessionID, rarKey.Name, "e2e-2570-002-review")
+		Expect(err).NotTo(HaveOccurred())
 		body := fpBuildJSONRPC("e2e-2570-002", "tools/call", map[string]interface{}{
 			"name": "kubernaut_approve", "arguments": map[string]interface{}{
 				"rar_name": rarKey.Name, "decision": "Approved",
 				"workflow_override": map[string]interface{}{"parameters": map[string]string{"E2E_INVALID_NEW_PARAMETER": "invalid"}},
+				"review_token":      reviewToken,
 			},
 		})
 		raw, code, err := fpMCPPOST(afHTTPClient, afBaseURL, token, sessionID, body)
