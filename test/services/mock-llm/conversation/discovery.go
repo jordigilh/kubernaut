@@ -120,16 +120,19 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 		return unresolvedDiscovery("invalid list_workflows result")
 	}
 	if result.Pagination.HasNext && result.Pagination.NextCursor != "" {
-		// #2746 review r1 finding 3: the cursor belongs to the listing that
-		// produced it — after an action-type retry, that listing's action type
-		// can differ from the scenario's classified type, and KA's cursor is
-		// offset-based, so paging the classified listing with the retried
-		// cursor fetches the wrong page. Derive the action type from the
-		// latest list_workflows call event (adapters serialize the call
-		// arguments into the transcript), falling back to the classified type
-		// for older transcripts without decodable arguments.
+		// #2746 review r1 finding 3 + CodeRabbit: the cursor belongs to the
+		// listing that produced it — after an action-type retry, that
+		// listing's action type can differ from the scenario's classified
+		// type, and KA's cursor is offset-based, so paging the classified
+		// listing with the retried cursor fetches the wrong page. Pair the
+		// page request with the call that produced the cursor:
+		// OpenAI transcripts carry ToolCallID on both the call and the
+		// result, so the pairing is exact; Gemini events carry no IDs, where
+		// the explicit fallback is the latest list_workflows call event (the
+		// planner emits one call per response, so parallel listings are
+		// outside the protocol there).
 		return planDiscoveryTool(input.Transcript, listWorkflowsToolName, map[string]interface{}{
-			"action_type": latestListedActionType(input.Transcript, input.ActionType),
+			"action_type": actionTypeOwningCursor(input.Transcript, listResult, input.ActionType),
 			"page":        "next",
 			"cursor":      result.Pagination.NextCursor,
 		})
@@ -148,10 +151,47 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 	return unresolvedDiscovery("workflow target was not returned by list_workflows")
 }
 
+// actionTypeOwningCursor returns the action type of the list_workflows call
+// that produced the cursor-bearing result, following the CodeRabbit pairing
+// contract:
+//   - OpenAI transcripts: the result's ToolCallID identifies the producing
+//     call exactly, even when parallel listings interleave. A matched call
+//     with undecodable arguments falls back to the classified type (the
+//     cursor's owner is known, its action type is not).
+//   - Gemini transcripts (no IDs on either event): the explicit fallback is
+//     the latest list_workflows call event — the planner emits one call per
+//     response, so a result and the latest preceding call are the same
+//     listing under the protocol; parallel listings cannot arise from the
+//     planner itself.
+//
+// When no list_workflows call exists at all (planner-unit fixtures), the
+// classified type is used.
+func actionTypeOwningCursor(transcript DiscoveryTranscript, listResult DiscoveryEvent, classified string) string {
+	if listResult.ToolCallID != "" {
+		for _, event := range transcript.Events {
+			if event.Kind != DiscoveryToolCallEvent || event.ToolName != listWorkflowsToolName {
+				continue
+			}
+			if event.ToolCallID != listResult.ToolCallID {
+				continue
+			}
+			if actionType := decodePlannerActionTypeArgument(event.Payload); actionType != "" {
+				return actionType
+			}
+			// The producing call is identified but its arguments are not
+			// decodable — an older call's action type belongs to a different
+			// listing and must not be used.
+			return normalizedActionType(classified)
+		}
+	}
+	return latestListedActionType(transcript, classified)
+}
+
 // latestListedActionType returns the action type of the most recent
 // list_workflows call event, falling back to the classified type when the
 // transcript carries no decodable arguments (older transcripts and planner
-// unit fixtures).
+// unit fixtures). It is the Gemini-path fallback of actionTypeOwningCursor
+// (no event IDs on that wire); OpenAI pagination pairs by ToolCallID instead.
 //
 // Degradation note (#2746 review r2 finding 3): when the LATEST call event
 // exists but its arguments are undecodable, the cursor's owning listing is

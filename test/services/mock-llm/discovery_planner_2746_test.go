@@ -155,6 +155,30 @@ var _ = Describe("#2746: discovery planner intersects the catalog's action types
 				"the retry sequence must stop before KA's per-tool anomaly budget rejects it")
 		})
 
+		It("pairs the page request with the call that produced the cursor when parallel listings interleave (CodeRabbit)", func() {
+			callA := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolCallEvent, ToolName: listWorkflowsTool, ToolCallID: "call-a", Payload: `{"action_type":"RestartDeployment"}`}
+			callB := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolCallEvent, ToolName: listWorkflowsTool, ToolCallID: "call-b", Payload: `{"action_type":"RollbackDeployment"}`}
+			// Results arrive in the opposite order of the calls; the cursor
+			// belongs to call-b (RollbackDeployment).
+			resultA := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-a", Payload: `{"workflows":[],"pagination":{"hasNext":false}}`}
+			resultB := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-b", Payload: `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"rollback-cursor"}}`}
+
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callA, callB, resultA, resultB,
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
+			Expect(plan.ToolName).To(Equal(listWorkflowsTool))
+			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "rollback-cursor"))
+			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RollbackDeployment"),
+				"the ToolCallID pairing must bind the cursor to its producing listing, not the latest call event")
+		})
+
 		It("an empty actionTypes payload keeps the unresolved contract (UT-MOCK-2442-004 shape)", func() {
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
 				Transcript: transcript(

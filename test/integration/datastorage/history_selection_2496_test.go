@@ -178,7 +178,10 @@ var _ = Describe("#2496 authenticated history selection metadata", Label("integr
 			required, matched, rcaConfidence := true, true, .93
 			result := &katypes.InvestigationResult{
 				RCASummary: "Memory pressure", Severity: "high", Confidence: confidence, RCAConfidence: &rcaConfidence,
-				WorkflowID: "catalog-2496", WorkflowName: "increase-memory", WorkflowSelectionConfidence: &confidence,
+				// #2746: production typed selections carry completed_selected;
+				// the live-selection projection demotes unconfirmed selections.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+				WorkflowID:              "catalog-2496", WorkflowName: "increase-memory", WorkflowSelectionConfidence: &confidence,
 				WorkflowVersion: "1.0.0", ActionType: "IncreaseMemory", ExecutionBundle: "ghcr.io/kubernaut/increase-memory:1.0.0",
 				RepeatJustification:         &sharedtypes.RepeatJustification{EvidenceBasis: "New limit observed", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase limit"},
 				RepeatJustificationRequired: &required, PriorWorkflowMatch: &matched, RepeatValidationOutcome: "accepted",

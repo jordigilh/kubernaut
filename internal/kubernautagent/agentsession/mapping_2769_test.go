@@ -95,6 +95,8 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 
 		Expect(mapped.SelectedWorkflow).To(BeNil(),
 			"an unconfirmed stored selection must not produce SelectedWorkflow on the CRD boundary")
+		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeRCAIncomplete),
+			"#2746 CodeRabbit: a demoted selection must not keep workflow_selected — AA would surface an inconsistent investigation_inconclusive")
 		Expect(mapped.SelectionAssessment).NotTo(BeNil(),
 			"the stale proposal is preserved as the rejected-proposal assessment for audit context")
 		var assessment map[string]interface{}

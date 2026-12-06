@@ -421,7 +421,15 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
 		r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
-	case r.WorkflowID != "":
+	// #2746 (CodeRabbit): only a CONFIRMED selection may claim
+	// workflow_selected. A retained WorkflowID under a non-completed status
+	// (a stored-RCA short-circuit typed not_started/started) is demoted by
+	// demoteFailedSelection below — assigning workflow_selected here would
+	// leave the CRD reporting a selected workflow that is not present
+	// (SelectedWorkflow nil), which AA surfaces as an inconsistent
+	// investigation_inconclusive. The unconfirmed shape falls through to the
+	// review/no-match/default classification instead.
+	case r.WorkflowID != "" && r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedSelected:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowSelected
 	case r.InvestigationOutcome == katypes.InvestigationOutcomeProblemResolved:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeProblemResolved
