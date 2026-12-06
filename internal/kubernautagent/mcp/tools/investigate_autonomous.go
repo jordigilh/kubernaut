@@ -32,13 +32,18 @@ func (t *InvestigateTool) handleCancel(input InvestigateInput, user mcpinternal.
 	mu.Lock()
 	defer mu.Unlock()
 
+	// #2370: both no-driver lookups return the typed not_found MCPError —
+	// the plain ErrNoActiveSession was redacted by ErrorBoundary into an
+	// opaque internal_error on the MCP wire, leaving AF unable to
+	// distinguish "already terminal, nothing to cancel" (the browser-safe
+	// idempotent result) from a genuine server fault.
 	if !t.sessions.IsDriverActive(input.RRID) {
-		return InvestigateOutput{}, ErrNoActiveSession
+		return InvestigateOutput{}, ErrCodeNotFound
 	}
 
 	sess, err := t.sessions.GetDriver(input.RRID)
 	if err != nil || sess == nil {
-		return InvestigateOutput{}, ErrNoActiveSession
+		return InvestigateOutput{}, ErrCodeNotFound
 	}
 
 	// SEC-CRIT-01: Only the active driver may cancel the session.

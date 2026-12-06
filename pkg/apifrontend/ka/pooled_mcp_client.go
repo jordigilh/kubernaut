@@ -25,7 +25,8 @@ var terminalActions = map[string]bool{
 // MCP sessions. Sessions are keyed by (rr_id, username) and persist across
 // multiple tool calls within the same interactive investigation (#1306).
 //
-// Terminal actions (complete, cancel) automatically release the pooled session.
+// Terminal actions (complete, cancel) automatically release the pooled session
+// (cancel on every return path, complete on success only — see InvokeAction).
 // Non-terminal actions (takeover, message, status, discover_workflows) reuse
 // the existing session or create a new one via the pool factory.
 type PooledMCPClient struct {
@@ -68,8 +69,11 @@ func (c *PooledMCPClient) ListWorkflows(_ context.Context, _ ListWorkflowsArgs) 
 }
 
 // InvokeAction calls kubernaut_investigate with the given action via a pooled
-// MCP session. Terminal actions (complete, cancel) release the session after
-// a successful call.
+// MCP session. Terminal actions release the session after a successful call;
+// cancel additionally releases on error paths too (#2370: the browser-safe
+// unload retry must not leak pool entries when KA answers the retry with a
+// typed not_found), while complete retains the session on error so a
+// mid-investigation caller can retry on it.
 func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArgs) (*InvokeActionResult, error) {
 	identity := auth.UserIdentityFromContext(ctx)
 	if identity == nil {
@@ -92,6 +96,33 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	}
 
 	raw, err := c.callPooledTool(ctx, session, "kubernaut_investigate", argsMap, args.RRID, identity.Username)
+
+	// Terminal actions release the pooled entry on success, and the
+	// browser-safe cancel route (#2370 review finding 2) additionally
+	// releases cancel on EVERY return path: the unload path retries on
+	// pagehide, and KA legitimately answers the retry with a typed
+	// not_found (no active driver anymore). Before this fix the errored
+	// cancel leaked the pooled entry — and, when the entry had to be
+	// created fresh for the retry, a live KA MCP session — parked until
+	// the 10-minute IdleTTL eviction; repeated retries could then exhaust
+	// the pool's maxEntries and 503 the route. Release is idempotent and
+	// safe: the next call simply re-acquires (callPooledTool already
+	// re-acquires on stale sessions the same way).
+	//
+	// complete is deliberately NOT released on error (#2370 round-2
+	// review finding 1): a failed complete (session_active, transient
+	// internal_error) leaves the caller mid-investigation with a live
+	// session worth retrying on — destroying it here would churn the
+	// session and its EventRouter and race any concurrently in-flight
+	// same-user message call still using it.
+	if terminalActions[args.Action] && (err == nil || args.Action == "cancel") {
+		defer func() {
+			c.pool.Release(args.RRID, identity.Username)
+			c.logger.Info("pooled session released (terminal action)",
+				"rr_id", args.RRID, "action", args.Action)
+		}()
+	}
+
 	if err != nil {
 		return nil, err
 	}
@@ -99,12 +130,6 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	var result InvokeActionResult
 	if err := json.Unmarshal(raw, &result); err != nil {
 		return nil, fmt.Errorf("parse invoke_action response: %w", err)
-	}
-
-	if terminalActions[args.Action] {
-		c.pool.Release(args.RRID, identity.Username)
-		c.logger.Info("pooled session released (terminal action)",
-			"rr_id", args.RRID, "action", args.Action)
 	}
 
 	return &result, nil

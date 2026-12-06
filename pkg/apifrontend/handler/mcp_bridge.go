@@ -676,12 +676,22 @@ func toolErrorResult(text string) *mcp.CallToolResult {
 // checkRBAC verifies the user has permission to invoke the named tool via SAR.
 // Returns nil if allowed, or an error describing the denial.
 func checkRBAC(ctx context.Context, cfg *MCPBridgeConfig, toolName string) error {
-	user := auth.UserIdentityFromContext(ctx)
+	return authorizeConsoleTool(ctx, cfg.Authorizer, toolName, auth.UserIdentityFromContext(ctx))
+}
+
+// authorizeConsoleTool enforces the shared Console authorization gates —
+// the coarse-grained ConsoleAuthorizer check (#1919, AC-3/AC-6) followed by
+// the per-tool ToolAuthorizer SAR — for every surface that dispatches a
+// named tool on a user's behalf: the MCP bridge (checkRBAC) and the #2370
+// browser-safe Console investigation-cancel route. Extracted so the two
+// surfaces cannot drift (#2370 review finding 1: the cancel route
+// initially enforced only authentication).
+func authorizeConsoleTool(ctx context.Context, authorizer auth.ToolAuthorizer, toolName string, user *auth.UserIdentity) error {
 	if user == nil {
 		return fmt.Errorf("permission denied: authentication required to invoke %s", toolName)
 	}
 
-	if cfg.Authorizer == nil {
+	if authorizer == nil {
 		return fmt.Errorf("permission denied: no authorizer configured")
 	}
 
@@ -691,7 +701,7 @@ func checkRBAC(ctx context.Context, cfg *MCPBridgeConfig, toolName string) error
 	// cannot bypass it. Optional-interface type-assertion: authorizers that
 	// don't implement ConsoleAuthorizer (all pre-existing test doubles) skip
 	// this check and fall through to the per-tool check unchanged.
-	if ca, ok := cfg.Authorizer.(auth.ConsoleAuthorizer); ok {
+	if ca, ok := authorizer.(auth.ConsoleAuthorizer); ok {
 		consoleAllowed, cErr := ca.CheckConsoleAccess(ctx, user.Username, user.Groups)
 		if cErr != nil {
 			return fmt.Errorf("permission denied: console access check failed: %w", cErr)
@@ -701,7 +711,7 @@ func checkRBAC(ctx context.Context, cfg *MCPBridgeConfig, toolName string) error
 		}
 	}
 
-	allowed, err := cfg.Authorizer.Check(ctx, user.Username, user.Groups, toolName)
+	allowed, err := authorizer.Check(ctx, user.Username, user.Groups, toolName)
 	if err != nil {
 		return fmt.Errorf("permission denied: authorization check failed for %s: %w", toolName, err)
 	}

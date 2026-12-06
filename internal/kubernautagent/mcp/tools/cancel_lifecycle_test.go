@@ -18,6 +18,7 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 
 	"github.com/go-logr/logr"
@@ -228,6 +229,55 @@ var _ = Describe("#1654: CompleteHTTPSession completes ALL sibling sessions, not
 				"a successful user_driving completion must not be reported as a critical failure "+
 					"just because there was no sibling session left to force-complete (#1654)")
 		}
+	})
+})
+
+// #2370: cancel with no active driver must surface a TYPED not_found
+// MCPError, not the plain ErrNoActiveSession that ErrorBoundary redacts to
+// internal_error — AF's browser-safe cancellation route depends on this
+// wire-visible code to return the idempotent "already terminal" result.
+var _ = Describe("UT-KA-2370: handleCancel no-active-driver error typing (#2370)", func() {
+	It("UT-KA-2370-001: returns typed not_found when no driver session is active", func() {
+		sessionMgr := &mockSessionManager{isActive: false}
+
+		tool := mcptools.NewInvestigateTool(
+			sessionMgr,
+			&mockInvestigatorRunner{},
+			&mockContextReconstructor{},
+			mcptools.NopAutonomousManager{},
+		)
+
+		_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+			RRID:   "rr-2370-001",
+			Action: mcptools.ActionCancel,
+		}, mcpinternal.UserInfo{Username: "alice"})
+
+		Expect(err).To(HaveOccurred())
+		var mcpErr *mcptools.MCPError
+		Expect(errors.As(err, &mcpErr)).To(BeTrue(), "error should be *MCPError, got %T", err)
+		Expect(mcpErr.Code).To(Equal("not_found"))
+	})
+
+	It("UT-KA-2370-002: ErrorBoundary passes the no-driver cancel error through unredacted", func() {
+		sessionMgr := &mockSessionManager{isActive: false}
+
+		tool := mcptools.NewInvestigateTool(
+			sessionMgr,
+			&mockInvestigatorRunner{},
+			&mockContextReconstructor{},
+			mcptools.NopAutonomousManager{},
+		)
+
+		_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+			RRID:   "rr-2370-002",
+			Action: mcptools.ActionCancel,
+		}, mcpinternal.UserInfo{Username: "alice"})
+
+		boundaryErr := mcptools.ErrorBoundary(logr.Discard(), "kubernaut_investigate", err)
+		var mcpErr *mcptools.MCPError
+		Expect(errors.As(boundaryErr, &mcpErr)).To(BeTrue(),
+			"the boundary must not redact the typed no-driver cancel error")
+		Expect(mcpErr.Code).To(Equal("not_found"))
 	})
 })
 

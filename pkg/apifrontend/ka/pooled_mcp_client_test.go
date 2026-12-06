@@ -124,6 +124,100 @@ var _ = Describe("PooledMCPClient (#1306)", func() {
 				"cancel must release the pooled session")
 		})
 
+		It("UT-AF-2370-011: a terminal action that errors still releases the pooled session", func() {
+			// #2370 review finding 2: the browser-safe cancel route
+			// retries on unload, and KA legitimately answers the retry
+			// with a typed not_found (no active driver anymore). Before
+			// this fix the errored terminal action leaked the pooled
+			// entry — and each retry created a fresh KA MCP session that
+			// sat until IdleTTL eviction, a pool-capacity DoS vector.
+			pool := ka.NewKASessionPool(ka.PoolConfig{
+				Factory: func(_ context.Context) (ka.PoolSession, error) {
+					return &mockPoolSession{
+						callFn: func(_ context.Context, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+							action := ""
+							if args, ok := params.Arguments.(map[string]any); ok {
+								action, _ = args["action"].(string)
+							}
+							if action == "cancel" {
+								return &mcp.CallToolResult{
+									Content: []mcp.Content{&mcp.TextContent{Text: "not_found: No active investigation found for this remediation"}},
+									IsError: true,
+								}, nil
+							}
+							resp := map[string]any{"status": "active", "session_id": "sess-001"}
+							b, _ := json.Marshal(resp)
+							return &mcp.CallToolResult{
+								Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
+							}, nil
+						},
+					}, nil
+				},
+				MaxEntries: 10,
+				Logger:     logr.Discard(),
+			})
+			client := ka.NewPooledMCPClient(pool, logr.Discard())
+			ctx := ctxWithIdentity("alice", []string{"sre"})
+
+			_, err := client.InvokeAction(ctx, ka.InvokeActionArgs{
+				RRID: "ns/rr-001", Action: "takeover",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pool.Size()).To(Equal(1))
+
+			_, err = client.InvokeAction(ctx, ka.InvokeActionArgs{
+				RRID: "ns/rr-001", Action: "cancel",
+			})
+			Expect(err).To(HaveOccurred(), "the typed not_found must surface as an error to the caller")
+
+			Expect(pool.Size()).To(Equal(0),
+				"a terminal action that errors must still release its pooled entry (unload-retry leak)")
+		})
+
+		It("UT-AF-2370-012: a failed complete retains the pooled session for the retry (#2370 round-2 finding 1)", func() {
+			pool := ka.NewKASessionPool(ka.PoolConfig{
+				Factory: func(_ context.Context) (ka.PoolSession, error) {
+					return &mockPoolSession{
+						callFn: func(_ context.Context, params *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+							action := ""
+							if args, ok := params.Arguments.(map[string]any); ok {
+								action, _ = args["action"].(string)
+							}
+							if action == "complete" {
+								return &mcp.CallToolResult{
+									Content: []mcp.Content{&mcp.TextContent{Text: "internal_error: Internal service error"}},
+									IsError: true,
+								}, nil
+							}
+							resp := map[string]any{"status": "active", "session_id": "sess-001"}
+							b, _ := json.Marshal(resp)
+							return &mcp.CallToolResult{
+								Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
+							}, nil
+						},
+					}, nil
+				},
+				MaxEntries: 10,
+				Logger:     logr.Discard(),
+			})
+			client := ka.NewPooledMCPClient(pool, logr.Discard())
+			ctx := ctxWithIdentity("alice", []string{"sre"})
+
+			_, err := client.InvokeAction(ctx, ka.InvokeActionArgs{
+				RRID: "ns/rr-001", Action: "takeover",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(pool.Size()).To(Equal(1))
+
+			_, err = client.InvokeAction(ctx, ka.InvokeActionArgs{
+				RRID: "ns/rr-001", Action: "complete",
+			})
+			Expect(err).To(HaveOccurred(), "the transient complete failure must surface as an error")
+
+			Expect(pool.Size()).To(Equal(1),
+				"a failed complete keeps its pooled session: the caller is mid-investigation and will retry on it")
+		})
+
 		It("UT-AF-1306-007: different users get different sessions", func() {
 			client := ka.NewPooledMCPClient(pool, logr.Discard())
 
