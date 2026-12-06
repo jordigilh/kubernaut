@@ -407,6 +407,50 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		})
 	})
 
+	Describe("UT-AF-2370-026: a committed-but-unacknowledged cancel is finalized on retry (CodeRabbit AUrHP)", func() {
+		It("finalizes on the retry's not_found after a lost reply, and only then", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+
+			By("first attempt: KA commits but the reply is lost (transport error)")
+			kaError = fmt.Errorf("MCP call kubernaut_investigate: connection reset mid-reply")
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusServiceUnavailable))
+			Expect(finalizer.forceCalls).To(Equal(0), "an unacknowledged cancel must not finalize on the error path")
+
+			By("retry: KA reports no driver — our committed cancel is the cause")
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
+			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(response.Body.String()).To(ContainSubstring(`"idempotent":true`))
+			Expect(finalizer.forceCalls).To(Equal(1),
+				"the retry is the only repair path for a lost cancel reply: it must finalize Cancelled")
+			Expect(finalizer.lastRR).To(Equal("rr-2370"))
+
+			By("a third request with no prior attempt: plain idempotent, no finalization")
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
+			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(finalizer.forceCalls).To(Equal(1),
+				"a session that ended without this request's cancellation keeps its own terminal record")
+		})
+
+		It("does not attribute another driver's terminal state to us after a denial", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+
+			By("definitive denial: KA did not commit our cancel")
+			kaError = ka.NewToolError("session_active", "Investigation is being driven by another user")
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusForbidden))
+
+			By("later not_found (the other driver finished): not our cancellation")
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
+			response = cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(finalizer.forceCalls).To(Equal(0),
+				"a denied cancel must not be retroactively recorded as a cancellation")
+		})
+	})
+
 	Describe("UT-AF-2370-008: downstream failure fails closed", func() {
 		It("maps an unclassified KA error to 503 and audits the failure", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})

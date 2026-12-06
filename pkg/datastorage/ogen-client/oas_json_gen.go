@@ -11908,6 +11908,10 @@ func (s *ApifrontendAuthAccessDeniedPayloadEndpoint) Decode(d *jx.Decoder) error
 		*s = ApifrontendAuthAccessDeniedPayloadEndpointA2a
 	case ApifrontendAuthAccessDeniedPayloadEndpointMcp:
 		*s = ApifrontendAuthAccessDeniedPayloadEndpointMcp
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsole:
+		*s = ApifrontendAuthAccessDeniedPayloadEndpointConsole
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel:
+		*s = ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel
 	default:
 		*s = ApifrontendAuthAccessDeniedPayloadEndpoint(v)
 	}

@@ -3811,6 +3811,10 @@ func (s ApifrontendAuthAccessDeniedPayloadEndpoint) Validate() error {
 		return nil
 	case "mcp":
 		return nil
+	case "console":
+		return nil
+	case "console-investigation-cancel":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}

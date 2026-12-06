@@ -6805,7 +6805,7 @@ type ApifrontendAuthAccessDeniedPayload struct {
 	UserRole string `json:"user_role"`
 	// Roles that would grant access to this tool.
 	RequiredRoles []string `json:"required_roles"`
-	// Which protocol endpoint the request came through.
+	// Which protocol endpoint the request came through (a2a, mcp, or a Console route).
 	Endpoint ApifrontendAuthAccessDeniedPayloadEndpoint `json:"endpoint"`
 	// Denial reason (rbac_policy, token_expired, invalid_scope, etc.).
 	Reason OptString `json:"reason"`
@@ -6881,12 +6881,14 @@ func (s *ApifrontendAuthAccessDeniedPayload) SetReason(val OptString) {
 	s.Reason = val
 }
 
-// Which protocol endpoint the request came through.
+// Which protocol endpoint the request came through (a2a, mcp, or a Console route).
 type ApifrontendAuthAccessDeniedPayloadEndpoint string
 
 const (
-	ApifrontendAuthAccessDeniedPayloadEndpointA2a ApifrontendAuthAccessDeniedPayloadEndpoint = "a2a"
-	ApifrontendAuthAccessDeniedPayloadEndpointMcp ApifrontendAuthAccessDeniedPayloadEndpoint = "mcp"
+	ApifrontendAuthAccessDeniedPayloadEndpointA2a                        ApifrontendAuthAccessDeniedPayloadEndpoint = "a2a"
+	ApifrontendAuthAccessDeniedPayloadEndpointMcp                        ApifrontendAuthAccessDeniedPayloadEndpoint = "mcp"
+	ApifrontendAuthAccessDeniedPayloadEndpointConsole                    ApifrontendAuthAccessDeniedPayloadEndpoint = "console"
+	ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel ApifrontendAuthAccessDeniedPayloadEndpoint = "console-investigation-cancel"
 )
 
 // AllValues returns all ApifrontendAuthAccessDeniedPayloadEndpoint values.
@@ -6894,6 +6896,8 @@ func (ApifrontendAuthAccessDeniedPayloadEndpoint) AllValues() []ApifrontendAuthA
 	return []ApifrontendAuthAccessDeniedPayloadEndpoint{
 		ApifrontendAuthAccessDeniedPayloadEndpointA2a,
 		ApifrontendAuthAccessDeniedPayloadEndpointMcp,
+		ApifrontendAuthAccessDeniedPayloadEndpointConsole,
+		ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel,
 	}
 }
 
@@ -6903,6 +6907,10 @@ func (s ApifrontendAuthAccessDeniedPayloadEndpoint) MarshalText() ([]byte, error
 	case ApifrontendAuthAccessDeniedPayloadEndpointA2a:
 		return []byte(s), nil
 	case ApifrontendAuthAccessDeniedPayloadEndpointMcp:
+		return []byte(s), nil
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsole:
+		return []byte(s), nil
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -6917,6 +6925,12 @@ func (s *ApifrontendAuthAccessDeniedPayloadEndpoint) UnmarshalText(data []byte) 
 		return nil
 	case ApifrontendAuthAccessDeniedPayloadEndpointMcp:
 		*s = ApifrontendAuthAccessDeniedPayloadEndpointMcp
+		return nil
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsole:
+		*s = ApifrontendAuthAccessDeniedPayloadEndpointConsole
+		return nil
+	case ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel:
+		*s = ApifrontendAuthAccessDeniedPayloadEndpointConsoleInvestigationCancel
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
