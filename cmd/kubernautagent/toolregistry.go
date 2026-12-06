@@ -128,15 +128,7 @@ func registerPrometheusTools(reg *registry.Registry, cfg *kaconfig.Config, logge
 		}
 	}
 	promCfg.Transport = otelhttp.NewTransport(promBase)
-	promClient, promErr := promtools.NewClient(promCfg)
-	if promErr != nil {
-		logger.Error(promErr, "failed to create Prometheus client")
-		return
-	}
-	for _, t := range promtools.NewAllTools(promClient) {
-		reg.Register(t)
-	}
-	logger.Info("registered Prometheus tools", "count", len(promtools.AllToolNames))
+	registerToolSet(reg, logger, "Prometheus", promCfg, promtools.NewClient, promtools.NewAllTools, promtools.AllToolNames)
 }
 
 // registerAlertmanagerTools builds the Alertmanager client (with optional
@@ -151,15 +143,40 @@ func registerAlertmanagerTools(reg *registry.Registry, cfg *kaconfig.Config, log
 	if cfg.Integrations.Tools.Alertmanager.TLSCaFile != "" {
 		amCfg.Transport = buildTLSAwareTransport(cfg.Integrations.Tools.Alertmanager.TLSCaFile, logger, "Alertmanager")
 	}
-	amClient, amErr := amtools.NewClient(amCfg)
-	if amErr != nil {
-		logger.Error(amErr, "failed to create Alertmanager client")
+	registerToolSet(reg, logger, "Alertmanager", amCfg, amtools.NewClient, amtools.NewAllTools, amtools.AllToolNames)
+}
+
+// registerToolSet is the shared tail of registerPrometheusTools and
+// registerAlertmanagerTools (issue #1689): construct the integration's
+// client from its already-built ClientConfig, then register every tool it
+// exposes. Best-effort: on a client construction error it logs and returns
+// without registering anything, so a misconfigured integration never blocks
+// startup. label is the integration name used in both log messages
+// ("failed to create <label> client" / "registered <label> tools");
+// toolNames is the package's AllToolNames, whose length is logged as the
+// registered tool count.
+//
+// Transport selection stays in each caller on purpose: the two integrations
+// do not wire it the same way (Prometheus always wraps its transport in
+// otelhttp, Alertmanager does not), and this helper must not change either.
+func registerToolSet[Cfg, Client any](
+	reg *registry.Registry,
+	logger logr.Logger,
+	label string,
+	clientCfg Cfg,
+	newClient func(Cfg) (Client, error),
+	newTools func(Client) []tools.Tool,
+	toolNames []string,
+) {
+	client, err := newClient(clientCfg)
+	if err != nil {
+		logger.Error(err, "failed to create "+label+" client")
 		return
 	}
-	for _, t := range amtools.NewAllTools(amClient) {
+	for _, t := range newTools(client) {
 		reg.Register(t)
 	}
-	logger.Info("registered Alertmanager tools", "count", len(amtools.AllToolNames))
+	logger.Info("registered "+label+" tools", "count", len(toolNames))
 }
 
 // resolveAlignmentCheckConfig returns the effective AlignmentCheckConfig.
