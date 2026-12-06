@@ -51,6 +51,12 @@ var (
 
 	// ErrSessionExpired indicates the session TTL has been exceeded (SEC-04).
 	ErrSessionExpired = errors.New("session expired")
+	// ErrExpiryCleanupFailed is joined (multi-%w) with ErrSessionExpired
+	// when expireSession's Release fails: the session expired, but the
+	// lease/driver cleanup did NOT complete, so callers must not treat the
+	// session as gone (#2370 CodeRabbit F6). errors.Is matches both
+	// sentinels independently.
+	ErrExpiryCleanupFailed = errors.New("expiry cleanup failed")
 )
 
 const (
@@ -535,13 +541,25 @@ func (m *LeaseSessionManager) isInactivityExpired(entry *sessionEntry) bool {
 // expireSession releases sessionID for the given expiry reason, notifies
 // onSessionExpired if configured, and returns ErrSessionExpired for the
 // caller (GetDriver) to propagate.
+//
+// #2370 CodeRabbit F6: when Release itself fails (e.g. lease deletion
+// error), the driver entry stays registered — the session is NOT gone. The
+// returned error joins ErrExpiryCleanupFailed with ErrSessionExpired (both
+// match errors.Is) so cancel-path callers can distinguish "cleanly expired,
+// nothing to cancel" from "cleanup failed, session still held". The expiry
+// callback still fires regardless of the Release outcome.
 func (m *LeaseSessionManager) expireSession(sessionID, rrID, reason, logMsg string) error {
 	m.logger.Info(logMsg, "session_id", sessionID, "rr_id", rrID)
 	// Snapshot typed signal context before Release removes the session entry.
 	signalContext := m.GetSignalContext(sessionID)
-	_ = m.Release(sessionID, reason)
+	releaseErr := m.Release(sessionID, reason)
 	if m.onSessionExpired != nil {
 		m.onSessionExpired(sessionID, rrID, reason, signalContext)
+	}
+	if releaseErr != nil && !errors.Is(releaseErr, ErrSessionNotFound) {
+		m.logger.Error(releaseErr, "expiry cleanup failed; session remains registered",
+			"session_id", sessionID, "rr_id", rrID)
+		return fmt.Errorf("%w; %w: %w", ErrSessionExpired, ErrExpiryCleanupFailed, releaseErr)
 	}
 	return ErrSessionExpired
 }

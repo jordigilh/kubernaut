@@ -324,6 +324,40 @@ func (p *KASessionPool) Release(rrID, username string) {
 	}
 }
 
+// ReleaseIfOwner closes and removes the (rrID, username) entry only when it
+// still holds the given session (pointer identity, the same comparison
+// tryReuseCachedSession uses for stale eviction). #2370 CodeRabbit F1: a
+// delayed cancel that errored must not release a replacement session a
+// concurrent call parked in the pool after a stale eviction — the caller
+// only owns the session it actually used. Returns whether the entry was
+// released.
+func (p *KASessionPool) ReleaseIfOwner(rrID, username string, session PoolSession) bool {
+	key := poolKey{rrID: rrID, username: username}
+
+	p.mu.Lock()
+	entry, exists := p.entries[key]
+	if !exists || entry == nil || entry.session != session {
+		p.mu.Unlock()
+		return false
+	}
+	delete(p.entries, key)
+	p.mu.Unlock()
+
+	if entry.onRelease != nil {
+		entry.onRelease()
+	}
+	if entry.session != nil {
+		p.logger.Info("pool session released (owner-checked)",
+			"rr_id", rrID, "username", username, "mcp_session_id", entry.sessionID)
+		// closeSessionBounded, not a synchronous Close: the go-sdk's
+		// Close can wait up to 5s on the session-termination DELETE, and
+		// this runs in the failed-cancel response path (#2370 CodeRabbit
+		// round 2).
+		closeSessionBounded(entry.session, p.logger, entry.sessionID)
+	}
+	return true
+}
+
 // DrainAll closes all pooled sessions. Used during graceful shutdown (G14).
 func (p *KASessionPool) DrainAll(ctx context.Context) error {
 	p.mu.Lock()

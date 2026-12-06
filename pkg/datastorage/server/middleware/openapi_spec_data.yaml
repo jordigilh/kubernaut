@@ -7499,8 +7499,8 @@ components:
           description: Roles that would grant access to this tool
         endpoint:
           type: string
-          enum: [a2a, mcp]
-          description: Which protocol endpoint the request came through
+          enum: [a2a, mcp, console, console-investigation-cancel]
+          description: Which protocol endpoint the request came through (a2a, mcp, or a Console route)
         reason:
           type: string
           description: Denial reason (rbac_policy, token_expired, invalid_scope, etc.)

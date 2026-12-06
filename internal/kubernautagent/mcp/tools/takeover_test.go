@@ -425,7 +425,7 @@ var _ = Describe("kubernaut_investigate — Dynamic Takeover (PR4, BR-INTERACTIV
 		})
 	})
 
-	Describe("UT-KA-SESS-008: Message on completed session returns ErrNoActiveSession", func() {
+	Describe("UT-KA-SESS-008: Message on completed session returns a typed no-session error", func() {
 		It("should return structured not_driving error for message after session completes", func() {
 			sessMgr.driverActive = false
 			sessMgr.driverSession = nil

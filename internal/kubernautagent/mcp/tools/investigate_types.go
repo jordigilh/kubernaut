@@ -67,8 +67,12 @@ var (
 	// ErrInvalidAction indicates the action field is not a recognised value.
 	ErrInvalidAction = errors.New("invalid action")
 
-	// ErrNoActiveSession indicates no interactive session exists for the operation.
-	ErrNoActiveSession = errors.New("no active session for this remediation")
+	// ErrNoActiveSession was removed in #2370: handleCancel's no-driver
+	// path returns the typed ErrCodeNotFound instead, because this plain
+	// error was redacted by ErrorBoundary into an opaque internal_error
+	// on the MCP wire, leaving AF unable to distinguish "already
+	// terminal, nothing to cancel" (the browser-safe idempotent result)
+	// from a genuine server fault.
 
 	// ErrMissingRRID indicates rr_id was not provided.
 	ErrMissingRRID = errors.New("rr_id is required")

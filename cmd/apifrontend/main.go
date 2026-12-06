@@ -20,6 +20,7 @@ import (
 	"gopkg.in/yaml.v3"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/jordigilh/kubernaut/internal/version"
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
@@ -822,6 +823,11 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return handler.RouterConfig{}, nil, err
 	}
 
+	// #2370: browser-safe, idempotent interactive-investigation
+	// cancellation. A nil KA client or K8s reader is a valid construction —
+	// the route stays registered and fails closed unavailable.
+	consoleInvestigationCancelHandler := buildConsoleInvestigationCancelHandler(p, logger)
+
 	// #2766: Console execution-history and verification/outcome
 	// projection. Nil sources (bounded client unavailable, DS-less
 	// deployment) are valid constructions — the affected reads fail closed
@@ -840,20 +846,21 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 			AgentCardHandler: p.AgentCardHandler,
 			BackendContract:  handler.BackendContractConfig{Incarnation: p.BackendIncarnation},
 		},
-		AuthMiddleware:                p.AuthMiddleware,
-		PreAuthMiddleware:             p.PreAuthMW,
-		PostAuthMiddleware:            p.PostAuthMW,
-		ReadyChecker:                  handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, func() bool { return sessInfra.Healthy.isReady() }),
-		SSETracker:                    buildSSETracker(cfg, metricsReg),
-		StatusHandler:                 statusHandler,
-		ConsoleAccessHandler:          consoleAccessHandler,
-		ConsolePolicyReadHandler:      consolePolicyReadHandler,
-		ConsoleWorkflowReadHandler:    consoleWorkflowReadHandler,
-		ConsoleAuditLifecycleHandler:  consoleAuditLifecycleHandler,
-		ConsoleClusterReadHandler:     consoleClusterReadHandler,
-		ConsoleRemediationCaseHandler: consoleRemediationCaseHandler,
-		ConsoleExecutionReadHandler:   consoleExecutionReadHandler,
-		Draining:                      p.Draining,
+		AuthMiddleware:                    p.AuthMiddleware,
+		PreAuthMiddleware:                 p.PreAuthMW,
+		PostAuthMiddleware:                p.PostAuthMW,
+		ReadyChecker:                      handler.AllReady(func() bool { return !p.Draining.Load() }, p.DepsReady, p.AuthReady, func() bool { return sessInfra.Healthy.isReady() }),
+		SSETracker:                        buildSSETracker(cfg, metricsReg),
+		StatusHandler:                     statusHandler,
+		ConsoleAccessHandler:              consoleAccessHandler,
+		ConsolePolicyReadHandler:          consolePolicyReadHandler,
+		ConsoleWorkflowReadHandler:        consoleWorkflowReadHandler,
+		ConsoleAuditLifecycleHandler:      consoleAuditLifecycleHandler,
+		ConsoleClusterReadHandler:         consoleClusterReadHandler,
+		ConsoleRemediationCaseHandler:     consoleRemediationCaseHandler,
+		ConsoleInvestigationCancelHandler: consoleInvestigationCancelHandler,
+		ConsoleExecutionReadHandler:       consoleExecutionReadHandler,
+		Draining:                          p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
 	if err != nil {
@@ -1031,6 +1038,42 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 		return nil, fmt.Errorf("create Console remediation-case service: %w", err)
 	}
 	return handler.NewConsoleRemediationCaseHandler(remediationCaseService, logger), nil
+}
+
+// buildConsoleInvestigationCancelHandler constructs the #2370 browser-safe
+// investigation-cancellation handler from the wired seams: the pooled KA MCP
+// client (active-driver authorization stays KA-side, SEC-CRIT-01) and the
+// typed K8s client (RemediationRequest existence check; the cancel itself
+// always proceeds to KA so a terminal RR's still-active driver is
+// cancelled). Nil sources are valid constructions — the route stays
+// registered and fails closed unavailable, never a local fallback.
+func buildConsoleInvestigationCancelHandler(p routerBuildParams, logger logr.Logger) http.Handler {
+	var client ka.MCPClient
+	var reader crclient.Client
+	var finalizer handler.ISPhaseFinalizer
+	if p.HDeps.Backends != nil {
+		if p.HDeps.Backends.MCPClient != nil {
+			client = p.HDeps.Backends.MCPClient
+		}
+		if typed := p.HDeps.Backends.TypedClient(); typed != nil {
+			reader = typed
+		}
+	}
+	// #2370 CodeRabbit F4: same finalizer seam the MCP bridge uses —
+	// nil-guarded exactly like buildMCPHandler (mcp_a2a_handlers.go); the
+	// concrete *CRDSessionService implements the force variant.
+	if p.HDeps.SessInfra != nil && p.HDeps.SessInfra.SessionService != nil {
+		finalizer = p.HDeps.SessInfra.SessionService
+	}
+	return handler.NewConsoleInvestigationCancelHandler(
+		client,
+		reader,
+		p.HDeps.Cfg.Session.Namespace,
+		p.HDeps.Authorizer,
+		finalizer,
+		p.HDeps.Auditor,
+		logger,
+	)
 }
 
 // buildConsoleExecutionReadHandler constructs the #2766 Console
