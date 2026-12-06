@@ -1032,12 +1032,14 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 // buildConsoleInvestigationCancelHandler constructs the #2370 browser-safe
 // investigation-cancellation handler from the wired seams: the pooled KA MCP
 // client (active-driver authorization stays KA-side, SEC-CRIT-01) and the
-// typed K8s client (RemediationRequest existence + terminal-phase
-// short-circuit). Nil sources are valid constructions — the route stays
+// typed K8s client (RemediationRequest existence check; the cancel itself
+// always proceeds to KA so a terminal RR's still-active driver is
+// cancelled). Nil sources are valid constructions — the route stays
 // registered and fails closed unavailable, never a local fallback.
 func buildConsoleInvestigationCancelHandler(p routerBuildParams, logger logr.Logger) http.Handler {
 	var client ka.MCPClient
 	var reader crclient.Client
+	var finalizer handler.ISPhaseFinalizer
 	if p.HDeps.Backends != nil {
 		if p.HDeps.Backends.MCPClient != nil {
 			client = p.HDeps.Backends.MCPClient
@@ -1046,11 +1048,18 @@ func buildConsoleInvestigationCancelHandler(p routerBuildParams, logger logr.Log
 			reader = typed
 		}
 	}
+	// #2370 CodeRabbit F4: same finalizer seam the MCP bridge uses —
+	// nil-guarded exactly like buildMCPHandler (mcp_a2a_handlers.go); the
+	// concrete *CRDSessionService implements the force variant.
+	if p.HDeps.SessInfra != nil && p.HDeps.SessInfra.SessionService != nil {
+		finalizer = p.HDeps.SessInfra.SessionService
+	}
 	return handler.NewConsoleInvestigationCancelHandler(
 		client,
 		reader,
 		p.HDeps.Cfg.Session.Namespace,
 		p.HDeps.Authorizer,
+		finalizer,
 		p.HDeps.Auditor,
 		logger,
 	)

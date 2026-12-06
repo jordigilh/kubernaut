@@ -95,7 +95,7 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 		argsMap["message"] = args.Message
 	}
 
-	raw, err := c.callPooledTool(ctx, session, "kubernaut_investigate", argsMap, args.RRID, identity.Username)
+	raw, finalSession, err := c.callPooledToolSession(ctx, session, "kubernaut_investigate", argsMap, args.RRID, identity.Username)
 
 	// Terminal actions release the pooled entry on success, and the
 	// browser-safe cancel route (#2370 review finding 2) additionally
@@ -105,9 +105,7 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	// cancel leaked the pooled entry — and, when the entry had to be
 	// created fresh for the retry, a live KA MCP session — parked until
 	// the 10-minute IdleTTL eviction; repeated retries could then exhaust
-	// the pool's maxEntries and 503 the route. Release is idempotent and
-	// safe: the next call simply re-acquires (callPooledTool already
-	// re-acquires on stale sessions the same way).
+	// the pool's maxEntries and 503 the route.
 	//
 	// complete is deliberately NOT released on error (#2370 round-2
 	// review finding 1): a failed complete (session_active, transient
@@ -115,12 +113,26 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	// session worth retrying on — destroying it here would churn the
 	// session and its EventRouter and race any concurrently in-flight
 	// same-user message call still using it.
-	if terminalActions[args.Action] && (err == nil || args.Action == "cancel") {
-		defer func() {
-			c.pool.Release(args.RRID, identity.Username)
-			c.logger.Info("pooled session released (terminal action)",
-				"rr_id", args.RRID, "action", args.Action)
-		}()
+	//
+	// The cancel-on-error release is ownership-guarded (#2370 CodeRabbit
+	// F1): a concurrent stale eviction may have replaced the pool entry
+	// with a new session; releasing unconditionally would close that
+	// replacement. Only the session this call actually used is released.
+	if terminalActions[args.Action] {
+		if err == nil {
+			defer func() {
+				c.pool.Release(args.RRID, identity.Username)
+				c.logger.Info("pooled session released (terminal action)",
+					"rr_id", args.RRID, "action", args.Action)
+			}()
+		} else if args.Action == "cancel" {
+			defer func() {
+				if c.pool.ReleaseIfOwner(args.RRID, identity.Username, finalSession) {
+					c.logger.Info("pooled session released (terminal action)",
+						"rr_id", args.RRID, "action", args.Action)
+				}
+			}()
+		}
 	}
 
 	if err != nil {
@@ -231,6 +243,17 @@ func (c *PooledMCPClient) StartInvestigation(_ context.Context, _ StartInvestiga
 // acquired directly (never handed off from an investigate call) has no
 // router (RouterFor returns nil) and this is a no-op, matching prior behavior.
 func (c *PooledMCPClient) callPooledTool(ctx context.Context, session PoolSession, name string, args map[string]any, rrID, username string) (json.RawMessage, error) {
+	raw, _, err := c.callPooledToolSession(ctx, session, name, args, rrID, username)
+	return raw, err
+}
+
+// callPooledToolSession is callPooledTool with the final session used
+// (possibly the re-acquired one after a stale eviction) surfaced to the
+// caller. #2370 CodeRabbit F1: the cancel-on-error release must release
+// only the session this call actually used; when the re-acquire fails the
+// final session is the original (already-released) one, and the
+// ownership-guarded release is a safe no-op.
+func (c *PooledMCPClient) callPooledToolSession(ctx context.Context, session PoolSession, name string, args map[string]any, rrID, username string) (json.RawMessage, PoolSession, error) {
 	if c.emitEvent != nil {
 		if unsubscribe := c.attachPooledEventSubscription(ctx, rrID, username); unsubscribe != nil {
 			defer unsubscribe()
@@ -243,11 +266,12 @@ func (c *PooledMCPClient) callPooledTool(ctx context.Context, session PoolSessio
 		c.pool.Release(rrID, username)
 		newSession, acqErr := c.pool.Acquire(ctx, rrID, username)
 		if acqErr != nil {
-			return nil, fmt.Errorf("re-acquire MCP session after stale eviction: %w", acqErr)
+			return nil, session, fmt.Errorf("re-acquire MCP session after stale eviction: %w", acqErr)
 		}
 		raw, err = c.doCallTool(ctx, newSession, name, args)
+		session = newSession
 	}
-	return raw, err
+	return raw, session, err
 }
 
 // attachPooledEventSubscription returns call-scoped cleanup when no enclosing
@@ -317,6 +341,16 @@ func (c *PooledMCPClient) doCallTool(ctx context.Context, session PoolSession, n
 			if tc, ok := result.Content[0].(*mcp.TextContent); ok {
 				msg = security.RedactError(fmt.Errorf("%s", tc.Text))
 			}
+		}
+		// #2370 CodeRabbit F7: parse KA's "<code>: <message>" wire text
+		// into a typed ToolError when possible, so callers classify the
+		// actual tool error code instead of matching text anywhere in a
+		// (possibly transport-originated) error string. ToolError.Error()
+		// reproduces the exact previous wire text, so text-based
+		// consumers are unchanged; unparseable texts keep the generic
+		// error.
+		if te := ParseToolErrorText(msg); te != nil {
+			return nil, te
 		}
 		return nil, fmt.Errorf("kubernaut agent: %s", msg)
 	}

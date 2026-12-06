@@ -43,6 +43,16 @@ func (t *InvestigateTool) handleCancel(input InvestigateInput, user mcpinternal.
 
 	sess, err := t.sessions.GetDriver(input.RRID)
 	if err != nil || sess == nil {
+		// #2370 CodeRabbit F6: a cleanly-expired session (or a missing
+		// driver) is the typed not_found the browser-safe route maps to
+		// the idempotent result. An expiry whose cleanup FAILED (lease
+		// delete error, driver still registered) must never masquerade
+		// as "nothing to cancel" — propagate it so ErrorBoundary redacts
+		// it to internal_error and AF fails closed (503) instead of a
+		// false idempotent 200.
+		if err != nil && errors.Is(err, mcpinternal.ErrExpiryCleanupFailed) {
+			return InvestigateOutput{}, fmt.Errorf("cancel: load driver session: %w", err)
+		}
 		return InvestigateOutput{}, ErrCodeNotFound
 	}
 

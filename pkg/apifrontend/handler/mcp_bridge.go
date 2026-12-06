@@ -43,6 +43,17 @@ type ISPhaseFinalizer interface {
 	FinalizeSessionByRR(ctx context.Context, rrNamespace, rrName string, phase isv1alpha1.SessionPhase) error
 }
 
+// ISPhaseForceFinalizer is the stronger finalization contract the #2370
+// browser-safe cancel route needs: a successful user cancellation records
+// Cancelled even over a racing terminal write (Completed), which
+// FinalizeSessionByRR deliberately skips. Implemented by
+// session.CRDSessionService (ForceFinalizeSessionsByRR); callers fall back
+// to plain ISPhaseFinalizer when the concrete finalizer does not implement
+// the force variant.
+type ISPhaseForceFinalizer interface {
+	ForceFinalizeSessionsByRR(ctx context.Context, rrNamespace, rrName string, phase isv1alpha1.SessionPhase) error
+}
+
 // ISSessionInitializer creates an IS CRD for interactive investigation flows.
 // Implemented by session.CRDSessionService.
 type ISSessionInitializer interface {

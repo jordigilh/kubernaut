@@ -19,6 +19,7 @@ package tools_test
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -97,6 +98,44 @@ var _ = Describe("UT-KA-2370: browser-safe cancellation contract", func() {
 			Expect(mcpErr.Code).To(Equal("session_active"))
 			Expect(sessionMgr.releaseCount()).To(Equal(0), "wrong-user cancel must not change session state")
 			Expect(sessionMgr.releasedReason).To(BeEmpty())
+		})
+	})
+
+	Describe("UT-KA-2370-006: cancel distinguishes clean expiry from failed expiry cleanup (CodeRabbit F6)", func() {
+		It("propagates an expiry-cleanup failure instead of returning not_found", func() {
+			expiryErr := fmt.Errorf("%w; %w: %w",
+				mcpinternal.ErrSessionExpired,
+				mcpinternal.ErrExpiryCleanupFailed,
+				errors.New("delete lease for session: etcd unavailable"))
+			sessionMgr := &mockSessionManager{isActive: true, getDriverErr: expiryErr}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, &mockInvestigatorRunner{}, &mockContextReconstructor{}, mcptools.NopAutonomousManager{})
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID: "rr-2370-cleanup-failed", Action: mcptools.ActionCancel,
+			}, mcpinternal.UserInfo{Username: "alice"})
+
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, mcpinternal.ErrExpiryCleanupFailed)).To(BeTrue(),
+				"a failed cleanup (driver still registered) must surface as an error")
+			var mcpErr *mcptools.MCPError
+			Expect(errors.As(err, &mcpErr)).To(BeFalse(),
+				"the cleanup failure must NOT be the typed not_found the AF route maps to idempotent success")
+			Expect(sessionMgr.releaseCount()).To(Equal(0))
+		})
+
+		It("maps a clean expiry to the typed not_found idempotent result", func() {
+			sessionMgr := &mockSessionManager{isActive: true, getDriverErr: mcpinternal.ErrSessionExpired}
+
+			tool := mcptools.NewInvestigateTool(sessionMgr, &mockInvestigatorRunner{}, &mockContextReconstructor{}, mcptools.NopAutonomousManager{})
+			_, err := tool.Handle(context.Background(), mcptools.InvestigateInput{
+				RRID: "rr-2370-clean-expiry", Action: mcptools.ActionCancel,
+			}, mcpinternal.UserInfo{Username: "alice"})
+
+			Expect(err).To(HaveOccurred())
+			var mcpErr *mcptools.MCPError
+			Expect(errors.As(err, &mcpErr)).To(BeTrue())
+			Expect(mcpErr.Code).To(Equal("not_found"),
+				"a cleanly expired session is the safe idempotent result")
 		})
 	})
 })

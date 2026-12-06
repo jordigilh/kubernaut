@@ -91,10 +91,20 @@ action=cancel` handler, so all existing semantics are unchanged:
 
 ## Idempotency
 
-- A terminal RemediationRequest short-circuits to the idempotent 200
-  without a KA round trip.
 - KA returns a typed `not_found` tool error when no active driver session
   exists (the pre-#2370 plain error was redacted to an opaque
-  `internal_error` on the MCP wire); the route classifies it as the
-  idempotent "already cancelled" 200. `rr_not_found` is classified
-  separately as 404.
+  `internal_error` on the MCP wire); the route classifies it — via the
+  typed tool-error code, never raw text — as the idempotent "already
+  cancelled" 200. `rr_not_found` is classified separately as 404. Transport
+  failures can never classify as idempotent success (fail-closed 503).
+- A terminal RemediationRequest is **not** short-circuited: its interactive
+  driver may still be active and is cancelled like any other; with no
+  driver the request still lands on the idempotent 200 above.
+- A successful cancel force-finalizes the RR's InvestigationSession(s) to
+  `Cancelled`, winning races against a reconciler-written `Completed`
+  (original terminal timestamps preserved; the phase change is audited).
+  Denials and idempotent outcomes leave sessions unchanged.
+- Every outcome is audited (`ka.result_received` with the RR as the
+  correlation ID; failures record a failure outcome) and the KA invocation,
+  RR read, and pooled-session handling are bounded by the pooled
+  tool-call timeout.

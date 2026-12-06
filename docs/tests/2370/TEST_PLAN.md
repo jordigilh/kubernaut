@@ -34,7 +34,7 @@ cannot perform. This plan covers the upstream browser-safe contract.
 | UT-AF-2370-001 | UT | `pkg/apifrontend/handler/console_investigationcancel_test.go` | Authenticated success | 200 cancelled, KA invoked with rr_id + action=cancel, `ka.result_received` audit emitted |
 | UT-AF-2370-002 | UT | same | Wrong user (KA `session_active`) | 403, other driver's identity not echoed, failure audited |
 | UT-AF-2370-003 | UT | same | Unknown RR | 404 without invoking KA |
-| UT-AF-2370-004 | UT | same | Terminal RR | 200 idempotent short-circuit, KA not called, audited |
+| UT-AF-2370-004 | UT | same | Terminal RR (driver active / no driver) | Active driver cancelled (KA invoked, IS finalized); no driver → idempotent 200 |
 | UT-AF-2370-005 | UT | same | Repeated cancellation (KA typed `not_found`) | 200 idempotent; KA `rr_not_found` still 404 |
 | UT-AF-2370-006 | UT | same | Unauthenticated | 401 |
 | UT-AF-2370-007 | UT | same | Malformed rr_id / any query parameter | 400 (SI-10) |
@@ -42,6 +42,15 @@ cannot perform. This plan covers the upstream browser-safe contract.
 | UT-AF-2370-009 | UT | same | Tool-SAR / console-access / nil-authorizer denial | 403 before the RR read (no existence oracle), `auth.access_denied` audited |
 | UT-AF-2370-010 | UT | same | KA `forbidden` RBAC denial | 403, not the generic 503 |
 | UT-AF-2370-011 | UT | `pkg/apifrontend/ka/pooled_mcp_client_test.go` | Terminal action errors (unload retry, typed `not_found`) | Pooled entry still released — no leak/DoS on retry storms |
+| UT-AF-2370-012 | UT | same | Failed complete retains its pooled session | Mid-investigation retry keeps the session |
+| UT-AF-2370-013 | UT | `pkg/apifrontend/handler/console_investigationcancel_test.go` | Transport error (no tool code) | 503 fail-closed, never idempotent 200 |
+| UT-AF-2370-014 | UT | same | IS finalization on success/denial/idempotent | Force-finalized Cancelled on success only; fallback to plain finalizer |
+| UT-AF-2370-015 | UT | `pkg/apifrontend/audit/store_adapter_2370_test.go` | ka.result_received failure outcome | Converted AuditEventRequest records failure + RR correlation |
+| UT-AF-2370-016 | UT | `pkg/apifrontend/ka/pool_owner_2370_test.go` | ReleaseIfOwner with replacement session | No-op for non-owner; releases owner |
+| UT-AF-2370-017 | UT | same | ToolError wire parsing | Codes parse; transport texts do not; wrapped unwrapping |
+| UT-AF-2370-018..020 | UT | `pkg/apifrontend/session/force_finalize_2370_test.go` | ForceFinalizeSessionsByRR | Completed→Cancelled override, CompletedAt preserved, audited; siblings; no-op |
+| UT-KA-2370-005 | UT | `internal/kubernautagent/mcp/expiry_cleanup_2370_test.go` | Expiry cleanup failure vs clean expiry | Double-wrapped sentinel; clean expiry keeps plain sentinel |
+| UT-KA-2370-006 | UT | `internal/kubernautagent/mcp/tools/browser_cancel_2370_test.go` | Cancel on expired session | Clean expiry → not_found; failed cleanup → propagated error |
 | IT-AF-2370-R01..R03 | IT | same | Router registration | POST route on the authenticated middleware tier; auth enforced; non-POST 405 |
 | IT-AF-2370-W01 | IT | `cmd/apifrontend/console_cancel_wiring_2370_test.go` | Production wiring through `buildRouterConfig` | 200 through the production router with wired seams (CHECKPOINT W) |
 | IT-AF-2370-W02 | IT | same | Nil seams | Route constructed, fails closed 503 |

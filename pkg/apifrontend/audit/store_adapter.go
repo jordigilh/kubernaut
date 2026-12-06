@@ -206,7 +206,13 @@ var failureEvents = map[EventType]bool{
 }
 
 func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
-	if e.Type == EventToolExecuted {
+	// EventToolExecuted carries tool_outcome directly. EventKAResultReceived
+	// honors it too (#2370 CodeRabbit F3): the browser-safe cancel route
+	// emits ka.result_received with tool_outcome=failure on KA rejections
+	// and downstream failures, and every pre-existing emitter sets
+	// tool_outcome=success (or omits it) — so failures are now recorded as
+	// failures while nothing else changes.
+	if e.Type == EventToolExecuted || e.Type == EventKAResultReceived {
 		switch detailStr(e.Detail, "tool_outcome") {
 		case "denied", "failure", "timeout":
 			return ogenclient.AuditEventRequestEventOutcomeFailure

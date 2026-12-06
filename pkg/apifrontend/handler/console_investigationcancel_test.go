@@ -31,9 +31,47 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/metrics"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 
+	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	rrv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 )
+
+// fakeCancelFinalizer implements both the plain and force finalizer
+// contracts for #2370 CodeRabbit F4 assertions.
+type fakeCancelFinalizer struct {
+	forceCalls int
+	plainCalls int
+	lastRR     string
+	lastPhase  isv1alpha1.SessionPhase
+}
+
+func (f *fakeCancelFinalizer) FinalizeSessionByRR(_ context.Context, _, rrName string, phase isv1alpha1.SessionPhase) error {
+	f.plainCalls++
+	f.lastRR = rrName
+	f.lastPhase = phase
+	return nil
+}
+
+func (f *fakeCancelFinalizer) ForceFinalizeSessionsByRR(_ context.Context, _, rrName string, phase isv1alpha1.SessionPhase) error {
+	f.forceCalls++
+	f.lastRR = rrName
+	f.lastPhase = phase
+	return nil
+}
+
+// plainCancelFinalizer implements only the plain contract, proving the
+// handler's fallback.
+type plainCancelFinalizer struct {
+	calls     int
+	lastPhase isv1alpha1.SessionPhase
+}
+
+func (f *plainCancelFinalizer) FinalizeSessionByRR(_ context.Context, _, _ string, phase isv1alpha1.SessionPhase) error {
+	f.calls++
+	f.lastPhase = phase
+	return nil
+}
 
 // #2370 (BR-API-022): browser-safe, idempotent interactive-investigation
 // cancellation. Unit tier proves the business contract of the route handler;
@@ -46,6 +84,7 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		kaError       error
 		auditor       *fakeAuditor
 		testUser      *auth.UserIdentity
+		finalizer     *fakeCancelFinalizer
 	)
 
 	newCancelHandler := func(withRR bool, rrPhase rrv1alpha1.RemediationPhase, authorizer auth.ToolAuthorizer) http.Handler {
@@ -54,6 +93,7 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		kaError = nil
 		auditor = &fakeAuditor{}
 		testUser = &auth.UserIdentity{Username: "sre@kubernaut.ai", Groups: []string{"sre"}}
+		finalizer = &fakeCancelFinalizer{}
 
 		typedClient := newBridgeTypedClient()
 		if withRR {
@@ -72,15 +112,18 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 				return &ka.InvokeActionResult{SessionID: "mcp-sess-2370", Status: "cancelled"}, nil
 			},
 		}
-		return handler.NewConsoleInvestigationCancelHandler(kaClient, typedClient, "kubernaut-system", authorizer, auditor, logr.Discard())
+		return handler.NewConsoleInvestigationCancelHandler(kaClient, typedClient, "kubernaut-system", authorizer, finalizer, auditor, logr.Discard())
 	}
 
 	cancelPost := func(h http.Handler, target string) *httptest.ResponseRecorder {
 		// PathValue only resolves through a ServeMux carrying the route
 		// pattern, so the handler is always exercised through its mux.
+		// requestid.Middleware mirrors the production router tier so the
+		// audit RequestID assertion (CodeRabbit F2) sees a real ID.
 		mux := http.NewServeMux()
-		mux.Handle("POST /api/v1/console/investigations/{rrID}/cancel", h)
+		mux.Handle("POST /api/v1/console/investigations/{rrID}/cancel", requestid.Middleware(h))
 		req := httptest.NewRequest(http.MethodPost, target, http.NoBody)
+		req.Header.Set("X-Request-ID", "req-2370-test")
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), testUser))
 		recorder := httptest.NewRecorder()
 		mux.ServeHTTP(recorder, req)
@@ -105,13 +148,14 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 			Expect(events[0].Detail["rr_id"]).To(Equal("rr-2370"))
 			Expect(events[0].Detail["result_type"]).To(Equal("cancelled"))
 			Expect(events[0].Detail["tool_outcome"]).To(Equal("success"))
+			Expect(events[0].CorrelationID).To(Equal("rr-2370"), "audit events must carry the RR correlation (CodeRabbit F2)")
 		})
 	})
 
 	Describe("UT-AF-2370-002: wrong user is rejected without changing the session", func() {
 		It("maps KA's session_active rejection to 403 and audits the failure", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
-			kaError = fmt.Errorf("kubernaut agent: session_active: Investigation is being driven by another user (map[driver:bob@example.com])")
+			kaError = ka.NewToolError("session_active", "Investigation is being driven by another user (map[driver:bob@example.com])")
 
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
@@ -134,26 +178,41 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		})
 	})
 
-	Describe("UT-AF-2370-004: terminal RR is a safe idempotent result", func() {
-		It("short-circuits to 200 idempotent without calling KA, audited like the KA-side idempotent path", func() {
+	Describe("UT-AF-2370-004: terminal RR still cancels an active driver (CodeRabbit F8)", func() {
+		It("invokes KA for a terminal RR and cancels the still-active driver", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseCompleted, &allowAllAuthorizer{})
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
 			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(response.Body.String()).To(ContainSubstring(`"status":"cancelled"`))
+			Expect(response.Body.String()).To(ContainSubstring(`"idempotent":false`))
+			Expect(invokedRRID).To(Equal("rr-2370"),
+				"a terminal RR's still-active interactive driver must be cancelled, not skipped")
+			Expect(finalizer.forceCalls).To(Equal(1), "a successful cancel must finalize the IS as Cancelled")
+		})
+
+		It("returns the idempotent 200 for a terminal RR with no driver (KA not_found)", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseCompleted, &allowAllAuthorizer{})
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
+
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+
+			Expect(response.Code).To(Equal(http.StatusOK))
 			Expect(response.Body.String()).To(ContainSubstring(`"idempotent":true`))
-			Expect(invokedRRID).To(BeEmpty(), "a terminal RR must not produce a KA cancellation round trip")
+			Expect(invokedRRID).To(Equal("rr-2370"))
+			Expect(finalizer.forceCalls).To(Equal(0), "no driver acted: no IS finalization on the idempotent path")
 			events := auditor.Events()
-			Expect(events).To(HaveLen(1), "the short-circuit must leave an audit trail (AU-2, #2370 review finding 3)")
-			Expect(events[0].Type).To(Equal(audit.EventKAResultReceived))
+			Expect(events).To(HaveLen(1))
 			Expect(events[0].Detail["status"]).To(Equal("already_cancelled"))
-			Expect(events[0].Detail["tool_outcome"]).To(Equal("success"))
+			Expect(events[0].CorrelationID).To(Equal("rr-2370"), "audit events must carry the RR correlation (CodeRabbit F2)")
+			Expect(events[0].RequestID).To(Equal("req-2370-test"), "audit events must carry the request correlation (CodeRabbit F2)")
 		})
 	})
 
 	Describe("UT-AF-2370-005: repeated cancellation is idempotent", func() {
 		It("maps KA's typed not_found no-active-driver error to 200 idempotent", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
-			kaError = fmt.Errorf("kubernaut agent: not_found: No active investigation found for this remediation")
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
 
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
@@ -167,7 +226,7 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 
 		It("still classifies KA's rr_not_found as 404, not idempotent success", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
-			kaError = fmt.Errorf("kubernaut agent: rr_not_found: RemediationRequest not found")
+			kaError = ka.NewToolError("rr_not_found", "RemediationRequest not found")
 
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
@@ -240,7 +299,7 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 	Describe("UT-AF-2370-010: KA-side RBAC denial maps to 403", func() {
 		It("classifies KA's forbidden error as 403, not the generic 503", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
-			kaError = fmt.Errorf("kubernaut agent: forbidden: Access denied: insufficient RBAC permissions")
+			kaError = ka.NewToolError("forbidden", "Access denied: insufficient RBAC permissions")
 
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
@@ -251,10 +310,72 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		})
 	})
 
+	Describe("UT-AF-2370-013: transport errors never classify as idempotent success (CodeRabbit F7)", func() {
+		It("maps a plain transport error containing no tool code to 503", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+			kaError = fmt.Errorf("MCP call kubernaut_investigate: connection refused by bearer-token transport")
+
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+
+			Expect(response.Code).To(Equal(http.StatusServiceUnavailable),
+				"a transport failure must fail closed, never the idempotent 200")
+			events := auditor.Events()
+			Expect(events).To(HaveLen(1))
+			Expect(events[0].Detail["tool_outcome"]).To(Equal("failure"))
+			Expect(events[0].Detail["status"]).To(Equal("unavailable"))
+		})
+	})
+
+	Describe("UT-AF-2370-014: successful cancel finalizes the IS as Cancelled (CodeRabbit F4)", func() {
+		It("force-finalizes the RR's session to Cancelled after a successful cancel", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(finalizer.forceCalls).To(Equal(1))
+			Expect(finalizer.lastRR).To(Equal("rr-2370"))
+			Expect(finalizer.lastPhase).To(Equal(isv1alpha1.SessionPhaseCancelled))
+			Expect(finalizer.plainCalls).To(Equal(0), "the force finalizer must be preferred when implemented")
+		})
+
+		It("does not finalize on denial or idempotent outcomes", func() {
+			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
+			kaError = ka.NewToolError("session_active", "Investigation is being driven by another user")
+			cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(finalizer.forceCalls).To(Equal(0), "a denied cancel must leave the session unchanged")
+
+			kaError = ka.NewToolError("not_found", "No active investigation found for this remediation")
+			cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+			Expect(finalizer.forceCalls).To(Equal(0), "the idempotent path performs no driver action to finalize")
+		})
+
+		It("falls back to the plain finalizer when the force variant is not implemented", func() {
+			auditor = &fakeAuditor{}
+			testUser = &auth.UserIdentity{Username: "sre@kubernaut.ai", Groups: []string{"sre"}}
+			plain := &plainCancelFinalizer{}
+			h := handler.NewConsoleInvestigationCancelHandler(
+				&ka.MockMCPClient{InvokeActionFn: func(_ context.Context, _ ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
+					return &ka.InvokeActionResult{SessionID: "mcp-sess-2370", Status: "cancelled"}, nil
+				}},
+				newBridgeTypedClient(rcRR("rr-2370")),
+				"kubernaut-system",
+				&allowAllAuthorizer{},
+				plain,
+				auditor,
+				logr.Discard(),
+			)
+			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
+
+			Expect(response.Code).To(Equal(http.StatusOK))
+			Expect(plain.calls).To(Equal(1))
+			Expect(plain.lastPhase).To(Equal(isv1alpha1.SessionPhaseCancelled))
+		})
+	})
+
 	Describe("UT-AF-2370-008: downstream failure fails closed", func() {
 		It("maps an unclassified KA error to 503 and audits the failure", func() {
 			h := newCancelHandler(true, rrv1alpha1.PhaseExecuting, &allowAllAuthorizer{})
-			kaError = fmt.Errorf("kubernaut agent: internal_error: Internal service error")
+			kaError = ka.NewToolError("internal_error", "Internal service error")
 
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 
@@ -267,7 +388,7 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 		It("fails closed 503 when the KA client is not wired", func() {
 			auditor = &fakeAuditor{}
 			testUser = &auth.UserIdentity{Username: "sre@kubernaut.ai"}
-			h := handler.NewConsoleInvestigationCancelHandler(nil, newBridgeTypedClient(rcRR("rr-2370")), "kubernaut-system", &allowAllAuthorizer{}, auditor, logr.Discard())
+			h := handler.NewConsoleInvestigationCancelHandler(nil, newBridgeTypedClient(rcRR("rr-2370")), "kubernaut-system", &allowAllAuthorizer{}, nil, auditor, logr.Discard())
 			response := cancelPost(h, "/api/v1/console/investigations/rr-2370/cancel")
 			Expect(response.Code).To(Equal(http.StatusServiceUnavailable))
 		})

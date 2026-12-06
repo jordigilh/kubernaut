@@ -56,8 +56,21 @@ func TestBuildRouterConfig_ConsoleInvestigationCancelHandler_Wired(t *testing.T)
 
 	invoked := false
 	kaClient := &ka.MockMCPClient{
-		InvokeActionFn: func(_ context.Context, args ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
+		InvokeActionFn: func(ctx context.Context, args ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
 			invoked = true
+			// #2370 CodeRabbit nitpick: assert the identity the route
+			// actually propagates to KA, not just that it was invoked.
+			identity := auth.UserIdentityFromContext(ctx)
+			if identity == nil {
+				t.Error("IT-AF-2370-W01: KA invocation carried no user identity")
+			} else {
+				if identity.Username != "alice" {
+					t.Errorf("IT-AF-2370-W01: expected alice's identity at KA, got %q", identity.Username)
+				}
+				if len(identity.Groups) == 0 || identity.Groups[0] != "sre" {
+					t.Errorf("IT-AF-2370-W01: expected alice's groups to propagate to KA, got %v", identity.Groups)
+				}
+			}
 			if args.RRID != "rr-2370-wired" || args.Action != "cancel" {
 				t.Errorf("IT-AF-2370-W01: expected cancel of rr-2370-wired, got %s/%s", args.Action, args.RRID)
 			}
@@ -71,7 +84,7 @@ func TestBuildRouterConfig_ConsoleInvestigationCancelHandler_Wired(t *testing.T)
 	params.HDeps.Backends.k8sTypedClient = typedClient
 	params.AuthMiddleware = func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(auth.WithUserIdentity(r.Context(), &auth.UserIdentity{Username: "alice"})))
+			next.ServeHTTP(w, r.WithContext(auth.WithUserIdentity(r.Context(), &auth.UserIdentity{Username: "alice", Groups: []string{"sre"}})))
 		})
 	}
 

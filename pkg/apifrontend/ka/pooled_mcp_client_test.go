@@ -169,6 +169,9 @@ var _ = Describe("PooledMCPClient (#1306)", func() {
 				RRID: "ns/rr-001", Action: "cancel",
 			})
 			Expect(err).To(HaveOccurred(), "the typed not_found must surface as an error to the caller")
+			te, isToolErr := ka.AsToolError(err)
+			Expect(isToolErr).To(BeTrue(), "the pooled client must surface KA's typed error code")
+			Expect(te.Code).To(Equal("not_found"))
 
 			Expect(pool.Size()).To(Equal(0),
 				"a terminal action that errors must still release its pooled entry (unload-retry leak)")

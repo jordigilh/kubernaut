@@ -22,12 +22,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
@@ -72,17 +72,20 @@ const (
 //     capability cannot cancel through a side door.
 //   - active-driver authorization is enforced KA-side (SEC-CRIT-01); a
 //     session_active rejection maps to 403 and leaves the session untouched.
-//   - already-terminal state is a safe idempotent result: a terminal
-//     RemediationRequest short-circuits, and KA's typed not_found
-//     no-active-driver error (the #2370 KA change — the pre-existing plain
-//     error was redacted by ErrorBoundary to an opaque internal_error) maps
-//     to 200 {"status":"cancelled","idempotent":true}.
+//   - already-terminal state is a safe idempotent result: KA's typed
+//     not_found no-active-driver error (the #2370 KA change — the
+//     pre-existing plain error was redacted by ErrorBoundary to an opaque
+//     internal_error) maps to 200 {"status":"cancelled","idempotent":true}.
+//     A terminal RemediationRequest is NOT short-circuited: its interactive
+//     driver may still be active and is cancelled like any other (#2370
+//     CodeRabbit F8).
 //   - unknown RR, malformed references, and downstream failures fail closed.
 type ConsoleInvestigationCancelHandler struct {
 	client     ka.MCPClient
 	reader     crclient.Client
 	namespace  string
 	authorizer auth.ToolAuthorizer
+	finalizer  ISPhaseFinalizer
 	auditor    audit.Emitter
 	logger     logr.Logger
 }
@@ -92,8 +95,10 @@ type ConsoleInvestigationCancelHandler struct {
 // valid construction — the route stays registered and fails closed
 // unavailable, mirroring the Console read-family nil-source contract. A nil
 // authorizer fails every request closed (403), mirroring checkRBAC's
-// "no authorizer configured" denial.
-func NewConsoleInvestigationCancelHandler(client ka.MCPClient, reader crclient.Client, namespace string, authorizer auth.ToolAuthorizer, auditor audit.Emitter, logger logr.Logger) http.Handler {
+// "no authorizer configured" denial. A nil finalizer skips IS finalization
+// (logged on success paths): the cancellation itself is the primary
+// contract, finalization is best-effort.
+func NewConsoleInvestigationCancelHandler(client ka.MCPClient, reader crclient.Client, namespace string, authorizer auth.ToolAuthorizer, finalizer ISPhaseFinalizer, auditor audit.Emitter, logger logr.Logger) http.Handler {
 	if logger.GetSink() == nil {
 		logger = logr.Discard()
 	}
@@ -102,6 +107,7 @@ func NewConsoleInvestigationCancelHandler(client ka.MCPClient, reader crclient.C
 		reader:     reader,
 		namespace:  namespace,
 		authorizer: authorizer,
+		finalizer:  finalizer,
 		auditor:    auditor,
 		logger:     logger.WithName("console-investigation-cancel"),
 	}
@@ -161,7 +167,13 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 	}
 
 	var rr remediationv1.RemediationRequest
-	if err := h.reader.Get(r.Context(), crclient.ObjectKey{Namespace: h.namespace, Name: rrID}, &rr); err != nil {
+	// #2370 CodeRabbit F5: bound the RR read with the same timeout the
+	// KA invocation uses — a stalled apiserver must not hang the unload
+	// request past the pooled tool-call budget. A deadline error follows
+	// the existing fail-closed 503 path.
+	readCtx, cancelRead := context.WithTimeout(r.Context(), tools.PooledToolCallTimeout)
+	defer cancelRead()
+	if err := h.reader.Get(readCtx, crclient.ObjectKey{Namespace: h.namespace, Name: rrID}, &rr); err != nil {
 		if apierrors.IsNotFound(err) {
 			h.writeProblem(w, r, http.StatusNotFound, "Not Found", "remediation case not found")
 			return
@@ -171,15 +183,13 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 		return
 	}
 
-	// A terminal RemediationRequest has nothing left to cancel: the safe
-	// idempotent result, without a pointless KA round trip. Audited like
-	// the KA-side idempotent path so every cancellation outcome leaves a
-	// trail (AU-2, #2370 review finding 3).
-	if tools.IsTerminalPhase(string(rr.Status.OverallPhase)) {
-		h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", "success")
-		h.writeCancelled(w, r, user, rrID, "", true)
-		return
-	}
+	// #2370 CodeRabbit F8: no terminal-RR short-circuit. An analyzing RR can
+	// time out (terminal OverallPhase) while its interactive driver is still
+	// active — returning success there would skip the requested
+	// cancellation. Every request proceeds to KA: an active driver is
+	// cancelled (even for a terminal RR), and no driver yields KA's typed
+	// not_found, which serveInvokeError maps to the idempotent 200. The RR
+	// read above remains purely the existence check (404, SI-10).
 
 	// Bound the KA invocation the same way every pooled tool call is
 	// bounded (tools.PooledToolCallTimeout): the socket write deadline set
@@ -202,47 +212,81 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 		status = "cancelled"
 	}
 	h.emitAudit(r.Context(), user, rrID, result.SessionID, status, "success")
+
+	// #2370 CodeRabbit F4: record the InvestigationSession as Cancelled
+	// after a successful authorized cancel — the route bypasses the MCP
+	// bridge, so the bridge's kubernaut_cancel finalization never runs.
+	// The force variant wins the race against a reconciler-written
+	// Completed; plain finalizers (test doubles) keep the skip-terminal
+	// semantics. Denials and idempotent outcomes never reach here: the
+	// session is left unchanged (or already terminal with no driver
+	// action to record). Best-effort: a finalization error is logged,
+	// never fails the 200.
+	h.finalizeCancelled(r.Context(), rrID)
+
 	h.writeCancelled(w, r, user, rrID, result.SessionID, false)
 }
 
-// serveInvokeError maps KA's typed MCP tool errors onto the browser-safe HTTP
-// contract. KA error codes cross the MCP wire as error-text prefixes
-// ("<code>: <message>"), the same delivery the reconnect path already relies
-// on ("not_driving" matching in tools.HandleReconnect). Classification is
-// anchored on the "<code>: " prefix (#2370 round-2 review finding 2), not a
-// bare substring, so a future message that merely embeds the word (e.g.
-// "resource not_found in cache") cannot misclassify. Order matters:
-// "rr_not_found: " is matched before the shorter "not_found: ".
-func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, rrID string, err error) {
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "rr_not_found: "):
-		h.writeProblem(w, r, http.StatusNotFound, "Not Found", "remediation case not found")
-	case strings.Contains(msg, "session_active: "):
-		// SEC-CRIT-01 / AC-6: only the active driver may cancel. The
-		// session is unchanged; the other driver's identity is logged
-		// server-side only, never echoed to the caller.
-		h.logger.Info("investigation cancellation rejected: caller is not the active driver",
-			"rr_id", rrID, "username", user.Username)
-		h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
-		h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "investigation is driven by another user")
-	case strings.Contains(msg, "forbidden: "):
-		// KA-side RBAC denial (ErrCodeForbidden): fail closed as 403, not
-		// the generic 503 (#2370 review finding 7).
-		h.logger.Info("investigation cancellation rejected: KA-side RBAC denial",
-			"rr_id", rrID, "username", user.Username)
-		h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
-		h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "not authorized to cancel investigations")
-	case strings.Contains(msg, "not_found: "):
-		// No active driver session: already cancelled / terminal — the
-		// safe idempotent result (#2370).
-		h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", "success")
-		h.writeCancelled(w, r, user, rrID, "", true)
-	default:
-		h.logger.Error(err, "investigation cancellation KA invocation failed (fail closed)", "rr_id", rrID)
-		h.emitAudit(r.Context(), user, rrID, "", "unavailable", "failure")
-		h.writeProblem(w, r, http.StatusServiceUnavailable, "Unavailable", "investigation cancellation unavailable")
+// finalizeCancelled transitions the RR's InvestigationSession(s) to
+// Cancelled, preferring the force finalizer when available.
+func (h *ConsoleInvestigationCancelHandler) finalizeCancelled(ctx context.Context, rrID string) {
+	if h.finalizer == nil {
+		h.logger.Info("investigation cancellation: no IS finalizer wired; skipping IS finalization",
+			"rr_id", rrID)
+		return
 	}
+	if ff, ok := h.finalizer.(ISPhaseForceFinalizer); ok {
+		if err := ff.ForceFinalizeSessionsByRR(ctx, h.namespace, rrID, isv1alpha1.SessionPhaseCancelled); err != nil {
+			h.logger.Error(err, "IS CRD forced cancellation finalization failed (best-effort)", "rr_id", rrID)
+		}
+		return
+	}
+	if err := h.finalizer.FinalizeSessionByRR(ctx, h.namespace, rrID, isv1alpha1.SessionPhaseCancelled); err != nil {
+		h.logger.Error(err, "IS CRD cancellation finalization failed (best-effort)", "rr_id", rrID)
+	}
+}
+
+// serveInvokeError maps KA's typed MCP tool errors onto the browser-safe HTTP
+// contract. Classification uses the typed *ka.ToolError the pooled client
+// builds from KA's "<code>: <message>" wire format (#2370 CodeRabbit F7) —
+// transport errors are never ToolErrors, so they can only reach the
+// fail-closed default, never the idempotent-success branch. Order matters:
+// rr_not_found is matched before the shorter not_found code.
+func (h *ConsoleInvestigationCancelHandler) serveInvokeError(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, rrID string, err error) {
+	toolErr, isToolErr := ka.AsToolError(err)
+	if isToolErr {
+		switch toolErr.Code {
+		case "rr_not_found":
+			h.writeProblem(w, r, http.StatusNotFound, "Not Found", "remediation case not found")
+			return
+		case "session_active":
+			// SEC-CRIT-01 / AC-6: only the active driver may cancel. The
+			// session is unchanged; the other driver's identity is logged
+			// server-side only, never echoed to the caller.
+			h.logger.Info("investigation cancellation rejected: caller is not the active driver",
+				"rr_id", rrID, "username", user.Username)
+			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
+			h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "investigation is driven by another user")
+			return
+		case "forbidden":
+			// KA-side RBAC denial (ErrCodeForbidden): fail closed as 403, not
+			// the generic 503 (#2370 review finding 7).
+			h.logger.Info("investigation cancellation rejected: KA-side RBAC denial",
+				"rr_id", rrID, "username", user.Username)
+			h.emitAudit(r.Context(), user, rrID, "", "rejected", "failure")
+			h.writeProblem(w, r, http.StatusForbidden, "Forbidden", "not authorized to cancel investigations")
+			return
+		case "not_found":
+			// No active driver session: already cancelled / terminal — the
+			// safe idempotent result (#2370).
+			h.emitAudit(r.Context(), user, rrID, "", "already_cancelled", "success")
+			h.writeCancelled(w, r, user, rrID, "", true)
+			return
+		}
+	}
+	h.logger.Error(err, "investigation cancellation KA invocation failed (fail closed)", "rr_id", rrID)
+	h.emitAudit(r.Context(), user, rrID, "", "unavailable", "failure")
+	h.writeProblem(w, r, http.StatusServiceUnavailable, "Unavailable", "investigation cancellation unavailable")
 }
 
 func (h *ConsoleInvestigationCancelHandler) writeCancelled(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, rrID, sessionID string, idempotent bool) {
@@ -286,7 +330,15 @@ func (h *ConsoleInvestigationCancelHandler) emitAudit(ctx context.Context, user 
 	h.auditor.Emit(ctx, &audit.Event{
 		Type:   audit.EventKAResultReceived,
 		UserID: user.Username,
-		Detail: detail,
+		// #2370 CodeRabbit F2: the typed ka.result_received payload drops
+		// Detail["rr_id"], and StoreAdapter's correlation fallback mints a
+		// random UUID when both fields are empty — the terminal/no-driver
+		// outcomes (empty session IDs) were uncorrelated. Set both
+		// explicitly so every outcome reconstructs by remediation_id
+		// (CC7.2).
+		CorrelationID: rrID,
+		RequestID:     requestid.FromContext(ctx),
+		Detail:        detail,
 	})
 }
 
