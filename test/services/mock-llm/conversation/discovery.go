@@ -120,20 +120,7 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 		return unresolvedDiscovery("invalid list_workflows result")
 	}
 	if result.Pagination.HasNext && result.Pagination.NextCursor != "" {
-		// #2746 review r1 finding 3 + CodeRabbit: the cursor belongs to the
-		// listing that produced it — after an action-type retry, that
-		// listing's action type can differ from the scenario's classified
-		// type, and KA's cursor is offset-based, so paging the classified
-		// listing with the retried cursor fetches the wrong page. Pair the
-		// page request with the call that produced the cursor:
-		// OpenAI transcripts pair exactly by ToolCallID; Gemini transcripts
-		// (no event IDs) use the order-guarded latest call — see
-		// actionTypeOwningCursor for both contracts.
-		return planDiscoveryTool(input.Transcript, listWorkflowsToolName, map[string]interface{}{
-			"action_type": actionTypeOwningCursor(input.Transcript, listResult, input.ActionType),
-			"page":        "next",
-			"cursor":      result.Pagination.NextCursor,
-		})
+		return planListedCursorPage(input.Transcript, listResult, result.Pagination.NextCursor)
 	}
 	// #2746: the scenario's classified action type may not intersect the
 	// catalog's workflow action types (crashloop signals classify as
@@ -149,38 +136,62 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 	return unresolvedDiscovery("workflow target was not returned by list_workflows")
 }
 
-// actionTypeOwningCursor returns the action type of the list_workflows call
-// that produced the cursor-bearing result, following the CodeRabbit pairing
-// contract:
-//   - OpenAI transcripts: the result's ToolCallID identifies the producing
-//     call exactly, even when parallel listings interleave. A matched call
-//     with undecodable arguments falls back to the classified type (the
-//     cursor's owner is known, its action type is not); a result whose
-//     call_id is absent from the echoed history (pruned message, partial
-//     echo) also falls back to the classified type — never another listing's
-//     type.
-//   - Gemini transcripts (no IDs on either event): the explicit choice is an
-//     order guard — the latest list_workflows call is the producing call
-//     only when it precedes the latest list_workflows result in event order.
-//     A call after the latest result belongs to a different, in-flight
-//     listing; the cursor's producer is then unidentified, and the
-//     classified type is used rather than a cross-pair.
-//
-// When no identifiable producing call exists (planner-unit fixtures, no call
-// events at all), the classified type is used.
-func actionTypeOwningCursor(transcript DiscoveryTranscript, listResult DiscoveryEvent, classified string) string {
-	if listResult.ToolCallID != "" {
-		return actionTypeForIDBearingResult(transcript, listResult.ToolCallID, classified)
+// planListedCursorPage plans the next-page request for a cursor-bearing
+// list_workflows result (#2746 review r1 finding 3 + CodeRabbit, incl.
+// push-back r4816706320): KA's cursor is offset-based, so paging any listing
+// other than the one that produced the cursor fetches the wrong page. The
+// page request pairs with the producing call (OpenAI: exact ToolCallID;
+// Gemini: unique-call window ownership — see cursorOwningActionType). When
+// the cursor's owner cannot be identified, the planner returns unresolved
+// instead of guessing: neither another listing's type nor the classified
+// type establishes ownership.
+func planListedCursorPage(transcript DiscoveryTranscript, listResult DiscoveryEvent, cursor string) DiscoveryPlan {
+	ownerType, identified := cursorOwningActionType(transcript, listResult)
+	if !identified {
+		return unresolvedDiscovery("list_workflows cursor owner cannot be identified")
 	}
-	return actionTypeForNoIDResult(transcript, classified)
+	return planDiscoveryTool(transcript, listWorkflowsToolName, map[string]interface{}{
+		"action_type": ownerType,
+		"page":        "next",
+		"cursor":      cursor,
+	})
 }
 
-// actionTypeForIDBearingResult implements the OpenAI pairing: the result's
-// ToolCallID identifies the producing call exactly, even when parallel
-// listings interleave. A matched call with undecodable arguments, or a
-// call_id absent from the echoed history (pruned message, partial echo),
-// falls back to the classified type — never another listing's type.
-func actionTypeForIDBearingResult(transcript DiscoveryTranscript, callID, classified string) string {
+// cursorOwningActionType returns the action type of the list_workflows call
+// that produced the cursor-bearing result, per the CodeRabbit pairing
+// contract (push-back r4816706320: a call merely PRECEDING a result does not
+// establish ownership; unresolved — never a classified-type guess — when the
+// owner cannot be identified):
+//   - OpenAI transcripts: the result's ToolCallID identifies the producing
+//     call exactly, even when parallel listings interleave or results arrive
+//     in the opposite order of the calls. A matched call with undecodable
+//     arguments, or a call_id absent from the echoed history, is NOT
+//     identified (defense-in-depth: the shipped adapter drops tool messages
+//     whose ID has no matching call, so the unmatched shape cannot reach the
+//     planner through it).
+//   - Gemini transcripts (no IDs on either event): window ownership — the
+//     producing call is the UNIQUE list_workflows call strictly between the
+//     previous list_workflows result and the latest one. Zero calls in the
+//     window (e.g. an echoed/duplicated result) or multiple calls (parallel
+//     listings whose results interleave) leave the owner unidentified.
+//
+// Deliberately conservative false negatives (kept unresolved, never
+// cross-paired): a duplicated result whose original call is humanly
+// identifiable, and Gemini parallel calls that positional pairing could
+// resolve — neither shape is reachable from the planner itself (one call per
+// response).
+func cursorOwningActionType(transcript DiscoveryTranscript, listResult DiscoveryEvent) (string, bool) {
+	if listResult.ToolCallID != "" {
+		return actionTypeForIDBearingResult(transcript, listResult.ToolCallID)
+	}
+	return actionTypeForNoIDResult(transcript)
+}
+
+// actionTypeForIDBearingResult implements the OpenAI pairing. Returns
+// (actionType, false) when the producing call is matched but its arguments
+// are undecodable, or when the call_id has no matching call event — in both
+// cases paging cannot be formed safely and the planner goes unresolved.
+func actionTypeForIDBearingResult(transcript DiscoveryTranscript, callID string) (string, bool) {
 	for _, event := range transcript.Events {
 		if event.Kind != DiscoveryToolCallEvent || event.ToolName != listWorkflowsToolName {
 			continue
@@ -189,36 +200,57 @@ func actionTypeForIDBearingResult(transcript DiscoveryTranscript, callID, classi
 			continue
 		}
 		if actionType := decodePlannerActionTypeArgument(event.Payload); actionType != "" {
-			return actionType
+			return actionType, true
 		}
 		// The producing call is identified but its arguments are not
-		// decodable — an older call's action type belongs to a different
-		// listing and must not be used.
-		return normalizedActionType(classified)
+		// decodable — another call's action type belongs to a different
+		// listing, and the classified type cannot establish this cursor's
+		// owner.
+		return "", false
 	}
-	// The result references a call_id absent from the echoed history. The
-	// producing listing cannot be identified, and the latest OTHER call
-	// belongs to a different listing — fall back to the classified type,
-	// never a cross-pair (plan-review finding 3).
-	return normalizedActionType(classified)
+	// The result references a call_id absent from the echoed history
+	// (defense-in-depth; the shipped adapter drops such tool messages).
+	return "", false
 }
 
-// actionTypeForNoIDResult implements the explicit Gemini choice (no event
-// IDs on that wire) as an order guard: the latest list_workflows call is the
-// producing call only when it PRECEDES the latest list_workflows result in
-// event order. A call after the latest result belongs to a different,
-// in-flight listing whose result has not arrived; the cursor's producer is
-// then unidentified among the earlier calls, so the classified type is used
-// rather than a cross-pair (plan-review finding 4).
-func actionTypeForNoIDResult(transcript DiscoveryTranscript, classified string) string {
-	resultIdx := latestListedEventIndex(transcript, DiscoveryToolResultEvent)
-	callIdx := latestListedEventIndex(transcript, DiscoveryToolCallEvent)
-	if callIdx >= 0 && resultIdx >= 0 && callIdx < resultIdx {
-		if actionType := decodePlannerActionTypeArgument(transcript.Events[callIdx].Payload); actionType != "" {
-			return actionType
+// actionTypeForNoIDResult implements the Gemini choice (no event IDs on that
+// wire) as window ownership: the producing call of the latest list_workflows
+// result is the UNIQUE list_workflows call strictly between the previous
+// list_workflows result and the latest one. Calls after the latest result
+// belong to in-flight listings and are excluded; a window with ZERO calls
+// (the producing call predates the previous result — e.g. reversed parallel
+// results or a duplicated result) or with MULTIPLE calls (two calls issued
+// between consecutive results, only the later result arriving) leaves the
+// owner unidentified (unresolved, never a cross-pair).
+func actionTypeForNoIDResult(transcript DiscoveryTranscript) (string, bool) {
+	latest := latestListedEventIndex(transcript, DiscoveryToolResultEvent)
+	if latest < 0 {
+		return "", false
+	}
+	previous := -1
+	for i := latest - 1; i >= 0; i-- {
+		event := transcript.Events[i]
+		if event.Kind == DiscoveryToolResultEvent && event.ToolName == listWorkflowsToolName {
+			previous = i
+			break
 		}
 	}
-	return normalizedActionType(classified)
+	ownerIdx := -1
+	callsInWindow := 0
+	for i := previous + 1; i < latest; i++ {
+		event := transcript.Events[i]
+		if event.Kind == DiscoveryToolCallEvent && event.ToolName == listWorkflowsToolName {
+			callsInWindow++
+			ownerIdx = i
+		}
+	}
+	if callsInWindow != 1 {
+		return "", false
+	}
+	if actionType := decodePlannerActionTypeArgument(transcript.Events[ownerIdx].Payload); actionType != "" {
+		return actionType, true
+	}
+	return "", false
 }
 
 // latestListedEventIndex returns the index of the most recent list_workflows

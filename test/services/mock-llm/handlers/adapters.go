@@ -104,7 +104,7 @@ func NormalizeGeminiTranscript(contents []response.GeminiContent, tools []respon
 				// json.Marshal of an already-decoded JSON map cannot fail in
 				// practice (no channels/funcs/cycles in decoded JSON); the
 				// nil fallback keeps the event, and the planner's
-				// actionTypeOwningCursor documents the empty-payload
+				// cursorOwningActionType documents the empty-payload
 				// degradation.
 				args, err := json.Marshal(part.FunctionCall.Args)
 				if err != nil {

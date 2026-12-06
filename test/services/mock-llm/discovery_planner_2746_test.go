@@ -179,7 +179,11 @@ var _ = Describe("#2746: discovery planner intersects the catalog's action types
 				"the ToolCallID pairing must bind the cursor to its producing listing, not the latest call event")
 		})
 
-		It("falls back to the classified type when the result's call_id is absent from the echoed history (plan-review finding 3)", func() {
+		It("returns unresolved when the result's call_id is absent from the echoed history (CodeRabbit push-back)", func() {
+			// Defense-in-depth: the shipped OpenAI adapter drops tool
+			// messages whose ID has no matching call, so this shape cannot
+			// reach the planner through it — the planner still fails closed
+			// rather than guessing the cursor owner.
 			orphanResult := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-pruned", Payload: `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-orphan"}}`}
 
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
@@ -192,16 +196,56 @@ var _ = Describe("#2746: discovery planner intersects the catalog's action types
 				ActionType:         "RestartDeployment",
 			})
 
-			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
-			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "cursor-orphan"))
-			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RestartDeployment"),
-				"an unmatched call_id must fall back to the classified type — never another listing's action type")
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryUnresolved),
+				"an unmatched call_id leaves the cursor owner unidentified — unresolved, never a classified-type guess")
+			Expect(plan.Reason).To(ContainSubstring("cannot be identified"))
 		})
 
-		It("applies the Gemini order guard: a call after the latest result is not the cursor's producer (plan-review finding 4)", func() {
-			// No ToolCallIDs (Gemini shape). callB arrives AFTER the latest
-			// result, so it belongs to an in-flight listing; the cursor's
-			// producer is unidentified and the classified type must be used.
+		It("pairs reversed results with their producing calls by ToolCallID (CodeRabbit push-back)", func() {
+			// Calls A then B; results arrive B then A — the cursor belongs to
+			// callA (RestartDeployment). The ToolCallID pairing must bind the
+			// cursor to its producing call, not to the latest call.
+			callA := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolCallEvent, ToolName: listWorkflowsTool, ToolCallID: "call-a", Payload: `{"action_type":"RestartDeployment"}`}
+			callB := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolCallEvent, ToolName: listWorkflowsTool, ToolCallID: "call-b", Payload: `{"action_type":"RollbackDeployment"}`}
+			resultB := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-b", Payload: `{"workflows":[],"pagination":{"hasNext":false}}`}
+			resultA := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-a", Payload: `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"restart-cursor"}}`}
+
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callA, callB, resultB, resultA,
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
+			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "restart-cursor"))
+			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RestartDeployment"),
+				"the reversed result's cursor must page under its own producing call's action type")
+		})
+
+		It("returns unresolved when a matched call's arguments are undecodable (CodeRabbit push-back)", func() {
+			callUndecodable := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolCallEvent, ToolName: listWorkflowsTool, ToolCallID: "call-x", Payload: ""}
+			resultCursor := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-x", Payload: `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-x"}}`}
+
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callUndecodable, resultCursor,
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryUnresolved),
+				"the owner is identified but its action type is not — paging cannot be formed safely")
+		})
+
+		It("identifies the producing call by window ownership when a call follows the latest result (CodeRabbit push-back)", func() {
+			// No ToolCallIDs (Gemini shape). The call after the latest result
+			// belongs to an in-flight listing and is excluded; the producing
+			// call is the unique call in the window before the result.
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
 				Transcript: transcript(
 					call(listActionsTool), result(listActionsTool, listActionsPayload),
@@ -216,7 +260,52 @@ var _ = Describe("#2746: discovery planner intersects the catalog's action types
 			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
 			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "cursor-early"))
 			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RestartDeployment"),
-				"a call after the latest result is a different, in-flight listing — the cursor's producer is unidentified")
+				"window ownership: the unique call before the result is the producer; the later call is in-flight")
+		})
+
+		It("returns unresolved for reversed no-ID parallel listings (CodeRabbit push-back)", func() {
+			// No ToolCallIDs (Gemini shape): calls A then B, results B then A.
+			// Both calls precede the earlier result, so the window between
+			// the two results holds ZERO calls — the cursor's owner cannot
+			// be identified, and the planner goes unresolved rather than
+			// cross-pairing.
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callWithArgs(`{"action_type":"RestartDeployment"}`),
+					callWithArgs(`{"action_type":"RollbackDeployment"}`),
+					result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":false}}`),
+					result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-ambiguous"}}`),
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryUnresolved),
+				"a preceding call does not establish ownership when its result cannot be tied to it")
+			Expect(plan.Reason).To(ContainSubstring("cannot be identified"))
+		})
+
+		It("returns unresolved when two calls share the window before the cursor's result (CodeRabbit push-back)", func() {
+			// No ToolCallIDs (Gemini shape): two calls issued between
+			// consecutive results, only the later result arrived — the
+			// window holds TWO calls and the cursor's owner is ambiguous.
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callWithArgs(`{"action_type":"RestartDeployment"}`),
+					result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":false}}`),
+					callWithArgs(`{"action_type":"RollbackDeployment"}`),
+					callWithArgs(`{"action_type":"PatchConfiguration"}`),
+					result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-two-calls"}}`),
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryUnresolved),
+				"two candidate producers in the window — ownership is ambiguous")
+			Expect(plan.Reason).To(ContainSubstring("cannot be identified"))
 		})
 
 		It("an empty actionTypes payload keeps the unresolved contract (UT-MOCK-2442-004 shape)", func() {

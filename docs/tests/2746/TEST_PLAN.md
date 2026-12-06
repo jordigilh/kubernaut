@@ -160,7 +160,63 @@ current HEAD with traced evidence:
   invariant — replaced by the order guard above (UT pins the no-ID
   parallel-listing shape).
 
-### Actions
+### CR-2 push-back round (discussion_r4816706320, 2026-12-06)
+
+CodeRabbit re-reviewed the order-guard fix and did NOT mark it addressed:
+
+- **Claim (VALID):** with `callA, callB, resultB, resultA(cursor)`, the
+  no-ID order guard selects callB (latest call preceding the latest result)
+  for resultA's cursor — a preceding call does not establish OWNERSHIP when
+  multiple calls precede the result. A classified-type fallback equally
+  cannot establish the cursor owner.
+- **Ask:** reversed-result tests for BOTH paths, and return **unresolved**
+  when the cursor owner cannot be identified.
+
+Triage also found a fixture-fidelity prerequisite: `UT-MOCK-2442-003`'s
+"requests the next page" spec (discovery_planner_test.go) paginates with an
+arg-less `call(listWorkflowsTool)` event — production transcripts always
+carry serialized call arguments (the #2746 adapter change), so that fixture
+must be updated to the production shape before ownership can be required.
+(The "accumulates membership" fixture never reaches the pairing —
+membership-found short-circuits first — its update is fidelity hygiene.)
+Plan-review round: design verified correct on every traced spec; three
+doc-level refinements (fixture rationale precision; orphan-call_id presented
+as defense-in-depth since the shipped adapter drops such tool messages;
+the window rule's conservative false negatives documented as deliberate).
+
+**Plan:**
+
+1. Replace the no-ID order guard with **window ownership**: the producing
+   call of the latest `list_workflows` result is the UNIQUE
+   `list_workflows` call strictly between the previous `list_workflows`
+   result and the latest result. Zero or multiple calls in that window →
+   ownership unidentifiable.
+2. `actionTypeOwningCursor` returns `(actionType, identified)`:
+   - OpenAI: exact `ToolCallID` match; matched-but-undecodable arguments or
+     an unmatched `call_id` → not identified.
+   - No-ID (Gemini): window ownership; a unique call with undecodable
+     arguments → not identified.
+3. `PlanDiscovery` pagination: identified → page with the owner's action
+   type; not identified → `unresolvedDiscovery` (the classified type is no
+   longer used to page — it cannot establish the owner).
+4. Spec updates/additions (discovery_planner_2746_test.go):
+   - ADD OpenAI reversed-results: `callA, callB, resultB, resultA(cursor)` →
+     pages under callA's type.
+   - ADD no-ID parallel listings (same shape) → unresolved.
+   - ADD matched-but-undecodable call arguments → unresolved.
+   - CHANGE the orphan-`call_id` spec: unresolved (was classified).
+   - UPDATE the call-after-latest-result spec to the ownership semantics
+     (unique call in window → owner; assertion value unchanged).
+   - Existing sequential specs (pagination precedence, r1-finding-3
+     cursor-owning type, interleaved OpenAI pairing) must stay green
+     unchanged.
+   - UPDATE `UT-MOCK-2442-003` fixtures to carry
+     `{"action_type":"remediation"}` call arguments (production shape).
+5. Review loops: adversarial plan review → implement → adversarial
+   implementation review (align + cocoindex-style fact grounding) →
+   commit/push → inline reply with actions.
+
+### Actions (first round, completed)
 
 1. ~~Plan-review loop (adversarial, engram-grounded) over this triage~~ —
    round 1 found 5 findings (1 MAJOR: valid `workflow_selected` under
