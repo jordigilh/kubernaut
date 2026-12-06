@@ -34,9 +34,11 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	spv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
+	wev1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
@@ -149,6 +151,12 @@ type backendDeps struct {
 	// /api/v1/console/remediation-cases routes; nil fails those reads
 	// closed unavailable.
 	RemediationCaseRequestSource remediationcase.RequestSource
+	// ExecutionHistorySource is the #2766 Console execution-history
+	// projection source (WorkflowExecution, RemediationRequest and
+	// EffectivenessAssessment CRDs through the bounded typed client).
+	// Consumed only by the authenticated /api/v1/console/executions
+	// routes; nil fails those reads closed unavailable.
+	ExecutionHistorySource *executionread.KubernetesSource
 }
 
 // FleetResilientClient returns the MCP Gateway connection backing
@@ -225,6 +233,8 @@ func buildBackendDeps(ctx context.Context, cfg *config.Config, metricsReg *metri
 	buildWorkflowReadDeps(deps, logger)
 
 	buildRemediationCaseDeps(deps, logger)
+
+	buildExecutionReadDeps(deps, logger)
 
 	if err := buildSeverityTriageDeps(ctx, cfg, deps, auditor, logger); err != nil {
 		return nil, err
@@ -330,6 +340,27 @@ func buildRemediationCaseDeps(deps *backendDeps, logger logr.Logger) {
 	}
 	deps.RemediationCaseRequestSource = source
 	logger.Info("Console remediation case source initialized over RemediationRequest CRDs (#2757)")
+}
+
+// buildExecutionReadDeps wires the #2766 Console execution-history source.
+// It reads WorkflowExecution, RemediationRequest and EffectivenessAssessment
+// CRDs through the same bounded typed Kubernetes client the workflow catalog
+// uses (DD-WORKFLOW-018: the CRDs are the recorded execution history).
+// Construction failure degrades to a nil source so the Console execution
+// routes fail closed unavailable rather than blocking AF startup, mirroring
+// buildWorkflowReadDeps.
+func buildExecutionReadDeps(deps *backendDeps, logger logr.Logger) {
+	if deps.k8sPolicyClient == nil {
+		logger.Error(nil, "bounded K8s policy-read client unavailable — Console execution history reads will be unavailable (#2766)")
+		return
+	}
+	source, err := executionread.NewKubernetesSource(deps.k8sPolicyClient)
+	if err != nil {
+		logger.Error(err, "Console execution history source creation failed — Console execution history reads will be unavailable (#2766)")
+		return
+	}
+	deps.ExecutionHistorySource = source
+	logger.Info("Console execution history source initialized over WorkflowExecution/RemediationRequest/EffectivenessAssessment CRDs (#2766)")
 }
 
 // buildScopeCheckerDeps wires the ADR-053/#2025 scope checker used by
@@ -599,6 +630,10 @@ func buildK8sTypedScheme() *k8sruntime.Scheme {
 	utilruntime.Must(aianalysisv1.AddToScheme(typedScheme))
 	utilruntime.Must(spv1.AddToScheme(typedScheme))
 	utilruntime.Must(isv1alpha1.AddToScheme(typedScheme))
+	// #2766: the Console execution-history projection lists WorkflowExecution
+	// CRs (alongside the RemediationRequest and EffectivenessAssessment CRs
+	// already registered) for the /api/v1/console/executions reads.
+	utilruntime.Must(wev1alpha1.AddToScheme(typedScheme))
 	// DD-AA-KA-001 Amendment Gap 1 / #2172: AwaitAgentSessionInteractive
 	// watches AgentSession directly via this same typed client.
 	_ = agentsessionv1.AddToScheme(typedScheme)
