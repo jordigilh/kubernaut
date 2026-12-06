@@ -40,10 +40,11 @@ import (
 // fakeCancelFinalizer implements both the plain and force finalizer
 // contracts for #2370 CodeRabbit F4 assertions.
 type fakeCancelFinalizer struct {
-	forceCalls int
-	plainCalls int
-	lastRR     string
-	lastPhase  isv1alpha1.SessionPhase
+	forceCalls      int
+	plainCalls      int
+	lastRR          string
+	lastPhase       isv1alpha1.SessionPhase
+	finalizeCtxDone bool
 }
 
 func (f *fakeCancelFinalizer) FinalizeSessionByRR(_ context.Context, _, rrName string, phase isv1alpha1.SessionPhase) error {
@@ -53,10 +54,11 @@ func (f *fakeCancelFinalizer) FinalizeSessionByRR(_ context.Context, _, rrName s
 	return nil
 }
 
-func (f *fakeCancelFinalizer) ForceFinalizeSessionsByRR(_ context.Context, _, rrName string, phase isv1alpha1.SessionPhase) error {
+func (f *fakeCancelFinalizer) ForceFinalizeSessionsByRR(ctx context.Context, _, rrName string, phase isv1alpha1.SessionPhase) error {
 	f.forceCalls++
 	f.lastRR = rrName
 	f.lastPhase = phase
+	f.finalizeCtxDone = ctx.Err() != nil
 	return nil
 }
 
@@ -369,6 +371,39 @@ var _ = Describe("#2370 Console investigation cancellation", func() {
 			Expect(response.Code).To(Equal(http.StatusOK))
 			Expect(plain.calls).To(Equal(1))
 			Expect(plain.lastPhase).To(Equal(isv1alpha1.SessionPhaseCancelled))
+		})
+	})
+
+	Describe("UT-AF-2370-025: finalization survives client disconnect (CodeRabbit round 2)", func() {
+		It("runs the IS finalizer on a context detached from the cancelled request", func() {
+			auditor = &fakeAuditor{}
+			testUser = &auth.UserIdentity{Username: "sre@kubernaut.ai", Groups: []string{"sre"}}
+			finalizer = &fakeCancelFinalizer{}
+
+			reqCtx, cancelReq := context.WithCancel(context.Background())
+			kaClient := &ka.MockMCPClient{
+				InvokeActionFn: func(_ context.Context, _ ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
+					// The browser tears the connection down the moment
+					// the unload POST is answered — simulate the request
+					// context dying right after KA succeeds.
+					cancelReq()
+					return &ka.InvokeActionResult{SessionID: "mcp-sess-2370", Status: "cancelled"}, nil
+				},
+			}
+			h := handler.NewConsoleInvestigationCancelHandler(kaClient, newBridgeTypedClient(rcRR("rr-2370")), "kubernaut-system", &allowAllAuthorizer{}, finalizer, auditor, logr.Discard())
+
+			mux := http.NewServeMux()
+			mux.Handle("POST /api/v1/console/investigations/{rrID}/cancel", h)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/console/investigations/rr-2370/cancel", http.NoBody)
+			req = req.WithContext(auth.WithUserIdentity(reqCtx, testUser))
+			recorder := httptest.NewRecorder()
+			mux.ServeHTTP(recorder, req)
+
+			Expect(recorder.Code).To(Equal(http.StatusOK))
+			Expect(finalizer.forceCalls).To(Equal(1),
+				"the IS finalization must still run after the client disconnects")
+			Expect(finalizer.finalizeCtxDone).To(BeFalse(),
+				"the finalizer must receive a context detached from the cancelled request, not r.Context()")
 		})
 	})
 

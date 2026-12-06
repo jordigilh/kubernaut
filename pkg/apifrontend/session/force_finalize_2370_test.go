@@ -153,7 +153,51 @@ var _ = Describe("ForceFinalizeSessionsByRR (#2370)", func() {
 				"the racer's write is not ours to audit; a no-op must not double-count")
 		}
 	})
+	// isCRDWithUID pins the UID so the replacement guard is exercisable
+	// (the fake client does not synthesize UIDs for WithObjects).
+	isCRDWithUID := func(name, rrName string, phase v1alpha1.SessionPhase, uid types.UID) *v1alpha1.InvestigationSession {
+		is := isCRD(name, rrName, phase, nil)
+		is.UID = uid
+		return is
+	}
+
+	It("UT-AF-2370-024: a replaced IS (same name, new UID) is skipped, not force-cancelled (CodeRabbit round 2)", func() {
+		// The List snapshot sees the OLD investigation; by the time the
+		// closure re-reads by name, a new investigation for the same RR
+		// holds the name. The replacement must be left untouched.
+		k8s := newIndexedFakeClient(isCRDWithUID("is-2370-replaced", "rr-2370-repl", v1alpha1.SessionPhaseActive, "uid-old"))
+		replacing := &replacingGetClient{Client: k8s, name: "is-2370-replaced", replacement: isCRDWithUID("is-2370-replaced", "rr-2370-repl", v1alpha1.SessionPhaseActive, "uid-new")}
+		recorder := &recordingEmitter{}
+		svc := session.NewCRDSessionService(adksession.InMemoryService(), replacing, newScheme(), "test-ns",
+			session.WithAuditor(recorder))
+
+		Expect(svc.ForceFinalizeSessionsByRR(ctx, "test-ns", "rr-2370-repl", v1alpha1.SessionPhaseCancelled)).To(Succeed())
+
+		var is v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Namespace: "test-ns", Name: "is-2370-replaced"}, &is)).To(Succeed())
+		Expect(is.Status.Phase).To(Equal(v1alpha1.SessionPhaseActive),
+			"the replacement investigation belongs to a different investigation and must not be force-cancelled")
+		for _, evt := range recorder.events() {
+			Expect(evt.Type).NotTo(Equal(audit.EventSessionPhaseChanged))
+		}
+	})
 })
+
+// replacingGetClient returns a different-UID object for one name on Get,
+// simulating delete+recreate between the List snapshot and the write.
+type replacingGetClient struct {
+	client.Client
+	name        string
+	replacement *v1alpha1.InvestigationSession
+}
+
+func (c *replacingGetClient) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	if objInfo, ok := obj.(*v1alpha1.InvestigationSession); ok && key.Name == c.name {
+		*objInfo = *c.replacement
+		return nil
+	}
+	return c.Client.Get(ctx, key, obj, opts...)
+}
 
 // racingStatusClient simulates a concurrent writer: the first status
 // subresource Update persists the RACER's target phase and then returns a

@@ -349,7 +349,11 @@ func (p *KASessionPool) ReleaseIfOwner(rrID, username string, session PoolSessio
 	if entry.session != nil {
 		p.logger.Info("pool session released (owner-checked)",
 			"rr_id", rrID, "username", username, "mcp_session_id", entry.sessionID)
-		_ = entry.session.Close()
+		// closeSessionBounded, not a synchronous Close: the go-sdk's
+		// Close can wait up to 5s on the session-termination DELETE, and
+		// this runs in the failed-cancel response path (#2370 CodeRabbit
+		// round 2).
+		closeSessionBounded(entry.session, p.logger, entry.sessionID)
 	}
 	return true
 }

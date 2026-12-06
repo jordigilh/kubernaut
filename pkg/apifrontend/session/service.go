@@ -526,21 +526,32 @@ func (s *CRDSessionService) ForceFinalizeSessionsByRR(ctx context.Context, rrNam
 		if is.Status.Phase == phase {
 			continue
 		}
-		if err := s.forceSessionPhase(ctx, is.Name, is.Spec.UserIdentity.Username, phase); err != nil {
+		// The listed UID travels with the write (#2370 CodeRabbit round 2,
+		// AT09Q): if the listed IS was deleted and a replacement for the
+		// same RR/name was created between the List and the closure's Get,
+		// the replacement belongs to a different investigation and must
+		// not be force-cancelled.
+		if err := s.forceSessionPhase(ctx, is.Name, is.UID, is.Spec.UserIdentity.Username, phase); err != nil {
 			return fmt.Errorf("force phase update for session %s: %w", is.Name, err)
 		}
 	}
 	return nil
 }
 
-// forceSessionPhase performs one session's forced transition: the status
-// write under RetryOnConflict (reporting whether THIS call wrote, so a
-// racer that already wrote the target phase is a no-op rather than a
-// double-counted audit/gauge move — #2370 impl-review findings 1 and 3),
-// followed by an independently retried label update (kept out of the
-// conflict closure so a label conflict after a successful status write is
-// not silently skipped by the phase-equality early return — finding 2).
-func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name, userID string, phase v1alpha1.SessionPhase) error {
+// forceSessionPhase performs one session's forced transition. Semantics
+// (#2370 CodeRabbit round 2, AT09O/AT09Q/AT09Y):
+//   - the status write runs under RetryOnConflict and reports `changed`:
+//     a racer that already wrote the target phase makes this a no-op for
+//     audit/gauge purposes (no double-count), and a UID mismatch (the
+//     listed object was replaced) skips the record entirely;
+//   - the phase-change audit and gauge move are recorded as soon as THIS
+//     call's status write committed — a subsequent label failure must not
+//     lose them (AT09Y);
+//   - the phase label is (re)paired on EVERY call, including no-op calls:
+//     a status write that succeeded while its label update failed must be
+//     repairable by a retry, which observes the target status and would
+//     otherwise return without touching the stale label (AT09O).
+func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, uid types.UID, userID string, phase v1alpha1.SessionPhase) error {
 	nn := types.NamespacedName{Name: name, Namespace: s.namespace}
 	message := fmt.Sprintf("user action: %s (forced)", string(phase))
 	if len(message) > maxPhaseMessageLen {
@@ -550,10 +561,15 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name, userID 
 
 	var from v1alpha1.SessionPhase
 	changed := false
+	replaced := false
 	err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
 		var crd v1alpha1.InvestigationSession
 		if err := reader.Get(ctx, nn, &crd); err != nil {
 			return fmt.Errorf("get session for forced phase update: %w", err)
+		}
+		if uid != "" && crd.UID != uid {
+			replaced = true
+			return nil // the listed session was replaced; not ours to write
 		}
 		if crd.Status.Phase == phase {
 			return nil // raced to the target phase; nothing to write
@@ -575,34 +591,38 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name, userID 
 	if err != nil {
 		return err
 	}
-	if !changed {
+	if replaced {
+		s.logger.Info("session replaced before forced phase update; skipping",
+			"session_id", name, "expected_uid", string(uid))
 		return nil
 	}
-	// The label update is attempted outside the status-write closure and
-	// retried on its own conflicts: keeping it inside the status closure
-	// would let a successful status update followed by a label conflict
-	// early-return on the phase-equality check and silently skip the label
-	// (#2370 impl-review finding 2).
-	if err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
-		return s.updatePhaseLabel(ctx, reader, nn, phase)
-	}); err != nil {
-		return err
+
+	// Record the committed transition before any label work so a label
+	// failure cannot drop the audit trail or the gauge move (AT09Y).
+	if changed {
+		s.logger.Info("session phase force-updated",
+			"session_id", name,
+			"from", from,
+			"to", phase,
+		)
+		s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
+			"session_id": name,
+			"from_phase": string(from),
+			"to_phase":   string(phase),
+			"forced":     "true",
+		})
+		s.decSessionGauge(string(from))
+		s.incSessionGauge(string(phase))
 	}
 
-	s.logger.Info("session phase force-updated",
-		"session_id", name,
-		"from", from,
-		"to", phase,
-	)
-	s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
-		"session_id": name,
-		"from_phase": string(from),
-		"to_phase":   string(phase),
-		"forced":     "true",
+	// Label repair on every call (idempotent), conflict-retried on its
+	// own: a status write that committed while its label update failed
+	// must be repairable by a retry (AT09O), and the label must not sit
+	// inside the status closure where a post-write conflict would be
+	// swallowed by the phase-equality early return.
+	return k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
+		return s.updatePhaseLabel(ctx, reader, nn, phase)
 	})
-	s.decSessionGauge(string(from))
-	s.incSessionGauge(string(phase))
-	return nil
 }
 
 // InitializeSessionByRR creates an InvestigationSession CRD for a takeover

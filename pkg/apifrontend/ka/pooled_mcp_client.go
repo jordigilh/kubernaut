@@ -97,6 +97,18 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 
 	raw, finalSession, err := c.callPooledToolSession(ctx, session, "kubernaut_investigate", argsMap, args.RRID, identity.Username)
 
+	// Parse before choosing the release (#2370 CodeRabbit round 2, AT09B):
+	// a complete whose response fails to PARSE is an error path — the
+	// session must be retained for the caller's retry, exactly like a
+	// tool-level error. Only a fully successful terminal action releases
+	// unconditionally; cancel keeps releasing on every error path
+	// (including parse failures) per the unload-retry contract below.
+	var result InvokeActionResult
+	var parseErr error
+	if err == nil {
+		parseErr = json.Unmarshal(raw, &result)
+	}
+
 	// Terminal actions release the pooled entry on success, and the
 	// browser-safe cancel route (#2370 review finding 2) additionally
 	// releases cancel on EVERY return path: the unload path retries on
@@ -109,17 +121,18 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	//
 	// complete is deliberately NOT released on error (#2370 round-2
 	// review finding 1): a failed complete (session_active, transient
-	// internal_error) leaves the caller mid-investigation with a live
-	// session worth retrying on — destroying it here would churn the
-	// session and its EventRouter and race any concurrently in-flight
-	// same-user message call still using it.
+	// internal_error, or a parse failure) leaves the caller
+	// mid-investigation with a live session worth retrying on —
+	// destroying it here would churn the session and its EventRouter and
+	// race any concurrently in-flight same-user message call still using
+	// it.
 	//
 	// The cancel-on-error release is ownership-guarded (#2370 CodeRabbit
 	// F1): a concurrent stale eviction may have replaced the pool entry
 	// with a new session; releasing unconditionally would close that
 	// replacement. Only the session this call actually used is released.
 	if terminalActions[args.Action] {
-		if err == nil {
+		if err == nil && parseErr == nil {
 			defer func() {
 				c.pool.Release(args.RRID, identity.Username)
 				c.logger.Info("pooled session released (terminal action)",
@@ -138,10 +151,8 @@ func (c *PooledMCPClient) InvokeAction(ctx context.Context, args InvokeActionArg
 	if err != nil {
 		return nil, err
 	}
-
-	var result InvokeActionResult
-	if err := json.Unmarshal(raw, &result); err != nil {
-		return nil, fmt.Errorf("parse invoke_action response: %w", err)
+	if parseErr != nil {
+		return nil, fmt.Errorf("parse invoke_action response: %w", parseErr)
 	}
 
 	return &result, nil

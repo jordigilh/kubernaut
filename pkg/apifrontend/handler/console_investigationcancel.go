@@ -222,7 +222,16 @@ func (h *ConsoleInvestigationCancelHandler) ServeHTTP(w http.ResponseWriter, r *
 	// session is left unchanged (or already terminal with no driver
 	// action to record). Best-effort: a finalization error is logged,
 	// never fails the 200.
-	h.finalizeCancelled(r.Context(), rrID)
+	//
+	// #2370 CodeRabbit round 2 (AT08_): the finalizer must NOT reuse the
+	// request context — the browser tears the connection down right after
+	// the unload POST, which cancels r.Context() and would abort the K8s
+	// writes mid-flight, leaving an unrecoverable wrong phase (a retry
+	// takes the no-driver branch and skips finalization). Detach with
+	// context.WithoutCancel and a fresh bounded timeout.
+	finalizeCtx, cancelFinalize := context.WithTimeout(context.WithoutCancel(r.Context()), tools.PooledToolCallTimeout)
+	defer cancelFinalize()
+	h.finalizeCancelled(finalizeCtx, rrID)
 
 	h.writeCancelled(w, r, user, rrID, result.SessionID, false)
 }

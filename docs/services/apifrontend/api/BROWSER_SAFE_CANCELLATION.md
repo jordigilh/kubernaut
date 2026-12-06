@@ -21,8 +21,12 @@ POST /api/v1/console/investigations/{rr_id}/cancel
 
 - **No request body** required (any body is ignored; bounded by the shared
   body-limit middleware). No query parameters allowed (400 otherwise).
-- Bounded by the pooled tool-call timeout (60s): an unload `keepalive`
-  fetch cannot hang the browser's teardown indefinitely.
+- Bounded per operation, not end to end: the RemediationRequest read and
+  the KA invocation each carry their own 60s (pooled tool-call) budget,
+  and the post-cancel IS finalization runs detached from the client
+  connection with the same 60s budget. A pathological request can
+  therefore span up to ~120s across the two sequential operations — the
+  browser's `keepalive` teardown window should be sized accordingly.
 - **No MCP session header.** AF owns the pooled KA MCP session keyed by
   `(rr_id, username)`; the console only needs its normal authenticated
   same-origin session.
@@ -38,9 +42,9 @@ POST /api/v1/console/investigations/{rr_id}/cancel
 
 ```js
 // pagehide / beforeunload
-navigator.sendBeacon?.(...) // NOT used: sendBeacon cannot set the
-                            // Authorization header / credentials semantics
-                            // of the authenticated console origin.
+// NOTE: navigator.sendBeacon is NOT used here — it cannot set the
+// Authorization header / credentials semantics of the authenticated
+// console origin.
 fetch(`/api/v1/console/investigations/${rrId}/cancel`, {
   method: "POST",
   keepalive: true,       // survives tab teardown
@@ -103,8 +107,14 @@ action=cancel` handler, so all existing semantics are unchanged:
 - A successful cancel force-finalizes the RR's InvestigationSession(s) to
   `Cancelled`, winning races against a reconciler-written `Completed`
   (original terminal timestamps preserved; the phase change is audited).
-  Denials and idempotent outcomes leave sessions unchanged.
-- Every outcome is audited (`ka.result_received` with the RR as the
-  correlation ID; failures record a failure outcome) and the KA invocation,
-  RR read, and pooled-session handling are bounded by the pooled
-  tool-call timeout.
+  Denials and idempotent outcomes leave sessions unchanged. This
+  finalization is best-effort: a K8s write failure is logged and the 200
+  still returned, and a retry does not repeat the write (the no-driver
+  idempotent branch skips finalization) — the IS TTL reconciler remains
+  the backstop for a session left in a stale phase.
+- Audit coverage: every outcome **after the RR resolves** emits
+  `ka.result_received` with the RR as the correlation ID (failures record
+  a failure outcome), and authorization denials emit
+  `auth.access_denied`. The unknown-RR 404, missing-dependency 503, and
+  pre-auth 401 paths emit no `ka.result_received` (the 404 leaves no
+  cancellation to attribute).
