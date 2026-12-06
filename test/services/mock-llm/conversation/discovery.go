@@ -126,11 +126,9 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 		// type, and KA's cursor is offset-based, so paging the classified
 		// listing with the retried cursor fetches the wrong page. Pair the
 		// page request with the call that produced the cursor:
-		// OpenAI transcripts carry ToolCallID on both the call and the
-		// result, so the pairing is exact; Gemini events carry no IDs, where
-		// the explicit fallback is the latest list_workflows call event (the
-		// planner emits one call per response, so parallel listings are
-		// outside the protocol there).
+		// OpenAI transcripts pair exactly by ToolCallID; Gemini transcripts
+		// (no event IDs) use the order-guarded latest call — see
+		// actionTypeOwningCursor for both contracts.
 		return planDiscoveryTool(input.Transcript, listWorkflowsToolName, map[string]interface{}{
 			"action_type": actionTypeOwningCursor(input.Transcript, listResult, input.ActionType),
 			"page":        "next",
@@ -157,63 +155,82 @@ func PlanDiscovery(input DiscoveryPlannerInput) DiscoveryPlan {
 //   - OpenAI transcripts: the result's ToolCallID identifies the producing
 //     call exactly, even when parallel listings interleave. A matched call
 //     with undecodable arguments falls back to the classified type (the
-//     cursor's owner is known, its action type is not).
-//   - Gemini transcripts (no IDs on either event): the explicit fallback is
-//     the latest list_workflows call event — the planner emits one call per
-//     response, so a result and the latest preceding call are the same
-//     listing under the protocol; parallel listings cannot arise from the
-//     planner itself.
+//     cursor's owner is known, its action type is not); a result whose
+//     call_id is absent from the echoed history (pruned message, partial
+//     echo) also falls back to the classified type — never another listing's
+//     type.
+//   - Gemini transcripts (no IDs on either event): the explicit choice is an
+//     order guard — the latest list_workflows call is the producing call
+//     only when it precedes the latest list_workflows result in event order.
+//     A call after the latest result belongs to a different, in-flight
+//     listing; the cursor's producer is then unidentified, and the
+//     classified type is used rather than a cross-pair.
 //
-// When no list_workflows call exists at all (planner-unit fixtures), the
-// classified type is used.
+// When no identifiable producing call exists (planner-unit fixtures, no call
+// events at all), the classified type is used.
 func actionTypeOwningCursor(transcript DiscoveryTranscript, listResult DiscoveryEvent, classified string) string {
 	if listResult.ToolCallID != "" {
-		for _, event := range transcript.Events {
-			if event.Kind != DiscoveryToolCallEvent || event.ToolName != listWorkflowsToolName {
-				continue
-			}
-			if event.ToolCallID != listResult.ToolCallID {
-				continue
-			}
-			if actionType := decodePlannerActionTypeArgument(event.Payload); actionType != "" {
-				return actionType
-			}
-			// The producing call is identified but its arguments are not
-			// decodable — an older call's action type belongs to a different
-			// listing and must not be used.
-			return normalizedActionType(classified)
-		}
+		return actionTypeForIDBearingResult(transcript, listResult.ToolCallID, classified)
 	}
-	return latestListedActionType(transcript, classified)
+	return actionTypeForNoIDResult(transcript, classified)
 }
 
-// latestListedActionType returns the action type of the most recent
-// list_workflows call event, falling back to the classified type when the
-// transcript carries no decodable arguments (older transcripts and planner
-// unit fixtures). It is the Gemini-path fallback of actionTypeOwningCursor
-// (no event IDs on that wire); OpenAI pagination pairs by ToolCallID instead.
-//
-// Degradation note (#2746 review r2 finding 3): when the LATEST call event
-// exists but its arguments are undecodable, the cursor's owning listing is
-// unknowable — an older call's action type describes a different listing, so
-// it is deliberately NOT used; the classified type is the documented fallback.
-// This is unreachable through the shipped adapters (both serialize call
-// arguments; the Gemini marshal operates on already-decoded JSON and cannot
-// fail in practice — see adapters.go).
-func latestListedActionType(transcript DiscoveryTranscript, classified string) string {
-	for i := len(transcript.Events) - 1; i >= 0; i-- {
-		event := transcript.Events[i]
+// actionTypeForIDBearingResult implements the OpenAI pairing: the result's
+// ToolCallID identifies the producing call exactly, even when parallel
+// listings interleave. A matched call with undecodable arguments, or a
+// call_id absent from the echoed history (pruned message, partial echo),
+// falls back to the classified type — never another listing's type.
+func actionTypeForIDBearingResult(transcript DiscoveryTranscript, callID, classified string) string {
+	for _, event := range transcript.Events {
 		if event.Kind != DiscoveryToolCallEvent || event.ToolName != listWorkflowsToolName {
+			continue
+		}
+		if event.ToolCallID != callID {
 			continue
 		}
 		if actionType := decodePlannerActionTypeArgument(event.Payload); actionType != "" {
 			return actionType
 		}
-		// Latest call event with undecodable arguments: stop — older calls'
-		// action types belong to different listings.
+		// The producing call is identified but its arguments are not
+		// decodable — an older call's action type belongs to a different
+		// listing and must not be used.
 		return normalizedActionType(classified)
 	}
+	// The result references a call_id absent from the echoed history. The
+	// producing listing cannot be identified, and the latest OTHER call
+	// belongs to a different listing — fall back to the classified type,
+	// never a cross-pair (plan-review finding 3).
 	return normalizedActionType(classified)
+}
+
+// actionTypeForNoIDResult implements the explicit Gemini choice (no event
+// IDs on that wire) as an order guard: the latest list_workflows call is the
+// producing call only when it PRECEDES the latest list_workflows result in
+// event order. A call after the latest result belongs to a different,
+// in-flight listing whose result has not arrived; the cursor's producer is
+// then unidentified among the earlier calls, so the classified type is used
+// rather than a cross-pair (plan-review finding 4).
+func actionTypeForNoIDResult(transcript DiscoveryTranscript, classified string) string {
+	resultIdx := latestListedEventIndex(transcript, DiscoveryToolResultEvent)
+	callIdx := latestListedEventIndex(transcript, DiscoveryToolCallEvent)
+	if callIdx >= 0 && resultIdx >= 0 && callIdx < resultIdx {
+		if actionType := decodePlannerActionTypeArgument(transcript.Events[callIdx].Payload); actionType != "" {
+			return actionType
+		}
+	}
+	return normalizedActionType(classified)
+}
+
+// latestListedEventIndex returns the index of the most recent list_workflows
+// event of the given kind, or -1 when none exists.
+func latestListedEventIndex(transcript DiscoveryTranscript, kind DiscoveryEventKind) int {
+	for i := len(transcript.Events) - 1; i >= 0; i-- {
+		event := transcript.Events[i]
+		if event.Kind == kind && event.ToolName == listWorkflowsToolName {
+			return i
+		}
+	}
+	return -1
 }
 
 // maxActionTypeRetries caps how many catalog-advertised action types the

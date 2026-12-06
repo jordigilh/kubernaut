@@ -76,6 +76,18 @@ func demoteFailedSelection(r *katypes.InvestigationResult) *katypes.Investigatio
 	copyResult := *r
 	copyResult.ProposedWorkflowID = r.WorkflowID
 	copyResult.WorkflowID = ""
+	// #2746 (CodeRabbit, plan-review finding 1): a string-VALID
+	// workflow_selected outcome can coexist with a non-completed status —
+	// markWorkflowDiscoveryStarted (the #2745 keep-workflow shape) keeps a
+	// prior workflow_selected while typing the result started, and
+	// terminalOutcomeAllowed explicitly permits that pair. If the session
+	// completes in that window, the demotion fires and the stale outcome
+	// would survive on the CRD as workflow_selected with no SelectedWorkflow.
+	// Reclassify it to the unconfirmed classification, mirroring the
+	// parameter-rejection reclassification below.
+	if copyResult.TerminalOutcome == sharedtypes.TerminalOutcomeWorkflowSelected {
+		copyResult.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
+	}
 	return &copyResult
 }
 
@@ -205,8 +217,23 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 		copyResult.ProposedWorkflowID, copyResult.WorkflowID = r.WorkflowID, ""
 		copyResult.HumanReviewNeeded, copyResult.HumanReviewReason = true, katypes.HumanReviewReasonRCAIncomplete
 		copyResult.RepeatValidationOutcome = "rejected"
+		// #2746 (implementation-review finding 3): this guard clears the
+		// selection BEFORE demoteFailedSelection runs (which no-ops on an
+		// empty WorkflowID), so a string-valid workflow_selected would
+		// survive as res.TerminalOutcome with no SelectedWorkflow — the same
+		// CRD inconsistency the demotion reclassification fixes. Reclassify
+		// here too.
+		if copyResult.TerminalOutcome == sharedtypes.TerminalOutcomeWorkflowSelected {
+			copyResult.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
+		}
 		r = &copyResult
 	}
+
+	// #2746 (CodeRabbit, plan-review finding 1): demote BEFORE constructing
+	// res so the reclassified terminal outcome (a demoted selection loses
+	// workflow_selected) is what the CRD carries — previously res copied the
+	// pre-demotion outcome.
+	r = demoteFailedSelection(r)
 
 	res := &agentsessionv1.AgentSessionResult{
 		IncidentID:              incidentID,
@@ -224,8 +251,6 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	}
 
 	applyHumanReviewReason(res, log, r)
-
-	r = demoteFailedSelection(r)
 
 	if r.WorkflowID != "" {
 		selected, err := buildTypedSelectedWorkflow(r)

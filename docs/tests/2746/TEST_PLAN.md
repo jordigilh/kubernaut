@@ -65,11 +65,6 @@ Two independent facets spun off from #2730:
 | UT-KA-2746-004 | `BuildFinalResult` (select_workflow) over a `not_started` stored RCA | the user's selection is the confirmation act: the final result is typed `completed_selected` + `workflow_selected`, so the CRD-boundary demotion cannot reject a confirmed selection |
 | UT-KA-2746-005 | `BuildFinalResult` with a discovery carrying alternatives + a stale `ProposedWorkflowID` | the typed selection clears the stale proposal, merges the alternative's parameters, and projects `SelectedWorkflow` (no contradictory assessment) |
 
-### Baseline (not this change)
-
-`internal/config/remediationorchestrator` `TestRemediationOrchestratorConfig` (BR-FLEET-054/ADR-068 fleet full-federation validation) fails on this branch's base commit with no file in that package touched by this diff — pre-existing baseline failure, recorded per the stopping rule, not fixed here.
-| Regression | UT-KA-DW-004/010/012, UT-KA-EDR-001..006, UT-KA-2496-001, IT-KA-2769-* | still green after mock fixtures are updated to carry production-shaped `completed_selected` status (fixture ground-truth fidelity) |
-
 ### Facet 2 — test/services/mock-llm
 
 | ID | Scenario | Expected |
@@ -77,6 +72,13 @@ Two independent facets spun off from #2730:
 | UT-MOCK-2746-001 | classified action type's `list_workflows` listing exhausted without membership; `list_available_actions` returned other action types | planner calls `list_workflows` with the next untried catalog action type |
 | UT-MOCK-2746-002 | all catalog action types exhausted | planner returns unresolved (no `get_workflow`, no submit) |
 | UT-MOCK-2746-003 | pagination cursor present | pagination takes precedence over action-type retry, and the page call carries the action type of the listing that produced the cursor (not the classified type); empty `actionTypes` payload keeps the unresolved contract (UT-MOCK-2442-004 shape); the retry sequence stops at the anomaly-budget cap (3 untried action types) |
+
+**Regression guard:** UT-KA-DW-004/010/012, UT-KA-EDR-001..006, UT-KA-2496-001, IT-KA-2769-* must stay green after mock fixtures are updated to carry production-shaped `completed_selected` status (fixture ground-truth fidelity).
+
+### Baseline (not this change)
+
+`internal/config/remediationorchestrator` `TestRemediationOrchestratorConfig` (BR-FLEET-054/ADR-068 fleet full-federation validation) fails on this branch's base commit with no file in that package touched by this diff — pre-existing baseline failure, recorded per the stopping rule, not fixed here.
+
 
 ## 5. Wiring manifest
 
@@ -99,3 +101,75 @@ plus affected suites listed in §7.
 
 Scoped to the two facets above. No whole-service GA certification; unrelated
 baseline failures are recorded, not fixed.
+
+
+## 8. CodeRabbit triage plan (post-CI, commit dd0fbc114)
+
+Two unresolved CodeRabbit inline comments on the first commit; triage against
+current HEAD with traced evidence:
+
+### CR-1 — mapping.go:73 "Reclassify the terminal outcome when demoting a selection" (Minor, Data Integrity)
+
+- **Claim:** the UT-AA-KA-2746-001 input produces `TerminalOutcome=workflow_selected`
+  with `SelectedWorkflow=nil`; `applyTypedOutcomeFallback` assigns the outcome
+  before `demoteFailedSelection` runs, and `res` copies it before the demotion.
+- **Triage:** VALID — the typed-outcome fallback's `case r.WorkflowID != ""`
+  assigned `workflow_selected` for any retained WorkflowID, including the
+  not_started stored-RCA shape that `demoteFailedSelection` then demotes.
+- **Fix (shipped in dd0fbc114, mapping.go:423-432):** the fallback case now
+  requires `WorkflowDiscoveryStatus == CompletedSelected`. Confirmed selections
+  keep `workflow_selected` (UT-AA-KA-2746-002); the unconfirmed retained-WorkflowID
+  shape falls through to the rca_incomplete classification, which
+  UT-AA-KA-2746-001 asserts (`TerminalOutcome == RCAIncomplete`). Authoritative
+  outcomes are untouched: the fallback only runs when `TerminalOutcome` is
+  invalid, and no traced production writer produces a valid `workflow_selected`
+  under a non-completed status (review rounds 5-7).
+- **Residual (resolved in plan-review round 1):** the fallback fix covers only
+  the invalid-outcome branch. A string-VALID `workflow_selected` can coexist
+  with a non-completed status — `markWorkflowDiscoveryStarted` (#2745
+  keep-workflow) keeps a prior `workflow_selected` while typing the result
+  `started`, and `terminalOutcomeAllowed` explicitly permits that pair
+  (investigator/investigation_outcome.go:134-135). Resolution:
+  `demoteFailedSelection` now reclassifies a demoted `workflow_selected` to
+  `rca_incomplete` and runs BEFORE `res` is constructed, so the CRD never
+  reports a selected workflow that is not present. UT-AA-KA-2746-003 pins the
+  valid-outcome input (`started` + `workflow_selected` → demoted +
+  `rca_incomplete`).
+
+### CR-2 — discovery.go:132 "Page requests can use the action type of a different listing" (Minor, Functional Correctness)
+
+- **Claim:** the page action type came from the latest `list_workflows` call
+  while the cursor came from the latest result — parallel listings with
+  out-of-order results can cross-pair.
+- **Triage:** VALID — the pre-dd0fbc114 pairing was latest-call × latest-result.
+- **Fix (shipped in dd0fbc114, discovery.go:154-222, `actionTypeOwningCursor`):**
+  pairs the page request with the call that produced the cursor:
+  - OpenAI transcripts: exact `ToolCallID` matching between the result event and
+    its call event (UT covers interleaved parallel listings with reversed
+    result order). A matched-but-undecodable call falls back to the classified
+    type — never another listing's type.
+  - Gemini transcripts (no event IDs): the explicit choice is an order guard —
+    the latest call is the producing call only when it PRECEDES the latest
+    `list_workflows` result in event order; otherwise (a call after the latest
+    result belongs to an in-flight listing) the classified type is used rather
+    than a cross-pair.
+- **Residual (resolved in plan-review round 1):** (a) an unmatched `call_id`
+  (pruned message, partial echo) previously fell through to latest-call —
+  now falls back to the classified type (UT pins it); (b) the Gemini
+  latest-call choice previously relied on the unenforced one-call-per-response
+  invariant — replaced by the order guard above (UT pins the no-ID
+  parallel-listing shape).
+
+### Actions
+
+1. ~~Plan-review loop (adversarial, engram-grounded) over this triage~~ —
+   round 1 found 5 findings (1 MAJOR: valid `workflow_selected` under
+   `started` survives the demotion; unmatched `call_id` fall-through; Gemini
+   order guard; UT coverage; doc defects) — all addressed.
+2. Implement refinements: demotion reclassification + pre-`res` ordering
+   (mapping.go), unmatched-ID and order-guard pairing (discovery.go),
+   UT-AA-KA-2746-003 + two planner UTs, TEST_PLAN restructure.
+3. Implementation-review loop (adversarial, engram-grounded) verifying the
+   final code matches this plan.
+4. Commit, push, reply inline to both CodeRabbit comments with the actions
+   taken (fix commits + spec IDs).

@@ -179,6 +179,46 @@ var _ = Describe("#2746: discovery planner intersects the catalog's action types
 				"the ToolCallID pairing must bind the cursor to its producing listing, not the latest call event")
 		})
 
+		It("falls back to the classified type when the result's call_id is absent from the echoed history (plan-review finding 3)", func() {
+			orphanResult := conversation.DiscoveryEvent{Kind: conversation.DiscoveryToolResultEvent, ToolName: listWorkflowsTool, ToolCallID: "call-pruned", Payload: `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-orphan"}}`}
+
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callWithArgs(`{"action_type":"RollbackDeployment"}`),
+					orphanResult,
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
+			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "cursor-orphan"))
+			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RestartDeployment"),
+				"an unmatched call_id must fall back to the classified type — never another listing's action type")
+		})
+
+		It("applies the Gemini order guard: a call after the latest result is not the cursor's producer (plan-review finding 4)", func() {
+			// No ToolCallIDs (Gemini shape). callB arrives AFTER the latest
+			// result, so it belongs to an in-flight listing; the cursor's
+			// producer is unidentified and the classified type must be used.
+			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
+				Transcript: transcript(
+					call(listActionsTool), result(listActionsTool, listActionsPayload),
+					callWithArgs(`{"action_type":"RestartDeployment"}`),
+					result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-early"}}`),
+					callWithArgs(`{"action_type":"RollbackDeployment"}`),
+				),
+				ExpectedWorkflowID: workflowID,
+				ActionType:         "RestartDeployment",
+			})
+
+			Expect(plan.Kind).To(Equal(conversation.DiscoveryCallTool))
+			Expect(plan.Arguments).To(HaveKeyWithValue("cursor", "cursor-early"))
+			Expect(plan.Arguments).To(HaveKeyWithValue("action_type", "RestartDeployment"),
+				"a call after the latest result is a different, in-flight listing — the cursor's producer is unidentified")
+		})
+
 		It("an empty actionTypes payload keeps the unresolved contract (UT-MOCK-2442-004 shape)", func() {
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
 				Transcript: transcript(

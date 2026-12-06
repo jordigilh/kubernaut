@@ -116,4 +116,54 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 			"applyTypedOutcomeFallback normalizes an empty status with a retained WorkflowID to completed_selected")
 		Expect(mapped.SelectedWorkflow.WorkflowID).To(Equal("wf-legacy-2746"))
 	})
+
+	// UT-AA-KA-2746-003 (#2746 plan-review finding 1, BR-WORKFLOW-004/AU-3):
+	// markWorkflowDiscoveryStarted (#2745 keep-workflow) can leave a
+	// string-VALID workflow_selected outcome on a started result whose
+	// WorkflowID is then demoted at this boundary. The CRD must not report
+	// workflow_selected with no SelectedWorkflow.
+	It("UT-AA-KA-2746-003: a valid workflow_selected outcome under a non-completed status is reclassified when demoted", func() {
+		result := &katypes.InvestigationResult{
+			RCASummary:              "stored keep-workflow selection mid-flight when the session completed",
+			WorkflowID:              "wf-stale-2746",
+			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusStarted,
+			TerminalOutcome:         sharedtypes.TerminalOutcomeWorkflowSelected,
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2746-003")
+
+		Expect(mapped.SelectedWorkflow).To(BeNil(),
+			"a started (unconfirmed) retained selection must not produce SelectedWorkflow")
+		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeRCAIncomplete),
+			"the demotion must reclassify the stale workflow_selected — the CRD cannot report a selected workflow that is not present")
+		Expect(mapped.SelectionAssessment).NotTo(BeNil())
+		var assessment map[string]interface{}
+		Expect(json.Unmarshal(mapped.SelectionAssessment.Raw, &assessment)).To(Succeed())
+		Expect(assessment["proposed_workflow_id"]).To(Equal("wf-stale-2746"))
+	})
+
+	// UT-AA-KA-2746-004 (#2746 implementation-review finding 3): the
+	// DD-KA-2496 repeat-justification guard clears the selection BEFORE
+	// demoteFailedSelection runs — a string-valid workflow_selected on that
+	// path must be reclassified too, or the CRD reports a selected workflow
+	// that is not present.
+	It("UT-AA-KA-2746-004: a workflow_selected outcome is reclassified when the repeat-justification guard clears the selection", func() {
+		required := true
+		result := &katypes.InvestigationResult{
+			RCASummary:                  "repeat selection with unsafe justification",
+			WorkflowID:                  "wf-repeat-2746",
+			WorkflowDiscoveryStatus:     sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+			TerminalOutcome:             sharedtypes.TerminalOutcomeWorkflowSelected,
+			RepeatJustificationRequired: &required,
+			RepeatJustification:         &sharedtypes.RepeatJustification{EvidenceBasis: "", PriorOutcomeRelevance: "", ExpectedMechanism: ""},
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2746-004")
+
+		Expect(mapped.SelectedWorkflow).To(BeNil(),
+			"the guard demotes the unsafe repeat selection to a rejected proposal")
+		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeRCAIncomplete),
+			"the guard's selection clear must also reclassify workflow_selected")
+		Expect(mapped.NeedsHumanReview).To(BeTrue())
+	})
 })
