@@ -35,6 +35,11 @@ import (
 var consoleClusterReaderCapabilities = []string{
 	"kubernaut_list_fleet_clusters",
 	"kubernaut_get_fleet_cluster",
+	// #2782: grants the console policy-context read path (#2775 / DD-AF-021)
+	// so the console↔AF E2E lane can exercise the authorized GET
+	// /api/v1/console/policies/context route; denial stays the fail-closed
+	// default on unbound installs.
+	"kubernaut_read_policy_context",
 }
 
 // BuildConsoleClusterReaderRBACManifest returns the harness-owned
