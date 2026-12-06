@@ -27,11 +27,13 @@ import (
 )
 
 // ConsoleClusterReaderCapabilities lists the named Console fleet-registry
-// cluster read capabilities (Issue #2750 / DD-AF-020, BR-API-021). Until the
-// operator repo renders them into the console-reader example bundle, these
-// harness-owned grants are the E2E qualification wiring — the same
-// harness-owned-roles pattern the persona tool ClusterRoles use (#2702).
-// Backend denial stays the fail-closed default without them.
+// cluster read capabilities (Issue #2750 / DD-AF-020, BR-API-021). The
+// operator already renders all 8 console read capabilities into the
+// kubernaut-console-reader example bundle (operator PR #705); this
+// harness-owned role remains so the E2E lane bootstrap and
+// `make bind-fleet-af-rbac` are independent of operator bundle timing —
+// the same harness-owned-roles pattern the persona tool ClusterRoles use
+// (#2702). Backend denial stays the fail-closed default without them.
 var consoleClusterReaderCapabilities = []string{
 	"kubernaut_list_fleet_clusters",
 	"kubernaut_get_fleet_cluster",
@@ -85,10 +87,12 @@ subjects:
 }
 
 // BindConsoleClusterReaderRBAC applies the harness-owned Console cluster
-// reader ClusterRole and binding, then waits until the list capability SAR
+// reader ClusterRole and binding, then waits until every capability SAR
 // allows the demo user. Mirrors BindDemoConsoleRBAC's shape but owns the
-// role itself (the operator has not rendered these capability names yet);
-// once it does, this collapses into an external binding like the others.
+// role itself (so the E2E lane and make bind-fleet-af-rbac do not depend
+// on operator bundle timing, operator PR #705); once the lanes bind the
+// operator-rendered kubernaut-console-reader role externally, this
+// collapses into a plain binding like the others.
 func BindConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
 	_, _ = fmt.Fprintf(writer, "  🔑 Binding harness-owned Console cluster-reader capabilities to group %q (#2750)...\n", group)
 	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildConsoleClusterReaderRBACManifest(group)); err != nil {
@@ -102,27 +106,43 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 	if err != nil {
 		return fmt.Errorf("create Kubernetes client for Console cluster reader RBAC verification: %w", err)
 	}
+	// Probe every granted capability (not just the first): the role is one
+	// object applied atomically by `kubectl auth reconcile`, but asserting
+	// each capability SAR keeps the wait's success message proof that the
+	// full rule — including newly added capabilities — actually landed.
+	allowed := make(map[string]bool, len(consoleClusterReaderCapabilities))
+	for _, capability := range consoleClusterReaderCapabilities {
+		allowed[capability] = false
+	}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		// Bound each SAR call so a stalled API request cannot outlast the
-		// wait deadline (the child context also inherits caller
-		// cancellation).
-		probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(probeCtx, &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:   demoConsoleSARUser,
-				Groups: []string{group},
-				ResourceAttributes: &authorizationv1.ResourceAttributes{
-					Verb:     "use",
-					Group:    "kubernaut.ai",
-					Resource: "tools",
-					Name:     consoleClusterReaderCapabilities[0],
+		for _, capability := range consoleClusterReaderCapabilities {
+			if allowed[capability] {
+				continue
+			}
+			// Bound each SAR call so a stalled API request cannot outlast
+			// the wait deadline (the child context also inherits caller
+			// cancellation).
+			probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(probeCtx, &authorizationv1.SubjectAccessReview{
+				Spec: authorizationv1.SubjectAccessReviewSpec{
+					User:   demoConsoleSARUser,
+					Groups: []string{group},
+					ResourceAttributes: &authorizationv1.ResourceAttributes{
+						Verb:     "use",
+						Group:    "kubernaut.ai",
+						Resource: "tools",
+						Name:     capability,
+					},
 				},
-			},
-		}, metav1.CreateOptions{})
-		cancel()
-		if sarErr == nil && result.Status.Allowed {
-			_, _ = fmt.Fprintf(writer, "  ✅ Console cluster-reader SAR verified for %s/%s\n", group, consoleClusterReaderCapabilities[0])
+			}, metav1.CreateOptions{})
+			cancel()
+			if sarErr == nil && result.Status.Allowed {
+				allowed[capability] = true
+				_, _ = fmt.Fprintf(writer, "  ✅ Console cluster-reader SAR verified for %s/%s\n", group, capability)
+			}
+		}
+		if allCapabilitiesAllowed(allowed) {
 			return nil
 		}
 		select {
@@ -131,5 +151,20 @@ func waitForConsoleClusterReaderRBAC(ctx context.Context, kubeconfigPath, group 
 		case <-time.After(2 * time.Second):
 		}
 	}
-	return fmt.Errorf("console cluster reader capability SAR still denied after 60s for group %q", group)
+	denied := make([]string, 0, len(allowed))
+	for _, capability := range consoleClusterReaderCapabilities {
+		if !allowed[capability] {
+			denied = append(denied, capability)
+		}
+	}
+	return fmt.Errorf("console cluster reader capability SARs still denied after 60s for group %q: %v", group, denied)
+}
+
+func allCapabilitiesAllowed(allowed map[string]bool) bool {
+	for _, ok := range allowed {
+		if !ok {
+			return false
+		}
+	}
+	return true
 }

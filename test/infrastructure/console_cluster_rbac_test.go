@@ -85,13 +85,17 @@ var _ = Describe("Console cluster-reader RBAC manifest (UT-INFRA-2782-001)", fun
 
 	It("binds the role to the group and grants no other verbs or resources (deny-by-default)", func() {
 		var crb rbacv1.ClusterRoleBinding
+		found := false
 		for _, doc := range strings.Split(manifest(), "---") {
 			doc = strings.TrimSpace(doc)
 			if !strings.Contains(doc, "kind: ClusterRoleBinding") {
 				continue
 			}
+			Expect(found).To(BeFalse(), "manifest must render exactly one ClusterRoleBinding")
+			found = true
 			Expect(yaml.NewYAMLOrJSONDecoder(strings.NewReader(doc), 4096).Decode(&crb)).To(Succeed())
 		}
+		Expect(found).To(BeTrue(), "manifest must render a ClusterRoleBinding")
 		Expect(crb.RoleRef.Kind).To(Equal("ClusterRole"))
 		Expect(crb.RoleRef.Name).To(Equal("kubernaut-console-cluster-reader"))
 		Expect(crb.Subjects).To(HaveLen(1))
