@@ -606,6 +606,13 @@ type GetEffectivenessScoreParams struct {
 	// The correlation ID (typically RemediationRequest name) that links all
 	// audit events in a remediation lifecycle.
 	CorrelationID string
+	// Optional namespace scope for the correlation (#2766): RemediationRequest
+	// names are unique only within a namespace, and effectiveness audit events
+	// carry the originating EA's namespace. When supplied, only events recorded
+	// in that namespace aggregate into the score, so a same-name request in
+	// another namespace cannot pollute it. Absent keeps the unfiltered
+	// (cross-namespace) behavior for existing callers.
+	Namespace OptString `json:",omitempty,omitzero"`
 }
 
 func unpackGetEffectivenessScoreParams(packed middleware.Parameters) (params GetEffectivenessScoreParams) {
@@ -616,10 +623,20 @@ func unpackGetEffectivenessScoreParams(packed middleware.Parameters) (params Get
 		}
 		params.CorrelationID = packed[key].(string)
 	}
+	{
+		key := middleware.ParameterKey{
+			Name: "namespace",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Namespace = v.(OptString)
+		}
+	}
 	return params
 }
 
 func decodeGetEffectivenessScoreParams(args [1]string, argsEscaped bool, r *http.Request) (params GetEffectivenessScoreParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
 	// Decode path: correlation_id.
 	if err := func() error {
 		param := args[0]
@@ -662,6 +679,74 @@ func decodeGetEffectivenessScoreParams(args [1]string, argsEscaped bool, r *http
 		return params, &ogenerrors.DecodeParamError{
 			Name: "correlation_id",
 			In:   "path",
+			Err:  err,
+		}
+	}
+	// Decode query: namespace.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "namespace",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotNamespaceVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotNamespaceVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Namespace.SetTo(paramsDotNamespaceVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Namespace.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     253,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         nil,
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "namespace",
+			In:   "query",
 			Err:  err,
 		}
 	}

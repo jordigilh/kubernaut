@@ -52,7 +52,17 @@ type RouterConfig struct {
 	// (#2757). Registered only when non-nil, same authenticated middleware
 	// tier as the other Console reads.
 	ConsoleRemediationCaseHandler http.Handler
-	Draining                      *atomic.Bool
+	// ConsoleInvestigationCancelHandler serves the authenticated,
+	// browser-safe, idempotent interactive-investigation cancellation
+	// (#2370, BR-API-022). Registered only when non-nil, same
+	// authenticated middleware tier as the other Console routes.
+	ConsoleInvestigationCancelHandler http.Handler
+	// ConsoleExecutionReadHandler serves the authenticated
+	// execution-history list, exact execution and verification/outcome
+	// reads (#2766). Registered only when non-nil, same authenticated
+	// middleware tier as the other Console reads.
+	ConsoleExecutionReadHandler http.Handler
+	Draining                    *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -197,6 +207,28 @@ func registerConsoleReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes i
 	registerConsoleAuditLifecycleRoute(mux, cfg, maxBytes)
 	registerConsoleClusterReadRoutes(mux, cfg, maxBytes)
 	registerConsoleRemediationCaseRoutes(mux, cfg, maxBytes)
+	registerConsoleInvestigationCancelRoute(mux, cfg, maxBytes)
+	registerConsoleExecutionReadRoutes(mux, cfg, maxBytes)
+}
+
+// registerConsoleInvestigationCancelRoute registers the #2370 browser-safe
+// investigation cancellation on the same middleware tier (auth, optional
+// pre/post auth, body and deadline bounds) as the other Console routes.
+// POST only: the Go 1.22 method-pattern mux rejects every other method with
+// 405 before the handler runs.
+func registerConsoleInvestigationCancelRoute(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleInvestigationCancelHandler == nil {
+		return
+	}
+	inner := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleInvestigationCancelHandler))
+	if cfg.PostAuthMiddleware != nil {
+		inner = cfg.PostAuthMiddleware(inner)
+	}
+	chain := cfg.AuthMiddleware(inner)
+	if cfg.PreAuthMiddleware != nil {
+		chain = cfg.PreAuthMiddleware(chain)
+	}
+	mux.Handle("POST "+consoleInvestigationCancelPathPattern, chain)
 }
 
 func registerConsolePolicyReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
@@ -291,6 +323,28 @@ func registerConsoleRemediationCaseRoutes(mux *http.ServeMux, cfg *RouterConfig,
 	mux.Handle("GET /api/v1/console/remediation-cases", consoleReadChain)
 	mux.Handle("GET /api/v1/console/remediation-cases/{rrID}", consoleReadChain)
 	mux.Handle("GET /api/v1/console/remediation-cases/{rrID}/workspace", consoleReadChain)
+}
+
+// registerConsoleExecutionReadRoutes registers the #2766 Console
+// execution-history and verification/outcome reads on the same middleware
+// tier (auth, optional pre/post auth, body and deadline bounds) as the
+// other Console reads. GET only: the Go 1.22 method-pattern mux rejects
+// every other method with 405 before the handler runs (AU-9).
+func registerConsoleExecutionReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleExecutionReadHandler == nil {
+		return
+	}
+	innerConsoleRead := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleExecutionReadHandler))
+	if cfg.PostAuthMiddleware != nil {
+		innerConsoleRead = cfg.PostAuthMiddleware(innerConsoleRead)
+	}
+	consoleReadChain := cfg.AuthMiddleware(innerConsoleRead)
+	if cfg.PreAuthMiddleware != nil {
+		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
+	}
+	mux.Handle("GET /api/v1/console/executions", consoleReadChain)
+	mux.Handle("GET /api/v1/console/executions/{executionID}", consoleReadChain)
+	mux.Handle("GET /api/v1/console/executions/{executionID}/verification", consoleReadChain)
 }
 
 // maxBodyMiddleware limits request body size to prevent resource exhaustion.

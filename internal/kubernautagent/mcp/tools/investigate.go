@@ -322,6 +322,13 @@ type InvestigateTool struct {
 	sessionMu        sync.Map                    // rrID -> *sync.Mutex (per-session serialization)
 	reconHistory     sync.Map                    // rrID -> []LLMMessage (reconstructed context for LLM)
 	interactiveTurns sync.Map                    // rrID -> struct{} (current session has a successful user turn)
+	// cancelEvidence records rrIDs this process cancelled via an explicit
+	// action=cancel (#2370 CodeRabbit AVNb9): the authoritative in-KA
+	// evidence a later no-driver cancel retry checks before an AF-side
+	// retry concludes "already cancelled by us". A transport-lost cancel
+	// reply leaves the evidence behind; a cancel KA never received or
+	// denied leaves none. Entries expire after cancelEvidenceTTL.
+	cancelEvidence sync.Map // rrID -> cancelEvidenceEntry
 }
 
 // InvestigateOption configures optional dependencies for InvestigateTool.

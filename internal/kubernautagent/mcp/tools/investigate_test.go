@@ -44,6 +44,7 @@ type mockSessionManager struct {
 	isActive        bool
 	releasedID      string
 	releasedReason  string
+	releaseCalls    int
 	signalContext   *katypes.SignalContext
 }
 
@@ -58,7 +59,16 @@ func (m *mockSessionManager) Release(sessionID string, reason string) error {
 	defer m.mu.Unlock()
 	m.releasedID = sessionID
 	m.releasedReason = reason
+	m.releaseCalls++
 	return m.releaseErr
+}
+
+// releaseCount reports how many times Release was called (#2370
+// idempotency assertions).
+func (m *mockSessionManager) releaseCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.releaseCalls
 }
 
 func (m *mockSessionManager) GetDriver(_ string) (*mcpinternal.InteractiveSession, error) {
