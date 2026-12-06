@@ -18,6 +18,7 @@ package datastorage
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -140,10 +141,14 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 		corrID := fmt.Sprintf("rr-2766-ns-%s", uuid.New().String()[:8])
 		auditRepo := repository.NewAuditEventsRepository(db.DB, logger)
 		// The ONLY stored event for this correlation lives in the payments
-		// namespace — the same-name request in another namespace.
+		// namespace — the same-name request in another namespace. The
+		// event type uses the EM's dotted wire vocabulary
+		// (effectiveness.health.assessed): the response builder's appliers
+		// key on exactly that type, so the control query must yield a
+		// score-bearing report, not just a 200 (CodeRabbit #2776).
 		evt := &repository.AuditEvent{
 			EventID:           uuid.New(),
-			EventType:         "effectiveness.health_assessed",
+			EventType:         "effectiveness.health.assessed",
 			Version:           "1.0",
 			EventCategory:     "effectiveness",
 			EventAction:       "assess",
@@ -155,7 +160,7 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 			ActorID:           "system",
 			ActorType:         "service",
 			RetentionDays:     30,
-			EventData:         map[string]interface{}{"score": 0.9, "assessed": true, "event_type": "effectiveness.health_assessed"},
+			EventData:         map[string]interface{}{"score": 0.9, "assessed": true, "event_type": "effectiveness.health.assessed"},
 		}
 		_, err := auditRepo.Create(context.Background(), evt)
 		Expect(err).ToNot(HaveOccurred(), "the foreign-namespace event must be stored")
@@ -166,10 +171,19 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 		Expect(local.StatusCode).To(Equal(http.StatusNotFound),
 			"the payments-namespace event must not aggregate into the kubernaut-system request's score")
 
-		By("The control query scoped to the foreign namespace returns 200 — the stored event is findable under its own scope")
+		By("The control query scoped to the foreign namespace returns 200 with the score-bearing report")
 		control := authedGet(fmt.Sprintf("%s/api/v1/effectiveness/%s?namespace=payments", ts.URL, corrID))
 		defer control.Body.Close()
 		Expect(control.StatusCode).To(Equal(http.StatusOK),
 			"the foreign event exists and is findable under its own namespace scope — the predicate alone excludes it from the local read")
+		var report struct {
+			Score            *float64               `json:"score"`
+			Components       map[string]interface{} `json:"components"`
+			AssessmentStatus string                 `json:"assessment_status"`
+		}
+		Expect(json.NewDecoder(control.Body).Decode(&report)).To(Succeed())
+		Expect(report.Score).NotTo(BeNil(), "the control query must yield the stored event's score, not a null-scored report")
+		Expect(*report.Score).To(Equal(0.9))
+		Expect(report.Components).To(HaveKeyWithValue("health_assessed", true))
 	})
 })
