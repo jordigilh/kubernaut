@@ -185,6 +185,9 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleRemediationCaseListRead:      true,
 	EventConsoleRemediationCaseGetRead:       true,
 	EventConsoleRemediationCaseWorkspaceRead: true,
+	EventConsoleExecutionListRead:            true,
+	EventConsoleExecutionGetRead:             true,
+	EventConsoleExecutionVerificationRead:    true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -249,6 +252,12 @@ func isConsoleReadFailure(e *Event) bool {
 		// honest-degradation precedent as #2749's paged reads, not a
 		// failed read.
 		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+	case EventConsoleExecutionListRead, EventConsoleExecutionGetRead, EventConsoleExecutionVerificationRead:
+		// #2766: a partial verification read (degraded-optional DS
+		// effectiveness enrichment) still served the primary K8s-recorded
+		// states -- the same honest-degradation precedent as #2749/#2757,
+		// not a failed read.
+		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
 	default:
 		return false
 	}
@@ -302,6 +311,9 @@ var actionMap = map[EventType]string{
 	EventConsoleRemediationCaseListRead:      "read",
 	EventConsoleRemediationCaseGetRead:       "read",
 	EventConsoleRemediationCaseWorkspaceRead: "read",
+	EventConsoleExecutionListRead:            "read",
+	EventConsoleExecutionGetRead:             "read",
+	EventConsoleExecutionVerificationRead:    "read",
 }
 
 func eventAction(t EventType) string {
@@ -362,6 +374,9 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleRemediationCaseListRead:      buildConsoleRemediationCaseListReadPayload,
 	EventConsoleRemediationCaseGetRead:       buildConsoleRemediationCaseGetReadPayload,
 	EventConsoleRemediationCaseWorkspaceRead: buildConsoleRemediationCaseWorkspaceReadPayload,
+	EventConsoleExecutionListRead:            buildConsoleExecutionListReadPayload,
+	EventConsoleExecutionGetRead:             buildConsoleExecutionGetReadPayload,
+	EventConsoleExecutionVerificationRead:    buildConsoleExecutionVerificationReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -709,6 +724,42 @@ func buildConsoleRemediationCaseWorkspaceReadPayload(e *Event) ogenclient.AuditE
 			RrName:      optionalConsoleRRName(e),
 			ResultState: ogenclient.ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState(consoleResultState(e)),
 			RequestID:   ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleExecutionListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleExecutionListReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleExecutionListReadPayload{
+			EventType:         ogenclient.ApifrontendConsoleExecutionListReadPayloadEventTypeApifrontendConsoleExecutionListRead,
+			ClusterID:         optionalConsoleClusterID(e),
+			ResultState:       ogenclient.ApifrontendConsoleExecutionListReadPayloadResultState(consoleResultState(e)),
+			FilterFingerprint: optionalOpaqueFingerprint(detailStr(e.Detail, "filter_fingerprint")),
+			RequestID:         ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleExecutionGetReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleExecutionGetReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleExecutionGetReadPayload{
+			EventType:           ogenclient.ApifrontendConsoleExecutionGetReadPayloadEventTypeApifrontendConsoleExecutionGetRead,
+			ClusterID:           optionalConsoleClusterID(e),
+			ResultState:         ogenclient.ApifrontendConsoleExecutionGetReadPayloadResultState(consoleResultState(e)),
+			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
+			RequestID:           ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleExecutionVerificationReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleExecutionVerificationReadPayload{
+			EventType:           ogenclient.ApifrontendConsoleExecutionVerificationReadPayloadEventTypeApifrontendConsoleExecutionVerificationRead,
+			ClusterID:           optionalConsoleClusterID(e),
+			ResultState:         ogenclient.ApifrontendConsoleExecutionVerificationReadPayloadResultState(consoleResultState(e)),
+			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
+			RequestID:           ogenclient.NewOptString(e.RequestID),
 		},
 	)
 }
