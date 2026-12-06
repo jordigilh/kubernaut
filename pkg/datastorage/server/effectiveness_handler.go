@@ -286,8 +286,14 @@ func (s *Server) handleGetEffectivenessScore(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Optional namespace scope (#2766): RemediationRequest names are unique
+	// only within a namespace; scoping the event query to the recorded EA
+	// namespace prevents a same-name request in another namespace from
+	// polluting the score. Absent keeps the unfiltered behavior.
+	namespace := r.URL.Query().Get("namespace")
+
 	// Query effectiveness audit events from the database
-	events, err := s.queryEffectivenessEvents(r.Context(), correlationID)
+	events, err := s.queryEffectivenessEvents(r.Context(), correlationID, namespace)
 	if err != nil {
 		s.logger.Error(err, "Failed to query effectiveness events (redacted from client)",
 			"correlation_id", correlationID)
@@ -337,14 +343,24 @@ func (s *Server) handleGetEffectivenessScore(w http.ResponseWriter, r *http.Requ
 // Convention (#211): All audit_events ORDER BY clauses MUST include event_id
 // as a deterministic tiebreaker. Without it, same-timestamp events return in
 // non-deterministic order, causing flaky tests and wrong assessment status.
-func (s *Server) queryEffectivenessEvents(ctx context.Context, correlationID string) ([]*EffectivenessEvent, error) {
+func (s *Server) queryEffectivenessEvents(ctx context.Context, correlationID, namespace string) ([]*EffectivenessEvent, error) {
+	// The namespace filter is applied only when supplied (#2766): absent
+	// keeps the historical cross-namespace aggregation for existing
+	// callers.
 	query := `SELECT event_type, event_data FROM audit_events
 		WHERE correlation_id = $1
-		AND event_category = 'effectiveness'
+		AND event_category = 'effectiveness'`
+	args := []interface{}{correlationID}
+	if namespace != "" {
+		query += ` AND namespace = $2`
+		args = append(args, namespace)
+	}
+	query += `
 		ORDER BY event_timestamp ASC, event_id ASC
-		LIMIT $2`
+		LIMIT ` + fmt.Sprintf("$%d", len(args)+1)
+	args = append(args, helpers.MaxEffectivenessResults)
 
-	rows, err := s.db.QueryContext(ctx, query, correlationID, helpers.MaxEffectivenessResults)
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

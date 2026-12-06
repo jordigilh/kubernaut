@@ -791,6 +791,7 @@ spec:
         type: object
     selectableFields:
     - jsonPath: .spec.remediationRequestRef.name
+    - jsonPath: .spec.workflowRef.workflowId
     served: true
     storage: true
     subresources:

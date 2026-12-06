@@ -1165,6 +1165,252 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
+  /api/v1/console/executions:
+    get:
+      operationId: listConsoleWorkflowExecutions
+      summary: List sanitized execution-history summaries
+      description: |
+        Returns the permission-scoped execution-history list projection for
+        the Console Explore executions screen (Issue #2766, BR-API-021,
+        DD-AF-020). Rows project the recorded WorkflowExecution identity,
+        the immutable workflow snapshot reference from Spec.WorkflowRef
+        (DD-WORKFLOW-018 — never the legacy status name or the current
+        catalog), the canonical target identity and the recorded phase.
+        The workflowId filter stays exact: an invalid filter is rejected,
+        never broadened to all history. Paging is an opaque forward cursor
+        with limit and has_more — the CRD list has no honest total, so none
+        is fabricated, and has_more is conservative. Page drift is
+        best-effort. The stale state is never emitted (direct K8s reads
+        are observed-now). Authorized by the
+        `kubernaut_list_workflow_executions` capability SAR; service
+        accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: workflowId
+          in: query
+          required: false
+          description: Exact recorded workflow catalog id filter (hexadecimal catalog id)
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 64
+            pattern: "^[0-9A-Fa-f-]+$"
+        - name: limit
+          in: query
+          required: false
+          description: Page size (1-500; default 100)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            Opaque forward cursor from a previous page's next_cursor.
+            Server-issued continuations always advance at least one row;
+            a supplied v1:0 is rejected (an omitted cursor is the first
+            page).
+          schema:
+            type: string
+            pattern: "^v1:[1-9][0-9]*$"
+      responses:
+        "200":
+          description: |
+            Filtered, paged execution summaries. Completeness is scoped to
+            the population the request defines: with a workflowId filter,
+            that population is the records matching the exact id —
+            records with an unrecorded workflow id are outside the
+            filtered population and do not affect completeness, so a
+            filtered FIRST page with no matches is state empty with
+            completeness complete. Without a filter, the population is
+            the whole history: when no record can be projected (for
+            example it lacks a recorded workflow id), the response is
+            state success with completeness partial — an incomplete read,
+            not a confirmed empty result. An empty continuation page (a
+            cursor advanced past records deleted between pages) is state
+            success — page drift — while only a confirmed-empty first
+            page (offset 0, no skipped records) is state empty.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleExecutionListPage"
+        "400":
+          description: Malformed or unsupported query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Execution-list capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Execution source unavailable or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/executions/{executionID}:
+    get:
+      operationId: getConsoleWorkflowExecution
+      summary: Read one typed workflow execution record
+      description: |
+        Returns the exact typed projection for one referenced
+        WorkflowExecution: the immutable workflow snapshot reference, the
+        recorded phase, genuine start/completion timestamps and duration,
+        the canonical target identity, the parent correlation reference
+        and the sanitized structured failure when one is recorded. The
+        workflow name comes from the recorded spec snapshot only. No raw
+        logs, execution bundles, engine configuration, parameters or
+        credentials are exposed; no retry, select or clear-block action is
+        implied. Unknown or malformed references fail closed; the resolved
+        id must equal the requested executionID (exact-identity binding,
+        never a substitution). Authorized by the
+        `kubernaut_get_workflow_execution` capability SAR; service
+        accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: executionID
+          in: path
+          required: true
+          description: |
+            Exact WorkflowExecution name (no partial, latest or
+            first-record resolution). The pattern bounds the character
+            set; bare "." and ".." references never reach the handler —
+            the router normalizes literal dot segments with a 301 redirect
+            — while percent-encoded dot segments (%2E) reach the handler
+            and are rejected with 400.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: Exact typed execution record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleExecutionDetail"
+        "400":
+          description: Malformed execution reference or query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Execution-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown execution reference (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Execution source unavailable or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
+  /api/v1/console/executions/{executionID}/verification:
+    get:
+      operationId: getConsoleExecutionVerification
+      summary: Read the separately qualified verification/outcome states
+      description: |
+        Returns the verification/outcome projection for one referenced
+        WorkflowExecution, resolving the exact chain
+        execution -> RemediationRequest -> EffectivenessAssessment by
+        recorded references only. The lifecycle (EA phase and timeline),
+        application (RR overall phase and outcome), assessment (EA
+        component details, reason, completeness), effectiveness (nullable
+        DataStorage per-correlation score), signal and recovery states are
+        separately qualified and independently sourced — never merged into
+        one status, never coerced to defaults, and never aggregated into a
+        total score. A missing or out-of-scope chain link fails closed
+        not_found; never another record's verification data. A nil-DS
+        deployment surfaces the effectiveness dimension as an explicit
+        missing_fields marker; a runtime DS failure degrades the read to
+        partial while still serving the K8s-recorded states. Authorized by
+        the `kubernaut_get_workflow_execution` capability SAR; service
+        accounts are rejected.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: executionID
+          in: path
+          required: true
+          description: |
+            Exact WorkflowExecution name whose verification/outcome record
+            is read (no partial or latest resolution).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9._-]+$"
+      responses:
+        "200":
+          description: Separately qualified verification/outcome record (state partial when the DS effectiveness enrichment degraded)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleExecutionVerificationDetail"
+        "400":
+          description: Malformed execution reference or query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Execution-get capability denied or service account rejected
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Unknown execution reference or unresolvable verification chain (fail closed, no fallback)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: Execution source unavailable or authorizer failure (fail closed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
 components:
   securitySchemes:
     bearerAuth:
@@ -2213,6 +2459,427 @@ components:
               enum: [unverified, missing]
       not:
         required: [workspace]
+
+    ConsoleExecutionWorkflowRef:
+      type: object
+      required: [workflow_id, workflow_name, action_type, version]
+      additionalProperties: false
+      description: |
+        Immutable recorded workflow snapshot reference (Spec.WorkflowRef,
+        DD-WORKFLOW-018). Identity only — no execution bundle, engine
+        configuration, parameters or credentials are projected.
+      properties:
+        workflow_id:
+          type: string
+          minLength: 1
+          description: Catalog content-hash id recorded at selection time; no maxLength — the CRD's WorkflowSnapshot carries none
+        workflow_name:
+          type: string
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
+        action_type:
+          type: string
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
+        version:
+          type: string
+          description: No maxLength — the CRD's WorkflowSnapshot carries none
+
+    ConsoleExecutionTarget:
+      type: object
+      required: [resource]
+      additionalProperties: false
+      description: Recorded target identity of the execution
+      properties:
+        resource:
+          type: string
+          description: Canonical target resource identity (#2658), recorded verbatim at creation; no maxLength — the CRD pattern composes unbounded kind/name parts
+        cluster_id:
+          type: string
+          description: Recorded execution cluster; empty means the local hub cluster; no maxLength — the CRD carries none
+
+    ConsoleExecutionSummary:
+      type: object
+      required: [id, namespace, workflow, target]
+      additionalProperties: false
+      description: One sanitized execution-history list row
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: WorkflowExecution name (the execution identity)
+        namespace:
+          type: string
+          maxLength: 63
+        workflow:
+          $ref: "#/components/schemas/ConsoleExecutionWorkflowRef"
+        target:
+          $ref: "#/components/schemas/ConsoleExecutionTarget"
+        phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: Recorded lifecycle state (the CRD phase vocabulary)
+        correlation_id:
+          type: string
+          maxLength: 253
+          description: Parent RemediationRequest name recorded at creation
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+
+    ConsoleExecutionPaging:
+      type: object
+      required: [limit, has_more]
+      additionalProperties: false
+      description: Honest paging block; no fabricated total (the CRD list has none)
+      properties:
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+        next_cursor:
+          type: string
+          pattern: "^v1:[1-9][0-9]*$"
+          description: Server-issued continuation; always advances at least one row past the served page
+        has_more:
+          type: boolean
+          description: Conservative — true whenever the page is full and further-row existence is unknown
+
+    ConsoleExecutionListPage:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, executions, paging]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: workflow-execution
+        observed_at:
+          type: string
+          format: date-time
+        freshness:
+          type: object
+          required: [state, as_of]
+          additionalProperties: false
+          description: Per-page observation marker (observed-now direct K8s reads); does not imply a snapshot across pages
+          properties:
+            state:
+              type: string
+              enum: [fresh, stale]
+            as_of:
+              type: string
+              format: date-time
+        completeness:
+          type: string
+          enum: [complete, partial]
+        executions:
+          type: array
+          items:
+            $ref: "#/components/schemas/ConsoleExecutionSummary"
+        paging:
+          $ref: "#/components/schemas/ConsoleExecutionPaging"
+
+    ConsoleExecutionFailure:
+      type: object
+      required: [reason, was_execution_failure]
+      additionalProperties: false
+      description: |
+        Sanitized structured failure projection (DD-CONTRACT-001 v1.3
+        classification fields only — never raw logs, bundle contents,
+        credentials, or the controller's free-text failure message, which
+        can carry raw step output).
+      properties:
+        reason:
+          type: string
+          enum: [OOMKilled, DeadlineExceeded, Forbidden, ResourceExhausted, ConfigurationError, ImagePullBackOff, TaskFailed, UnsupportedEngine, Unknown, Deduplicated]
+        failed_task:
+          type: string
+        failed_step:
+          type: string
+        was_execution_failure:
+          type: boolean
+          description: true = the workflow ran and failed; false = pre-execution failure (always serialized — false is a recorded classification, not an unknown)
+
+    ConsoleExecutionRecord:
+      type: object
+      required: [id, namespace, workflow, target]
+      additionalProperties: false
+      description: Exact typed execution record
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 253
+        namespace:
+          type: string
+          maxLength: 63
+        workflow:
+          $ref: "#/components/schemas/ConsoleExecutionWorkflowRef"
+        target:
+          $ref: "#/components/schemas/ConsoleExecutionTarget"
+        phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+        correlation_id:
+          type: string
+          maxLength: 253
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+        completed_at:
+          type: string
+          format: date-time
+        duration:
+          type: string
+          description: Recorded execution duration (Go duration string)
+        failure:
+          $ref: "#/components/schemas/ConsoleExecutionFailure"
+
+    ConsoleExecutionDetail:
+      type: object
+      required: [state, source, observed_at, freshness, completeness, execution]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: workflow-execution
+        observed_at:
+          type: string
+          format: date-time
+        freshness:
+          type: object
+          required: [state, as_of]
+          additionalProperties: false
+          properties:
+            state:
+              type: string
+              enum: [fresh, stale]
+            as_of:
+              type: string
+              format: date-time
+        completeness:
+          type: string
+          enum: [complete, partial]
+        execution:
+          $ref: "#/components/schemas/ConsoleExecutionRecord"
+
+    ConsoleExecutionVerificationLifecycle:
+      type: object
+      required: [phase]
+      additionalProperties: false
+      description: EA-recorded lifecycle state, preserved verbatim
+      properties:
+        phase:
+          type: string
+          enum: [Pending, WaitingForPropagation, Stabilizing, Assessing, Cancelling, Completed, Failed, Cancelled]
+        assessment_reason:
+          type: string
+          enum: [Full, Partial, NoExecution, MetricsTimedOut, Expired, SpecDrift, AlertDecayTimeout, Unrecoverable]
+        completed_at:
+          type: string
+          format: date-time
+        validity_deadline:
+          type: string
+          format: date-time
+
+    ConsoleExecutionApplication:
+      type: object
+      additionalProperties: false
+      description: RR-recorded application state; execution completion never implies application or recovery
+      properties:
+        overall_phase:
+          type: string
+        outcome:
+          type: string
+          enum: [Remediated, NoActionRequired, ManualReviewRequired, VerificationTimedOut, Inconclusive, DryRun]
+
+    ConsoleExecutionComponentScore:
+      type: object
+      required: [assessed]
+      additionalProperties: false
+      description: One independently supplied assessment component; the score is omitted when the component was not assessed OR when the recorded value is outside the published 0-1 range (assessed but unrepresentable, never clamped)
+      properties:
+        assessed:
+          type: boolean
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: Recorded component score; absent when the component was not assessed or the recorded value is outside the 0-1 range
+
+    ConsoleExecutionHashComponent:
+      type: object
+      required: [computed]
+      additionalProperties: false
+      description: Recorded spec-hash comparison data, exposed verbatim; the API never computes drift
+      properties:
+        computed:
+          type: boolean
+        post_remediation_spec_hash:
+          type: string
+        current_spec_hash:
+          type: string
+
+    ConsoleExecutionAssessmentComponents:
+      type: object
+      required: [health, hash, alert, metrics]
+      additionalProperties: false
+      description: EA component details; per-component scores only — no total is computed or carried
+      properties:
+        health:
+          $ref: "#/components/schemas/ConsoleExecutionComponentScore"
+        hash:
+          $ref: "#/components/schemas/ConsoleExecutionHashComponent"
+        alert:
+          $ref: "#/components/schemas/ConsoleExecutionComponentScore"
+        metrics:
+          $ref: "#/components/schemas/ConsoleExecutionComponentScore"
+
+    ConsoleExecutionAssessment:
+      type: object
+      required: [components]
+      additionalProperties: false
+      description: Separately qualified assessment state
+      properties:
+        assessment_reason:
+          type: string
+          enum: [Full, Partial, NoExecution, MetricsTimedOut, Expired, SpecDrift, AlertDecayTimeout, Unrecoverable]
+        components:
+          $ref: "#/components/schemas/ConsoleExecutionAssessmentComponents"
+
+    ConsoleExecutionEffectiveness:
+      type: object
+      required: [score]
+      additionalProperties: false
+      description: |
+        Separately qualified DataStorage per-correlation effectiveness state
+        (DD-017 v2.1). Present only when the DS seam produced a projection;
+        a nil-DS deployment surfaces the absence through missing_fields
+        instead (nullable DS effectiveness).
+      properties:
+        score:
+          type:
+            - number
+            - "null"
+          minimum: 0
+          maximum: 1
+          description: |
+            Weighted DS effectiveness score; explicit null when DS has no
+            component scores (OpenAPI 3.1 union type). SpecDrift exception:
+            a SpecDrift assessment completion with no scored components
+            yields a RECORDED 0, not null — attribution-invalid drift data
+            (DD-EM-002 v1.1), never missing data.
+        assessment_status:
+          type: string
+        computed_at:
+          type: string
+          format: date-time
+
+    ConsoleVerificationTargetRef:
+      type: object
+      additionalProperties: false
+      description: Sanitized EA target identity
+      properties:
+        kind:
+          type: string
+        name:
+          type: string
+        namespace:
+          type: string
+        api_version:
+          type: string
+
+    ConsoleExecutionVerificationRecord:
+      type: object
+      required: [execution_id, correlation_id, lifecycle, application, assessment, signal, recovery]
+      additionalProperties: false
+      description: |
+        Separately qualified verification/outcome projection. The lifecycle,
+        application, assessment and effectiveness states are independently
+        sourced and never merged into one status or aggregated into a
+        total.
+      properties:
+        execution_id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Echoes the requested execution id (exact-identity binding)
+        correlation_id:
+          type: string
+          maxLength: 253
+        lifecycle:
+          $ref: "#/components/schemas/ConsoleExecutionVerificationLifecycle"
+        application:
+          $ref: "#/components/schemas/ConsoleExecutionApplication"
+        assessment:
+          $ref: "#/components/schemas/ConsoleExecutionAssessment"
+        effectiveness:
+          $ref: "#/components/schemas/ConsoleExecutionEffectiveness"
+        signal:
+          $ref: "#/components/schemas/ConsoleExecutionComponentScore"
+          description: Independently supplied signal (alert resolution) state from the EA's own alert component
+        recovery:
+          $ref: "#/components/schemas/ConsoleExecutionComponentScore"
+          description: Independently supplied recovery (health) state from the EA's own health component
+        signal_target:
+          $ref: "#/components/schemas/ConsoleVerificationTargetRef"
+        remediation_target:
+          $ref: "#/components/schemas/ConsoleVerificationTargetRef"
+
+    ConsoleExecutionVerificationDetail:
+      type: object
+      required: [state, source, observed_at, completeness, execution_id, verification]
+      additionalProperties: false
+      properties:
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        request_id:
+          type: string
+          maxLength: 255
+        message:
+          type: string
+        source:
+          type: string
+          const: workflow-execution
+        observed_at:
+          type: string
+          format: date-time
+        completeness:
+          type: string
+          enum: [complete, partial]
+        missing_fields:
+          type: array
+          items:
+            type: string
+          description: Explicit absence markers for degraded-optional dimensions (e.g. effectiveness in a nil-DS deployment)
+        execution_id:
+          type: string
+          minLength: 1
+          maxLength: 253
+          description: Echoes the requested execution id (exact-identity binding)
+        verification:
+          $ref: "#/components/schemas/ConsoleExecutionVerificationRecord"
 
     PolicyThreshold:
       type: object

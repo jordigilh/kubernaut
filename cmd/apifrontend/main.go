@@ -28,6 +28,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/clusterread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
@@ -821,6 +822,15 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return handler.RouterConfig{}, nil, err
 	}
 
+	// #2766: Console execution-history and verification/outcome
+	// projection. Nil sources (bounded client unavailable, DS-less
+	// deployment) are valid constructions — the affected reads fail closed
+	// state-only unavailable, never a local fallback.
+	consoleExecutionReadHandler, err := buildConsoleExecutionReadHandler(p, logger)
+	if err != nil {
+		return handler.RouterConfig{}, nil, err
+	}
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -842,6 +852,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		ConsoleAuditLifecycleHandler:  consoleAuditLifecycleHandler,
 		ConsoleClusterReadHandler:     consoleClusterReadHandler,
 		ConsoleRemediationCaseHandler: consoleRemediationCaseHandler,
+		ConsoleExecutionReadHandler:   consoleExecutionReadHandler,
 		Draining:                      p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
@@ -1020,6 +1031,51 @@ func buildConsoleRemediationCaseHandler(p routerBuildParams, logger logr.Logger)
 		return nil, fmt.Errorf("create Console remediation-case service: %w", err)
 	}
 	return handler.NewConsoleRemediationCaseHandler(remediationCaseService, logger), nil
+}
+
+// buildConsoleExecutionReadHandler constructs the #2766 Console
+// execution-history projection handler from the wired seams: the bounded
+// typed client CRD source (WorkflowExecution / RemediationRequest /
+// EffectivenessAssessment) and the production DS client
+// (degraded-optional per-correlation effectiveness enrichment; nil-DS
+// keeps the route registered serving the K8s-recorded states only with an
+// explicit missing_fields marker). Every nil source fails the
+// corresponding read closed unavailable.
+func buildConsoleExecutionReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	var execAuthorizer executionread.Authorizer
+	if capabilityAuthorizer, ok := p.HDeps.Authorizer.(executionread.Authorizer); ok {
+		execAuthorizer = capabilityAuthorizer
+	}
+	deps := executionread.Dependencies{
+		Authorizer: execAuthorizer,
+		Auditor:    p.HDeps.Auditor,
+		Logger:     logger,
+		Namespace:  p.HDeps.Cfg.Session.Namespace,
+	}
+	if p.HDeps.Backends != nil {
+		// Assign the source interfaces only for non-nil concrete values: a
+		// nil pointer boxed in the interface defeats the service's
+		// nil-source guard and panics on the first read instead of failing
+		// closed unavailable (CodeRabbit #2752 pattern). Note the asymmetry:
+		// the K8s sources are REQUIRED (nil fails every read closed
+		// unavailable), while the DS effectiveness source is deliberately
+		// OPTIONAL (nil is the valid nil-DS deployment — verification reads
+		// stay success with an effectiveness missing-fields marker; only
+		// runtime DS failures degrade to partial).
+		if p.HDeps.Backends.ExecutionHistorySource != nil {
+			deps.Executions = p.HDeps.Backends.ExecutionHistorySource
+			deps.Cases = p.HDeps.Backends.ExecutionHistorySource
+			deps.Assessments = p.HDeps.Backends.ExecutionHistorySource
+		}
+		if effectivenessSource, ok := p.HDeps.Backends.DSClient.(executionread.EffectivenessSource); ok {
+			deps.Effectiveness = effectivenessSource
+		}
+	}
+	executionService, err := executionread.NewService(deps)
+	if err != nil {
+		return nil, fmt.Errorf("create Console execution-read service: %w", err)
+	}
+	return handler.NewConsoleExecutionReadHandler(executionService, logger), nil
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

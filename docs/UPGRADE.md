@@ -32,6 +32,29 @@ values already pruned.
    Investigate any data written during an earlier old-schema window separately;
    the CRD update cannot reconstruct a lost score.
 
+## Console execution-history filtered reads (#2766)
+
+Filtered Console execution-history reads (`GET /api/v1/console/executions?workflowId=…`)
+depend on the `spec.workflowRef.workflowId` selectable field in the WorkflowExecution
+CRD. If the API Frontend rolls out before the CRD carries it, the Kubernetes API server
+rejects the field selector and **filtered reads fail closed `unavailable`** (unfiltered
+reads are unaffected; there is deliberately no unfiltered fallback).
+
+1. Obtain the matching release's WorkflowExecution CRD from `config/crd/bases/` (or the
+   matching operator release's embedded operand CRDs). Install it using the supported
+   procedure for your deployment and CRD ownership.
+2. Before rolling out the API Frontend build that serves filtered reads, verify the
+   installed CRD is established and that its served version's
+   `spec.versions[*].selectableFields` includes `.spec.workflowRef.workflowId` (alongside
+   the pre-existing `.spec.remediationRequestRef.name`). Compare the installed schema
+   with the release manifest; an established CRD alone does not prove its schema is
+   current. **Stop the rollout** if the selectable field is missing or the CRD update
+   fails. Do not assume operator reconciliation has already updated the CRD on every
+   upgrade path.
+3. Roll out the API Frontend build only after that verification. Filtered reads that
+   failed closed during an earlier old-CRD window recover on their next request once
+   the field is served; no data is lost.
+
 ### Operator approval policy
 
 For workflows that reach approval evaluation, user-provided Rego decides
