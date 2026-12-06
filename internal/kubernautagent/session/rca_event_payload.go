@@ -83,7 +83,15 @@ func MarshalRCASubset(result *katypes.InvestigationResult) json.RawMessage {
 		TotalLLMTurns:         result.TotalLLMTurns,
 		TotalToolCalls:        result.TotalToolCalls,
 		IsActionable:          result.IsActionable,
-		HasWorkflow:           result.WorkflowID != "",
+		// #2746 review r4 finding 2: deliberately raw-field semantics. The
+		// LiveSelectionContext projection above may demote an unconfirmed
+		// retained selection to selection_assessment (no selected_workflow),
+		// while has_workflow still reports that the RCA carried a workflow
+		// selection at all — including a #2745 keep-workflow selection pending
+		// human review. AF's phase gate reads it as "the investigation
+		// produced a candidate", not "a confirmed selection is present";
+		// consumers needing confirmation must read selected_workflow.
+		HasWorkflow: result.WorkflowID != "",
 	}
 	// #2387 tokens: TokenUsage nil (never recorded, e.g. pre-fix results or
 	// pure-sentinel flows) leaves all three keys absent.

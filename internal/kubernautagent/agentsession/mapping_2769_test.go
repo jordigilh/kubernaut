@@ -75,4 +75,43 @@ var _ = Describe("MapInvestigationResultToAgentSessionResult — failed-selectio
 		Expect(mapped.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeWorkflowSelected),
 			"a completed_selected result keeps the workflow_selected outcome (regression guard)")
 	})
+
+	// UT-AA-KA-2746-001 (#2746 review r4 finding 1, BR-WORKFLOW-004/SI-10):
+	// the demotion must cover every non-completed status, not only the
+	// failed/skipped pair. A stored-RCA short-circuit can surface a prior
+	// cycle's keep-workflow selection with status not_started; presenting it
+	// as SelectedWorkflow on the AgentSession CRD would contradict the demoted
+	// discover_workflows wire response for the same result.
+	It("UT-AA-KA-2746-001: a retained keep-workflow selection under a non-completed status never surfaces as SelectedWorkflow", func() {
+		result := &katypes.InvestigationResult{
+			RCASummary:              "stored RCA short-circuited Phase 3",
+			HumanReviewNeeded:       true,
+			HumanReviewReason:       katypes.HumanReviewReasonRCAIncomplete,
+			WorkflowID:              "wf-stale-2746",
+			WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2746-001")
+
+		Expect(mapped.SelectedWorkflow).To(BeNil(),
+			"an unconfirmed stored selection must not produce SelectedWorkflow on the CRD boundary")
+		Expect(mapped.SelectionAssessment).NotTo(BeNil(),
+			"the stale proposal is preserved as the rejected-proposal assessment for audit context")
+		var assessment map[string]interface{}
+		Expect(json.Unmarshal(mapped.SelectionAssessment.Raw, &assessment)).To(Succeed())
+		Expect(assessment["proposed_workflow_id"]).To(Equal("wf-stale-2746"))
+	})
+
+	It("UT-AA-KA-2746-002: an empty-status retained selection still maps to SelectedWorkflow (legacy fallback regression guard)", func() {
+		result := &katypes.InvestigationResult{
+			RCASummary: "legacy stored selection predating the typed-status gate",
+			WorkflowID: "wf-legacy-2746",
+		}
+
+		mapped := agentsession.MapInvestigationResultToAgentSessionResult(logr.Discard(), result, "incident-2746-002")
+
+		Expect(mapped.SelectedWorkflow).NotTo(BeNil(),
+			"applyTypedOutcomeFallback normalizes an empty status with a retained WorkflowID to completed_selected")
+		Expect(mapped.SelectedWorkflow.WorkflowID).To(Equal("wf-legacy-2746"))
+	})
 })

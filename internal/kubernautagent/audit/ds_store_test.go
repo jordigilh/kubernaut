@@ -49,6 +49,12 @@ var _ = Describe("Kubernaut Agent DS Audit Store — TP-433-WIR Phase 7", func()
 		func(eventType string, score *float64) {
 			workflow := 0.95
 			result := &katypes.InvestigationResult{RCASummary: "RCA", Severity: "high", Confidence: workflow, RCAConfidence: score, WorkflowID: "workflow", WorkflowName: "workflow", WorkflowSelectionConfidence: &workflow}
+			// #2746: production response_complete audits fire after the typed
+			// status is applied (applyWorkflowDiscoveryTypedStatus marks a
+			// selection completed_selected); the live-selection projection
+			// demotes any unconfirmed selection, so the fixture must carry
+			// the production shape to assert selectedWorkflow preservation.
+			result.WorkflowDiscoveryStatus = sharedtypes.WorkflowDiscoveryStatusCompletedSelected
 			if eventType == audit.EventTypeRCAComplete {
 				result.WorkflowID, result.WorkflowName, result.WorkflowSelectionConfidence = "", "", nil
 				result.Confidence = 0
@@ -98,6 +104,12 @@ var _ = Describe("Kubernaut Agent DS Audit Store — TP-433-WIR Phase 7", func()
 			result := &katypes.InvestigationResult{
 				RCASummary: "Memory pressure", Severity: "high", Confidence: confidence, RCAConfidence: &rcaConfidence,
 				WorkflowID: "catalog-2496", WorkflowName: "increase-memory", WorkflowSelectionConfidence: &confidence,
+				// #2746: production response_complete audits fire after the
+				// typed status is applied; the live-selection projection demotes
+				// any unconfirmed selection, so selected-mode fixtures must
+				// carry completed_selected (rejected modes clear the workflow
+				// fields regardless).
+				WorkflowDiscoveryStatus:     sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 				RepeatJustification:         &sharedtypes.RepeatJustification{EvidenceBasis: "New limit observed", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase limit"},
 				RepeatJustificationRequired: &required, PriorWorkflowMatch: &matched, RepeatValidationOutcome: "accepted",
 				HandoffDigest: "sha256:" + strings.Repeat("b", 64), PriorRemediationUIDs: []string{"trusted-prior-2496"},

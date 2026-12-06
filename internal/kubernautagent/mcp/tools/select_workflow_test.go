@@ -986,6 +986,57 @@ var _ = Describe("kubernaut_select_workflow — helper functions", func() {
 			Expect(result.ParameterSchema[0].Name).To(Equal("REPLICAS"))
 			Expect(*result.ParameterSchema[0].Minimum).To(Equal(float64(1)))
 		})
+		It("UT-KA-2746-004: a selection over a non-completed stored RCA is typed completed_selected (BR-WORKFLOW-004)", func() {
+			// #2746 review r5 finding 1: a #2746 stored-RCA session types its
+			// RCA not_started; the user selecting a presented alternative is
+			// the confirmation act, so the final result must carry
+			// completed_selected — otherwise the AgentSession boundary's
+			// demotion would reject the user-confirmed selection.
+			rca := &katypes.InvestigationResult{
+				RCASummary:              "stored RCA short-circuited Phase 3",
+				HumanReviewNeeded:       false,
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
+			}
+			workflow := &mcptools.CatalogWorkflow{WorkflowID: "wf-alt-2746", WorkflowName: "alternative"}
+
+			result := mcptools.BuildFinalResult(rca, workflow, nil)
+
+			Expect(result.WorkflowID).To(Equal("wf-alt-2746"))
+			Expect(result.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusCompletedSelected),
+				"select_workflow is the confirmation act: the final result must be typed completed_selected")
+			Expect(result.TerminalOutcome).To(Equal(sharedtypes.TerminalOutcomeWorkflowSelected))
+		})
+		It("UT-KA-2746-005: the typed selection projects SelectedWorkflow after the discovery merge (review r6 finding 2)", func() {
+			// Full shape: a not_started stored RCA whose discovery presented
+			// the selected workflow as an ALTERNATIVE (the Recommended gate
+			// suppresses stale recommendations) with its own parameter map,
+			// plus a stale ProposedWorkflowID that applyDiscoverySelection
+			// must clear so the confirmed selection projects cleanly.
+			rca := &katypes.InvestigationResult{
+				RCASummary:              "stored RCA short-circuited Phase 3",
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusNotStarted,
+				ProposedWorkflowID:      "wf-stale-proposal-2746",
+			}
+			workflow := &mcptools.CatalogWorkflow{WorkflowID: "wf-alt-2746", WorkflowName: "alternative"}
+			discovery := &mcpinternal.WorkflowDiscoveryResult{
+				Alternatives: []mcpinternal.DiscoveredWorkflow{
+					{WorkflowID: "wf-alt-2746", Parameters: map[string]interface{}{"MEMORY_LIMIT_NEW": "512Mi"}},
+				},
+			}
+
+			result := mcptools.BuildFinalResult(rca, workflow, discovery)
+
+			Expect(result.WorkflowDiscoveryStatus).To(Equal(sharedtypes.WorkflowDiscoveryStatusCompletedSelected))
+			Expect(result.ProposedWorkflowID).To(BeEmpty(),
+				"applyDiscoverySelection must clear the stale proposal so the confirmed selection is unambiguous")
+			Expect(result.Parameters).To(HaveKeyWithValue("MEMORY_LIMIT_NEW", "512Mi"))
+
+			projection := katypes.LiveSelectionFromResult(result)
+			Expect(projection.SelectedWorkflow).NotTo(BeNil(),
+				"the typed, proposal-cleared selection must project as SelectedWorkflow — not a contradictory assessment")
+			Expect(projection.SelectedWorkflow.WorkflowID).To(Equal("wf-alt-2746"))
+			Expect(projection.SelectionAssessment).To(BeNil())
+		})
 		It("should copy all RCA fields and overlay workflow fields", func() {
 			rca := &katypes.InvestigationResult{
 				RCASummary: "Pod OOM due to memory leak",
@@ -1681,6 +1732,7 @@ var _ = Describe("extractDiscoveryResult — parameter propagation (BR-LLM-026, 
 			confidence := 0.
 			result := &katypes.InvestigationResult{
 				WorkflowID: "catalog-id-2496", WorkflowName: "increase-memory", WorkflowSelectionConfidence: &confidence,
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 				RepeatValidationOutcome: "accepted", RepeatJustification: &sharedtypes.RepeatJustification{EvidenceBasis: "Current limit", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase limit"},
 				PriorRemediationUIDs: []string{"private-prior-2496"}, Parameters: map[string]interface{}{"PASSWORD": "private-parameter-2496"},
 			}
@@ -1712,6 +1764,9 @@ var _ = Describe("extractDiscoveryResult — parameter propagation (BR-LLM-026, 
 			inv := &katypes.InvestigationResult{
 				WorkflowID: "wf-rec",
 				Parameters: map[string]interface{}{"KEY": "val"},
+				// #2746: production selections carry the typed status; the
+				// presentation gate requires completed_selected.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 			}
 
 			dr := mcptools.ExtractDiscoveryResult(inv)
@@ -1790,6 +1845,9 @@ var _ = Describe("extractDiscoveryResult — parameter propagation (BR-LLM-026, 
 			inv := &katypes.InvestigationResult{
 				WorkflowID: "wf-rec",
 				Parameters: map[string]interface{}{},
+				// #2746: production selections carry the typed status; the
+				// presentation gate requires completed_selected.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 			}
 
 			dr := mcptools.ExtractDiscoveryResult(inv)

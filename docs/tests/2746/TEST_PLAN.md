@@ -1,0 +1,101 @@
+# Test Plan — Issue #2746: Interactive discover returns stale cached RCA and crashloop classification/catalog action-type mismatch
+
+IEEE 829-2008 hybrid. Ephemeral plan for the fix branch `fix/2746-stale-cached-rca-crashloop-mismatch`.
+
+## 1. Scope
+
+Two independent facets spun off from #2730:
+
+- **Facet 1 (stale cached RCA presentation).** A bridge-driven `discover_workflows`
+  that reuses a stored RCA can short-circuit Phase 3 inside
+  `Investigator.RunWorkflowDiscoveryFromRCA` without a fresh catalog query, via two
+  traced routes: (a) the authoritative human-review decision returns the stored
+  result unchanged — a prior cycle's result can still carry its `WorkflowID`
+  (#2745 keep-workflow semantics) with a non-`completed_selected` typed status;
+  (b) the target API-version validation gate's exhaustion exit
+  (`apiVersionGateExhaustion` → `markRCAIncomplete`) clears the workflow fields,
+  types the result `not_started`/`rca_incomplete`, and requests human review.
+  `extractDiscoveryResult` only excluded `failed`/`skipped_due_to_failure`
+  statuses, so route (a) re-presented the previous cycle's recommendation as
+  this run's `DiscoveryResult.Recommended`. The select gate
+  (`authorizeSelectionDriver`) then accepts only that stale id — every other
+  selection fails `invalid_workflow`. Route (b) leaves nothing selectable and
+  had no terminal-close rule, so the session zombies until the inactivity
+  timeout.
+- **Facet 2 (classification/catalog action-type mismatch).** The mock-LLM
+  discovery planner (`conversation.PlanDiscovery`) queries `list_workflows`
+  with the scenario's classified action type (crashloop → `RestartDeployment`)
+  and gives up when the listing is exhausted. The catalog's crashloop rollback
+  workflow carries `actionType: RollbackDeployment`; the two never intersect,
+  so discovery is structurally empty for real crashloop signals unless a lane
+  overrides the fixture's `action_type`.
+
+## 2. Business requirements
+
+| BR | Facet | Contract |
+|----|-------|----------|
+| BR-INTERACTIVE-010 | 1 | Interactive sessions resolve promptly on typed terminal discovery outcomes (no zombie until blunt inactivity timeout) |
+| BR-WORKFLOW-004 | 1 | Workflow discovery presents only workflows validated by a completed discovery run; the select gate is strict (v1.5) |
+| BR-MOCK-012 | 2 | Mock-LLM discovery planner models the documented three-step protocol (DD-KA-017) faithfully, including catalog-driven action-type selection |
+
+## 3. Control-objective mapping
+
+- **FedRAMP AU-2/AU-3 / SOC2 CC7.2**: the new `workflow_discovery_rca_incomplete`
+  terminal close reason is carried on `session_ended` events with typed
+  attribution — terminal states remain diagnosable from audit traces alone.
+- **FedRAMP SI-10 (input validation) / safety gating**: a discovery result that
+  never completed a catalog query must not satisfy the select gate with a stale
+  recommendation (execute-only-validated-workflows).
+- **OWASP ASVS V4.1.3/V4.1.5** (carried from BR-MOCK-012): the planner still
+  fails closed on non-advertised tools; the action-type retry only uses tools
+  already advertised and results already returned.
+
+## 4. Test scenarios
+
+### Facet 1 — internal/kubernautagent/mcp/tools
+
+| ID | Scenario | Expected |
+|----|----------|----------|
+| UT-KA-DW-018 | `extractDiscoveryResult` receives a stored-RCA short-circuit shape (`WorkflowID` set, status `not_started` / `started` / empty) | `Recommended` is nil in every non-`completed_selected` shape; a `completed_selected` result still presents (takeover contract, #1425/UT-KA-DW-012); the live-selection projection demotes an unconfirmed displayable selection (WorkflowID+WorkflowName) to `selection_assessment.proposed_workflow_id` while a name-less internal WorkflowID keeps projecting nothing (UT-KA-1396-004/UT-KA-1918-002 bounded-subset contract) |
+| UT-KA-DW-018 (handler) | `discover_workflows` whose Phase 3 returns the authoritative human-review stored result (WorkflowID retained, `not_started`) | response is `workflows_discovered`, `sess.DiscoveryResult.Recommended` nil, RCA result keeps its WorkflowID |
+| IT-KA-2746-001 | discover concludes `rca_incomplete` (gate-exhaustion shape: workflow fields cleared, `HumanReviewNeeded` with reason `rca_incomplete`, nothing selectable) | session terminal-closes with reason `workflow_discovery_rca_incomplete`, `session_ended` before HTTP completion (#1438 ordering), no pending decision persisted |
+| IT-KA-2746-002 | every nothing-presentable `rca_incomplete` shape (post-selection revalidate exhaustion keeps `completed_selected` while clearing fields; stored result retains stale WorkflowID without `completed_selected`) | terminal-closes with the typed reason; a presentable `completed_selected` takeover selection does NOT close (negative control) |
+| IT-KA-2746-003 | pending-decision preview for a non-completed retained WorkflowID (legacy stored shape, nothing terminal) | preview strips the full workflow execution identity (mirroring ClearWorkflowSelectionFields: id, name, bundles, service account, engine config, parameters, schemas); RCA summary stays; `completed_selected` selections keep their identity (UT-KA-2020-004) |
+| UT-AA-KA-2746-001/002 | AgentSession CRD boundary (`MapInvestigationResultToAgentSessionResult`) | a retained keep-workflow selection under a non-completed status demotes to the rejected-proposal assessment, never `SelectedWorkflow`; an empty-status retained selection still normalizes to `SelectedWorkflow` (legacy fallback regression guard) |
+| UT-KA-2746-004 | `BuildFinalResult` (select_workflow) over a `not_started` stored RCA | the user's selection is the confirmation act: the final result is typed `completed_selected` + `workflow_selected`, so the CRD-boundary demotion cannot reject a confirmed selection |
+| UT-KA-2746-005 | `BuildFinalResult` with a discovery carrying alternatives + a stale `ProposedWorkflowID` | the typed selection clears the stale proposal, merges the alternative's parameters, and projects `SelectedWorkflow` (no contradictory assessment) |
+
+### Baseline (not this change)
+
+`internal/config/remediationorchestrator` `TestRemediationOrchestratorConfig` (BR-FLEET-054/ADR-068 fleet full-federation validation) fails on this branch's base commit with no file in that package touched by this diff — pre-existing baseline failure, recorded per the stopping rule, not fixed here.
+| Regression | UT-KA-DW-004/010/012, UT-KA-EDR-001..006, UT-KA-2496-001, IT-KA-2769-* | still green after mock fixtures are updated to carry production-shaped `completed_selected` status (fixture ground-truth fidelity) |
+
+### Facet 2 — test/services/mock-llm
+
+| ID | Scenario | Expected |
+|----|----------|----------|
+| UT-MOCK-2746-001 | classified action type's `list_workflows` listing exhausted without membership; `list_available_actions` returned other action types | planner calls `list_workflows` with the next untried catalog action type |
+| UT-MOCK-2746-002 | all catalog action types exhausted | planner returns unresolved (no `get_workflow`, no submit) |
+| UT-MOCK-2746-003 | pagination cursor present | pagination takes precedence over action-type retry, and the page call carries the action type of the listing that produced the cursor (not the classified type); empty `actionTypes` payload keeps the unresolved contract (UT-MOCK-2442-004 shape); the retry sequence stops at the anomaly-budget cap (3 untried action types) |
+
+## 5. Wiring manifest
+
+No new components. Both changes are inside existing production dispatch paths:
+
+| Component | Production entry point | Wiring | IT proof |
+|-----------|----------------------|--------|----------|
+| `extractDiscoveryResult` / `terminalDiscoveryCloseReason` | `InvestigateTool.handleDiscoverWorkflows` (KA MCP `kubernaut_investigate` action=discover_workflows) | existing | IT-KA-2746-001 (tool.Handle dispatch) |
+| `conversation.PlanDiscovery` | mock-llm OpenAI/Gemini handlers (`handleOpenAIDiscoveryPlan` et al.) | existing | planner UTs + provider adapter parity tests |
+
+## 6. Strategy
+
+TDD: RED (new specs fail on current main) → GREEN (minimal implementation) →
+REFACTOR (contract documentation, fixture status fidelity). Framework:
+Ginkgo/Gomega. Verification: `go build ./...`, `golangci-lint run`,
+`go test ./internal/kubernautagent/mcp/tools/... ./test/services/mock-llm/...`,
+plus affected suites listed in §7.
+
+## 7. Stopping rule
+
+Scoped to the two facets above. No whole-service GA certification; unrelated
+baseline failures are recorded, not fixed.

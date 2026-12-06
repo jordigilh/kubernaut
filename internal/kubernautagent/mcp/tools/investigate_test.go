@@ -31,6 +31,7 @@ import (
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 type mockSessionManager struct {
@@ -142,7 +143,14 @@ func (m *mockInvestigatorRunner) RunWorkflowDiscovery(_ context.Context, _ katyp
 	if m.workflowDiscoveryResult != nil {
 		return m.workflowDiscoveryResult, nil
 	}
-	return &katypes.InvestigationResult{RCASummary: "mock RCA", WorkflowID: "mock-workflow", Confidence: 0.85}, nil
+	return &katypes.InvestigationResult{
+		RCASummary: "mock RCA", WorkflowID: "mock-workflow", Confidence: 0.85,
+		// #2746: production Phase 3 results always carry a typed discovery
+		// status (applyWorkflowDiscoveryTypedStatus); the mock mirrors that
+		// shape so extractDiscoveryResult's presentation gate sees realistic
+		// fixtures.
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+	}, nil
 }
 
 type mockContextReconstructor struct {
