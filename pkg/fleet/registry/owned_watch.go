@@ -19,6 +19,7 @@ package registry
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -193,7 +194,17 @@ func (o *ownedWatch) run(ctx context.Context, cfg registryWatchConfig) {
 		if ctx.Err() != nil {
 			return
 		}
-		cfg.logger.Error(err, "fleet registry session retired")
+		// #2787: the designed resync (defaultResyncPeriod = 5m) retires the
+		// session on a rotation timer — that is normal operation, not an
+		// error, and logging it at error level made three weeks of healthy
+		// rotations look like a registry failure cascade. Only genuine
+		// failure retirements (LIST/establish errors) carry error weight.
+		if err != nil && strings.Contains(err.Error(), "fleet registry watch rotation") {
+			cfg.logger.Info("fleet registry session retired (designed resync rotation)",
+				"retry_after", registryRetry.Calculate(max(attempt, 1)).String())
+		} else {
+			cfg.logger.Error(err, "fleet registry session retired")
+		}
 		timer := time.NewTimer(registryRetry.Calculate(max(attempt, 1)))
 		select {
 		case <-ctx.Done():
