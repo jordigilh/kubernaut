@@ -173,7 +173,9 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 		}
 	}
 
-	result, err := t.triagePipeline(ctx, input)
+	diag := newTriageDiagnostics()
+
+	result, err := t.triagePipeline(ctx, input, &diag)
 	if err == nil && strings.TrimSpace(result.Severity) == "" {
 		err = ErrSeverityUndetermined
 	}
@@ -185,10 +187,13 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 					"apifrontend", "ERR_UPSTREAM_FAILURE", security.RedactError(err), true,
 				),
 				Detail: map[string]string{
-					"namespace": input.Namespace,
-					"kind":      input.Kind,
-					"name":      input.Name,
-					"error":     security.RedactError(err),
+					"namespace":          input.Namespace,
+					"kind":               input.Kind,
+					"name":               input.Name,
+					"error":              security.RedactError(err),
+					"tiers_eligible":     diag.tiersEligible,
+					"transport_failures": diag.transportFailures,
+					"rules_fetched":      diag.rulesFetchState,
 				},
 			})
 		}
@@ -356,7 +361,81 @@ func (t *Triager) applyGroupScopeGate(ctx context.Context, input TriageInput, re
 	return ambiguous(AmbiguityReasonGroupUnscopable, siblings)
 }
 
-func (t *Triager) triagePipeline(ctx context.Context, input TriageInput) (TriageResult, error) {
+// triageDiagnostics carries the transport-vs-evidence discriminators for
+// the failed-triage audit event (#2787, run 47735398055 mechanism 2): the
+// terminal 'no correlated alert or rule' message is identical whether
+// every query succeeded with no evidence (federation lag) or a rules
+// transport failure silently skipped two of three tiers — the
+// discriminator existed only in Info-level lines nobody knew to grep. The
+// audit event carries it (AU-3).
+//
+// The trace is recorded IN the pipeline, at its single fetchRules site:
+// Tier 1 always runs before any rules request, no extra GetRules is
+// issued for diagnostics, and the reported outcome is the fetch the
+// pipeline actually performed — never a preliminary probe result.
+//
+// rules_fetched is a tri-state: "true" (fetched), "false" (attempted and
+// failed — the transport-fault class), "not_attempted" (the pipeline
+// never reached the fetch: canceled context or a Tier-1 short-circuit
+// into undetermined). tiers_eligible is "tier1,tier15,tier2" when the
+// fetch succeeded, "tier1" when it failed (only Tier 1 remained), and
+// "unknown" when nothing ran — "unknown" is deliberately distinct from
+// "tier1" so an SRE reconstructing an incident (CC7.2) never conflates
+// 'the rules endpoint was broken' with 'the pipeline never asked'. The
+// tier list is an ELIGIBILITY statement, not an execution trace; Tier
+// 1's alert-transport discriminator remains the pipeline's existing Info
+// line (probing GetAlerts separately would double the alert query).
+type triageDiagnostics struct {
+	tiersEligible     string
+	transportFailures string
+	rulesFetchState   string
+}
+
+// recordRulesFetch is called exactly once per pipeline run, at the
+// pipeline's own fetchRules call site.
+func (d *triageDiagnostics) recordRulesFetch(err error) {
+	if err != nil {
+		d.rulesFetchState = "false"
+		d.transportFailures = rulesFailureClass(err)
+		d.tiersEligible = "tier1"
+		return
+	}
+	d.rulesFetchState = "true"
+	d.tiersEligible = "tier1,tier15,tier2"
+}
+
+// rulesFailureClass maps a rules-fetch error to its ALLOWLISTED audit
+// discriminator class — never the error text itself (CodeRabbit security
+// finding on #2800: a misbehaving endpoint can echo credentials in its
+// API error envelope, and security.RedactError does not strip token=value
+// or Basic-credential text). The full error is logged at Info by the
+// pipeline; the audit field only needs the class.
+//
+// errors.Is is checked first, but the prom client's redactErr rewrites
+// every error via errors.New(security.RedactError(...)), destroying wrap
+// chains — so the substring fallback is the branch production actually
+// executes for canceled/deadline errors. Known, accepted imprecisions: a
+// 256+ character error whose trailing "context canceled" is truncated by
+// RedactError classifies as rules:failed, and a spurious "context
+// canceled" inside an upstream envelope misclassifies as rules:canceled —
+// both are still transport-fault classes, so the discriminator's
+// transport-vs-evidence purpose is unaffected.
+func rulesFailureClass(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled"):
+		return "rules:canceled"
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "context deadline exceeded"):
+		return "rules:deadline"
+	default:
+		return "rules:failed"
+	}
+}
+
+func newTriageDiagnostics() triageDiagnostics {
+	return triageDiagnostics{tiersEligible: "unknown", rulesFetchState: "not_attempted"}
+}
+
+func (t *Triager) triagePipeline(ctx context.Context, input TriageInput, diag *triageDiagnostics) (TriageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return TriageResult{}, err
 	}
@@ -374,8 +453,11 @@ func (t *Triager) triagePipeline(ctx context.Context, input TriageInput) (Triage
 		return TriageResult{}, err
 	}
 
-	// Fetch rules (cached or fresh) — shared by Tier 1.5 and Tier 2
+	// Fetch rules (cached or fresh) — shared by Tier 1.5 and Tier 2.
+	// #2787: the diagnostics trace records THIS fetch — the one the
+	// pipeline actually performs — never a preliminary probe result.
 	ruleGroups, rulesErr := t.fetchRules(ctx)
+	diag.recordRulesFetch(rulesErr)
 
 	// Tier 1.5: Check pending alerts from rules
 	if rulesErr == nil {

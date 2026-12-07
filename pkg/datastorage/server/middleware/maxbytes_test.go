@@ -39,7 +39,7 @@ func TestMiddleware(t *testing.T) {
 
 var _ = Describe("MaxBytesReaderMiddleware", func() {
 	var (
-		logger = kubelog.NewLogger(kubelog.DefaultOptions())
+		logger       = kubelog.NewLogger(kubelog.DefaultOptions())
 		limit  int64 = 1024 // 1 KB for tests
 	)
 
