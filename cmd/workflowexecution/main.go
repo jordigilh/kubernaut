@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"net/http"
@@ -267,6 +268,14 @@ func run() int {
 	// fleet-disabled reconcile after the upgrade never terminal-marks or
 	// skips cleanup for a WFE whose backend may still be running.
 	if err := runStartupProvenancePass(ctx, mgr, clientFactory, cfg.Execution.Namespace, controllerNS); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			// Shutdown arrived mid-pass: not a startup refusal — the pod is
+			// being replaced and the deferred audit-flush hooks run on this
+			// return path. Still exit 1 (the pass did not complete; the
+			// replacement replica re-runs it).
+			setupLog.Info("Startup provenance pass interrupted by shutdown")
+			return 1
+		}
 		setupLog.Error(err, "Startup provenance pass failed; refusing to start with the #2792 upgrade window open")
 		return 1
 	}

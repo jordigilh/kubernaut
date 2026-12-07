@@ -143,9 +143,20 @@ fleet-disabled, or a transient gateway error stamps
 `ExecutionProvenanceUnknown` (backend-may-exist). The pass uses its own
 direct (non-cached) client — the cached client deadlocks pre-informer-sync
 — with a namespace-scoped paginated List, re-get + evidence re-check before
-each status-subresource write, and conflict retry. Per-WFE defects (legacy
-Job WFEs without a `RemediationRequestRef` UID) are skipped and logged;
-only pass-level infrastructure errors fail startup. Ansible is skipped (no
+each status-subresource write, and conflict retry. **A stamp failure fails
+the pass and startup** (CodeRabbit: skipping would silently re-open the
+window): NotFound on either side of the write is success (concurrent
+deletion), a blind-with-bound transient retry (3 whole-sequence attempts)
+absorbs apiserver and authwebhook-webhook cold-start blips — the residual
+crash-loop for an unreachable webhook (failurePolicy: Fail intercepts
+status UPDATEs only) or a List-time apiserver blip is fail-closed
+visibility — clearly-permanent classes (Invalid/Forbidden) fail fast, and
+conflict exhaustion retries with backoff, bounded at 3×6 attempts. All
+sleeps are ctx-aware (SIGTERM returns promptly; main distinguishes the
+shutdown-interrupted case from a genuine refusal). Per-WFE resolution
+defects (legacy Job WFEs without a `RemediationRequestRef` UID) are
+skipped and logged; stamp failures and pass-level infrastructure errors
+fail startup. Ansible is skipped (no
 K8s resource to probe — `ExecutionRef` is its only idempotency signal);
 that residual window is accepted risk. Post-stamp reconciliation is
 triggered by the execution-resource watches' initial-sync Create events and
@@ -240,12 +251,17 @@ reintroduces the endless-requeue failure mode this change removes.
 - `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
   transient factory errors (typed `ErrFleetReaderUnavailable`).
 - `UT-WE-2792-011` — every post-evidence fleet-disabled site (collision
-  entry, both replacement sites, the pending create path) requeues at the
-  bounded cadence with `handled=true` escaping the Deduplicated
-  classification; `UT-WE-2792-012` — the `ExecutionProvenanceUnknown` stamp
-  is backend-may-exist evidence and is cleared by positive evidence;
-  `IT-WE-2792-004a/b/c` — the startup provenance pass against a pre-Start
-  manager (stamp/no-stamp/skips, fleet-enabled probe, concurrent replicas).
+  entry, both replacement sites, the pending create path, the job collision
+  branch) requeues at the bounded cadence with `handled=true` escaping the
+  Deduplicated classification; `UT-WE-2792-012` — the
+  `ExecutionProvenanceUnknown` stamp is backend-may-exist evidence and is
+  cleared by positive evidence; `UT-WE-2792-013` — the stamp-failure
+  fail-startup contract (persistent write failure, conflict exhaustion,
+  NotFound-as-success on either side, transient-retry recovery with the
+  sequence re-run, evidence arriving mid-retry, cancelled ctx during
+  backoff); `IT-WE-2792-004a/b/c` — the startup provenance pass against a
+  pre-Start manager (stamp/no-stamp/skips, fleet-enabled probe, concurrent
+  replicas).
 - The EM and SP integration suites route remote reads through the
   production `mcpclient` factory against an in-process mock MCP gateway
   (CodeRabbit no-mocks policy: real routing component, endpoint double).

@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -60,14 +61,28 @@ import (
 // hubClient MUST be an uncached direct client (client.New over the manager
 // config): the manager's cached client reads empty informer stores before
 // mgr.Start, silently answering NotFound for existing hub backends. The
-// clientFactory serves remote identities only. Only pass-level
-// infrastructure errors (List failures) fail startup; per-WFE write
-// failures — including conflict-retry exhaustion under a rolling upgrade —
-// are skipped and logged, restoring prior behavior for that one WFE. The
-// pass is idempotent across replicas. Post-stamp reconciliation is
-// triggered by the execution-resource watches' initial-sync Create events
-// and the RemediationRequest watch — status-only writes are filtered by the
-// generation predicate by design.
+// clientFactory serves remote identities only. Stamp failures FAIL the pass
+// (and startup): a WFE that should be stamped but cannot be is exactly the
+// upgrade window this pass closes, and skipping it would silently re-open
+// it (CodeRabbit). The stamp path is bounded and conservative: NotFound on
+// either side of the write (the WFE was deleted concurrently) is success;
+// a blind-with-bound transient retry (3 whole-sequence attempts: fresh Get,
+// evidence re-check, stamp) absorbs apiserver/webhook blips — including the
+// authwebhook mutating webhook (failurePolicy: Fail on status UPDATEs)
+// being unreachable during cold start, whose residual crash-loop is
+// fail-closed visibility, as is a List-time apiserver blip; clearly
+// permanent classes (Invalid/Forbidden) fail fast; conflict exhaustion
+// retries with backoff, bounded at 3×6 attempts. Every sleep is
+// ctx-aware (SIGTERM returns promptly; main distinguishes the ctx error
+// from a genuine refusal). The optional sleepFn argument is a test
+// injection point (instant tests); omitted or nil selects the ctx-aware
+// default. The pass is idempotent across replicas. Post-stamp
+// reconciliation is triggered by the execution-resource watches'
+// initial-sync Create events and the RemediationRequest watch —
+// status-only writes are filtered by the generation predicate by design.
+// sleepFn resolves to the ctx-aware production default when omitted.
+//
+//nolint:revive // argument-limit: the variadic sleepFn is a test-injection seam (#2792); folding it into an options struct would change every production and IT call site for no functional gain.
 func RunStartupProvenancePass(
 	ctx context.Context,
 	cfg *rest.Config,
@@ -76,7 +91,9 @@ func RunStartupProvenancePass(
 	executionNamespace string,
 	controllerNS string,
 	logger logr.Logger,
+	sleepFn ...func(ctx context.Context, d time.Duration) error,
 ) error {
+	sleep := resolvePassSleep(sleepFn...)
 	// A direct (non-cached) client for the pass's own reads/writes:
 	// mgr.GetClient()/StatusManager deadlock or misanswer before informer
 	// sync (#2792 plan review, blocker).
@@ -115,17 +132,16 @@ func RunStartupProvenancePass(
 			case provenanceNoStamp:
 				// Backend-less: nothing to do.
 			default:
-				if stampErr := stampProvenanceUnknown(ctx, directClient, wfe, reason); stampErr != nil {
-					// Per-WFE write failure — including conflict-retry
-					// exhaustion under a rolling upgrade — must not block
-					// the replica: skip and log, restoring prior behavior
-					// for that one WFE (#2792 implementation review).
-					logger.Error(stampErr, "Startup provenance pass: could not stamp WFE; leaving it to the reconcile lane",
-						"wfe", wfe.Name, "namespace", wfe.Namespace)
-					skipped++
-				} else {
-					stamped++
+				// #2792 (CodeRabbit): a WFE that should be stamped but
+				// cannot be is exactly the upgrade window this pass closes —
+				// skipping it would silently re-open the window (the WFE
+				// could later be terminal-marked and its cleanup skipped).
+				// Fail the pass (and startup) instead; the UT-WE-2792-005
+				// hazard baseline documents why.
+				if stampErr := stampProvenanceUnknown(ctx, directClient, wfe, reason, sleep); stampErr != nil {
+					return fmt.Errorf("startup provenance pass stamp %s/%s: %w", wfe.Namespace, wfe.Name, stampErr)
 				}
+				stamped++
 			}
 		}
 		continueToken = list.Continue
@@ -254,44 +270,133 @@ func resolveExecutionResourceNameForPass(wfe *workflowexecutionv1alpha1.Workflow
 	return weexecutor.ExecutionResourceName(wfe.Spec.TargetResource), nil
 }
 
-// stampProvenanceUnknown idempotently stamps the condition through the
-// status subresource with conflict retry: re-get, re-check evidence (an
-// old-version controller may still be dispatching during a rolling
-// upgrade), then write.
-func stampProvenanceUnknown(ctx context.Context, directClient client.Client, listWFE *workflowexecutionv1alpha1.WorkflowExecution, reason string) error {
-	key := types.NamespacedName{Namespace: listWFE.Namespace, Name: listWFE.Name}
-	var lastErr error
-	for attempt := 0; attempt < 6; attempt++ {
-		fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
-		if err := directClient.Get(ctx, key, fresh); err != nil {
-			lastErr = err
-			if !apierrors.IsConflict(err) {
-				return err
-			}
-			continue
-		}
-		if fresh.Status.ExecutionRef != nil ||
-			meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil ||
-			meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) != nil {
-			// Evidence arrived between the List and this write (rolling
-			// upgrade race): nothing to stamp.
-			return nil
-		}
-		meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
-			Type:               weconditions.ConditionExecutionProvenanceUnknown,
-			Status:             metav1.ConditionTrue,
-			Reason:             reason,
-			Message:            "Execution backend provenance could not be ruled out at controller startup (#2792); treated as backend-may-exist",
-			ObservedGeneration: fresh.Generation,
-		})
-		if err := directClient.Status().Update(ctx, fresh); err != nil {
-			lastErr = err
-			if !apierrors.IsConflict(err) {
-				return err
-			}
-			continue
-		}
+// Stamp-failure bounds (#2792, CodeRabbit): a blind-with-bound retry. The
+// outer loop re-runs the WHOLE sequence (fresh Get + evidence re-check +
+// stamp) for transient non-conflict errors; the inner loop retries
+// conflicts with backoff. Total bound: 3 outer × 6 inner attempts.
+const (
+	stampTransientAttempts = 3
+	stampConflictAttempts  = 6
+	stampTransientSleep    = 250 * time.Millisecond
+)
+
+// resolvePassSleep selects the ctx-aware production sleep unless a test
+// injected one.
+func resolvePassSleep(sleepFn ...func(ctx context.Context, d time.Duration) error) func(ctx context.Context, d time.Duration) error {
+	if len(sleepFn) > 0 && sleepFn[0] != nil {
+		return sleepFn[0]
+	}
+	return sleepWithContext
+}
+
+// sleepWithContext is the production sleep: ctx-aware so SIGTERM during a
+// retry backoff returns promptly (the deferred audit-flush hooks then run).
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
 		return nil
 	}
+}
+
+// stampProvenanceUnknown idempotently stamps the condition through the
+// status subresource. Semantics (#2792, CodeRabbit):
+//   - NotFound on either the re-get or the Update is SUCCESS (the WFE was
+//     deleted concurrently — no upgrade window).
+//   - Each attempt begins with a fresh Get and full evidence re-check (an
+//     old-version controller may still be dispatching during a rolling
+//     upgrade); evidence arriving mid-retry is success with no stamp.
+//   - Conflict errors retry with inter-attempt backoff (100ms…500ms).
+//   - Other errors retry whole-sequence up to stampTransientAttempts
+//     (blind-with-bound: no transient/permanent classification), except
+//     clearly-permanent classes (Invalid/Forbidden) which fail fast.
+//   - A failure to stamp is an ERROR: skipping would silently re-open the
+//     upgrade window this stamp exists to close.
+//
+// sleepFn is injectable for instant tests; the caller resolves the default.
+func stampProvenanceUnknown(ctx context.Context, directClient client.Client, listWFE *workflowexecutionv1alpha1.WorkflowExecution, reason string, sleepFn func(ctx context.Context, d time.Duration) error) error {
+	var lastErr error
+	for transientAttempt := 0; transientAttempt < stampTransientAttempts; transientAttempt++ {
+		if transientAttempt > 0 {
+			if err := sleepFn(ctx, stampTransientSleep); err != nil {
+				return err
+			}
+		}
+		lastErr = stampOnceWithConflictRetry(ctx, directClient, listWFE, reason, sleepFn)
+		if lastErr == nil {
+			return nil
+		}
+		if apierrors.IsInvalid(lastErr) || apierrors.IsForbidden(lastErr) {
+			// Clearly permanent: burning the bounded retries adds nothing.
+			return lastErr
+		}
+		if errors.Is(lastErr, context.Canceled) || errors.Is(lastErr, context.DeadlineExceeded) {
+			// Shutdown arrived mid-attempt: return promptly, not after a
+			// no-op extra iteration.
+			return lastErr
+		}
+	}
 	return lastErr
+}
+
+// stampOnceWithConflictRetry performs one whole-sequence stamp attempt:
+// fresh Get, evidence re-check, then the status write, retrying only
+// conflict errors (with backoff) within the attempt.
+func stampOnceWithConflictRetry(ctx context.Context, directClient client.Client, listWFE *workflowexecutionv1alpha1.WorkflowExecution, reason string, sleepFn func(ctx context.Context, d time.Duration) error) error {
+	key := types.NamespacedName{Namespace: listWFE.Namespace, Name: listWFE.Name}
+	var lastErr error
+	for attempt := 0; attempt < stampConflictAttempts; attempt++ {
+		if attempt > 0 {
+			// Inter-attempt backoff: 5 sleeps of 100ms…500ms (~1.5s total).
+			if err := sleepFn(ctx, time.Duration(attempt)*100*time.Millisecond); err != nil {
+				return err
+			}
+		}
+		stampErr := stampOneAttempt(ctx, directClient, key, reason)
+		if stampErr == nil {
+			return nil
+		}
+		lastErr = stampErr
+		if !apierrors.IsConflict(stampErr) {
+			return stampErr
+		}
+	}
+	return lastErr
+}
+
+// stampOneAttempt is one Get + evidence-re-check + status write. NotFound on
+// either side and evidence-arrival are success; conflicts are returned for
+// the caller's retry loop.
+func stampOneAttempt(ctx context.Context, directClient client.Client, key types.NamespacedName, reason string) error {
+	fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
+	if err := directClient.Get(ctx, key, fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The WFE was deleted concurrently: nothing to protect.
+			return nil
+		}
+		return err
+	}
+	if fresh.Status.ExecutionRef != nil ||
+		meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil ||
+		meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) != nil {
+		// Evidence arrived between the List and this write (rolling
+		// upgrade race): nothing to stamp.
+		return nil
+	}
+	meta.SetStatusCondition(&fresh.Status.Conditions, metav1.Condition{
+		Type:               weconditions.ConditionExecutionProvenanceUnknown,
+		Status:             metav1.ConditionTrue,
+		Reason:             reason,
+		Message:            "Execution backend provenance could not be ruled out at controller startup (#2792); treated as backend-may-exist",
+		ObservedGeneration: fresh.Generation,
+	})
+	if err := directClient.Status().Update(ctx, fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The WFE was deleted between the re-get and this write.
+			return nil
+		}
+		return err
+	}
+	return nil
 }

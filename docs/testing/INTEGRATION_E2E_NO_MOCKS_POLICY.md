@@ -73,6 +73,19 @@ func (m *MockLLMClient) AnalyzeAlert(ctx context.Context, alert types.Alert) (*t
 }
 ```
 
+#### ✅ **Sanctioned Test Endpoint: the Mock MCP Gateway (`mockgw`)**
+
+The in-process mock MCP gateway (`test/services/mock-mcp-gateway`, imported
+as `mockgw`) is a sanctioned TEST ENDPOINT for the MCP Gateway external
+service **only**: it speaks the real MCP protocol (go-sdk/mcp over an
+httptest transport) and the production `mcpclient` routing component
+connects to it unchanged (see `test/integration/signalprocessing/suite_test.go`
+for the wiring pattern); no routing or business component is replaced.
+This is endpoint configuration, not mocking. Pre-existing
+`ka.MockMCPClient` usages (apifrontend and fleetmetadatacache), `fleettest`
+stubs, fake recorders/clients, and Mock-LLM infrastructure are out of
+scope for this clarification.
+
 ### **External Services vs Business Logic**
 
 | Component | Status | Approach |
@@ -225,7 +238,10 @@ func TestCompleteAlertWorkflow(t *testing.T) {
 echo "🔍 Validating NO MOCKS policy in integration and E2E tests..."
 
 # Check for forbidden mock patterns
-MOCK_VIOLATIONS=$(grep -r "Mock\|Stub\|Fake" test/integration/ test/e2e/ --include="*.go" | grep -v "// ✅" || true)
+# NOTE: illustrative only — not wired into the Makefile as a gate. The
+# mockgw exclusion reflects the sanctioned MCP-Gateway test endpoint (see
+# the ONLY-exception section above).
+MOCK_VIOLATIONS=$(grep -r "Mock\|Stub\|Fake" test/integration/ test/e2e/ --include="*.go" | grep -v "mockgw" | grep -v "// ✅" || true)
 
 if [ -n "$MOCK_VIOLATIONS" ]; then
     echo "❌ POLICY VIOLATION: Mocks found in integration/e2e tests:"
