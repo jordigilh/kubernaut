@@ -27,11 +27,13 @@ import (
 	"fmt"
 	"path/filepath"
 	"testing"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -239,5 +241,81 @@ var _ = Describe("WFE startup provenance pass (#2792, DD-AF-022)", func() {
 			"the stamp survives concurrent replica passes")
 		Expect(wfe.Status.Phase).To(BeElementOf("", workflowexecutionv1alpha1.PhasePending),
 			"the pass never transitions phase (empty = never set, the lane treats it as Pending)")
+	})
+
+	It("IT-WE-2792-005 [BR-FLEET-054, AC-4]: a stamp failure through the production pass entry point propagates — startup is refused, not skipped (CodeRabbit wiring ask)", func() {
+		ctx := context.Background()
+
+		// A stampable WFE: fleet-disabled remote identity (the upgrade
+		// scenario) — the pass must reach the stamp path and stay there.
+		newWFE("wfe-pass-stamp-failure", "prod-east", "tekton")
+
+		// RBAC isolation: envtest enforces RBAC by default. Grant an
+		// impersonated user get/list/watch on workflowexecutions but NOT
+		// update/patch on the status subresource, so the pass can List the
+		// WFE and re-get it, but every stamp Status().Update returns
+		// Forbidden — a real failure injected through the API server, not a
+		// client stub.
+		role := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "provenance-pass-stamp-denied"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{"kubernaut.ai"},
+				Resources: []string{"workflowexecutions"},
+				Verbs:     []string{"get", "list", "watch"},
+			}},
+		}
+		Expect(direct.Create(ctx, role)).To(Succeed())
+		binding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "provenance-pass-stamp-denied"},
+			Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "stamp-denied-user"}},
+			RoleRef:    rbacv1.RoleRef{Kind: "ClusterRole", Name: role.Name},
+		}
+		Expect(direct.Create(ctx, binding)).To(Succeed())
+
+		// The impersonated config exercises the SAME identity the
+		// production pass uses: client.New honors rest.Config.Impersonate,
+		// and RunStartupProvenancePass builds its own client from cfg while
+		// probing hub identities through hubClient — both built from this
+		// config below.
+		impersonatedCfg := rest.CopyConfig(restCfg)
+		impersonatedCfg.Impersonate = rest.ImpersonationConfig{UserName: "stamp-denied-user"}
+		impersonatedClient, err := client.New(impersonatedCfg, client.Options{Scheme: mgr.GetScheme()})
+		Expect(err).NotTo(HaveOccurred())
+
+		// Counting sleep: the IsForbidden fail-fast must short-circuit
+		// BEFORE any retry sleep burns.
+		sleepCalls := 0
+		countingSleep := func(context.Context, time.Duration) error { sleepCalls++; return nil }
+
+		factory := &passFactory{fleetEnabled: false}
+		passErr := wecontroller.RunStartupProvenancePass(ctx, impersonatedCfg, impersonatedClient, factory, passExecutionNS, passControllerNS, zap.New(zap.UseDevMode(true)), countingSleep)
+
+		// The wiring contract CodeRabbit asked to be proven end-to-end: the
+		// stamp failure propagates out of the production entry point —
+		// main.go's runStartupProvenancePass returns it and run() returns 1
+		// before mgr.Start (verified by inspection at main.go:269-280; the
+		// IT covers the pass entry point itself).
+		Expect(passErr).To(HaveOccurred(),
+			"a WFE that should be stamped but cannot be is the upgrade window: the pass must fail, not skip")
+		Expect(apierrors.IsForbidden(passErr)).To(BeTrue(),
+			"the stamp denial surfaces with its true error class (fail-fast, no retry masking)")
+		// Pin WHERE the Forbidden originates: the wrap prefix at the stamp
+		// call site attributes the failure to the stamp stage — a regression
+		// that failed the List instead would not match this substring.
+		Expect(passErr.Error()).To(ContainSubstring("stamp kubernaut-system/wfe-pass-stamp-failure"),
+			"the failure is attributed to the stamp stage, not the List or probe stages")
+
+		// Fail-fast proof: zero retry sleeps were burned before the error.
+		Expect(sleepCalls).To(Equal(0),
+			"IsForbidden fail-fasts before any transient-retry sleep")
+
+		// The WFE was NOT stamped and NOT modified — its state is exactly as
+		// created, ready for the replacement replica's pass.
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(direct.Get(ctx, types.NamespacedName{Namespace: passControllerNS, Name: "wfe-pass-stamp-failure"}, wfe)).To(Succeed())
+		Expect(wfe.Status.Phase).To(BeElementOf("", workflowexecutionv1alpha1.PhasePending),
+			"the pass never transitions phase, and the denied write mutated nothing")
+		Expect(stampedCondition("wfe-pass-stamp-failure")).To(BeNil(),
+			"no partial stamp: the denied write left no trace")
 	})
 })
