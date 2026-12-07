@@ -127,6 +127,22 @@ func (f *FederatedScopeChecker) Check(ctx context.Context, resource scope.Resour
 	if err := result.Validate(); err != nil {
 		return unavailableScopeResult("remote_protocol_error"), fmt.Errorf("fleet scope: %w", err)
 	}
+	// #2787 (run 47735398055): a completed remote ScopeUnavailable arrived
+	// with an empty reason and Retryable=false — the pre-#2787 wire dropped
+	// the reason, and the decoded result flowed to checkRRScopeWithRetry
+	// as a non-retryable rejection that the local retry correctly refused
+	// to absorb. A completed unavailable from the remote lane is by
+	// definition in the transient class (the FMC HTTP client already ran
+	// its own bounded retry before returning it): map it to the retryable
+	// unavailable, preserving the wire reason when present, so the AF-side
+	// #2789 retry can absorb the remote registry's rotation window.
+	if result.State == scope.ScopeUnavailable {
+		reason := result.Reason
+		if reason == "" {
+			reason = "remote_unavailable"
+		}
+		return unavailableScopeResult(reason), nil
+	}
 	return result, nil
 }
 
