@@ -34,14 +34,16 @@ import (
 	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	gwtypes "github.com/jordigilh/kubernaut/pkg/gateway/types"
 )
 
-// Issue #1414: the Console Investigation Context banner needs the alert
-// (signal) name. The investigation_summary DataPart must carry the RR's
-// spec.signalName as a top-level signal_name field.
-var _ = Describe("investigation_summary signal_name (#1414)", func() {
+// Issue #1414 / BR-API-023: the Console Investigation Context banner needs
+// the alert (signal) name. The investigation_summary DataPart must carry the
+// RR's spec.signalName as a top-level signal_name field -- including on a
+// fingerprint dedup hit, where it is the existing RR's value.
+var _ = Describe("BR-API-023: investigation_summary signal_name (#1414)", func() {
 
-	It("UT-AF-1414-001: KA genuine-RCA investigation_summary carries signal_name equal to the RR spec.signalName (SI-4, AU-2)", func() {
+	It("UT-AF-1414-001: KA genuine-RCA investigation_summary carries signal_name equal to the RR spec.signalName (BR-API-023, SI-4, AU-2)", func() {
 		origTimeout := tools.AwaitSessionTimeout
 		tools.AwaitSessionTimeout = 10 * time.Millisecond
 		defer func() { tools.AwaitSessionTimeout = origTimeout }()
@@ -128,7 +130,7 @@ var _ = Describe("investigation_summary signal_name (#1414)", func() {
 			"SI-4: investigation_summary must carry the RR spec.signalName for the Console banner (#1414)")
 	})
 
-	It("UT-AF-1414-003: kubernaut_investigate_alert never projects the caller alert name; on a dedup hit signal_name is absent, not the new alert (SI-10)", func() {
+	It("UT-AF-1414-003: kubernaut_investigate_alert never projects the caller alert name; on a dedup hit signal_name is the existing RR's, not the new alert (BR-API-023, SI-10)", func() {
 		cfg := tools.InvestigateAlertConfig{
 			Client:       newTypedFakeClient(),
 			ControllerNS: "kubernaut-system",
@@ -153,19 +155,40 @@ var _ = Describe("investigation_summary signal_name (#1414)", func() {
 		Expect(emitSummaryAndReadData(firstCtx, firstQueue, first.RRID)).To(HaveKeyWithValue("signal_name", rr.Spec.SignalName),
 			"create path: signal_name must be the new RR's spec.signalName")
 
-		// Dedup path: same resource, different alert -> same RR. The caller's
-		// alert name must not be reported as the RR's signal.
+		// Dedup path: same resource, different alert -> same RR. signal_name
+		// must be the existing RR's spec.signalName, not the caller's alert.
 		secondQueue := &bridgeQueue{}
 		secondCtx := launcher.WithEventBridge(context.Background(), secondQueue, "task-1414-003b", "ctx-1414-003b", nil)
 		second, err := tools.HandleInvestigateAlert(secondCtx, cfg, alertArgs("KubeDeploymentReplicasMismatch"), "user-b")
 		Expect(err).NotTo(HaveOccurred())
 		Expect(second.AlreadyExists).To(BeTrue())
 		Expect(second.RRID).To(Equal(first.RRID))
-		dedupData := emitSummaryAndReadData(secondCtx, secondQueue, second.RRID)
-		Expect(dedupData).NotTo(HaveKeyWithValue("signal_name", "KubeDeploymentReplicasMismatch"),
-			"SI-10: signal_name must be the RR's spec.signalName or absent, never the caller's alert on a dedup hit")
-		Expect(dedupData).NotTo(HaveKey("signal_name"),
-			"dedup hit: the existing RR's signal name is not read, so the field is omitted")
+		Expect(emitSummaryAndReadData(secondCtx, secondQueue, second.RRID)).To(HaveKeyWithValue("signal_name", "KubePodCrashLooping"),
+			"SI-10: on a dedup hit signal_name must be the existing RR's spec.signalName, never the caller's new alert")
+	})
+
+	It("UT-AF-1414-005: dedup branch returns SignalName from the existing RR, not the caller's signal name (BR-API-023, SI-10)", func() {
+		existing := newTypedRRWithFingerprint("rr-deploy-web-existing", "Executing")
+		existing.Spec.SignalName = "KubePodCrashLooping"
+		existing.Spec.ClusterID = hubClusterID
+		existing.Spec.SignalFingerprint = gwtypes.CalculateClusterAwareFingerprint(hubClusterID, gwtypes.ResourceIdentifier{
+			Namespace: "prod", Kind: "Deployment", Name: "web", APIVersion: "apps/v1",
+		})
+		tc := newTypedFakeClient(existing)
+
+		result, err := tools.HandleCreateRR(context.Background(), &tools.ToolDeps{
+			Client:       tc,
+			ControllerNS: "prod",
+			Triager:      defaultTestTriager("prod", "Deployment", "web"),
+			ScopeChecker: testAlwaysManagedScopeChecker()}, &tools.CreateRRArgs{
+			Namespace: "prod", Kind: "Deployment", Name: "web",
+			Description: "dedup", APIVersion: "apps/v1", ClusterID: hubClusterID,
+			SignalNameOverride: "KubeDeploymentReplicasMismatch",
+		}, "user")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.AlreadyExists).To(BeTrue())
+		Expect(result.SignalName).To(Equal("KubePodCrashLooping"),
+			"dedup branch must read spec.signalName from the existing RR object, like ClusterID (#1409)")
 	})
 })
 

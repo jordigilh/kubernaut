@@ -2210,11 +2210,12 @@ var _ = Describe("Fleet cluster_id propagation into investigation_summary (#1409
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
-// #1414: RR spec.signalName propagation into investigation_summary artifact
+// #1414 / BR-API-023: RR spec.signalName propagation into investigation_summary
+// artifact
 // ═══════════════════════════════════════════════════════════════════════════════
 
-var _ = Describe("signal_name propagation into investigation_summary (#1414)", func() {
-	It("UT-AF-1414-002: decision artifact takes signal_name only from RRContext.SignalName, never from AlertName (SI-4, SI-10)", func() {
+var _ = Describe("BR-API-023: signal_name propagation into investigation_summary (#1414)", func() {
+	It("UT-AF-1414-002: decision artifact takes signal_name only from RRContext.SignalName, never from AlertName (BR-API-023, SI-4, SI-10)", func() {
 		convert := launcher.BuildPartConverterForTest()
 		queue, ctx := partConverterBridgeCtx()
 		decision := func() *genai.Part {
@@ -2253,7 +2254,7 @@ var _ = Describe("signal_name propagation into investigation_summary (#1414)", f
 			"SI-4: investigation_summary must carry the RR spec.signalName, not the caller alert name")
 	})
 
-	It("UT-AF-1414-004: EmitArtifactSafe drops a caller-supplied signal_name and only ever emits the RR spec.signalName (SI-10)", func() {
+	It("UT-AF-1414-004: EmitArtifactSafe drops a caller-supplied signal_name and only ever emits the RR spec.signalName (BR-API-023, SI-10)", func() {
 		queue, ctx := partConverterBridgeCtx()
 		meta := map[string]any{"type": "decision", "schema": "investigation_summary", "schema_version": "1.0"}
 		payload := func() map[string]any {
@@ -2272,7 +2273,8 @@ var _ = Describe("signal_name propagation into investigation_summary (#1414)", f
 			return dp.Data
 		}
 
-		// RR signal name unknown (e.g. dedup hit): the caller value must not leak.
+		// RR signal name unknown (e.g. takeover RR fetch failed): the caller
+		// value must not leak.
 		launcher.SetRRContextSafe(ctx, &launcher.RRContext{RRID: "rr-1414-004", Phase: "Investigating"})
 		unknown := payload()
 		Expect(launcher.EmitArtifactSafe(ctx, unknown, "summary", meta)).To(Succeed())

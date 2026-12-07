@@ -103,10 +103,11 @@ type RRContext struct {
 	// entirely (#1409, SI-10: no false attribution via empty-string noise).
 	ClusterID string `json:"cluster_id,omitempty"`
 	// SignalName is the RR's spec.signalName, projected as signal_name on
-	// investigation_summary artifacts (#1414). Unlike AlertName it is only
-	// set from the RR object or from the create result that wrote the spec,
-	// never from caller arguments, so it is empty on a dedup hit where the
-	// existing RR's signal name was not read (the field is then omitted).
+	// investigation_summary artifacts (#1414, BR-API-023). Unlike AlertName
+	// it is only set from the RR object (takeover fetch, or the existing RR
+	// on a dedup hit) or from the create result that wrote the spec, never
+	// from caller arguments. Empty when the RR's signal name is unknown, in
+	// which case the field is omitted.
 	SignalName string `json:"signal_name,omitempty"`
 }
 
@@ -285,11 +286,12 @@ func (b *EventBridge) projectDecisionSelection(ctx context.Context, data map[str
 
 // projectSignalName adds the RR's spec.signalName (RRContext.SignalName) as a
 // top-level signal_name on investigation_summary payloads so the Console
-// banner can show the alert name (#1414, SI-4). signal_name is server-owned:
-// any caller value is dropped and replaced with the RR's value. When the RR
-// context has no signal name (no context yet, the takeover RR fetch failed,
-// or a dedup hit) the key is removed, so the field is absent rather than
-// empty or wrong. The caller's map is never modified.
+// banner can show the alert name (#1414, BR-API-023, SI-4). signal_name is
+// server-owned: any caller value is dropped and replaced with the RR's value.
+// When the RR context has no signal name (no context yet, the takeover RR
+// fetch failed, or the RR's spec.signalName is empty) the key is removed, so
+// the field is absent rather than empty or wrong. The caller's map is never
+// modified.
 func (b *EventBridge) projectSignalName(data map[string]any) map[string]any {
 	b.mu.Lock()
 	var signalName string

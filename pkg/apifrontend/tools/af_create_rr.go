@@ -95,7 +95,9 @@ type CreateRRResult struct {
 	AlreadyExists  bool   `json:"already_exists,omitempty"`
 	Severity       string `json:"severity,omitempty"`
 	SeveritySource string `json:"severity_source,omitempty"`
-	SignalName     string `json:"signal_name,omitempty"`
+	// SignalName is the RR's spec.signalName: the value written on the
+	// create branch, read from the existing RR on the dedup branch (#1414).
+	SignalName string `json:"signal_name,omitempty"`
 	// ClusterID attributes the returned RR to its cluster of origin (#1409,
 	// AU-3). On the create branch this echoes args.ClusterID; on the dedup
 	// branch it is read from the *existing* RR object (not the caller's
@@ -216,6 +218,8 @@ func checkExistingRRByFingerprint(ctx context.Context, client crclient.Client, c
 				Phase:     phase,
 				Severity:  item.Spec.Severity,
 				ClusterID: item.Spec.ClusterID,
+				// #1414: read from the existing RR like ClusterID (#1409).
+				SignalName: item.Spec.SignalName,
 			}, nil
 		}
 	}
@@ -470,6 +474,7 @@ func createOrReuseRR(ctx context.Context, d *ToolDeps, req createRRRequest, hook
 			Message:       fmt.Sprintf("RemediationRequest already exists (%s)", existing.Phase),
 			AlreadyExists: true,
 			Severity:      existing.Severity,
+			SignalName:    existing.SignalName,
 			ClusterID:     existing.ClusterID,
 			Fingerprint:   req.Fingerprint,
 		}, nil

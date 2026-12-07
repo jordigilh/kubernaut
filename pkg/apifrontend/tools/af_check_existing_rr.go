@@ -40,6 +40,11 @@ type CheckExistingRRResult struct {
 	Severity string `json:"severity,omitempty"`
 	// ClusterID attributes the existing RR to its cluster of origin (#1409).
 	ClusterID string `json:"cluster_id,omitempty"`
+	// SignalName is the existing RR's spec.signalName. Only the internal
+	// dedup check fills it, so createOrReuseRR can carry it into the RR
+	// context on a dedup hit (#1414, BR-API-023); it is not part of the
+	// kubernaut_check_existing_remediation tool output.
+	SignalName string `json:"-"`
 }
 
 // HandleCheckExistingRR checks whether a non-terminal RemediationRequest already

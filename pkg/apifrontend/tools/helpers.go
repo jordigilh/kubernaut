@@ -154,8 +154,8 @@ func newlyCreatedRRContext(rrID, namespace, kind, name, alertName, clusterID, sp
 		AlertName: alertName,
 		Phase:     "Investigating",
 		ClusterID: clusterID,
-		// #1414: spec.signalName as returned by HandleCreateRR. Empty on a
-		// dedup hit, where it is not read from the existing RR.
+		// #1414: spec.signalName as returned by HandleCreateRR -- the new
+		// RR's on create, the existing RR's on a dedup hit.
 		SignalName: specSignalName,
 	}
 }
