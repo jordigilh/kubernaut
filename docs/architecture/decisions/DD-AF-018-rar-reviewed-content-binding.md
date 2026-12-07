@@ -152,18 +152,22 @@ Adopt Alternative A.
 
 ### Negative / risks
 
-1. **Breaking wire change**: agents, E2E fixtures and `kubernaut-console` must
-   send the token from their read. The console follow-up is complete
-   (`kubernaut-console` PR #245, `d6fa00f3`, merged 2026-12-07; tracked by
-   kubernaut #2783): the live adapter now carries the server token and sends it
-   verbatim on decide, with a re-read action for stale tokens. Any client that
-   does not forward it is denied fail-closed, never applied to unseen content.
-   Remaining post-GA hardening is kubernaut #2790.
-2. The token is a binding value, not an authenticator; it is derived from data
+1. The token is a binding value, not an authenticator; it is derived from data
    the caller can already read. Authorization remains AF OAuth/SAR plus the
    AuthWebhook admission boundary.
 
 ### Neutrals
+
+1. **Mandatory wire contract, no legacy mode**: every decision must send the
+   token from its read. Kubernaut targets new deployments from scratch and does
+   not support in-place upgrades or backward compatibility for this contract,
+   so there is no legacy, optional or feature-flagged path, and none is
+   planned. A caller that does not forward the token is denied fail-closed,
+   never applied to unseen content. Agents, E2E fixtures and
+   `kubernaut-console` implement the contract; the console live adapter carries
+   the server token and sends it verbatim on decide with a re-read action for
+   stale tokens (`kubernaut-console` PR #245, `d6fa00f3`, merged 2026-12-07;
+   tracked by kubernaut #2783). Remaining post-GA hardening is kubernaut #2790.
 
 - The digest is defense in depth because the CRD spec is immutable; instance
   identity is what closes the window.
