@@ -207,7 +207,7 @@ func DecodeScopeResponse(body io.Reader) (scope.ScopeResult, error) {
 	if err != nil || token != json.Delim('{') {
 		return failedScope(), fmt.Errorf("scope protocol: expected object")
 	}
-	values := make(map[string]string, 2)
+	values := make(map[string]string, 3)
 	for decoder.More() {
 		if err := readScopeMember(decoder, values); err != nil {
 			return failedScope(), err

@@ -1,0 +1,102 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package severity_test
+
+import (
+	"context"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
+)
+
+// UT-AF-2787-001..002 (#2787, run 47735398055 mechanism 2, BR-AUDIT-005 /
+// AU-3): the terminal 'no correlated alert or rule' triage failure is
+// wire-identical whether every Prometheus query succeeded with no matching
+// evidence (federation propagation lag) or a rules transport failure
+// silently skipped Tier 1.5 and Tier 2. The failed-triage audit event now
+// carries the discriminator: tiers_eligible, rules_fetched, and
+// transport_failures. These specs pin all three values in both regimes.
+var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evidence discriminator", func() {
+	var spy *triageAuditSpy
+
+	triageInput := severity.TriageInput{
+		Namespace:   "prod",
+		Kind:        "Deployment",
+		Name:        "web",
+		Description: "errors",
+		Labels:      map[string]string{"namespace": "prod"},
+	}
+
+	BeforeEach(func() {
+		spy = &triageAuditSpy{}
+	})
+
+	triage := func(prom *mockPromClient) error {
+		triager := severity.NewTriager(prom, &mockLLM{
+			ruleErr: context.DeadlineExceeded,
+		}, severity.Config{
+			Enabled:           true,
+			MaxQueriesPerCall: 10,
+			MaxRulesEvaluated: 100,
+			CacheTTLSeconds:   30,
+			LLMConfidence:     0.7,
+		}, logr.Discard(), severity.WithAuditor(spy))
+		_, err := triager.Triage(context.Background(), triageInput)
+		return err
+	}
+
+	failedEvent := func() *audit.Event {
+		events := spy.eventsByType(audit.EventSeverityTriageFailed)
+		Expect(events).To(HaveLen(1), "expected exactly one severity_triage.failed event")
+		return events[0]
+	}
+
+	It("UT-AF-2787-001: healthy transport records rules_fetched=true and full tier eligibility", func() {
+		// Queries succeed but nothing matches: the federation-lag regime.
+		err := triage(&mockPromClient{})
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "tier1,tier15,tier2"),
+			"a responsive rules endpoint makes all three tiers eligible")
+		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "true"))
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", ""),
+			"no transport failure: this is the evidence-absent (lag) class, not a transport fault")
+	})
+
+	It("UT-AF-2787-002: a rules transport failure names itself and drops tier eligibility", func() {
+		// Both legs fail: tier 1's alert failure is the terminal error, but
+		// the rules leg must be named in transport_failures — pre-#2787 this
+		// regime was indistinguishable from lag in the audit trail.
+		err := triage(&mockPromClient{
+			alertsErr: context.DeadlineExceeded,
+			rulesErr:  context.DeadlineExceeded,
+		})
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "false"))
+		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "tier1"),
+			"only tier 1 is eligible when the rules endpoint does not answer")
+		Expect(event.Detail["transport_failures"]).To(ContainSubstring("rules:"),
+			"the rules-leg failure must be named in the audit event")
+	})
+})

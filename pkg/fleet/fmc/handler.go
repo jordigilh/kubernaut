@@ -222,8 +222,19 @@ type scopeWireResponse struct {
 func (h *Handler) writeScope(w http.ResponseWriter, status int, result scope.ScopeResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+	// #2787 review finding 2: the reason is emitted ONLY on the unavailable
+	// lane. Pre-#2787 decoders reject unknown members, so emitting it on
+	// 4xx/403 lanes would break old clients during rollout skew — and
+	// permanent outcomes (invalid/unauthorized/unsupported) would decode as
+	// protocol errors, inverting #2592's never-retry-a-defect mandate. The
+	// federated mapping consumes the reason solely on the unavailable path;
+	// 200/400/403/422 bodies stay byte-identical to pre-#2787.
+	reason := ""
+	if result.State == scope.ScopeUnavailable {
+		reason = result.Reason
+	}
 	if err := json.NewEncoder(w).Encode(scopeWireResponse{
-		State: result.State, Provenance: result.Provenance, Reason: result.Reason,
+		State: result.State, Provenance: result.Provenance, Reason: reason,
 	}); err != nil {
 		h.logger.Error(err, "write scope response")
 	}

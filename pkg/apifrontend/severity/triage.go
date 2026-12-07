@@ -200,7 +200,7 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 					"kind":               input.Kind,
 					"name":               input.Name,
 					"error":              security.RedactError(err),
-					"tiers_attempted":    diag.tiersAttempted,
+					"tiers_eligible":     diag.tiersEligible,
 					"transport_failures": diag.transportFailures,
 					"rules_fetched":      strconv.FormatBool(diag.rulesFetched),
 				},
@@ -372,26 +372,37 @@ func (t *Triager) applyGroupScopeGate(ctx context.Context, input TriageInput, re
 
 // triageDiagnostics captures the transport-vs-evidence discriminators from
 // one diagnostic probe over the Prometheus deps (#2787): whether the rules
-// endpoint answers (rulesFetched) and hence which tiers the pipeline will
-// run. Run 47735398055 mechanism 2: the terminal 'no correlated alert or
-// rule' message is identical whether every query succeeded with no evidence
-// (federation lag) or a rules transport failure silently skipped two of
-// three tiers — the discriminator existed only in Info-level lines nobody
-// knew to grep. The audit event now carries it (AU-3).
+// endpoint answers (rulesFetched) and hence which tiers the pipeline is
+// ELIGIBLE to run. Run 47735398055 mechanism 2: the terminal 'no correlated
+// alert or rule' message is identical whether every query succeeded with no
+// evidence (federation lag) or a rules transport failure silently skipped
+// two of three tiers — the discriminator existed only in Info-level lines
+// nobody knew to grep. The audit event now carries it (AU-3).
+//
+// #2787 review findings 5/6: (a) the probe is unconditional, so a cold
+// cache pays one extra GetRules per 30s TTL window even on Tier-1-hit
+// triages, and a failing rules endpoint sees the probe's live call plus
+// the pipeline's own (the cache stores only successes) — bounded,
+// fail-safe, accepted as the price of always-present diagnostics;
+// (b) the tier list is an ELIGIBILITY statement, not an execution trace —
+// Tier 1 can short-circuit, and tier1 runs only when input labels exist.
 type triageDiagnostics struct {
-	tiersAttempted    string
+	tiersEligible     string
 	transportFailures string
 	rulesFetched      bool
 }
 
 func (t *Triager) triageDiagnostics(ctx context.Context) triageDiagnostics {
-	diag := triageDiagnostics{tiersAttempted: "tier1"}
+	diag := triageDiagnostics{tiersEligible: "tier1"}
 	_, rulesErr := t.fetchRules(ctx)
 	if rulesErr != nil {
-		diag.transportFailures = "rules:" + rulesErr.Error()
+		// #2787 review finding 3: redact like the sibling "error" entry —
+		// a Prometheus client error can embed endpoint URLs/token material,
+		// and this flows into a persisted audit event (AU-3).
+		diag.transportFailures = "rules:" + security.RedactError(rulesErr)
 	} else {
 		diag.rulesFetched = true
-		diag.tiersAttempted = "tier1,tier15,tier2"
+		diag.tiersEligible = "tier1,tier15,tier2"
 	}
 	// Tier 1 (GetAlerts) runs inside the pipeline; probing it separately
 	// would double the alert query. The pipeline's own Info-level

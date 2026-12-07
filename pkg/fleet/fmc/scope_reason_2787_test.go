@@ -18,9 +18,9 @@ package fmc_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -28,8 +28,22 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/fmc"
+	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
+
+// resultErrChecker returns a fixed (result, err) pair — the shape the
+// scopecache client produces on its unavailable lanes.
+type resultErrChecker struct {
+	result scope.ScopeResult
+	err    error
+}
+
+var _ scope.ScopeChecker = (*resultErrChecker)(nil)
+
+func (c *resultErrChecker) Check(context.Context, scope.ResourceIdentity) (scope.ScopeResult, error) {
+	return c.result, c.err
+}
 
 // UT-FMC-2787-001..003 (#2787, run 47735398055): the remote (FMC) scope
 // path returned a completed ScopeUnavailable with an EMPTY reason and
@@ -110,25 +124,53 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 	})
 
 	Describe("UT-FMC-2787-003: the handler's error path preserves the checker's typed reason", func() {
-		It("a checker error with an unavailable result carries that result's reason in the 503 body", func() {
-			// Served through the real handler wiring: the mock checker
-			// returns (unavailable+reason, err) — the error path must write
-			// the reason, not an empty unavailable.
-			var body string
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				body = `{"state":"unavailable","provenance":"unavailable","reason":"partition_unavailable"}`
-				_, _ = w.Write([]byte(body))
-			}))
-			defer server.Close()
-
+		// #2787 review finding 1: through the REAL handler wiring — a mock
+		// checker returning (result, err) together, exactly as the
+		// scopecache client does — not a canned response body.
+		errorPathChecker := func(result scope.ScopeResult, err error) scope.ScopeChecker {
+			return &resultErrChecker{result: result, err: err}
+		}
+		serveThroughHandler := func(checker scope.ScopeChecker) *httptest.Server {
+			reg := &mockClusterRegistry{clusters: []registry.ClusterInfo{{ID: "remote-cluster"}}}
+			handler := fmc.NewHandler(checker, reg, logr.Discard())
+			mux := http.NewServeMux()
+			handler.RegisterRoutes(mux)
+			return httptest.NewServer(mux)
+		}
+		request := func(server *httptest.Server) (int, scope.ScopeResult) {
 			resp, err := http.Get(server.URL + "/api/v1/scope/check?cluster=remote-cluster&group=apps&version=v1&kind=Deployment&namespace=prod&name=web")
 			Expect(err).NotTo(HaveOccurred())
 			defer func() { _ = resp.Body.Close() }()
-			Expect(resp.StatusCode).To(Equal(http.StatusServiceUnavailable))
-			Expect(strings.Contains(body, "partition_unavailable")).To(BeTrue(),
-				"the typed reason must be present on the wire")
+			decoded, decErr := fmc.DecodeScopeResponse(resp.Body)
+			Expect(decErr).NotTo(HaveOccurred())
+			return resp.StatusCode, decoded
+		}
+
+		It("a checker error with an unavailable result carries that result's reason in the 503 body", func() {
+			server := serveThroughHandler(errorPathChecker(
+				scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable, Reason: "partition_unavailable"},
+				errors.New("fenced-read dependencies incomplete"),
+			))
+			defer server.Close()
+
+			status, decoded := request(server)
+			Expect(status).To(Equal(http.StatusServiceUnavailable))
+			Expect(decoded.State).To(Equal(scope.ScopeUnavailable))
+			Expect(decoded.Reason).To(Equal("partition_unavailable"),
+				"the checker's typed reason must survive the error path onto the wire")
+		})
+
+		It("an invalid result's reason must NOT leak into the unavailable 503", func() {
+			server := serveThroughHandler(errorPathChecker(
+				scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable, Reason: "invalid_resource_gvk"},
+				errors.New("should not be surfaced as unavailable reason"),
+			))
+			defer server.Close()
+
+			status, decoded := request(server)
+			Expect(status).To(Equal(http.StatusServiceUnavailable))
+			Expect(decoded.Reason).To(BeEmpty(),
+				"the guard: only an unavailable result's reason is preserved")
 		})
 	})
 })
