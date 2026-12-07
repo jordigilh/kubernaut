@@ -616,7 +616,10 @@ var _ = Describe("BR-AI-014 / BR-AI-030 / BR-API-001: policy-context projection 
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsolePolicyContextRead))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("forbidden"))
-		Expect(auditor.events[0].ClusterID).To(Equal("local"))
+		// #2793: the policy-context read has no cluster dimension, so the
+		// audit event must not fabricate a cluster identity (AU-3).
+		Expect(auditor.events[0].ClusterID).To(BeEmpty())
+		Expect(auditor.events[0].Detail).NotTo(HaveKey("cluster_id"))
 	})
 
 	It("UT-AF-2772-AUDIT-001 [AU-2/AU-3]: deferred service audit records the read outcome without policy text", func() {
@@ -628,7 +631,10 @@ var _ = Describe("BR-AI-014 / BR-AI-030 / BR-API-001: policy-context projection 
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsolePolicyContextRead))
 		Expect(auditor.events[0].UserID).To(Equal("alice"))
-		Expect(auditor.events[0].ClusterID).To(Equal("local"))
+		// #2793: the policy-context read has no cluster dimension, so the
+		// audit event must not fabricate a cluster identity (AU-3).
+		Expect(auditor.events[0].ClusterID).To(BeEmpty())
+		Expect(auditor.events[0].Detail).NotTo(HaveKey("cluster_id"))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("success"))
 		Expect(auditor.events[0].Detail).NotTo(HaveKey("policy_source"))
 	})

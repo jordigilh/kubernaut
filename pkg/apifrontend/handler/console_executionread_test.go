@@ -226,6 +226,10 @@ var _ = Describe("BR-API-021: Console execution-history dispatch (Issue #2766)",
 		Expect(auditor.events).To(HaveLen(1))
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleExecutionListRead))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("forbidden"))
+		// #2793: no cluster dimension in the read contract, so the wire-level
+		// audit event must not fabricate a cluster identity (AU-3).
+		Expect(auditor.events[0].ClusterID).To(BeEmpty())
+		Expect(auditor.events[0].Detail).NotTo(HaveKey("cluster_id"))
 	})
 
 	It("IT-AF-2766-ROUTER-003 [BR-API-021]: the list route serves the paged projection with the exact workflow filter", func() {

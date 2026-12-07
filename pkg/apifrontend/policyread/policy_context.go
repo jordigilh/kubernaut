@@ -31,7 +31,9 @@ func (s *Service) ListPolicyContext(ctx context.Context, user *auth.UserIdentity
 	state := inventory.StateUnavailable
 	defer func() {
 		if !auditBoundaryRequested(ctx) {
-			s.emitRead(ctx, user, audit.EventConsolePolicyContextRead, LocalClusterID, state, "", "")
+			// #2793: the policy-context read has no cluster dimension in its
+			// contract, so the audit event records no cluster identity.
+			s.emitRead(ctx, user, audit.EventConsolePolicyContextRead, "", state, "", "")
 		}
 	}()
 
@@ -94,7 +96,9 @@ func (s *Service) ListPolicyContext(ctx context.Context, user *auth.UserIdentity
 // read. The read has no caller filters and no resource identity, so the event
 // carries only result state and actor/request attribution.
 func (s *Service) EmitPolicyContextAudit(ctx context.Context, user *auth.UserIdentity, state inventory.State) {
-	s.emitRead(ctx, user, audit.EventConsolePolicyContextRead, LocalClusterID, state, "", "")
+	// #2793: the policy-context read has no cluster dimension in its
+	// contract, so the audit event records no cluster identity.
+	s.emitRead(ctx, user, audit.EventConsolePolicyContextRead, "", state, "", "")
 }
 
 func stateOnlyPolicyContext(state inventory.State) PolicyContextPage {
