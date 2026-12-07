@@ -54,6 +54,13 @@ const (
 	// Set after successful creation of the execution resource
 	ConditionExecutionCreated = "ExecutionCreated"
 
+	// ConditionExecutionCreationAttempted indicates the controller has
+	// begun dispatching the execution backend (#2792): set durably BEFORE
+	// executor Create, so finalization can distinguish a WFE that failed
+	// before any backend could exist from one whose ExecutionRef write may
+	// have failed after a backend was created.
+	ConditionExecutionCreationAttempted = "ExecutionCreationAttempted"
+
 	// ConditionExecutionRunning indicates the execution resource (PipelineRun or Job) is executing
 	// Phase Alignment: PhaseRunning
 	// Set when execution resource reports active/running status

@@ -20,10 +20,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
@@ -34,6 +36,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 	westatus "github.com/jordigilh/kubernaut/pkg/workflowexecution/status"
@@ -197,5 +200,62 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		Expect(got.Status.FailureReason).To(Equal("ConfigurationError"),
 			"the fleet-disabled mismatch is a ConfigurationError, not a RaceConditionError")
 		Expect(got.Status.FailureDetails.Reason).To(Equal("ConfigurationError"))
+	})
+
+	It("UT-WE-2792-008 [#2792, AC-4]: a fleet-disabled WFE with an ExecutionRef requeues at the bounded cadence instead of terminal-failing", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-fleet-ref-set", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"},
+				},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-fleet-ref-set-job"},
+			},
+		}
+		reconciler := &WorkflowExecutionReconciler{
+			ClientFactory: fleetDisabledClientFactory2792{},
+		}
+
+		result, err := reconciler.pendingExecutionClientError(ctx, wfe, fmt.Errorf("cluster %q is not executable: %w", "prod-east", fleet.ErrFleetDisabled), "Job existence check")
+		Expect(err).NotTo(HaveOccurred(),
+			"no error: controller-runtime must honor the explicit requeue cadence instead of applying error backoff")
+		Expect(result.RequeueAfter).To(Equal(time.Minute),
+			"a backend may exist (ExecutionRef set): the WFE stays nonterminal at the documented one-minute cadence")
+	})
+
+	It("UT-WE-2792-009 [#2792, AC-4]: executionNeverCreatedBackend keeps the deletion safeguards once creation was attempted", func() {
+		// Pre-execution failure with no ref and no creation-attempt
+		// evidence: nothing to stop or clean.
+		never := &workflowexecutionv1alpha1.WorkflowExecution{
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				FailureDetails: &workflowexecutionv1alpha1.FailureDetails{Reason: "ConfigurationError", WasExecutionFailure: false},
+			},
+		}
+		Expect(executionNeverCreatedBackend(never)).To(BeTrue(),
+			"a WFE that failed before dispatch has no backend to stop or clean")
+
+		// Creation was attempted (condition set durably before executor
+		// Create) but the ExecutionRef write failed: a backend may exist, so
+		// both deletion safeguards must remain in force (CodeRabbit).
+		attempted := &workflowexecutionv1alpha1.WorkflowExecution{
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				FailureDetails: &workflowexecutionv1alpha1.FailureDetails{Reason: "ConfigurationError", WasExecutionFailure: false},
+				Conditions: []metav1.Condition{{
+					Type:   weconditions.ConditionExecutionCreationAttempted,
+					Status: metav1.ConditionTrue,
+				}},
+			},
+		}
+		Expect(executionNeverCreatedBackend(attempted)).To(BeFalse(),
+			"creation-attempt evidence means a backend may exist: stop verification and cleanup must not be skipped")
 	})
 })

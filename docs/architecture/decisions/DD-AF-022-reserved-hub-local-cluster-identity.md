@@ -108,16 +108,24 @@ revisiting either is an RO owner decision.
 
 **WFE lifecycle refinements (CodeRabbit review).** The pending-lane terminal
 `ConfigurationError` fires only when no execution backend can exist
-(`ExecutionRef == nil`); `finalizePendingToRunning` persists the
-`ExecutionRef` and `ExecutionCreated` evidence while still Pending and
-*before* the mandatory started-audit write (DD-WE-009's status-then-audit
-ordering), so an audit-write failure no longer leaves an adoptable backend
-undetectable — a fleet-disabled reconcile in that state requeues (bounded
-cadence) instead of terminal-failing, and the backend is adopted or cleaned
-up once fleet returns. Finalization skips backend stop verification and
-executor cleanup only on durable evidence that the WFE failed before any
-backend was created (terminal pre-execution failure with no `ExecutionRef`);
-both safeguards remain in force whenever backend creation may have occurred.
+(`ExecutionRef == nil` and no `ExecutionCreationAttempted` condition — the
+latter is set durably *before* executor Create, so a backend whose
+`ExecutionRef` write failed keeps both deletion safeguards in force);
+`finalizePendingToRunning` persists the `ExecutionRef` and
+`ExecutionCreated` evidence while still Pending and *before* the mandatory
+started-audit write (DD-WE-009's status-then-audit ordering), so an
+audit-write failure no longer leaves an adoptable backend undetectable — a
+fleet-disabled reconcile in that state requeues at an explicit one-minute
+cadence (no error, so controller-runtime honors it) and the backend is
+adopted or cleaned up once fleet returns. Finalization skips backend stop
+verification and executor cleanup only on durable evidence that the WFE
+failed before any backend was created (terminal pre-execution failure with
+no `ExecutionRef` and no creation attempt); both safeguards remain in force
+whenever backend creation may have occurred. The EM `failAssessment` decay
+condition resolution is a direct consequence of this change: the
+fleet-disabled terminal transition is a *new* terminal path through
+`failAssessment`, and BR-EM-012 requires every terminal transition to
+resolve an active `AlertDecayDetected` condition.
 5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
    embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
    They remain stable: no migration, no rehash. Changing the hash input would

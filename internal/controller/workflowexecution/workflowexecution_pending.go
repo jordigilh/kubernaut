@@ -392,16 +392,19 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // the permanent fleet-disabled mismatch is a terminal ConfigurationError —
 // but only when no execution backend can exist (ExecutionRef == nil). With
 // an ExecutionRef set, a backend may be running, so the WFE stays nonterminal
-// with a bounded requeue cadence and the backend is adopted or cleaned up
-// once fleet returns. Every other error is a wrapped requeue error.
+// with an explicit one-minute requeue (no error, so controller-runtime
+// honors the cadence instead of applying its own backoff) and the backend is
+// adopted or cleaned up once fleet returns. Every other error is a wrapped
+// requeue error.
 func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
 	if wfe.Status.ExecutionRef == nil {
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
 			return ctrl.Result{}, markErr
 		}
 	} else if errors.Is(clientErr, fleet.ErrFleetDisabled) {
-		return ctrl.Result{RequeueAfter: configWaitFleetRestored},
-			fmt.Errorf("get execution client for %s: %w", what, clientErr)
+		log.FromContext(ctx).Info("Fleet execution disabled while an execution backend may exist; requeuing at a bounded cadence",
+			"wfe", wfe.Name, "clusterID", wfe.Spec.ClusterID)
+		return ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 	}
 	return ctrl.Result{}, fmt.Errorf("get execution client for %s: %w", what, clientErr)
 }
@@ -488,6 +491,22 @@ func (r *WorkflowExecutionReconciler) createPendingExecutionResource(ctx context
 
 	// DD-WE-006 / F6: Dependencies, parameter names, and dependency validation
 	// already resolved by resolveSchemaMetadata above (createOpts is populated).
+
+	// #2792 (CodeRabbit): durably record that backend creation is being
+	// attempted BEFORE exec.Create, so finalization can distinguish "failed
+	// before any backend could exist" from "a backend may have been created
+	// but the ExecutionRef write failed". If this write fails, Create does
+	// not run on this reconcile — no backend can exist from it.
+	meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+		Type:               weconditions.ConditionExecutionCreationAttempted,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Dispatching",
+		Message:            fmt.Sprintf("Dispatching %s execution resource %s", wfe.Spec.WorkflowRef.ExecutionEngine, resourceName),
+		ObservedGeneration: wfe.Generation,
+	})
+	if err := r.updateStatus(ctx, wfe, "Pending with creation-attempt evidence"); err != nil {
+		return &weexecutor.CreateResult{}, ctrl.Result{}, err, true
+	}
 
 	createResult, createErr := exec.Create(ctx, wfe, r.ExecutionNamespace, createOpts)
 	if createErr == nil {
