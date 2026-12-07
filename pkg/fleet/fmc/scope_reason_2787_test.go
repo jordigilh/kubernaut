@@ -219,5 +219,22 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 			Expect(result.Reason).To(BeEmpty(),
 				"the server only emits reasons on the unavailable lane; the decoder must mirror that gate")
 		})
+
+		It("a misplaced reason on a permanent outcome is discarded and the class is still synthesized", func() {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"state":"unsupported","provenance":"unavailable","reason":"forged"}`))
+			}))
+			defer server.Close()
+
+			result, err := remoteCheck(fleet.NewFederatedScopeChecker(fmc.NewHTTPClient(server.URL), logr.Discard()))
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(scope.ScopeUnsupported))
+			Expect(result.Reason).To(Equal("cluster_scoped_target_unsupported"),
+				"a nonconforming responder's misplaced reason must not override the synthesized class")
+			Expect(result.Retryable).To(BeFalse())
+		})
 	})
 })
