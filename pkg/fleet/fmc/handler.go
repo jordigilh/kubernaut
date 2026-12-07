@@ -222,13 +222,16 @@ type scopeWireResponse struct {
 func (h *Handler) writeScope(w http.ResponseWriter, status int, result scope.ScopeResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	// #2787 review finding 2: the reason is emitted ONLY on the unavailable
-	// lane. Pre-#2787 decoders reject unknown members, so emitting it on
-	// 4xx/403 lanes would break old clients during rollout skew — and
-	// permanent outcomes (invalid/unauthorized/unsupported) would decode as
-	// protocol errors, inverting #2592's never-retry-a-defect mandate. The
-	// federated mapping consumes the reason solely on the unavailable path;
-	// 200/400/403/422 bodies stay byte-identical to pre-#2787.
+	// #2787 review round 2, finding A: the reason is emitted ONLY on the
+	// unavailable lane. Pre-#2787 decoders reject unknown members — an old
+	// client that decode-fails a PERMANENT 4xx (invalid/unauthorized/
+	// unsupported) would map it to a retryable protocol error, retrying a
+	// defect and inverting #2592's never-retry-a-defect mandate. 503s were
+	// already degraded to retryable-unavailable by the old error lane, so
+	// the unavailable reason adds no new skew exposure. Remote permanent
+	// outcomes that lose their reason here are re-classified client-side by
+	// FederatedScopeChecker.remotePermanentReason — AF's typed logging
+	// still sees a non-empty reason for every rejected state.
 	reason := ""
 	if result.State == scope.ScopeUnavailable {
 		reason = result.Reason

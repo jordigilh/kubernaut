@@ -173,4 +173,33 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 				"the guard: only an unavailable result's reason is preserved")
 		})
 	})
+
+	Describe("UT-FMC-2787-004: a remote permanent outcome with no wire reason is re-classified client-side", func() {
+		// Round-2 finding A: the wire carries reason only on the
+		// unavailable lane, so a remote 422 unsupported arrives with an
+		// empty reason — the federated checker must synthesize the typed
+		// class so AF's scope_reason logging never collapses to "".
+		It("synthesizes cluster_scoped_target_unsupported for an empty-reason unsupported", func() {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"state":"unsupported","provenance":"unavailable"}`))
+			}))
+			defer server.Close()
+
+			checker := fleet.NewFederatedScopeChecker(fmc.NewHTTPClient(server.URL), logr.Discard())
+
+			result, err := checker.Check(context.Background(), scope.ResourceIdentity{
+				ClusterID: "remote-cluster", Group: "apps", Version: "v1",
+				Kind: "Deployment", Namespace: "prod", Name: "web",
+			})
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(scope.ScopeUnsupported))
+			Expect(result.Reason).To(Equal("cluster_scoped_target_unsupported"),
+				"the typed class must be synthesized, never an empty reason")
+			Expect(result.Retryable).To(BeFalse(),
+				"a permanent outcome must not become retryable")
+		})
+	})
 })

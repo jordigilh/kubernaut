@@ -50,9 +50,10 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 	})
 
 	triage := func(prom *mockPromClient) error {
-		triager := severity.NewTriager(prom, &mockLLM{
-			ruleErr: context.DeadlineExceeded,
-		}, severity.Config{
+		// The LLM double is inert by construction: with no rule evidence
+		// runTier2 returns before the LLM is consulted, so both regimes
+		// terminate in ErrSeverityUndetermined from empty evidence.
+		triager := severity.NewTriager(prom, &mockLLM{}, severity.Config{
 			Enabled:           true,
 			MaxQueriesPerCall: 10,
 			MaxRulesEvaluated: 100,
@@ -83,9 +84,10 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 	})
 
 	It("UT-AF-2787-002: a rules transport failure names itself and drops tier eligibility", func() {
-		// Both legs fail: tier 1's alert failure is the terminal error, but
-		// the rules leg must be named in transport_failures — pre-#2787 this
-		// regime was indistinguishable from lag in the audit trail.
+		// Both legs fail. runTier1 logs and continues on a GetAlerts error,
+		// so the terminal failure is still ErrSeverityUndetermined — the
+		// rules leg must be named in transport_failures to distinguish this
+		// from the lag regime.
 		err := triage(&mockPromClient{
 			alertsErr: context.DeadlineExceeded,
 			rulesErr:  context.DeadlineExceeded,
