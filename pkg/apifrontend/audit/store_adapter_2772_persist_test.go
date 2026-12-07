@@ -24,7 +24,7 @@ var _ = Describe("IT-AF-2772-PERSIST: policy-context audit event survives the re
 			RequestID:     "req-2772",
 			UserID:        "author@corp",
 			// #2793: the policy-context read emits no cluster identity.
-			Detail:        map[string]string{"result_state": "success"},
+			Detail: map[string]string{"result_state": "success"},
 		})
 
 		Expect(store.stored).To(HaveLen(1), "the policy-context read event must be persisted, not dropped by validation")

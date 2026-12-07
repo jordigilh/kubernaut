@@ -417,6 +417,60 @@ var _ = Describe("StoreAdapter", func() {
 		})
 	})
 
+	Describe("Issue #2787: transport-vs-evidence discriminator in severity_triage.failed payloads", func() {
+		It("UT-AF-2799-005: tiers_eligible/rules_fetched/transport_failures persist through the typed adapter", func() {
+			// BR-AUDIT-005 / AU-3: CodeRabbit round on #2798 — the typed
+			// payload builder must carry the three discriminator fields, or
+			// they are discarded before persistence and the audit trail
+			// cannot self-diagnose a triage failure class.
+			adapter.Emit(context.Background(), &audit.Event{
+				Type: audit.EventSeverityTriageFailed,
+				Detail: map[string]string{
+					"namespace":          "prod",
+					"kind":               "Deployment",
+					"name":               "web",
+					"error":              "no correlated alert or rule",
+					"failed_tier":        "tier2",
+					"tiers_eligible":     "tier1",
+					"rules_fetched":      "false",
+					"transport_failures": "rules:failed",
+				},
+			})
+			evt := store.lastEvent()
+			Expect(evt).NotTo(BeNil())
+
+			payload, ok := evt.EventData.GetApifrontendSeverityTriageFailedPayload()
+			Expect(ok).To(BeTrue(), "event_data should be ApifrontendSeverityTriageFailedPayload")
+			Expect(payload.TiersEligible.IsSet()).To(BeTrue(), "TiersEligible should be set")
+			Expect(payload.TiersEligible.Value).To(Equal("tier1"))
+			Expect(payload.RulesFetched.IsSet()).To(BeTrue(), "RulesFetched should be set")
+			Expect(payload.RulesFetched.Value).To(Equal("false"))
+			Expect(payload.TransportFailures.IsSet()).To(BeTrue(), "TransportFailures should be set")
+			Expect(payload.TransportFailures.Value).To(Equal("rules:failed"))
+			Expect(payload.FailedTier.IsSet()).To(BeTrue(), "FailedTier should be set when the detail carries it")
+			Expect(payload.FailedTier.Value).To(Equal("tier2"))
+		})
+
+		It("UT-AF-2799-006: a failed event without the discriminator keys leaves the OptStrings unset", func() {
+			adapter.Emit(context.Background(), &audit.Event{
+				Type: audit.EventSeverityTriageFailed,
+				Detail: map[string]string{
+					"error": "llm timeout",
+				},
+			})
+			evt := store.lastEvent()
+			Expect(evt).NotTo(BeNil())
+
+			payload, ok := evt.EventData.GetApifrontendSeverityTriageFailedPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.TiersEligible.IsSet()).To(BeFalse())
+			Expect(payload.RulesFetched.IsSet()).To(BeFalse())
+			Expect(payload.TransportFailures.IsSet()).To(BeFalse())
+			Expect(payload.FailedTier.IsSet()).To(BeFalse(),
+				"the guarded mapping must never write failed_tier as an empty string")
+		})
+	})
+
 	Describe("Issue #1199: rr_name/rr_namespace wiring in A2A task payloads", func() {
 		It("UT-AF-1199-001: EventA2ATaskCompleted with rr_name/rr_namespace populates OptString fields", func() {
 			adapter.Emit(context.Background(), &audit.Event{
