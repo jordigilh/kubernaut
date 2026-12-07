@@ -38,6 +38,7 @@ import (
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -255,7 +256,9 @@ func (a *AnsibleExecutor) Create(
 	// independent, confirmed blockers -- see DD-FLEET-007 for the full
 	// evidence and rationale. Fail closed here, before any AWX/AAP
 	// interaction, rather than silently executing against the hub cluster.
-	if wfe.Spec.ClusterID != "" {
+	// The reserved hub-local sentinel identifies the hub cluster and is
+	// executable like the empty identity (#2792, DD-AF-022).
+	if wfe.Spec.ClusterID != "" && wfe.Spec.ClusterID != fleet.ReservedHubClusterID {
 		return nil, fmt.Errorf(
 			"ansible engine does not support remote execution: cannot target cluster %q (see DD-FLEET-007)",
 			wfe.Spec.ClusterID,

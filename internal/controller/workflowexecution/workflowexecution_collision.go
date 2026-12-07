@@ -22,6 +22,7 @@ package workflowexecution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -37,6 +38,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 	"github.com/jordigilh/kubernaut/pkg/shared/workflowidentity"
@@ -181,8 +183,21 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 	}
 
 	logger.Info("Replacing terminal retained PipelineRun", "name", resourceName, "owner", ownerNamespace+"/"+ownerName)
+	return r.createReplacementPipelineRun(ctx, wfe, existingPR)
+}
+
+// createReplacementPipelineRun deletes the terminal retained PipelineRun and
+// creates its replacement for the WFE (extracted from
+// replaceFailedPipelineRun per the lint complexity threshold).
+func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, existingPR *tektonv1.PipelineRun) (ctrl.Result, bool, error) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
+		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is
+		// terminal and must surface in WFE status, not an endless requeue
+		// (mirrors the pending lane's ConfigurationError handling).
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+			return ctrl.Result{}, false, markErr
+		}
 		return ctrl.Result{}, false, fmt.Errorf("get execution client for terminal PipelineRun replacement: %w", clientErr)
 	}
 	if deleteErr := executionClient.Delete(ctx, existingPR); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
@@ -203,9 +218,29 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 		if apierrors.IsAlreadyExists(createErr) {
 			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
+		// #2792: permanent fleet-disabled mismatch surfaces terminally in
+		// WFE status instead of an endless requeue.
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, createErr); handled {
+			return ctrl.Result{}, false, markErr
+		}
 		return ctrl.Result{}, false, fmt.Errorf("create replacement PipelineRun: %w", createErr)
 	}
 	return ctrl.Result{RequeueAfter: 10 * time.Second}, true, nil
+}
+
+// markFleetDisabled terminally fails the WFE for the permanent
+// fleet-disabled mismatch class (fleet.ErrFleetDisabled, #2792/DD-AF-022).
+// handled=false means err is a different class the caller must handle;
+// handled=true with a non-nil error means the terminal marking itself
+// failed.
+func (r *WorkflowExecutionReconciler) markFleetDisabled(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, err error) (bool, error) {
+	if !errors.Is(err, fleet.ErrFleetDisabled) {
+		return false, nil
+	}
+	if markErr := r.MarkFailedWithReason(ctx, wfe, "ConfigurationError", err.Error()); markErr != nil {
+		return true, fmt.Errorf("mark WFE failed for fleet-disabled execution: %w", markErr)
+	}
+	return true, nil
 }
 
 func (r *WorkflowExecutionReconciler) replacementCreateOptions(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) (weexecutor.CreateOptions, error) {

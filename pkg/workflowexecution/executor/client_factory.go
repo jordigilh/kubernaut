@@ -23,6 +23,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
@@ -67,8 +68,8 @@ func (f *localClientFactory) ClientFor(_ context.Context, clusterID string) (Exe
 	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
 		return f.localClient, nil
 	}
-	return nil, fmt.Errorf("cluster %q is not executable: fleet execution is not configured (standalone mode); "+
-		"refusing to execute a fleet-routed workflow against the hub cluster", clusterID)
+	return nil, fmt.Errorf("cluster %q is not executable: %w (fleet execution not configured); "+
+		"refusing to execute a fleet-routed workflow against the hub cluster", clusterID, fleet.ErrFleetDisabled)
 }
 
 // mcpClientFactory returns local clients for empty ClusterID and MCP-backed

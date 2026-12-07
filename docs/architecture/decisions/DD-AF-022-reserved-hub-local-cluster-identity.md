@@ -157,9 +157,13 @@ owner decision.
   reserved-sentinel hub enrichment.
 - `UT-GW-2792-001/002` — Gateway local-mode fail-close for non-hub cluster
   attribution; fleet-mode reserved-sentinel local resolution.
-- `UT-FLEET-2792-005`, `UT-WE-2792-001/002` — MCP/local reader and WFE
-  client factories' reserved-sentinel short-circuit and standalone fail-close
-  (UT-WE-2378-001 inverted).
+- `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
+  MCP/local reader and WFE client factories' reserved-sentinel short-circuit
+  and standalone fail-close (UT-WE-2378-001/002 and the IT counterpart
+  inverted). The ansible engine accepts the sentinel as hub-executable
+  (DD-FLEET-007's remote-execution rejection applies to fleet identities
+  only), and the WFE collision lane marks the fleet-disabled class
+  terminally (ConfigurationError) instead of requeueing.
 - `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
   transient factory errors (typed `ErrFleetReaderUnavailable`).
 - `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:

@@ -24,8 +24,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
@@ -53,13 +55,16 @@ var _ = Describe("mcpReaderFactory.ReaderFor reserved hub-local identity (#2792)
 	It("UT-FLEET-2792-005 [BR-INTEGRATION-054, AC-4]: resolves the reserved hub-local sentinel with the local client, never through the gateway", func() {
 		// No session and no session provider: any gateway-lane resolution
 		// would fail with "MCP session not available". The reserved sentinel
-		// must short-circuit to the local client instead (here nil, matching
-		// the constructed factory) without touching the gateway lane.
-		factory := mcpclient.NewMCPReaderFactory(nil, nil)
+		// must short-circuit to the local client instead.
+		scheme := runtime.NewScheme()
+		localReader := fake.NewClientBuilder().WithScheme(scheme).Build()
+		factory := mcpclient.NewMCPReaderFactory(localReader, nil)
 
-		_, err := factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
+		reader, err := factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
 		Expect(err).ToNot(HaveOccurred(),
 			"the reserved hub-local sentinel must never consult the gateway lane")
+		Expect(reader).To(BeIdenticalTo(localReader),
+			"the reserved hub-local sentinel resolves with the local client")
 
 		_, err = factory.ReaderFor(context.Background(), "prod-east")
 		Expect(err).To(HaveOccurred(),
