@@ -94,13 +94,6 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 }
 
-// handleScopeCheck checks whether a resource on a remote cluster is managed.
-//
-//	GET /api/v1/scope/check?cluster={clusterID}&group={g}&version={v}&kind={k}&namespace={ns}&name={n}
-//	-> 200 verified state/provenance; nonverified domain outcomes use 4xx/503
-//	-> 400 if required params missing
-//	-> 405 if not GET
-//
 // scopeCheckIdentityInvalid gates malformed scope-check inputs (extracted
 // from handleScopeCheck). #2592 (SI-10): a missing or partial GVK is a
 // permanent input defect and must be a 400, never a retryable 503 or a
@@ -116,6 +109,12 @@ func scopeCheckIdentityInvalid(resource scope.ResourceIdentity) bool {
 	return err != nil
 }
 
+// handleScopeCheck checks whether a resource on a remote cluster is managed.
+//
+//	GET /api/v1/scope/check?cluster={clusterID}&group={g}&version={v}&kind={k}&namespace={ns}&name={n}
+//	-> 200 verified state/provenance; nonverified domain outcomes use 4xx/503
+//	-> 400 if required params missing
+//	-> 405 if not GET
 func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
