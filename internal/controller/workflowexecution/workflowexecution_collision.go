@@ -54,10 +54,12 @@ import (
 // getOriginalWFEFromJob resolves the owning WFE recorded on a colliding
 // Job's kubernaut.ai/workflow-execution label. The lookup runs through the
 // caller's execution client (an uncached probe path per identity) so no
-// second client acquisition is needed. An empty owner with a nil error means
-// the Job is missing or carries no owner label; a non-nil error is a
-// transient lookup failure the caller must requeue on (CodeRabbit #2796:
-// swallowing it here would terminal-mark the WFE as Unknown).
+// second client acquisition is needed. An empty owner with a nil error
+// means the Job carries no owner label; any lookup failure — including
+// NotFound — is an error the caller must requeue on (#2796, CodeRabbit): a
+// Job that just produced an AlreadyExists and then reads NotFound is cache
+// lag or a deletion race, never evidence for a terminal Unknown mark; the
+// next reconcile's existence check decides afresh.
 func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, executionClient weexecutor.ExecutorClient, resourceName string) (string, error) {
 	var job batchv1.Job
 	job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
@@ -65,11 +67,6 @@ func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context,
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, &job); err != nil {
-		if apierrors.IsNotFound(err) {
-			// The colliding Job vanished between the create attempt and
-			// this lookup: no owner evidence exists.
-			return "", nil
-		}
 		return "", fmt.Errorf("get colliding Job %s/%s for owner classification: %w", r.ExecutionNamespace, resourceName, err)
 	}
 	if job.Labels == nil {
@@ -109,10 +106,46 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, existingPR); getErr != nil {
+		if apierrors.IsNotFound(getErr) {
+			return r.resolveCacheLagCollision(ctx, wfe, resourceName, getErr, logger)
+		}
 		logger.Error(getErr, "Failed to get existing PipelineRun", "name", resourceName)
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but failed to verify ownership: %v", getErr))
 		return ctrl.Result{}, markErr
 	}
+	return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, existingPR, logger)
+}
+
+// resolveCacheLagCollision handles a NotFound read of a PipelineRun that
+// just produced an AlreadyExists (#2796, CodeRabbit 7A1GDJ): informer-cache
+// lag or a deletion race — never evidence for a terminal
+// RaceConditionError. Hub identities get one authoritative re-read through
+// the uncached APIReader (cache lag resolves in-reconcile and the collision
+// is classified from the authoritative object); otherwise requeue and let
+// the next reconcile decide afresh.
+func (r *WorkflowExecutionReconciler) resolveCacheLagCollision(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, getErr error, logger logr.Logger) (ctrl.Result, error) {
+	if wfe.Spec.ClusterID == "" && r.APIReader != nil {
+		probe := &tektonv1.PipelineRun{}
+		probe.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		if authErr := r.APIReader.Get(ctx, client.ObjectKey{
+			Name:      resourceName,
+			Namespace: r.ExecutionNamespace,
+		}, probe); authErr == nil {
+			logger.Info("Collision PipelineRun NotFound was informer-cache lag; authoritative read found it",
+				"name", resourceName)
+			return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, probe, logger)
+		}
+	}
+	return ctrl.Result{}, fmt.Errorf("colliding PipelineRun %s/%s not found after AlreadyExists: %w", r.ExecutionNamespace, resourceName, getErr)
+}
+
+// resolveCollidingPipelineRun classifies a verified-existing colliding
+// PipelineRun: adoption when it belongs to this WFE, terminal-retained
+// replacement when retention is on, Deduplicated for a foreign owner, and
+// Unknown for an unlabeled collision. Extracted from HandleAlreadyExists
+// (#2796) so the authoritative cache-lag re-read reuses the same
+// classification.
+func (r *WorkflowExecutionReconciler) resolveCollidingPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, existingPR *tektonv1.PipelineRun, logger logr.Logger) (ctrl.Result, error) {
 
 	if pipelineRunOwnedByWFE(existingPR, wfe) {
 		return r.adoptExistingPipelineRun(ctx, wfe, resourceName, logger)

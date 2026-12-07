@@ -64,27 +64,29 @@ registry/read path.
      protection for local-only deployments comes from the nil-factory
      fail-close branches below. WFE's local factory is production-wired
      (`cmd/workflowexecution` standalone mode).
-   - The same reservation applies on every production nil-factory lane: the
-     effectiveness monitor's `Reconciler.ReaderFor`, the remediation
-     orchestrator's `readerForHash`, and the SP `K8sEnricher` all fail closed
-     for a non-hub cluster identity when fleet federation is not configured,
-     instead of silently reading the hub cluster for a fleet-routed target
-     (the wrong-cluster hazard the EM cmd wiring itself documents); the EM
-     routes that permanent mismatch to a terminal `PhaseFailed` assessment
-     rather than an endless requeue. The
-     Gateway's Prometheus adapter fails closed in local mode for an alert
-     carrying non-hub cluster attribution instead of fingerprinting hub
-     objects for a fleet-cluster alert; the reserved sentinel resolves with
-     the local resolver in every mode. `mcpclient.ReaderFor` and WFE's
-     `mcpClientFactory.ClientFor` short-circuit
-     the reserved sentinel to the local client so the kubectl tool lane and
-     the workflow-execution lane never dispatch an unprefixed gateway call
-     for the hub identity. KA's
-     investigation prescope (`prescopeFleetOverlay`) and workflow-selection
-     enrichment treat the reserved sentinel as hub-local (no fleet overlay),
-     and the gateway overlay resolver rejects the reserved ID as defense in
-     depth, so a hub-targeted investigation can never run against a gateway
-     registration that collides with the sentinel.
+   - The same fail-closed routing applies on every production nil-factory
+      lane: the effectiveness monitor's `Reconciler.ReaderFor`, the
+      remediation orchestrator's `readerForHash`, and the SP `K8sEnricher`
+      all fail closed for a non-hub cluster identity when fleet federation
+      is not configured, instead of silently reading the hub cluster for a
+      fleet-routed target (the wrong-cluster hazard the EM cmd wiring
+      itself documents); the EM routes that permanent mismatch to a
+      terminal `PhaseFailed` assessment rather than an endless requeue.
+      The Gateway's Prometheus adapter resolves ONLY the empty identity
+      with the local resolver in local mode — an alert carrying any other
+      attribution (including a fleet cluster legitimately named `local`)
+      fails closed instead of fingerprinting hub objects for a
+      fleet-cluster alert. `mcpclient.ReaderFor` and WFE's
+      `mcpClientFactory.ClientFor` require the gateway lane for every
+      non-empty identity — the legacy sentinel value included — so the
+      kubectl tool lane and the workflow-execution lane never answer a
+      non-hub identity from the hub cluster. KA's investigation prescope
+      (`prescopeFleetOverlay`) and workflow-selection enrichment treat the
+      legacy sentinel value as an ordinary fleet identity (a gateway
+      registration named `local` resolves its overlay like any fleet
+      cluster; without a resolver the investigation fails closed,
+      audibly), so a hub-targeted investigation — the empty identity —
+      never runs against a gateway registration.
    - The remediation routing engine and the AF scope-check helper log the
      request's actual cluster identity, labeling an empty (hub) identity
      explicitly instead of fabricating the sentinel.
@@ -255,13 +257,21 @@ mark: hub identities re-read through the uncached `APIReader` in the same
 reconcile; remote identities require a second NotFound observation across
 reconciles at least `backendNotFoundConfirmDelay` (30s) after the first,
 persisted as the `BackendNotFoundObserved` condition (written through the
-lane's status-update path so it cannot race the terminal mark; cleared,
-best-effort, when the backend is observed again). Before the terminal mark
+lane's status-update path so it cannot race the terminal mark; cleared —
+with the failure PROPAGATED, not best-effort — when the backend is observed
+again: a silently-failed clear would leave the old observation persisted
+and let a later single NotFound confirm off its stale timestamp, so a
+failed clear requeues and retries). Before the terminal mark
 the lane retries the mandatory `execution.workflow.started` audit with the
 recorded reference (at-least-once: a WFE whose audit already succeeded may
 emit a duplicate); an audit failure keeps the WFE Pending with a requeue. A
 cache-lag NotFound that the authoritative read disproves resumes the normal
-pending flow — no terminal mark, no second dispatch.
+pending flow — no terminal mark, no second dispatch. The same contract
+governs the create-collision lanes: a Job or PipelineRun that produced an
+AlreadyExists and then reads NotFound (cache lag or deletion race) requeues
+— for hub PipelineRuns one authoritative APIReader re-read resolves the
+lag in-reconcile and classifies the collision from the authoritative
+object — never a terminal RaceConditionError/Unknown.
 
 **Pass request deadlines (#2796, CodeRabbit 7A1GB0).** Every API request the
 pass issues (List pages, backend probes, stamp reads and writes) runs under
@@ -296,9 +306,11 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 ## Alternatives considered
 
 - **Reject the sentinel on the Console read wire entirely (local mode carries
-  no `cluster_id`).** Rejected for this change: the console currently sends
-  `cluster_id=local` in local mode; removing AF support before the console
-  follow-up lands would break the Console. Tracked as the console follow-up.
+  no `cluster_id`).** Originally deferred (the console then sent
+  `cluster_id=local` in local mode); this is exactly what the shipped v2
+  identity model (Decision 1) implements — the wire carries no token at all,
+  the hub is the empty identity, and the console follow-up
+  (kubernaut-console#263) aligns the console to it.
 - **Reserve the name in CRD validation.** Rejected: the gateway CRDs are
   managed by the external MCP Gateway; kubernaut does not own their admission.
 - **Fail the whole registry sync when one colliding registration appears.**
@@ -317,33 +329,34 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 |---------|-------------|
 | FedRAMP AC-4 | No identity aliasing between the fleet and hub-local identity spaces |
 | FedRAMP AC-6 | Authorization-branch integrity: a fleet cluster cannot take the hub-local SAR branch |
-| FedRAMP SI-10 | Reserved identity rejected as invalid input (extractor, clusterread, local reader factory) |
-| FedRAMP AU-2/AU-3 | A colliding cluster's reads can no longer be misattributed as hub-local audit traffic |
-| SOC2 CC7.2 | Collision attempts are observable (extractor error log, 400 problem+json, audit events) |
-| OWASP ASVS 5.1/4.1 | Input validation: reserved value rejected; no silent fallback to a default identity |
+| FedRAMP SI-10 | Input validation: the hub is the empty identity only; every non-empty identity is fleet-routed and fails closed when fleet access is unavailable (no silent fallback to a default identity) |
+| FedRAMP AU-2/AU-3 | A fleet cluster's reads can no longer be misattributed as hub-local audit traffic (empty identity = hub, unambiguously) |
+| SOC2 CC7.2 | Fail-closed outcomes are observable (requeue events, terminal marks with the true cause, audit events) |
+| OWASP ASVS 5.1/4.1 | Input validation: no default-identity aliasing; a stale sentinel emitter gets ordinary fleet routing and an explicit failure, never a silent hub fallback |
 
 ## Testing evidence
 
-- `UT-FLEET-2792-001..004` — registry extractor rejection, substring
-  tolerance, single source of the reservation.
-- `UT-AF-2792-001/002` — clusterread exact-read and list fail-closed behavior.
+- `UT-FLEET-2792-001..004` — registry extractor: no reservation, the
+  sentinel is an ordinary fleet name (v2 semantics; the historical
+  rejection assertions were inverted with the identity-model change).
+- `UT-AF-2792-001/002` — clusterread exact-read and list behavior under the
+  empty-identity hub contract.
 - `UT-AF-2792-003..005` — persisted history attribution contract (empty =
   hub, non-empty never coerced, canonical-ID join preserved).
-- `IT-AF-2792-001` — handler dispatch path returns 400 for the sentinel.
-- `UT-FLEET-RF-002` (inverted) / `UT-FLEET-RF-005` — local reader factory
-  fail-close and reserved-sentinel acceptance.
+- `UT-FLEET-RF-002` / `UT-FLEET-RF-005` (inverted) — local reader factory
+  fail-close for every non-empty identity, sentinel included.
 - `UT-EM-2792-001..004` — effectiveness monitor nil-factory fail-close and
   reserved-sentinel hub reads.
 - `UT-RO-2792-001..003` — remediation orchestrator hash-capture nil-factory
   fail-close.
-- `UT-SP-2792-001/002` — SP enricher fleet-signal fail-close and
-  reserved-sentinel hub enrichment.
-- `UT-GW-2792-001/002` — Gateway local-mode fail-close for non-hub cluster
-  attribution; fleet-mode reserved-sentinel local resolution.
+- `UT-SP-2792-001/002` — SP enricher fleet-signal fail-close; only the
+  empty identity enriches from the hub.
+- `UT-GW-2792-001/002` — Gateway local-mode fail-close for every non-hub
+  cluster attribution, the legacy sentinel included.
 - `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
-  MCP/local reader and WFE client factories' reserved-sentinel short-circuit
-  and standalone fail-close (UT-WE-2378-001/002 and the IT counterpart
-  inverted). `UT-WE-2792-004` pins the ansible sentinel exemption
+  MCP/local reader and WFE client factories: the gateway lane is required
+  for every non-empty identity (sentinel included; UT-WE-2378-001/002 and
+  the IT counterpart assert the inverted fail-close contract). `UT-WE-2792-004` pins the ansible sentinel exemption
   (DD-FLEET-007's remote-execution rejection applies to fleet identities
   only), and `UT-WE-2792-005/006/007` pin the pending-lane terminal
   ConfigurationError: the pending existence checks (Job and Tekton) and the
@@ -380,7 +393,10 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   contract: hub informer-lag NotFound disproven by the authoritative read,
   confirmed hub absence terminal-marks after the started-audit retry, a
   failed audit retry keeps the WFE Pending, remote NotFound requires a
-  second observation after the confirm delay.
+  second observation after the confirm delay, the reappear-then-disappear
+  sequence restarts the confirmation, and the full pending reconcile
+  through a stale cache at both the existence check and the collision
+  verification never terminal-marks (UT-017g).
 - `IT-WE-2792-006` (#2796) — the production `cmd/workflowexecution` binary,
   run as a subprocess against envtest with RBAC-denied stamps, exits 1 with
   the refusal log and no manager-start log: the fail-startup wiring proven

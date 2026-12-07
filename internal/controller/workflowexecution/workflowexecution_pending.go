@@ -439,7 +439,9 @@ func (r *WorkflowExecutionReconciler) checkPendingPipelineRunExistence(
 	err := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, existingPR)
 	switch {
 	case err == nil:
-		r.clearBackendNotFoundObserved(ctx, wfe)
+		if clearErr := r.clearBackendNotFoundObserved(ctx, wfe); clearErr != nil {
+			return false, ctrl.Result{}, clearErr, true
+		}
 		return true, ctrl.Result{}, nil, false
 	case apierrors.IsNotFound(err):
 		if wfe.Status.ExecutionRef != nil {
@@ -577,12 +579,15 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 
 // clearBackendNotFoundObserved resolves a stale first-observation condition
 // once the backend is observed again (the externally-deleted confirmation
-// must restart from scratch on any subsequent disappearance). Persists the
-// clear only when a True condition was present.
-func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) {
+// must restart from scratch on any subsequent disappearance). The clear
+// PROPAGATES its failure (#2796 implementation review): a silently-failed
+// clear would leave the old True condition persisted, and a later single
+// NotFound could confirm off its stale timestamp — so the caller requeues
+// and retries the clear instead of continuing.
+func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) error {
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
 	if cond == nil || cond.Status != metav1.ConditionTrue {
-		return
+		return nil
 	}
 	meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
 		Type:               weconditions.ConditionBackendNotFoundObserved,
@@ -591,9 +596,10 @@ func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.C
 		Message:            "Execution backend observed again; NotFound confirmation reset (#2796)",
 		ObservedGeneration: wfe.Generation,
 	})
-	// Best-effort: a failed clear only means a later disappearance needs one
-	// extra confirming observation.
-	_ = r.updateStatus(ctx, wfe, "clear backend NotFound observation")
+	if err := r.updateStatus(ctx, wfe, "clear backend NotFound observation"); err != nil {
+		return fmt.Errorf("persist backend NotFound observation clear: %w", err)
+	}
+	return nil
 }
 
 // retryStartedAuditBeforeTerminal re-attempts the mandatory
@@ -699,7 +705,9 @@ func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Contex
 	err := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, existingJob)
 	switch {
 	case err == nil:
-		r.clearBackendNotFoundObserved(ctx, wfe)
+		if clearErr := r.clearBackendNotFoundObserved(ctx, wfe); clearErr != nil {
+			return false, ctrl.Result{}, clearErr, true
+		}
 		return r.jobMatchesPendingWFE(ctx, wfe, resourceName, existingJob, logger), ctrl.Result{}, nil, false
 	case apierrors.IsNotFound(err):
 		if wfe.Status.ExecutionRef == nil {

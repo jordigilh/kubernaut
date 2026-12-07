@@ -19,6 +19,7 @@ package workflowexecution
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -34,6 +35,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/shared/contenthash"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
@@ -329,7 +332,7 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 
 		// The backend reappears: the condition is cleared (False, timestamp
 		// moved to the clear time), then ages well past the delay.
-		reconciler.clearBackendNotFoundObserved(ctx, wfe)
+		Expect(reconciler.clearBackendNotFoundObserved(ctx, wfe)).To(Succeed())
 		got := &workflowexecutionv1alpha1.WorkflowExecution{}
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
 		cond := condOf(got, weconditions.ConditionBackendNotFoundObserved)
@@ -395,3 +398,124 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 			"the hub-lag path never terminal-marks a WFE whose backend exists")
 	})
 })
+
+// UT-WE-2792-017g drives the FULL pending reconcile through the cache-lag
+// sequence (#2796, CodeRabbit 7A1GDJ): the stale execution client reports
+// NotFound for a backend the authoritative reader can see, at BOTH the
+// existence check and the post-AlreadyExists collision verification. The
+// WFE must never reach a terminal RaceConditionError/Unknown mark.
+var _ = Describe("Full pending-reconcile cache-lag sequence (#2796)", func() {
+	It("UT-WE-2792-017g: a stale-cache NotFound at the existence check AND the collision verification never terminal-marks", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(remediationworkflowv1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+		Expect(corev1.AddToScheme(scheme)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "wfe-017g-cache-lag",
+				Namespace: "default",
+				UID:       "uid-wfe-017g",
+			},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/cache-lag",
+				ClusterID:      "",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
+						Version:         "v1",
+						ExecutionBundle: "ghcr.io/kubernaut/workflows/restart:v1.0.0",
+						ExecutionEngine: "tekton",
+					},
+				},
+				Parameters: sharedtypes.TypedParameterMap{},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: "cache-lag-pr"},
+			},
+		}
+		rw := &remediationworkflowv1.RemediationWorkflow{ObjectMeta: metav1.ObjectMeta{Name: "rw-017g", Namespace: "default"}}
+		content, err := contenthash.MarshalCleanCRDContent(rw)
+		Expect(err).NotTo(HaveOccurred())
+		rw.Status.WorkflowID = contenthash.DeterministicUUID(contenthash.ComputeContentHash(string(content)))
+		wfe.Spec.WorkflowRef.WorkflowID = rw.Status.WorkflowID
+
+		// The backend exists (with our owner labels) in the authoritative
+		// store; the stale cache lane cannot see it.
+		pr := &tektonv1.PipelineRun{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      weexecutor.ExecutionResourceName(wfe.Spec.TargetResource),
+				Namespace: "kubernaut-workflows",
+				Labels: map[string]string{
+					"kubernaut.ai/workflow-execution": wfe.Name,
+					"kubernaut.ai/source-namespace":   wfe.Namespace,
+				},
+			},
+		}
+
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe, rw, pr).
+			WithStatusSubresource(wfe).
+			WithIndex(&workflowexecutionv1alpha1.WorkflowExecution{}, "spec.targetResource", func(obj client.Object) []string {
+				return []string{obj.(*workflowexecutionv1alpha1.WorkflowExecution).Spec.TargetResource}
+			}).
+			WithIndex(&remediationworkflowv1.RemediationWorkflow{}, "status.workflowId", func(obj client.Object) []string {
+				return []string{obj.(*remediationworkflowv1.RemediationWorkflow).Status.WorkflowID}
+			}).
+			Build()
+		staleReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wfe, rw).Build()
+
+		registry := weexecutor.NewRegistry()
+		tektonExec := weexecutor.NewTektonExecutor(authoritative)
+		registry.Register(tektonExec.Engine(), tektonExec)
+
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             authoritative,
+			APIReader:          authoritative,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(20),
+			StatusManager:      westatus.NewManager(authoritative),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-workflows",
+			CatalogNamespace:   "default",
+			CooldownPeriod:     5 * time.Minute,
+			ExecutorRegistry:   registry,
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: staleReader}},
+		}
+
+		_, reconcileErr := reconciler.reconcilePending(ctx, wfe)
+		Expect(reconcileErr).NotTo(HaveOccurred(),
+			"the cache-lag sequence resolves through authoritative reads, never an error")
+
+		persisted := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), persisted)).To(Succeed())
+		if persisted.Status.Phase == workflowexecutionv1alpha1.PhaseFailed {
+			Fail(fmt.Sprintf("a live backend seen through a stale cache must never terminal-mark; reason=%s message=%s events=%v",
+				persisted.Status.FailureReason, persisted.Status.FailureDetails.Message, persistRecorderEvents(reconciler)))
+		}
+		if persisted.Status.FailureDetails != nil {
+			Expect(persisted.Status.FailureDetails.Reason).NotTo(BeElementOf("RaceConditionError", "Unknown", "ConfigurationError"),
+				"the collision lane must classify from the authoritative read, not the stale one")
+		}
+		// Either the backend was adopted (progress, with the normal
+		// status-poll requeue) or the reconcile requeued — both are correct
+		// non-terminal outcomes.
+		Expect(persisted.Status.ExecutionRef).NotTo(BeNil())
+	})
+})
+
+func persistRecorderEvents(r *WorkflowExecutionReconciler) []string {
+	rec := r.Recorder.(*record.FakeRecorder)
+	var out []string
+	for {
+		select {
+		case e := <-rec.Events:
+			out = append(out, e)
+		default:
+			return out
+		}
+	}
+}

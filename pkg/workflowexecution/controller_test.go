@@ -289,15 +289,22 @@ var _ = Describe("WorkflowExecution Controller", func() {
 			// AlreadyExists error but PR doesn't actually exist (race condition)
 			alreadyExistsErr := apierrors.NewAlreadyExists(tektonv1.Resource("pipelineruns"), prName)
 			result, err := reconciler.HandleAlreadyExists(ctx, wfe, prName, alreadyExistsErr)
-			// Should fail to get PR and mark WFE as Failed
-			Expect(err).ToNot(HaveOccurred())
+			// #2796 (CodeRabbit 7A1GDJ): a PipelineRun that just produced an
+			// AlreadyExists and then reads NotFound is cache lag or a
+			// deletion race — never evidence for a terminal
+			// RaceConditionError. The lane requeues; the next reconcile's
+			// existence check decides afresh.
+			Expect(err).To(HaveOccurred(),
+				"an unresolvable AlreadyExists/NotFound contradiction requeues, it does not terminal-mark")
+			Expect(err.Error()).To(ContainSubstring("not found after AlreadyExists"))
 			Expect(result.RequeueAfter).To(BeZero())
 
-			// Verify WFE was marked Failed
+			// Verify WFE was NOT terminally marked.
 			updated := &workflowexecutionv1alpha1.WorkflowExecution{}
 			err = client.Get(ctx, types.NamespacedName{Name: "test-wfe", Namespace: "default"}, updated)
 			Expect(err).ToNot(HaveOccurred())
-			Expect(updated.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed))
+			Expect(updated.Status.Phase).ToNot(Equal(workflowexecutionv1alpha1.PhaseFailed),
+				"a live-or-vanished backend ambiguity is never terminal")
 		})
 
 		It("should update to Running when PipelineRun is ours (race with self)", func() {
