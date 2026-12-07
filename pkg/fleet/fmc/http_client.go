@@ -207,7 +207,7 @@ func DecodeScopeResponse(body io.Reader) (scope.ScopeResult, error) {
 	if err != nil || token != json.Delim('{') {
 		return failedScope(), fmt.Errorf("scope protocol: expected object")
 	}
-	values := make(map[string]string, 3)
+	values := make(map[string]string, 2)
 	for decoder.More() {
 		if err := readScopeMember(decoder, values); err != nil {
 			return failedScope(), err
@@ -219,7 +219,7 @@ func DecodeScopeResponse(body io.Reader) (scope.ScopeResult, error) {
 	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
 		return failedScope(), fmt.Errorf("scope protocol: trailing data")
 	}
-	result := scope.ScopeResult{State: scope.ScopeState(values["state"]), Provenance: scope.ScopeSource(values["provenance"]), Reason: values["reason"]}
+	result := scope.ScopeResult{State: scope.ScopeState(values["state"]), Provenance: scope.ScopeSource(values["provenance"])}
 	if err := result.Validate(); err != nil {
 		return failedScope(), err
 	}
@@ -229,10 +229,7 @@ func DecodeScopeResponse(body io.Reader) (scope.ScopeResult, error) {
 func readScopeMember(decoder *json.Decoder, values map[string]string) error {
 	token, err := decoder.Token()
 	key, ok := token.(string)
-	// #2787: "reason" is an optional member (absent from pre-#2787
-	// responders and from non-unavailable responses) carrying the typed
-	// failure discriminator across the wire.
-	if err != nil || !ok || (key != "state" && key != "provenance" && key != "reason") {
+	if err != nil || !ok || (key != "state" && key != "provenance") {
 		return fmt.Errorf("scope protocol: unknown member")
 	}
 	if _, duplicate := values[key]; duplicate {

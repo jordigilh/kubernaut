@@ -115,7 +115,17 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		Name:      q.Get("name"),
 	}
 
-	if scopeCheckIdentityInvalid(resource) {
+	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
+		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
+		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
+		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
+		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
+		return
+	}
+	// #2592 (SI-10): a missing or partial GVK is a permanent input defect and
+	// must be a 400, never a retryable 503 or a final managed=false. Group is
+	// optional (core API); version is mandatory.
+	if _, err := scope.GVKForIdentity(resource); err != nil {
 		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
 		return
 	}
@@ -162,36 +172,11 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		// silently, permanently treating a transient blip as a final
 		// unmanaged determination. If retries are exhausted there,
 		// HTTPClient still fails safe to managed=false (SC-7 unchanged).
-		//
-		// #2787: preserve the checker's typed Reason (e.g.
-		// registration_unavailable, partition_unavailable) from the result
-		// it returned alongside the error — the scopecache client returns
-		// both — instead of discarding it into an empty unavailable.
-		fallback := scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}
-		if result.State == scope.ScopeUnavailable && result.Reason != "" {
-			fallback.Reason = result.Reason
-		}
-		h.writeScope(w, http.StatusServiceUnavailable, fallback)
+		h.writeScope(w, http.StatusServiceUnavailable, scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable})
 		return
 	}
 
 	h.writeScope(w, scopeStatus(result.State), result)
-}
-
-// scopeCheckIdentityInvalid gates malformed scope-check inputs (extracted
-// from handleScopeCheck, #2787 gocyclo). #2592 (SI-10): a missing or
-// partial GVK is a permanent input defect and must be a 400, never a
-// retryable 503 or a final managed=false. Group is optional (core API);
-// version is mandatory.
-func scopeCheckIdentityInvalid(resource scope.ResourceIdentity) bool {
-	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
-		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
-		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
-		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
-		return true
-	}
-	_, err := scope.GVKForIdentity(resource)
-	return err != nil
 }
 
 // DD-FLEET-015: status and enum are one authorization boundary.
@@ -208,37 +193,10 @@ func scopeStatus(state scope.ScopeState) int {
 	}
 }
 
-// scopeWireResponse is the FMC scope-check wire body. scope.ScopeResult's
-// Reason is json:"-" (internal), so the reason is carried explicitly here:
-// #2787 verification run 47735398055 showed a remote unavailable arriving
-// at AF with an EMPTY reason — the typed discriminator stopped at the wire,
-// leaving the console-side operator with no failure class.
-type scopeWireResponse struct {
-	State      scope.ScopeState  `json:"state"`
-	Provenance scope.ScopeSource `json:"provenance"`
-	Reason     string            `json:"reason,omitempty"`
-}
-
 func (h *Handler) writeScope(w http.ResponseWriter, status int, result scope.ScopeResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	// #2787 review round 2, finding A: the reason is emitted ONLY on the
-	// unavailable lane. Pre-#2787 decoders reject unknown members — an old
-	// client that decode-fails a PERMANENT 4xx (invalid/unauthorized/
-	// unsupported) would map it to a retryable protocol error, retrying a
-	// defect and inverting #2592's never-retry-a-defect mandate. 503s were
-	// already degraded to retryable-unavailable by the old error lane, so
-	// the unavailable reason adds no new skew exposure. Remote permanent
-	// outcomes that lose their reason here are re-classified client-side by
-	// FederatedScopeChecker.remotePermanentReason — AF's typed logging
-	// still sees a non-empty reason for every rejected state.
-	reason := ""
-	if result.State == scope.ScopeUnavailable {
-		reason = result.Reason
-	}
-	if err := json.NewEncoder(w).Encode(scopeWireResponse{
-		State: result.State, Provenance: result.Provenance, Reason: reason,
-	}); err != nil {
+	if err := json.NewEncoder(w).Encode(result); err != nil {
 		h.logger.Error(err, "write scope response")
 	}
 }
