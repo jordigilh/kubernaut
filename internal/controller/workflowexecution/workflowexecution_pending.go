@@ -332,6 +332,11 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 		var clientErr error
 		executionClient, clientErr = r.executionClientFor(ctx, wfe.Spec.ClusterID)
 		if clientErr != nil {
+			// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
+			// terminal ConfigurationError, not an endless requeue.
+			if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+				return resourceName, ctrl.Result{}, markErr, true
+			}
 			return resourceName, ctrl.Result{}, fmt.Errorf("get execution client for PipelineRun existence check: %w", clientErr), true
 		}
 		existingPR := &tektonv1.PipelineRun{}
@@ -381,6 +386,11 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (bool, ctrl.Result, error, bool) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
+		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
+		// terminal ConfigurationError, not an endless requeue.
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+			return false, ctrl.Result{}, markErr, true
+		}
 		logger.Error(clientErr, "Failed to get execution client for Job existence check",
 			"clusterID", wfe.Spec.ClusterID,
 		)

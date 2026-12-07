@@ -36,6 +36,7 @@ import (
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -451,6 +452,27 @@ var _ = Describe("AnsibleExecutor (BR-WE-015)", func() {
 
 			result, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
 			Expect(err).ToNot(HaveOccurred())
+			Expect(result.ResourceName).To(ContainSubstring("awx-job-"))
+		})
+
+		It("UT-WE-2792-004 [#2792, AC-4]: should execute the reserved hub-local sentinel like the empty identity", func() {
+			awxClient.findTemplateByNameFn = func(_ context.Context, _ string) (int, error) {
+				return 99, nil
+			}
+			awxClient.launchFunc = func(_ context.Context, _ int, _ map[string]interface{}) (int, error) {
+				return 42, nil
+			}
+
+			engineConfig, _ := json.Marshal(map[string]interface{}{
+				"playbookPath":    "playbooks/restart.yml",
+				"jobTemplateName": "restart-pod",
+			})
+			wfe := newAnsibleWFE("sentinel-wfe", "default", engineConfig, nil)
+			wfe.Spec.ClusterID = fleet.ReservedHubClusterID
+
+			result, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
+			Expect(err).ToNot(HaveOccurred(),
+				"the reserved hub-local sentinel identifies the hub cluster in every mode (DD-AF-022); DD-FLEET-007's rejection applies to fleet identities only")
 			Expect(result.ResourceName).To(ContainSubstring("awx-job-"))
 		})
 	})

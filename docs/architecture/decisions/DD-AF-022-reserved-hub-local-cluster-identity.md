@@ -160,10 +160,14 @@ owner decision.
 - `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
   MCP/local reader and WFE client factories' reserved-sentinel short-circuit
   and standalone fail-close (UT-WE-2378-001/002 and the IT counterpart
-  inverted). The ansible engine accepts the sentinel as hub-executable
+  inverted). `UT-WE-2792-004` pins the ansible sentinel exemption
   (DD-FLEET-007's remote-execution rejection applies to fleet identities
-  only), and the WFE collision lane marks the fleet-disabled class
-  terminally (ConfigurationError) instead of requeueing.
+  only), and `UT-WE-2792-005` pins the pending-lane terminal
+  ConfigurationError: the pending existence checks (Job and Tekton) and every
+  execution-client entry point in HandleAlreadyExists classify
+  `fleet.ErrFleetDisabled` via `markFleetDisabled`, and the terminal outcome
+  propagates as an early return so it is never overwritten by the
+  Deduplicated classification.
 - `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
   transient factory errors (typed `ErrFleetReaderUnavailable`).
 - `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:

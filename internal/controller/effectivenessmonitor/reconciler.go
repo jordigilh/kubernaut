@@ -224,7 +224,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Step 1b: Spec validation
 	if reason := validateEASpec(ea); reason != "" {
-		return r.failAssessment(ctx, ea, reason)
+		return r.failAssessment(ctx, ea, reason, "ValidationFailed")
 	}
 
 	// Step 2: Check terminal state

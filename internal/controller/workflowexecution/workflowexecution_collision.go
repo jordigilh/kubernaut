@@ -81,6 +81,11 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to get execution client for existing PipelineRun", "clusterID", wfe.Spec.ClusterID)
+		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
+		// terminal ConfigurationError, not a race condition.
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+			return ctrl.Result{}, markErr
+		}
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but execution client could not verify ownership: %v", clientErr))
 		return ctrl.Result{}, markErr
 	}
@@ -101,12 +106,14 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 
 	retainFailedExecutions, _ := r.FailedExecutionRetentionConfig()
 	if retainFailedExecutions {
-		result, replaced, replaceErr := r.replaceFailedPipelineRun(ctx, wfe, resourceName, existingPR, logger)
-		if replaceErr != nil {
-			return ctrl.Result{}, replaceErr
-		}
-		if replaced {
-			return result, nil
+		// handled=true means the collision is fully resolved here — either a
+		// replacement was created or the WFE was terminally marked — so the
+		// caller must return immediately and never fall through to the
+		// Deduplicated classification below (#2792: a terminal
+		// ConfigurationError must not be overwritten by MarkFailedAsDeduplicated).
+		result, handled, replaceErr := r.replaceFailedPipelineRun(ctx, wfe, resourceName, existingPR, logger)
+		if handled || replaceErr != nil {
+			return result, replaceErr
 		}
 	}
 
@@ -166,6 +173,9 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 }
 
 func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, existingPR *tektonv1.PipelineRun, logger logr.Logger) (ctrl.Result, bool, error) {
+	// The bool is "handled": true means the collision is fully resolved here
+	// (replacement created or WFE terminally marked) and the caller must
+	// return immediately (#2792).
 	if !pipelineRunFailed(existingPR) {
 		return ctrl.Result{}, false, nil
 	}
@@ -194,9 +204,10 @@ func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.C
 	if clientErr != nil {
 		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is
 		// terminal and must surface in WFE status, not an endless requeue
-		// (mirrors the pending lane's ConfigurationError handling).
+		// (mirrors the pending lane's ConfigurationError handling). handled=
+		// true stops the caller before the Deduplicated classification.
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-			return ctrl.Result{}, false, markErr
+			return ctrl.Result{}, true, markErr
 		}
 		return ctrl.Result{}, false, fmt.Errorf("get execution client for terminal PipelineRun replacement: %w", clientErr)
 	}
@@ -221,7 +232,7 @@ func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.C
 		// #2792: permanent fleet-disabled mismatch surfaces terminally in
 		// WFE status instead of an endless requeue.
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, createErr); handled {
-			return ctrl.Result{}, false, markErr
+			return ctrl.Result{}, true, markErr
 		}
 		return ctrl.Result{}, false, fmt.Errorf("create replacement PipelineRun: %w", createErr)
 	}
