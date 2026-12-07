@@ -17,6 +17,7 @@ limitations under the License.
 package signalprocessing
 
 import (
+	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -27,9 +28,11 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
@@ -97,6 +100,13 @@ var _ = Describe("IT-SP-1511-001: ClusterRegistry wiring reachable through K8sEn
 		sharedMetrics := spmetrics.NewMetricsWithRegistry(prometheus.NewRegistry())
 		e := enricher.NewK8sEnricher(k8sClient, k8sClient, logger, sharedMetrics, 5*time.Second, 30*time.Second)
 		e.SetClusterRegistry(clusterRegistry)
+		// #2792 (DD-AF-022): a fleet-cluster signal fails closed without a
+		// reader factory; this spec exercises the registry classification
+		// dimension of a fleet-configured deployment, so route the remote
+		// read to the same envtest client.
+		e.SetReaderFactory(fleet.ReaderFactoryFunc(func(_ context.Context, _ string) (client.Reader, error) {
+			return k8sClient, nil
+		}))
 
 		signal := &signalprocessingv1.SignalData{
 			ClusterID: "prod-east-1",
