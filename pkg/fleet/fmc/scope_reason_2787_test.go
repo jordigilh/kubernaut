@@ -167,9 +167,10 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 	})
 
 	Describe("UT-FMC-2787-004: a remote permanent outcome with no wire reason is re-classified client-side", func() {
-		permanent := func(body string, wantState scope.ScopeState, wantReason string) {
+		permanent := func(status int, body string, wantState scope.ScopeState, wantReason string) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
 				_, _ = w.Write([]byte(body))
 			}))
 			defer server.Close()
@@ -188,17 +189,17 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 			// 422 per scopeStatus(unsupported); the real handler drops the
 			// reason on non-unavailable lanes, so this is the wire shape a
 			// remote unsupported actually arrives as.
-			permanent(`{"state":"unsupported","provenance":"unavailable"}`,
+			permanent(http.StatusUnprocessableEntity, `{"state":"unsupported","provenance":"unavailable"}`,
 				scope.ScopeUnsupported, "cluster_scoped_target_unsupported")
 		})
 
 		It("synthesizes scope_access_denied for an empty-reason unauthorized (RBAC denial class)", func() {
-			permanent(`{"state":"unauthorized","provenance":"unavailable"}`,
+			permanent(http.StatusForbidden, `{"state":"unauthorized","provenance":"unavailable"}`,
 				scope.ScopeUnauthorized, "scope_access_denied")
 		})
 
 		It("synthesizes invalid_remote_scope_request for an empty-reason invalid (malformed request class)", func() {
-			permanent(`{"state":"invalid","provenance":"unavailable"}`,
+			permanent(http.StatusUnprocessableEntity, `{"state":"invalid","provenance":"unavailable"}`,
 				scope.ScopeInvalid, "invalid_remote_scope_request")
 		})
 	})
