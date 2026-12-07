@@ -76,8 +76,11 @@ var _ = Describe("Enum wire contract [BR-SCOPE-001, BR-INTEGRATION-065]", func()
 		Entry("duplicate", `{"state":"verified_managed","state":"verified_unmanaged","provenance":"resource-label"}`, "application/json", 200),
 		// #2787: "reason" is now a known optional member on the wire (the
 		// typed failure discriminator); the strict-contract entry moves to a
-		// genuinely unknown member.
+		// genuinely unknown member. Duplicate and non-string reason members
+		// stay rejected by the generic member checks — pinned here.
 		Entry("unknown field", `{"state":"verified_managed","provenance":"resource-label","private":"x"}`, "application/json", 200),
+		Entry("duplicate reason member", `{"state":"verified_managed","provenance":"resource-label","reason":"a","reason":"b"}`, "application/json", 200),
+		Entry("non-string reason member", `{"state":"verified_managed","provenance":"resource-label","reason":true}`, "application/json", 200),
 		Entry("null", `{"state":null,"provenance":"resource-label"}`, "application/json", 200),
 		Entry("wrong type", `{"state":true,"provenance":"resource-label"}`, "application/json", 200),
 		Entry("trailing object", `{"state":"verified_managed","provenance":"resource-label"}{}`, "application/json", 200),

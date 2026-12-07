@@ -219,7 +219,15 @@ func DecodeScopeResponse(body io.Reader) (scope.ScopeResult, error) {
 	if _, err = decoder.Token(); !errors.Is(err, io.EOF) {
 		return failedScope(), fmt.Errorf("scope protocol: trailing data")
 	}
-	result := scope.ScopeResult{State: scope.ScopeState(values["state"]), Provenance: scope.ScopeSource(values["provenance"]), Reason: values["reason"]}
+	// #2787 review finding 3 (symmetry): the server emits the reason only
+	// on the unavailable lane (scopeWireReason), so the decoder mirrors
+	// that gate — a nonconforming responder cannot attach a reason to a
+	// verified or permanent outcome.
+	reason := ""
+	if scope.ScopeState(values["state"]) == scope.ScopeUnavailable {
+		reason = values["reason"]
+	}
+	result := scope.ScopeResult{State: scope.ScopeState(values["state"]), Provenance: scope.ScopeSource(values["provenance"]), Reason: reason}
 	if err := result.Validate(); err != nil {
 		return failedScope(), err
 	}

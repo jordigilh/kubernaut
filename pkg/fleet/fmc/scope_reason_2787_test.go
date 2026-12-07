@@ -167,22 +167,56 @@ var _ = Describe("#2787: FMC scope reason wire + remote-unavailable retryability
 	})
 
 	Describe("UT-FMC-2787-004: a remote permanent outcome with no wire reason is re-classified client-side", func() {
-		It("synthesizes cluster_scoped_target_unsupported for an empty-reason unsupported", func() {
+		permanent := func(body string, wantState scope.ScopeState, wantReason string) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusUnprocessableEntity)
-				_, _ = w.Write([]byte(`{"state":"unsupported","provenance":"unavailable"}`))
+				_, _ = w.Write([]byte(body))
 			}))
 			defer server.Close()
 
 			result, err := remoteCheck(fleet.NewFederatedScopeChecker(fmc.NewHTTPClient(server.URL), logr.Discard()))
 
 			Expect(err).NotTo(HaveOccurred())
-			Expect(result.State).To(Equal(scope.ScopeUnsupported))
-			Expect(result.Reason).To(Equal("cluster_scoped_target_unsupported"),
+			Expect(result.State).To(Equal(wantState))
+			Expect(result.Reason).To(Equal(wantReason),
 				"the typed class must be synthesized, never an empty reason")
 			Expect(result.Retryable).To(BeFalse(),
 				"a permanent outcome must not become retryable")
+		}
+
+		It("synthesizes cluster_scoped_target_unsupported for an empty-reason unsupported", func() {
+			// 422 per scopeStatus(unsupported); the real handler drops the
+			// reason on non-unavailable lanes, so this is the wire shape a
+			// remote unsupported actually arrives as.
+			permanent(`{"state":"unsupported","provenance":"unavailable"}`,
+				scope.ScopeUnsupported, "cluster_scoped_target_unsupported")
+		})
+
+		It("synthesizes scope_access_denied for an empty-reason unauthorized (RBAC denial class)", func() {
+			permanent(`{"state":"unauthorized","provenance":"unavailable"}`,
+				scope.ScopeUnauthorized, "scope_access_denied")
+		})
+
+		It("synthesizes invalid_remote_scope_request for an empty-reason invalid (malformed request class)", func() {
+			permanent(`{"state":"invalid","provenance":"unavailable"}`,
+				scope.ScopeInvalid, "invalid_remote_scope_request")
+		})
+	})
+
+	Describe("UT-FMC-2787-005: decoder/server symmetry — a reason on a non-unavailable body is discarded", func() {
+		It("a nonconforming responder cannot attach a reason to a verified outcome", func() {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"state":"verified_managed","provenance":"resource-label","reason":"forged"}`))
+			}))
+			defer server.Close()
+
+			result, err := remoteCheck(fleet.NewFederatedScopeChecker(fmc.NewHTTPClient(server.URL), logr.Discard()))
+
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+			Expect(result.Reason).To(BeEmpty(),
+				"the server only emits reasons on the unavailable lane; the decoder must mirror that gate")
 		})
 	})
 })
