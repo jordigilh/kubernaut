@@ -384,24 +384,29 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // (DD-WE-010: never resolved by deleting the existing Job). Returns
 // (result, decided, error): decided=true means the caller must return the
 // decision immediately (fleet-disabled requeue, transient lookup error, the
-// Deduplicated terminal mark, or the bounded own-backend-collision requeue
-// below); decided=false falls through to the generic Unknown classification
-// (a foreign or unlabeled occupant of the deterministic per-WFE Job name).
-// #2792 (DD-AF-022): dispatch evidence exists (this lane follows a create
-// attempt), so the fleet-disabled class requeues at the bounded cadence. The
-// acquired client is reused for the owner lookup so a transient lookup
-// failure requeues instead of terminal-marking the WFE as Unknown (#2796,
-// CodeRabbit 7A1GDF). #2796 (CodeRabbit 7A1GDJ round 4): when the owner
-// label names the CURRENT WFE, the label alone authorizes nothing — the
-// collision requeues so the next reconcile's existence check performs the
-// real identity verification (IsExpectedJob / verifyExistingJob) and adopts
-// on a match; only a second spaced observation of the same own-labeled
-// collision falls back to the Unknown mark, bounding the loop for a
-// permanently mismatched occupant.
+// Deduplicated terminal mark, the unverified-collision requeue, or the
+// bounded own-backend-collision requeue); decided=false falls through to
+// the generic Unknown classification (a foreign or unlabeled occupant of
+// the deterministic per-WFE Job name, or a verified own-backend mismatch
+// observed twice). #2792 (DD-AF-022): dispatch evidence exists (this lane
+// follows a create attempt), so the fleet-disabled class requeues at the
+// bounded cadence. The acquired client is reused for the owner lookup so a
+// transient lookup failure requeues instead of terminal-marking the WFE as
+// Unknown (#2796, CodeRabbit 7A1GDF). #2796 (CodeRabbit 7A1GDJ rounds 4/5):
+// when the owner label names the CURRENT WFE, the label alone authorizes
+// nothing — an UNVERIFIED collision (createErr carries
+// weexecutor.ErrUnverifiedCollision: the executor's verification read
+// returned NotFound) requeues without bound, because it is never terminal
+// evidence and Unknown is reserved for a VERIFIED mismatch; a verified
+// mismatch requeues through the bounded OwnBackendCollisionObserved
+// protocol (the next reconcile's existence check performs the real identity
+// verification — IsExpectedJob / verifyExistingJob — and adopts on a match)
+// and only a second spaced observation falls back to the Unknown mark.
 func (r *WorkflowExecutionReconciler) classifyJobCollision(
 	ctx context.Context,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
 	resourceName string,
+	createErr error,
 ) (ctrl.Result, bool, error) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
@@ -422,23 +427,38 @@ func (r *WorkflowExecutionReconciler) classifyJobCollision(
 		return ctrl.Result{}, true, r.MarkFailedAsDeduplicated(ctx, wfe, originalWFE)
 	}
 	if originalWFE == wfe.Name {
+		if createErr != nil && errors.Is(createErr, weexecutor.ErrUnverifiedCollision) {
+			// #2796 (CodeRabbit 7A1GDJ round 5): the collision could not be
+			// verified — the executor's verification read returned NotFound
+			// while the create proved the Job exists server-side. Never
+			// terminal evidence: requeue without bound until the read
+			// converges (a permanently lagging informer or gateway keeps
+			// the WFE Pending and observable; the EventCorrelator rate-limits
+			// this event). The repeated selection audit is idempotent
+			// server-side (DD-AUDIT-010 deterministic event_id).
+			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonCollisionUnverified,
+				fmt.Sprintf("Execution resource %s collided but could not be verified (verification read NotFound); requeueing", resourceName))
+			return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, true, nil
+		}
 		return r.requeueOrBoundOwnBackendCollision(ctx, wfe, resourceName)
 	}
 	return ctrl.Result{}, false, nil
 }
 
-// requeueOrBoundOwnBackendCollision handles a create-collision whose Job
-// carries the CURRENT WFE's owner label (#2796, CodeRabbit 7A1GDJ round 4).
-// The owner label alone must not authorize adoption: the first observation
-// persists the OwnBackendCollisionObserved condition and requeues (the next
-// reconcile's existence check performs the real identity verification —
-// IsExpectedJob on the warmed cache, then verifyExistingJob on the create
-// path — and adopts on a match). Only a SECOND observation at least
-// backendNotFoundConfirmDelay after the first falls back to the generic
-// Unknown mark, bounding the requeue loop for a permanently mismatched
-// occupant (label forgery, external mutation, cross-version template
-// drift). The condition is inert outside this lane: adoption transitions
-// the WFE past Pending, where it is never read again.
+// requeueOrBoundOwnBackendCollision handles a VERIFIED own-backend
+// collision — a create-collision whose Job carries the CURRENT WFE's owner
+// label and whose identity check ran (#2796, CodeRabbit 7A1GDJ round 4;
+// unverified collisions are requeued earlier in classifyJobCollision and
+// never reach this). The owner label alone must not authorize adoption: the
+// first observation persists the OwnBackendCollisionObserved condition and
+// requeues (the next reconcile's existence check performs the real identity
+// verification — IsExpectedJob on the warmed cache, then verifyExistingJob
+// on the create path — and adopts on a match). Only a SECOND observation at
+// least backendNotFoundConfirmDelay after the first falls back to the
+// generic Unknown mark, bounding the requeue loop for a permanently
+// mismatched occupant (label forgery, external mutation, cross-version
+// template drift). The condition is inert outside this lane: adoption
+// transitions the WFE past Pending, where it is never read again.
 func (r *WorkflowExecutionReconciler) requeueOrBoundOwnBackendCollision(
 	ctx context.Context,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
@@ -978,7 +998,7 @@ func (r *WorkflowExecutionReconciler) handleCreateAlreadyExists(ctx context.Cont
 	// recognized an exact same-WFE retry; reaching this branch means the
 	// collision is foreign or could not be verified.
 	if wfe.Spec.WorkflowRef.ExecutionEngine == executionEngineJob {
-		result, res, err := r.classifyJobCollision(ctx, wfe, resourceName)
+		result, res, err := r.classifyJobCollision(ctx, wfe, resourceName, createErr)
 		if err != nil || result.RequeueAfter > 0 || res {
 			return &weexecutor.CreateResult{}, result, err
 		}

@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
@@ -552,8 +553,14 @@ func (j *JobExecutor) Create(ctx context.Context, wfe *workflowexecutionv1alpha1
 // deterministic name makes a lost status update safe to retry, so the
 // colliding Job is re-read and adopted only when the exact immutable bundle
 // image and provenance identity match. createErr is the original
-// AlreadyExists error, returned whenever the collision stays unresolved so
-// the controller's fail-closed collision lane classifies it (#2796).
+// AlreadyExists error, returned whenever the collision remains unresolved
+// as a collision so the controller's fail-closed collision lane classifies
+// it (#2796): UNVERIFIED outcomes (verification read NotFound — cache lag or a
+// deletion race) return createErr JOINED with ErrUnverifiedCollision so the
+// controller requeues without bound instead of terminal-marking a live
+// backend; VERIFIED mismatches (the Job was read and its identity does not
+// match) return the plain createErr for the collision lane's bounded
+// protocol.
 func (j *JobExecutor) verifyExistingJob(
 	ctx context.Context,
 	c ExecutorClient,
@@ -569,13 +576,15 @@ func (j *JobExecutor) verifyExistingJob(
 			// #2796 (CodeRabbit 7A1GDJ): the create just reported
 			// AlreadyExists, so a NotFound verification read is
 			// informer-cache lag or a deletion race — never a
-			// create failure. Preserve the collision classification
-			// (the original AlreadyExists) so the controller's
-			// collision lane re-verifies and requeues instead of
-			// terminal-marking.
-			log.FromContext(ctx).Info("verification read of colliding Job returned NotFound; preserving collision classification for the controller",
+			// create failure, and never terminal evidence. Preserve the
+			// collision classification (the original AlreadyExists,
+			// IsAlreadyExists-compatible through the join) and MARK the
+			// collision unverified so the controller's collision lane
+			// requeues it instead of terminal-marking a backend the server
+			// just proved exists.
+			log.FromContext(ctx).Info("verification read of colliding Job returned NotFound; preserving unverified collision classification for the controller",
 				"namespace", namespace, "name", job.Name)
-			return nil, createErr
+			return nil, errors.Join(ErrUnverifiedCollision, createErr)
 		}
 		return nil, fmt.Errorf("verify existing Job %s/%s after create collision: %w", namespace, job.Name, getErr)
 	}

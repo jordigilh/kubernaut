@@ -37,6 +37,18 @@ import (
 // execution state.
 var ErrExecutionIdentityMismatch = errors.New("execution resource identity mismatch")
 
+// ErrUnverifiedCollision marks a create-collision whose backing resource
+// could not be VERIFIED — the post-AlreadyExists verification read returned
+// NotFound (informer-cache lag or a deletion race; the create itself is a
+// server write, so AlreadyExists is server truth the resource exists at
+// that moment). It is joined with the original AlreadyExists error so both
+// apierrors.IsAlreadyExists and errors.Is(_, ErrUnverifiedCollision) hold:
+// the controller routes the collision into its collision lane (AlreadyExists
+// class) and requeues it as unverified instead of terminal-marking (#2796,
+// CodeRabbit 7A1GDJ round 5) — an unverified collision is never terminal
+// evidence, and Unknown is reserved for a verified identity mismatch.
+var ErrUnverifiedCollision = errors.New("execution resource collision could not be verified")
+
 // CreateOptions carries optional configuration for execution resource creation.
 // Using a struct allows adding new fields without breaking the interface.
 // DD-WE-006: Dependencies are passed here, queried from DS by the reconciler.

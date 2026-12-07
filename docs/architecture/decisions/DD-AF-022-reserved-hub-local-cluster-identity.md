@@ -277,9 +277,19 @@ collision (the Job carries the CURRENT WFE's owner label) requeues too:
 the owner label alone authorizes nothing, and the next reconcile's
 existence check performs the real identity verification
 (`IsExpectedJob`/`verifyExistingJob`: immutable bundle image and provenance)
-before any adoption; only a second spaced observation of the same
-own-labeled collision falls back to the fail-closed Unknown mark, bounding
-the loop for a permanently mismatched occupant. An unlabeled occupant of
+before any adoption. The collision's VERIFICATION state partitions the
+outcome (#2796, CodeRabbit round 5): an UNVERIFIED collision (the
+executor's verification read returned NotFound — cache lag or a deletion
+race while the create proved the Job exists server-side) requeues without
+bound, because it is never terminal evidence and repeated lag is possible
+(a broken/disconnected watch on hub lanes; the MCP gateway's read
+consistency is not established from the controller) — the requeue emits a
+rate-limited Warning event, and the repeated selection audit is idempotent
+server-side (DD-AUDIT-010's deterministic `event_id` registry). Unknown is
+reserved for a VERIFIED mismatch, which runs the bounded
+OwnBackendCollisionObserved protocol: only a second spaced observation of
+the same verified mismatch falls back to the fail-closed Unknown mark,
+bounding the loop for a permanently mismatched occupant. An unlabeled occupant of
 the deterministic per-WFE Job name terminal-marks immediately — no
 adoption path exists for it (our creates always label). Tekton's
 label-based adoption (`pipelineRunOwnedByWFE`) is scoped out of #2796 as
