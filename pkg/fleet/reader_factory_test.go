@@ -66,12 +66,13 @@ var _ = Describe("ReaderFactory (BR-INTEGRATION-054)", func() {
 			Expect(reader).To(BeNil())
 		})
 
-		It("UT-FLEET-RF-005 [BR-INTEGRATION-054, #2792]: returns the local client only for the reserved hub-local sentinel", func() {
+		It("UT-FLEET-RF-005 [BR-INTEGRATION-054, #2792]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
 			factory := fleet.NewLocalReaderFactory(localClient)
 			reader, err := factory.ReaderFor(ctx, fleet.ReservedHubClusterID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(reader).To(Equal(localClient),
-				"the reserved hub-local sentinel explicitly identifies the hub cluster in local-only mode")
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
+			Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+			Expect(reader).To(BeNil())
 		})
 	})
 

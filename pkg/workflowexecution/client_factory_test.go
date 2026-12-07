@@ -94,7 +94,7 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 			Expect(result).To(BeNil())
 		})
 
-		It("returns the local client for the reserved hub-local sentinel", func() {
+		It("fails closed for the legacy local sentinel — only the empty identity is the hub (DD-AF-022 v2)", func() {
 			scheme := runtime.NewScheme()
 			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
 			Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -103,8 +103,9 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 			factory := executor.NewLocalClientFactory(localClient)
 
 			result, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(result).To(BeIdenticalTo(localClient))
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract")
+			Expect(result).To(BeNil())
 		})
 	})
 

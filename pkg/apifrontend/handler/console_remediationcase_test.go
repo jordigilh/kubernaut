@@ -179,7 +179,7 @@ var _ = Describe("BR-API-021: Console remediation-case dispatch (Issue #2757)", 
 
 	It("IT-AF-2757-ROUTER-LIST [SI-10]: rejects unknown and malformed list query parameters", func() {
 		handlerHTTP := rcMux(newRemediationCaseHandler(&clusterAuthorizerStub{allow: true}, nil, nil, auditor))
-		for _, query := range []string{"?cluster_id=local", "?phase=everything", "?limit=0", "?limit=9999", "?limit=", "?cursor=bogus", "?phase=Executing&phase=Failed",
+		for _, query := range []string{"?cluster_id=prod-east", "?phase=everything", "?limit=0", "?limit=9999", "?limit=", "?cursor=bogus", "?phase=Executing&phase=Failed",
 			"?phase=", "?kind=", "?name=", "?cursor="} {
 			response := rcGet(handlerHTTP, "/api/v1/console/remediation-cases"+query)
 			Expect(response.Code).To(Equal(http.StatusBadRequest), "query %s must be rejected", query)

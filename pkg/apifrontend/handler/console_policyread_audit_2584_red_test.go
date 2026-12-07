@@ -28,7 +28,7 @@ var _ = Describe("BR-AUDIT-005: final Console read outcomes", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		restHandler := handler.NewConsolePolicyReadHandler(service, logr.Discard())
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local&cluster_id=other", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=&cluster_id=other", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		restRecorder := httptest.NewRecorder()
 
@@ -51,7 +51,7 @@ var _ = Describe("BR-AUDIT-005: final Console read outcomes", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		restHandler := handler.NewConsolePolicyReadHandler(service, logr.Discard())
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		restRecorder := httptest.NewRecorder()
 
@@ -99,7 +99,7 @@ func consoleAuditPage() inventory.Page {
 		Completeness: inventory.CompletenessComplete,
 		Items: []inventory.Resource{{
 			ID:        "r-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-			ClusterID: "local",
+			ClusterID: "",
 			Group:     "apps",
 			Version:   "v1",
 			Kind:      "Deployment",

@@ -173,7 +173,7 @@ func acquireProbeClient(
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
 	logger logr.Logger,
 ) (weexecutor.ExecutorClient, provenanceOutcome, string) {
-	if wfe.Spec.ClusterID == "" || wfe.Spec.ClusterID == fleet.ReservedHubClusterID {
+	if wfe.Spec.ClusterID == "" {
 		return hubClient, provenanceNoStamp, ""
 	}
 	factoryClient, clientErr := clientFactory.ClientFor(ctx, wfe.Spec.ClusterID)

@@ -74,28 +74,35 @@ var _ = Describe("UT-WE-054-CF: ClientFactory", func() {
 			Expect(execClient).To(BeNil())
 		})
 
-		It("UT-WE-2792-001 [#2792, AC-4]: uses the local client for the reserved hub-local sentinel in standalone mode", func() {
+		It("UT-WE-2792-001 [#2792, AC-4]: fails closed for the legacy local sentinel in standalone mode — only the empty identity is the hub", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewLocalClientFactory(localClient)
 
 			execClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
-			Expect(err).ToNot(HaveOccurred())
-			Expect(execClient).To(BeIdenticalTo(localClient))
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
+			Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+			Expect(execClient).To(BeNil())
 		})
 	})
 
 	Context("MCPClientFactory", func() {
-		It("UT-WE-2792-002 [#2792, AC-4]: resolves the reserved hub-local sentinel with the local client, never through the gateway", func() {
+		It("UT-WE-2792-002 [#2792, AC-4]: resolves only the empty identity with the local client; the legacy local sentinel takes the gateway lane", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			// No session and no provider: any gateway-lane resolution fails
-			// with "MCP session not available". The reserved sentinel must
-			// short-circuit to the local client instead.
+			// with "MCP session not available". Only the empty identity (the
+			// hub, DD-AF-022 v2) short-circuits to the local client; the
+			// legacy "local" sentinel is a fleet identity like any other.
 			factory := executor.NewMCPClientFactory(localClient, nil)
 
-			execClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			execClient, err := factory.ClientFor(ctx, "")
 			Expect(err).ToNot(HaveOccurred(),
-				"the reserved hub-local sentinel must never consult the gateway lane")
+				"the empty hub identity must never consult the gateway lane")
 			Expect(execClient).To(BeIdenticalTo(localClient))
+
+			_, err = factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
 
 			_, err = factory.ClientFor(ctx, "prod-east")
 			Expect(err).To(HaveOccurred(),

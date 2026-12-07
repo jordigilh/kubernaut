@@ -276,8 +276,8 @@ var _ = Describe("BR-GATEWAY-001-003: Prometheus Alert Processing - E2E Tests", 
 		})
 	})
 
-	Context("E2E-GW-2555: Local mode ignores alert cluster attribution", func() {
-		It("E2E-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, AU-3, CC7.2, ASVS V4.1.1]: ignores common cluster attribution", func() {
+	Context("E2E-GW-2555: Local mode fails closed for alert cluster attribution", func() {
+		It("E2E-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, AU-3, CC7.2, ASVS V4.1.1]: rejects common cluster attribution, including the legacy local sentinel", func() {
 			payload := buildLocalClusterAttributionPayload(
 				"LocalCommonClusterAttribution2555",
 				prodNamespace,
@@ -286,24 +286,14 @@ var _ = Describe("BR-GATEWAY-001-003: Prometheus Alert Processing - E2E Tests", 
 				"",
 			)
 
-			webhookResp := sendWebhookExpectCreated(gatewayURL, "/api/v1/signals/prometheus", payload)
-			var gatewayResp GatewayResponse
-			Expect(json.Unmarshal(webhookResp.Body, &gatewayResp)).To(Succeed())
-			Expect(gatewayResp.RemediationRequestName).NotTo(BeEmpty(),
-				"local cluster attribution must still create a RemediationRequest")
-
-			var crd remediationv1alpha1.RemediationRequest
-			Eventually(func() error {
-				return k8sClient.Get(testCtx, client.ObjectKey{
-					Namespace: gatewayNamespace,
-					Name:      gatewayResp.RemediationRequestName,
-				}, &crd)
-			}, 30*time.Second, 1*time.Second).Should(Succeed())
-			Expect(crd.Spec.ClusterID).To(BeEmpty(),
-				"local mode must not persist common cluster attribution")
+			webhookResp := sendWebhook(gatewayURL, "/api/v1/signals/prometheus", payload)
+			Expect(webhookResp.StatusCode).To(Equal(http.StatusBadRequest),
+				"DD-AF-022 v2: local mode must fail closed for a common cluster label — the legacy "+
+					"local sentinel is an ordinary fleet identity, never a hub fallback")
+			Expect(string(webhookResp.Body)).To(ContainSubstring("local"))
 		})
 
-		It("E2E-GW-2555-002 [BR-INTEGRATION-065, AC-4, AC-6, AU-3, CC7.2, ASVS V4.1.1]: ignores per-alert cluster attribution", func() {
+		It("E2E-GW-2555-002 [BR-INTEGRATION-065, AC-4, AC-6, AU-3, CC7.2, ASVS V4.1.1]: rejects per-alert cluster attribution, including the legacy local sentinel", func() {
 			payload := buildLocalClusterAttributionPayload(
 				"LocalPerAlertClusterAttribution2555",
 				stagingNamespace,
@@ -312,21 +302,11 @@ var _ = Describe("BR-GATEWAY-001-003: Prometheus Alert Processing - E2E Tests", 
 				"local",
 			)
 
-			webhookResp := sendWebhookExpectCreated(gatewayURL, "/api/v1/signals/prometheus", payload)
-			var gatewayResp GatewayResponse
-			Expect(json.Unmarshal(webhookResp.Body, &gatewayResp)).To(Succeed())
-			Expect(gatewayResp.RemediationRequestName).NotTo(BeEmpty(),
-				"local per-alert cluster attribution must still create a RemediationRequest")
-
-			var crd remediationv1alpha1.RemediationRequest
-			Eventually(func() error {
-				return k8sClient.Get(testCtx, client.ObjectKey{
-					Namespace: gatewayNamespace,
-					Name:      gatewayResp.RemediationRequestName,
-				}, &crd)
-			}, 30*time.Second, 1*time.Second).Should(Succeed())
-			Expect(crd.Spec.ClusterID).To(BeEmpty(),
-				"local mode must not persist per-alert cluster attribution")
+			webhookResp := sendWebhook(gatewayURL, "/api/v1/signals/prometheus", payload)
+			Expect(webhookResp.StatusCode).To(Equal(http.StatusBadRequest),
+				"DD-AF-022 v2: local mode must fail closed for a per-alert cluster label — the legacy "+
+					"local sentinel is an ordinary fleet identity, never a hub fallback")
+			Expect(string(webhookResp.Body)).To(ContainSubstring("local"))
 		})
 	})
 

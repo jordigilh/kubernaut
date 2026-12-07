@@ -91,8 +91,8 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 				return candidate.Spec.ClusterID
 			}
 			return ""
-		}, timeout, interval).Should(Equal("local"),
-			"WorkflowExecution must preserve the catalog-declared hub-local cluster ID")
+		}, timeout, interval).Should(BeEmpty(),
+			"WorkflowExecution must preserve the catalog-declared empty (hub) cluster ID")
 
 		Expect(we.Spec.WorkflowRef.ExecutionEngine).To(Equal("job"))
 		Expect(we.Spec.WorkflowRef.WorkflowName).To(Equal("standalone-exec-cluster-id-v1"))

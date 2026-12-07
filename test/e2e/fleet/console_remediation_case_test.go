@@ -206,7 +206,7 @@ var _ = Describe("E2E-AF-2757 [AC-6, AU-2, AU-3, SI-10, CC6.1, CC7.2]: Console r
 
 	It("E2E-AF-2757-RBAC-002 [SI-10]: rejects unsupported list query parameters", func() {
 		token := getAFA2AToken()
-		status, header, _ := consoleRemediationCaseGet("/api/v1/console/remediation-cases?cluster_id=local", token)
+		status, header, _ := consoleRemediationCaseGet("/api/v1/console/remediation-cases?cluster_id=", token)
 		Expect(status).To(Equal(http.StatusBadRequest))
 		Expect(header.Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 	})

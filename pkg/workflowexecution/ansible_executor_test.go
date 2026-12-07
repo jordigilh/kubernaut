@@ -455,7 +455,7 @@ var _ = Describe("AnsibleExecutor (BR-WE-015)", func() {
 			Expect(result.ResourceName).To(ContainSubstring("awx-job-"))
 		})
 
-		It("UT-WE-2792-004 [#2792, AC-4]: should execute the reserved hub-local sentinel like the empty identity", func() {
+		It("UT-WE-2792-004 [#2792, AC-4]: should reject the legacy local sentinel as a fleet identity — only the empty identity is hub-executable", func() {
 			awxClient.findTemplateByNameFn = func(_ context.Context, _ string) (int, error) {
 				return 99, nil
 			}
@@ -470,10 +470,11 @@ var _ = Describe("AnsibleExecutor (BR-WE-015)", func() {
 			wfe := newAnsibleWFE("sentinel-wfe", "default", engineConfig, nil)
 			wfe.Spec.ClusterID = fleet.ReservedHubClusterID
 
-			result, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
-			Expect(err).ToNot(HaveOccurred(),
-				"the reserved hub-local sentinel identifies the hub cluster in every mode (DD-AF-022); DD-FLEET-007's rejection applies to fleet identities only")
-			Expect(result.ResourceName).To(ContainSubstring("awx-job-"))
+			_, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2); "+
+					"DD-FLEET-007's remote-execution rejection applies to it like any fleet identity")
+			Expect(err.Error()).To(ContainSubstring("does not support remote execution"))
 		})
 	})
 

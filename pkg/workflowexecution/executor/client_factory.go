@@ -50,11 +50,11 @@ type ClientFactory interface {
 	ClientFor(ctx context.Context, clusterID string) (ExecutorClient, error)
 }
 
-// localClientFactory returns the injected local client only for hub-local
-// identities (empty or the reserved hub-local sentinel). Used in non-fleet
-// deployments where remote execution is disabled. Any other cluster identity
-// fails closed: a fleet-routed workflow must never execute against the hub
-// cluster in a standalone deployment (#2792, DD-AF-022).
+// localClientFactory returns the injected local client only for the empty
+// (hub) identity. Used in non-fleet deployments where remote execution is
+// disabled. Any other cluster identity fails closed: a fleet-routed workflow
+// must never execute against the hub cluster in a standalone deployment
+// (#2792, DD-AF-022 v2).
 type localClientFactory struct {
 	localClient client.Client
 }
@@ -65,7 +65,7 @@ func NewLocalClientFactory(c client.Client) ClientFactory {
 }
 
 func (f *localClientFactory) ClientFor(_ context.Context, clusterID string) (ExecutorClient, error) {
-	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
+	if clusterID == "" {
 		return f.localClient, nil
 	}
 	return nil, fmt.Errorf("cluster %q is not executable: %w (fleet execution not configured); "+
@@ -137,11 +137,11 @@ func NewMCPClientFactoryWithProvider(localClient client.Client, provider mcpclie
 }
 
 func (f *mcpClientFactory) ClientFor(ctx context.Context, clusterID string) (ExecutorClient, error) {
-	// #2792 (DD-AF-022): the reserved hub-local sentinel identifies the hub
-	// cluster in every mode — resolve it with the local client, never through
-	// the gateway, so a hub-targeted workflow cannot execute a colliding
-	// gateway registration's tools.
-	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
+	// #2792 (DD-AF-022 v2): the empty identity is the hub cluster — resolve
+	// it with the local client, never through the gateway. Every non-empty
+	// identity (including a fleet cluster named "local") routes through the
+	// gateway.
+	if clusterID == "" {
 		return f.localClient, nil
 	}
 	// A transient disconnect (initial-connect failure, or a later

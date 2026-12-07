@@ -281,7 +281,7 @@ var _ = Describe("BR-SCOPE-001: policy-read dependency wiring", func() {
 		// The Console routes are additive: they answer on their own paths and
 		// reject an unauthenticated caller instead of widening the router.
 		consoleRecorder := httptest.NewRecorder()
-		router.ServeHTTP(consoleRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local", http.NoBody))
+		router.ServeHTTP(consoleRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody))
 		Expect(consoleRecorder.Code).To(Equal(http.StatusUnauthorized))
 	})
 
@@ -300,8 +300,8 @@ var _ = Describe("BR-SCOPE-001: policy-read dependency wiring", func() {
 
 		for _, probe := range []struct{ method, path string }{
 			{http.MethodPost, "/mcp"},
-			{http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local"},
-			{http.MethodGet, "/api/v1/console/policies/scope?cluster_id=local"},
+			{http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id="},
+			{http.MethodGet, "/api/v1/console/policies/scope?cluster_id="},
 		} {
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, httptest.NewRequest(probe.method, probe.path, http.NoBody))

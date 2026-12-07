@@ -28,22 +28,26 @@ registry/read path.
 
 ## Decision
 
-1. **Identity model.** `local` remains the explicit reserved wire identity for
-   the hub cluster (DD-AF-018 wire contract unchanged). Console-side removal
-   of `cluster_id=local` in local mode is a separate console follow-up
-   (kubernaut-console#226) and a non-goal of #2792. Fleet-mode reads carry
-   gateway-MCP-CRD-derived IDs only. The reservation is exported once as
-   `registry.ReservedHubClusterID` and aliased by `policyread.LocalClusterID`
-   and `fleet.ReservedHubClusterID` so the identity spaces cannot drift.
-2. **Fail-closed reservation.** The fleet registry extractors
-   (`registry.ExtractClusterInfo`, `registry.extractKuadrantClusterInfo`)
-   reject a registration named exactly `local` (`ErrReservedClusterID`): the
-   entry never enters the registry, so its data can never be served under the
-   hub-local identity. Substrings (`local-prod`) are not reserved. Defense in
-   depth: `clusterread` rejects the sentinel as a fleet cluster reference
-   (`ErrInvalidClusterID` → HTTP 400) and fails the fleet list closed
-   (all-or-nothing, like every other registry defect) if a pluggable
-   `RegistrySource` snapshot still carries a colliding record.
+1. **Identity model.** Local-mode reads carry **no `cluster_id`**: the
+   parameter is optional and its absence (or the empty value) identifies the
+   hub cluster — the hub has no name and no wire token. Fleet-mode reads
+   carry gateway-MCP-CRD-derived IDs only. The former `local` sentinel is
+   **removed from the wire contract** (the console is being built to this
+   convention now, so no compatibility token is retained): a stale emitter
+   sending `cluster_id=local` gets ordinary fleet routing and fails closed
+   if no such cluster exists — never a silent hub fallback. Because the hub
+   is the empty identity, no CRD name can collide with it, so no wire-level
+   reservation is needed; a fleet cluster legitimately named `local` is an
+   ordinary fleet cluster. `registry.ReservedHubClusterID` survives only as
+   the internal canonical-ID hash salt (Decision 5) and for the legacy
+   GW/KA ingestion normalization of pre-convention emitters.
+2. **Fail-closed reservation.** The wire-level reservation (registry
+   extractor rejection of `local`-named registrations, clusterread 400s) is
+   **removed** per Decision 1 — with the hub as the empty identity there is
+   nothing to collide with. What remains fail-closed is the identity
+   routing itself: hub reads are the empty identity only, and every
+   non-empty identity is routed as a fleet identity that fails closed when
+   fleet access is unavailable.
 3. **No silent defaulting.**
    - Console read requests already require a non-empty `cluster_id`
      (`inventory.Filters.Normalize` rejects empty).
@@ -85,16 +89,14 @@ registry/read path.
 4. **Persisted-record attribution (kept, made explicit).** An empty
    `AIAnalysis.Spec.ClusterID` is the CRD contract for "this record targets
    the hub cluster". `policyread.identityFromAI` and `historyKey` therefore
-   attribute such records to the hub-local sentinel. This is explicit
-   persisted-record attribution, not request-path defaulting, and is pinned by
-   UT-AF-2792-003/004/005. Correspondingly, the sentinel is normalized to the
-   empty hub identity at every ingestion boundary before persistence — the
-   Gateway's `effectiveClusterID` and KA's `clusterIDFleetTarget` both map
-   `local` to `""` — so persisted records keep the "empty = hub" contract and
-   the DS `cluster_id` identity space is never fragmented between `""` and
-   `local`. The sentinel is a read/display identity only; the remaining
-   display literals (executionread, workflowread audit attribution) reference
-   `policyread.LocalClusterID` so the reservation cannot drift.
+    attribute such records to the internal canonical-ID hash salt
+    (`registry.ReservedHubClusterID`, historically `"local"`). This is
+    explicit persisted-record attribution, not request-path defaulting, and
+    is pinned by UT-AF-2792-003/004/005. The salt is internal to the opaque
+    canonical-ID hash and never appears on the wire. KA's local-mode REST
+    client sends an EMPTY `ClusterName` for hub investigations (the former
+    `"local"` literal removed), so the "empty = hub" contract holds at every
+    ingestion boundary.
 
 **Known follow-ups (deliberately out of scope).** RO's terminal treatment of
 *all* pre-remediation hash errors (including transient factory errors) is the

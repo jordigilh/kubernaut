@@ -31,7 +31,6 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -162,17 +161,13 @@ func MapSpecToSignal(spec agentsessionv1.AgentSessionSpec) katypes.SignalContext
 }
 
 // clusterIDFleetTarget returns clusterName unchanged, except for the
-// placeholder and reserved hub identities that are never real fleet cluster
-// identifiers: katypes.DefaultClusterNameSentinel ("default") must not reach
-// SignalContext.ClusterID (Issue #2314), and the reserved hub-local sentinel
-// ("local") is normalized to the empty hub identity so persisted/session
-// identities keep the CRD contract "empty ClusterID = hub" instead of
-// fragmenting the identity space (#2792, DD-AF-022).
+// placeholder identity that is never a real fleet cluster identifier:
+// katypes.DefaultClusterNameSentinel ("default") must not reach
+// SignalContext.ClusterID (Issue #2314). Every other value — including a
+// fleet cluster named "local" — is an ordinary fleet identity under the
+// empty-identity hub contract (#2792, DD-AF-022 v2).
 func clusterIDFleetTarget(clusterName string) string {
 	if clusterName == katypes.DefaultClusterNameSentinel {
-		return ""
-	}
-	if clusterName == fleet.ReservedHubClusterID {
 		return ""
 	}
 	return clusterName

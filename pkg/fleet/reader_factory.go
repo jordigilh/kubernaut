@@ -26,10 +26,11 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
 
-// ReservedHubClusterID mirrors registry.ReservedHubClusterID: the cluster
-// identity reserved for the hub cluster (issue #2792, DD-AF-022). Alias so
-// fleet consumers share one reservation without every caller importing the
-// registry package.
+// ReservedHubClusterID mirrors registry.ReservedHubClusterID: the internal
+// canonical-ID hash salt for the hub cluster (issue #2792, DD-AF-022 v2).
+// Alias so fleet consumers share one constant without every caller importing
+// the registry package. It is not a wire identity: the hub is the empty
+// identity on every read path.
 const ReservedHubClusterID = registry.ReservedHubClusterID
 
 // ErrFleetDisabled reports a permanent configuration mismatch: a fleet-routed
@@ -66,17 +67,18 @@ type localReaderFactory struct {
 
 // NewLocalReaderFactory creates a ReaderFactory for local-only deployments
 // (MCP Gateway not configured). It returns the local client only for the
-// empty ClusterID and the reserved hub-local sentinel; any other cluster
-// identity fails closed — a local-only deployment must never silently answer
-// a fleet cluster identity with the hub client (issue #2792, DD-AF-022).
+// empty ClusterID — the hub identity under the final model (DD-AF-022 v2);
+// any other cluster identity (including a fleet cluster named "local") fails
+// closed — a local-only deployment must never silently answer a fleet cluster
+// identity with the hub client (issue #2792, DD-AF-022).
 func NewLocalReaderFactory(localClient client.Reader) ReaderFactory {
 	return &localReaderFactory{localClient: localClient}
 }
 
 func (f *localReaderFactory) ReaderFor(_ context.Context, clusterID string) (client.Reader, error) {
-	if clusterID == "" || clusterID == ReservedHubClusterID {
+	if clusterID == "" {
 		return f.localClient, nil
 	}
 	return nil, fmt.Errorf("cluster %q is not available in local-only mode (no MCP Gateway configured); "+
-		"only the hub cluster (empty or %q cluster id) is readable", clusterID, ReservedHubClusterID)
+		"only the hub cluster (empty cluster id) is readable", clusterID)
 }

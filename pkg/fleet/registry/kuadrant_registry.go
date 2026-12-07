@@ -292,9 +292,6 @@ func extractKuadrantClusterInfo(u *unstructured.Unstructured) (ClusterInfo, erro
 	if name == "" {
 		return ClusterInfo{}, fmt.Errorf("MCPServerRegistration has empty name")
 	}
-	if err := validateNotReservedClusterID(name); err != nil {
-		return ClusterInfo{}, fmt.Errorf("MCPServerRegistration %q: %w", name, err)
-	}
 	registrationUID := string(u.GetUID())
 	if registrationUID == "" {
 		return ClusterInfo{}, fmt.Errorf("MCPServerRegistration %q has empty metadata.uid", name)

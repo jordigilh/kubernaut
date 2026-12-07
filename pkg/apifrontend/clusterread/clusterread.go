@@ -164,10 +164,6 @@ func (s *Service) ListClusters(ctx context.Context, user *auth.UserIdentity) (pa
 
 	observedAt := time.Now().UTC()
 	clusters := registryReady.List()
-	if err := reservedCollision(clusters); err != nil {
-		state = inventory.StateUnavailable
-		return stateOnlyPage(state), &policyread.StateError{State: inventory.StateUnavailable, Err: err}
-	}
 	page = ClusterPage{
 		State:        inventory.StateSuccess,
 		Source:       SourceName,
@@ -297,13 +293,6 @@ func validateClusterID(clusterID string) error {
 	if clusterID == "" {
 		return fmt.Errorf("%w: empty", ErrInvalidClusterID)
 	}
-	// The hub-local sentinel is reserved by the Console read contract
-	// (DD-AF-018) and is never a fleet cluster identity: referencing it here
-	// fails closed instead of aliasing a colliding registry record onto the
-	// hub-local identity space (issue #2792, DD-AF-022, AC-4).
-	if clusterID == registry.ReservedHubClusterID {
-		return fmt.Errorf("%w: %q is reserved for the hub cluster and is not a fleet cluster identity", ErrInvalidClusterID, clusterID)
-	}
 	for _, r := range clusterID {
 		switch {
 		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '-', r == '.', r == '_':
@@ -319,22 +308,6 @@ func validateClusterID(clusterID string) error {
 
 func stateOnlyPage(state inventory.State) ClusterPage {
 	return ClusterPage{State: state, Source: SourceName, Completeness: inventory.CompletenessPartial}
-}
-
-// reservedCollision reports a registry snapshot entry that collides with the
-// reserved hub-local sentinel (#2792, DD-AF-022). Defense in depth: registry
-// extractors reject colliding registrations, but the RegistrySource seam is
-// pluggable, so a snapshot that still carries the reserved ID fails the whole
-// list closed (all-or-nothing, like every other registry defect) instead of
-// silently omitting the colliding record or serving it as a fleet cluster.
-func reservedCollision(clusters []registry.ClusterInfo) error {
-	for _, info := range clusters {
-		if info.ID == registry.ReservedHubClusterID {
-			return fmt.Errorf("fleet registry carries cluster %q reserved for the hub cluster: %w",
-				registry.ReservedHubClusterID, registry.ErrReservedClusterID)
-		}
-	}
-	return nil
 }
 
 func stateOnlyDetail(state inventory.State) ClusterDetail {

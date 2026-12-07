@@ -31,7 +31,6 @@ import (
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/investigator"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
@@ -214,11 +213,11 @@ func (t *SelectWorkflowTool) runEnrichment(ctx context.Context, input SelectWork
 	if err != nil {
 		return err
 	}
-	// #2792 (DD-AF-022): the reserved hub-local sentinel identifies the hub
-	// cluster — enrichment runs against the hub with no fleet overlay, never
-	// an overlay resolved for a gateway registration colliding with the
-	// sentinel.
-	if clusterID != "" && clusterID != fleet.ReservedHubClusterID {
+	// #2792 (DD-AF-022 v2): only the empty identity is the hub — enrichment
+	// runs against the hub with no fleet overlay. Every non-empty clusterID
+	// (including a fleet cluster named "local") is a fleet identity that
+	// requires an overlay.
+	if clusterID != "" {
 		if t.fleetOverlayResolver == nil {
 			return fmt.Errorf("resolve fleet overlay for cluster %q: resolver unavailable", clusterID)
 		}

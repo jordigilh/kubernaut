@@ -51,20 +51,26 @@ import (
 // stream: exceeded 5 retries without progress" after the underlying session
 // died mid-lifetime, even though the MCP Gateway and kube-mcp-server both
 // stayed healthy throughout.
-var _ = Describe("mcpReaderFactory.ReaderFor reserved hub-local identity (#2792)", func() {
-	It("UT-FLEET-2792-005 [BR-INTEGRATION-054, AC-4]: resolves the reserved hub-local sentinel with the local client, never through the gateway", func() {
+var _ = Describe("mcpReaderFactory.ReaderFor empty hub identity (#2792)", func() {
+	It("UT-FLEET-2792-005 [BR-INTEGRATION-054, AC-4]: resolves only the empty identity with the local client; the legacy local sentinel is an ordinary fleet identity", func() {
 		// No session and no session provider: any gateway-lane resolution
-		// would fail with "MCP session not available". The reserved sentinel
-		// must short-circuit to the local client instead.
+		// would fail with "MCP session not available". Only the empty
+		// identity (the hub, DD-AF-022 v2) short-circuits to the local
+		// client; the legacy "local" sentinel is a fleet identity like any
+		// other and must take the gateway lane.
 		scheme := runtime.NewScheme()
 		localReader := fake.NewClientBuilder().WithScheme(scheme).Build()
 		factory := mcpclient.NewMCPReaderFactory(localReader, nil)
 
-		reader, err := factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
+		reader, err := factory.ReaderFor(context.Background(), "")
 		Expect(err).ToNot(HaveOccurred(),
-			"the reserved hub-local sentinel must never consult the gateway lane")
+			"the empty identity is the hub and must never consult the gateway lane")
 		Expect(reader).To(BeIdenticalTo(localReader),
-			"the reserved hub-local sentinel resolves with the local client")
+			"the empty hub identity resolves with the local client")
+
+		_, err = factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
+		Expect(err).To(HaveOccurred(),
+			"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
 
 		_, err = factory.ReaderFor(context.Background(), "prod-east")
 		Expect(err).To(HaveOccurred(),

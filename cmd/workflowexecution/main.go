@@ -495,8 +495,10 @@ func wireTLS(ctx context.Context, cfg *weconfig.Config, logger logr.Logger, audi
 // pass. The pass gets its own UNCACHED hub probe client — the manager's
 // cached client reads empty informer stores before mgr.Start, which would
 // silently answer NotFound for existing hub backends. Pass-level
-// infrastructure errors fail startup; per-WFE defects and write failures
-// are skipped and logged by the pass itself.
+// infrastructure errors and stamp write failures fail startup (a WFE that
+// should be stamped but cannot be is exactly the upgrade window the pass
+// closes); only per-WFE resolution defects (e.g. legacy Job WFEs without a
+// RemediationRequestRef UID) are skipped and logged by the pass itself.
 func runStartupProvenancePass(ctx context.Context, mgr ctrl.Manager, clientFactory weexecutor.ClientFactory, executionNamespace, controllerNS string) error {
 	provenanceScheme := runtime.NewScheme()
 	if err := clientgoscheme.AddToScheme(provenanceScheme); err != nil {

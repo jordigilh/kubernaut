@@ -25,12 +25,12 @@ spec:
     engine: job
     bundle: quay.io/kubernaut-cicd/test-workflows/oomkill-increase-memory-job:v1.0.0-exec@sha256:92588722560c270a6145bedf72b21858a31b73c60b5292deb0fc6a6dbd3d7f19
     serviceAccountName: workflow-job-executor
-    # #2792 (DD-AF-022): standalone mode fails closed for a catalog-declared
-    # fleet cluster ID — the declared ID must be the reserved hub-local
-    # sentinel to complete a local (hub) execution while still proving the
-    # ID survives selection into the WorkflowExecution spec. A fleet ID is
-    # preserved the same way but terminal-fails as ConfigurationError.
-    clusterId: local
+    # #2792 (DD-AF-022 v2): the hub is the empty identity — a catalog-declared
+    # empty clusterId is the hub-local execution target and still proves the
+    # declared ID survives selection into the WorkflowExecution spec. Any
+    # non-empty fleet ID is preserved the same way but terminal-fails as
+    # ConfigurationError in standalone mode.
+    clusterId: ""
     resources:
       requests:
         cpu: 10m

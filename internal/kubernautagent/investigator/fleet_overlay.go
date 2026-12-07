@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools"
 )
 
@@ -124,14 +123,11 @@ func (inv *Investigator) prescopeFleetOverlay(ctx context.Context, clusterID, co
 	if clusterID == "" {
 		return ctx, nil
 	}
-	// #2792 (DD-AF-022): the reserved hub-local sentinel identifies the hub
-	// cluster. A hub-targeted investigation uses the local (hub) tool
-	// registry — no fleet overlay — and must never resolve an overlay for a
-	// gateway registration that happens to collide with the sentinel: that
-	// would run a hub-targeted investigation against a fleet cluster's tools.
-	if clusterID == fleet.ReservedHubClusterID {
-		return ctx, nil
-	}
+	// #2792 (DD-AF-022 v2): only the empty identity is the hub. Every
+	// non-empty clusterID — including a fleet cluster named "local" — is a
+	// fleet identity that must resolve a fleet overlay (failing closed when
+	// no resolver is configured); a hub-targeted investigation never reaches
+	// this arm.
 	if scopedClusterID, ok := audit.ClusterIDFromContext(ctx); ok && scopedClusterID == clusterID {
 		if _, hasOverlay := FleetOverlayFromContext(ctx); hasOverlay {
 			return ctx, nil

@@ -46,7 +46,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 			BackendPageLimit: 1,
 		})
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 1})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 1})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.State).To(Equal(inventory.StateSuccess))
@@ -66,7 +66,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 		}}
 		reader := newBoundedReader(client, policyread.LocalInventoryConfig{})
 
-		_, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 1})
+		_, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 1})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(client.options).To(HaveLen(1))
@@ -84,7 +84,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 		client := &metadataPageClient{list: listFunc}
 		reader := newBoundedReader(client, policyread.LocalInventoryConfig{BackendPageLimit: 1})
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 1})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 1})
 
 		Expect(err).To(HaveOccurred())
 		Expect(page.State).To(Equal(inventory.StateUnavailable))
@@ -118,7 +118,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 		}
 		reader := newBoundedReader(client, policyread.LocalInventoryConfig{BackendPageLimit: 1})
 
-		page, err := reader.List(ctx, inventory.Filters{ClusterID: "local", Limit: 1})
+		page, err := reader.List(ctx, inventory.Filters{ClusterID: "", Limit: 1})
 
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, context.Canceled)).To(BeTrue())
@@ -138,7 +138,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 		}
 		reader := newBoundedReader(client, policyread.LocalInventoryConfig{BackendPageLimit: 1})
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 10})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 10})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.Items).To(HaveLen(2))
@@ -158,7 +158,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 			WorkingSetBytes: 1,
 		})
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 10})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 10})
 
 		Expect(err).To(HaveOccurred())
 		Expect(page.State).To(Equal(inventory.StateUnavailable))
@@ -191,7 +191,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 		firstDone := make(chan inventory.Page, 1)
 		firstErr := make(chan error, 1)
 		go func() {
-			page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local"})
+			page, err := reader.List(context.Background(), inventory.Filters{ClusterID: ""})
 			firstDone <- page
 			firstErr <- err
 		}()
@@ -199,7 +199,7 @@ var _ = Describe("BR-SAFETY-001: bounded local inventory reads", func() {
 
 		cancelled, cancel := context.WithCancel(context.Background())
 		cancel()
-		secondPage, secondErr := reader.Get(cancelled, "local", "r-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+		secondPage, secondErr := reader.Get(cancelled, "", "r-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 
 		Expect(secondErr).To(HaveOccurred())
 		Expect(errors.Is(secondErr, context.Canceled)).To(BeTrue())

@@ -31,7 +31,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/gateway/middleware"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/k8s/ownerchain"
@@ -133,19 +132,14 @@ func (a *PrometheusAdapter) SetReaderFactory(rf readerFactory) {
 }
 
 // resolverForCluster returns the appropriate owner resolver for the given clusterID.
-// In local mode (no readerFactory), only hub-local signals (empty or the
-// reserved sentinel) use the local resolver — an alert carrying any other
-// cluster attribution fails closed rather than fingerprinting hub-cluster
-// objects for a fleet-cluster alert (#2792, DD-AF-022). In Fleet mode, an
-// explicit registered clusterID is required and every resolver is created
-// through the MCP Gateway.
+// In local mode (no readerFactory), only the empty hub identity uses the
+// local resolver — an alert carrying any other cluster attribution
+// (including a fleet cluster named "local") fails closed rather than
+// fingerprinting hub-cluster objects for a fleet-cluster alert (#2792,
+// DD-AF-022 v2). In Fleet mode, an explicit registered clusterID is
+// required and every resolver is created through the MCP Gateway.
 // On error, it returns an error rather than selecting the local resolver.
 func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID string) (types.OwnerResolver, error) {
-	if clusterID == fleet.ReservedHubClusterID {
-		// The reserved hub-local sentinel identifies the hub cluster in every
-		// mode; resolve it with the local resolver, never the gateway.
-		return a.ownerResolver, nil
-	}
 	if a.readerFactory == nil {
 		if clusterID == "" {
 			return a.ownerResolver, nil
@@ -166,16 +160,11 @@ func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID st
 
 // effectiveClusterID returns the cluster identity that may cross the Gateway
 // boundary. Local mode intentionally discards alert-provided attribution;
-// Fleet mode preserves the validated registered identity. The reserved
-// hub-local sentinel is normalized to the empty (hub) identity so persisted
-// records keep the CRD contract "empty ClusterID = hub" — the sentinel is a
-// read/display identity only and must never fragment the DS cluster_id
-// identity space (#2792, DD-AF-022).
+// Fleet mode preserves the validated registered identity — including a
+// fleet cluster legitimately named "local", which is an ordinary fleet ID
+// under the empty-identity hub contract (#2792, DD-AF-022 v2).
 func (a *PrometheusAdapter) effectiveClusterID(clusterID string) string {
 	if a.readerFactory == nil {
-		return ""
-	}
-	if clusterID == fleet.ReservedHubClusterID {
 		return ""
 	}
 	return clusterID

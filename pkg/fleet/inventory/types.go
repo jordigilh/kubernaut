@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -235,10 +236,9 @@ var resourceIDPattern = regexp.MustCompile(`^r-[0-9a-f]{64}$`)
 var kindPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*$`)
 
 // Normalize validates filters and applies the bounded default page size.
+// An empty ClusterID is the valid hub identity (DD-AF-022 v2): local-mode
+// reads carry no cluster_id, so empty passes through unchanged.
 func (f Filters) Normalize() (Filters, error) {
-	if f.ClusterID == "" {
-		return Filters{}, fmt.Errorf("%w: cluster_id is required", ErrInvalidFilter)
-	}
 	if f.Limit == 0 {
 		f.Limit = DefaultLimit
 	}
@@ -324,9 +324,12 @@ func ValidateResourceID(resourceID string) error {
 
 // ValidateResourceIdentity validates every field that participates in the
 // public canonical ID. It prevents ambiguous tuple encodings and enforces the
-// Kubernetes naming rules needed by the inventory wire contract.
+// Kubernetes naming rules needed by the inventory wire contract. An empty
+// ClusterID is the valid hub identity (DD-AF-022 v2) and is permitted; the
+// canonical-ID hashing salts it with the historical hub token so existing
+// hub-local resource IDs remain stable.
 func ValidateResourceIdentity(identity scope.ResourceIdentity) error {
-	if err := validateIdentityValue("cluster_id", identity.ClusterID, true); err != nil {
+	if err := validateIdentityValue("cluster_id", identity.ClusterID, false); err != nil {
 		return err
 	}
 	if identity.Group != "" {
@@ -498,9 +501,17 @@ func CanonicalResourceID(identity scope.ResourceIdentity) string {
 
 // CanonicalResourceIDChecked validates the complete six-field public identity
 // before hashing it. Registration incarnation data is intentionally excluded.
+// An empty ClusterID (the hub identity, DD-AF-022 v2) is salted with the
+// historical hub token before hashing so hub-local canonical resource IDs
+// remain stable across the identity-model change (DD-AF-022 Decision 5: no
+// migration, no rehash). The salt is internal to the opaque hash and never
+// appears on the wire.
 func CanonicalResourceIDChecked(identity scope.ResourceIdentity) (string, error) {
 	if err := ValidateResourceIdentity(identity); err != nil {
 		return "", err
+	}
+	if identity.ClusterID == "" {
+		identity.ClusterID = registry.ReservedHubClusterID
 	}
 	canonical := strings.Join([]string{
 		identity.ClusterID,

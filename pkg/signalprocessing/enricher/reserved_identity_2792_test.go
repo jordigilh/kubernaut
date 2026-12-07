@@ -20,9 +20,9 @@ import (
 	"context"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -32,9 +32,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
+	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
-	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
 )
@@ -89,12 +89,11 @@ var _ = Describe("K8sEnricher cluster identity fail-close (#2792)", func() {
 		Expect(err.Error()).To(ContainSubstring("refusing hub-cluster enrichment"))
 	})
 
-	It("UT-SP-2792-002 [BR-INTEGRATION-054, AC-4]: enriches a reserved hub-local sentinel signal against the hub", func() {
-		e := newEnricher()
-		result, err := e.Enrich(ctx, deploySignal(fleet.ReservedHubClusterID))
-		Expect(err).NotTo(HaveOccurred())
-		Expect(result).NotTo(BeNil())
-		Expect(result.Workload).NotTo(BeNil())
-		Expect(result.Workload.Name).To(Equal("api-server"))
+	It("UT-SP-2792-002 [BR-INTEGRATION-054, AC-4]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
+		e := newEnricher() // no SetReaderFactory: local-only deployment
+		_, err := e.Enrich(ctx, deploySignal(fleet.ReservedHubClusterID))
+		Expect(err).To(HaveOccurred(),
+			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
+		Expect(err.Error()).To(ContainSubstring("refusing hub-cluster enrichment"))
 	})
 })
