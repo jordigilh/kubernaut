@@ -254,14 +254,15 @@ catalog cluster). New dispatches fail closed in both cases.
 cache and remote reads through the MCP gateway, both of which can serve
 stale absence. The pending lane therefore confirms before any terminal
 mark: hub identities re-read through the uncached `APIReader` in the same
-reconcile; remote identities require a second NotFound observation across
-reconciles at least `backendNotFoundConfirmDelay` (30s) after the first,
-persisted as the `BackendNotFoundObserved` condition (written through the
-lane's status-update path so it cannot race the terminal mark; cleared —
-with the failure PROPAGATED, not best-effort — when the backend is observed
-again: a silently-failed clear would leave the old observation persisted
-and let a later single NotFound confirm off its stale timestamp, so a
-failed clear requeues and retries). Before the terminal mark
+reconcile; remote identities use a PERSISTED three-observation protocol — first
+NotFound writes the `BackendNotFoundObserved` condition
+(FirstNotFoundObservation), a later NotFound at least
+`backendNotFoundConfirmDelay` (30s) after promotes it to a persisted
+SecondNotFoundObservation (short requeue), and only a still-later NotFound
+observing that persisted second state confirms — every state transition is
+written before it is relied upon, so a stale condition left behind by a
+failed clear can never let a single fresh NotFound confirm (the clear
+itself propagates failures and retries). Before the terminal mark
 the lane retries the mandatory `execution.workflow.started` audit with the
 recorded reference (at-least-once: a WFE whose audit already succeeded may
 emit a duplicate); an audit failure keeps the WFE Pending with a requeue. A

@@ -543,32 +543,57 @@ func (j *JobExecutor) Create(ctx context.Context, wfe *workflowexecutionv1alpha1
 		if !apierrors.IsAlreadyExists(err) {
 			return nil, err // Preserve original error for controller classification
 		}
+		return j.verifyExistingJob(ctx, c, job, namespace, wfe, err)
+	}
+	return &CreateResult{ResourceName: job.Name}, nil
+}
 
-		// A deterministic name makes a lost status update safe to retry. Never
-		// adopt or delete a resource that only happens to occupy the name: the
-		// exact immutable bundle image and provenance identity must match.
-		var existing batchv1.Job
-		existing.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
-		if getErr := c.Get(ctx, client.ObjectKey{Name: job.Name, Namespace: namespace}, &existing); getErr != nil {
-			return nil, fmt.Errorf("verify existing Job %s/%s after create collision: %w", namespace, job.Name, getErr)
+// verifyExistingJob resolves a Job-engine AlreadyExists collision: a
+// deterministic name makes a lost status update safe to retry, so the
+// colliding Job is re-read and adopted only when the exact immutable bundle
+// image and provenance identity match. createErr is the original
+// AlreadyExists error, returned whenever the collision stays unresolved so
+// the controller's fail-closed collision lane classifies it (#2796).
+func (j *JobExecutor) verifyExistingJob(
+	ctx context.Context,
+	c ExecutorClient,
+	job *batchv1.Job,
+	namespace string,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	createErr error,
+) (*CreateResult, error) {
+	var existing batchv1.Job
+	existing.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+	if getErr := c.Get(ctx, client.ObjectKey{Name: job.Name, Namespace: namespace}, &existing); getErr != nil {
+		if apierrors.IsNotFound(getErr) {
+			// #2796 (CodeRabbit 7A1GDJ): the create just reported
+			// AlreadyExists, so a NotFound verification read is
+			// informer-cache lag or a deletion race — never a
+			// create failure. Preserve the collision classification
+			// (the original AlreadyExists) so the controller's
+			// collision lane re-verifies and requeues instead of
+			// terminal-marking.
+			log.FromContext(ctx).Info("verification read of colliding Job returned NotFound; preserving collision classification for the controller",
+				"namespace", namespace, "name", job.Name)
+			return nil, createErr
 		}
-		identityMatches := jobIdentityMatches(&existing, job)
-		if !identityMatches && wfe.Status.ExecutionRef != nil &&
-			wfe.Status.ExecutionRef.Name != JobExecutionResourceName(wfe) {
-			// A migrated WFE may point at a Job created with the prior
-			// identity contract. Its recorded name plus owner/image provenance
-			// is the compatibility boundary; do not require the new template
-			// projection before reusing that exact recorded resource.
-			identityMatches = jobCanBeDeletedByWFE(&existing, job, wfe)
-		}
-		if !identityMatches {
-			collisionErr := fmt.Errorf("execution Job %s/%s already exists with mismatched identity or image", namespace, job.Name)
-			log.FromContext(ctx).Error(collisionErr, "refusing to adopt existing execution Job")
-			// Keep AlreadyExists classification for the controller's fail-closed
-			// collision/audit path; no delete or replacement is attempted here.
-			return nil, err
-		}
-		return &CreateResult{ResourceName: job.Name}, nil
+		return nil, fmt.Errorf("verify existing Job %s/%s after create collision: %w", namespace, job.Name, getErr)
+	}
+	identityMatches := jobIdentityMatches(&existing, job)
+	if !identityMatches && wfe.Status.ExecutionRef != nil &&
+		wfe.Status.ExecutionRef.Name != JobExecutionResourceName(wfe) {
+		// A migrated WFE may point at a Job created with the prior
+		// identity contract. Its recorded name plus owner/image provenance
+		// is the compatibility boundary; do not require the new template
+		// projection before reusing that exact recorded resource.
+		identityMatches = jobCanBeDeletedByWFE(&existing, job, wfe)
+	}
+	if !identityMatches {
+		collisionErr := fmt.Errorf("execution Job %s/%s already exists with mismatched identity or image", namespace, job.Name)
+		log.FromContext(ctx).Error(collisionErr, "refusing to adopt existing execution Job")
+		// Keep AlreadyExists classification for the controller's fail-closed
+		// collision/audit path; no delete or replacement is attempted here.
+		return nil, createErr
 	}
 	return &CreateResult{ResourceName: job.Name}, nil
 }

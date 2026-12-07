@@ -499,6 +499,17 @@ func (r *WorkflowExecutionReconciler) classifyPendingPipelineRunMissing(
 // (#2796, CodeRabbit 7A1GDJ).
 const backendNotFoundConfirmDelay = 30 * time.Second
 
+// The persisted two-step confirmation protocol's condition reasons: a NotFound
+// observation first promotes FirstNotFoundObserved →
+// SecondNotFoundObserved (each write persisted before it is relied upon),
+// and only a later reconcile observing Second confirms external deletion.
+// A stale first observation left behind by a failed clear can therefore
+// never confirm a deletion off its old timestamp.
+const (
+	reasonFirstNotFoundObservation  = "FirstNotFoundObservation"
+	reasonSecondNotFoundObservation = "SecondNotFoundObservation"
+)
+
 // backendMissingOutcome classifies a NotFound existence-check result for a
 // WFE whose ExecutionRef is set (#2796, CodeRabbit 7A1GDJ/7A1GDQ).
 type backendMissingOutcome int
@@ -521,11 +532,16 @@ const (
 // gateway-relayed read (remote cluster) is not authoritative on its own, so
 // a WFE whose backend may still exist must never be terminal-marked off a
 // single NotFound. Hub identities confirm in-reconcile through the uncached
-// APIReader; remote identities require a second observation across
-// reconciles, at least backendNotFoundConfirmDelay after the first, with
-// the first observation persisted as the BackendNotFoundObserved condition
-// so the delay survives requeues. newProbe builds the engine's backend
-// object for the authoritative hub re-read.
+// APIReader; remote identities use a PERSISTED three-observation protocol —
+// first NotFound writes the BackendNotFoundObserved condition
+// (FirstNotFoundObservation), a later NotFound at least
+// backendNotFoundConfirmDelay after promotes it to a persisted
+// SecondNotFoundObservation (short requeue), and only a still-later
+// NotFound observing that persisted second state confirms — so every state
+// transition is written before it is relied upon and a stale condition left
+// behind by a failed clear can never let a single fresh NotFound confirm.
+// newProbe builds the engine's backend object for the authoritative hub
+// re-read.
 func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 	ctx context.Context,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
@@ -550,17 +566,19 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 		}
 	}
 	// Remote: the gateway-side read cannot be verified uncached from the
-	// controller, so confirm across reconciles.
+	// controller, so confirm across reconciles with a PERSISTED two-step
+	// protocol (#2796, CodeRabbit 7A1GDJ): every state transition is
+	// written before it is relied upon, so a failed clear (or any stale
+	// condition) can never let a single fresh NotFound confirm.
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
-	// A cleared (non-True) condition counts as NO observation: the
-	// confirmation must restart from scratch after the backend reappeared
-	// (#2796 implementation review) — measuring the delay from the clear
-	// time would let a single fresh NotFound confirm.
 	if cond == nil || cond.Status != metav1.ConditionTrue {
+		// First observation (a cleared/non-True condition counts as none:
+		// the confirmation restarts from scratch after the backend
+		// reappeared).
 		meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
 			Type:               weconditions.ConditionBackendNotFoundObserved,
 			Status:             metav1.ConditionTrue,
-			Reason:             "FirstNotFoundObservation",
+			Reason:             reasonFirstNotFoundObservation,
 			Message:            fmt.Sprintf("Execution backend %s was NotFound once through the fleet client; confirming before terminal classification (#2796)", resourceName),
 			ObservedGeneration: wfe.Generation,
 		})
@@ -571,8 +589,27 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 			"resource", resourceName, "clusterID", wfe.Spec.ClusterID)
 		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, nil
 	}
-	if elapsed := time.Since(cond.LastTransitionTime.Time); elapsed < backendNotFoundConfirmDelay {
-		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - elapsed}, nil
+	if cond.Reason != reasonSecondNotFoundObservation {
+		if elapsed := time.Since(cond.LastTransitionTime.Time); elapsed < backendNotFoundConfirmDelay {
+			return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - elapsed}, nil
+		}
+		// Promote to the second observation and persist it: the confirming
+		// reconcile must see a Second observation that was WRITTEN by a
+		// previous NotFound reconcile, never a stale first observation left
+		// behind by a failed clear.
+		meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+			Type:               weconditions.ConditionBackendNotFoundObserved,
+			Status:             metav1.ConditionTrue,
+			Reason:             reasonSecondNotFoundObservation,
+			Message:            fmt.Sprintf("Execution backend %s was NotFound again after the confirm delay; one more observation confirms external deletion (#2796)", resourceName),
+			ObservedGeneration: wfe.Generation,
+		})
+		if err := r.updateStatus(ctx, wfe, "record second backend NotFound observation"); err != nil {
+			return backendMissingUnconfirmed, ctrl.Result{}, fmt.Errorf("persist second backend NotFound observation: %w", err)
+		}
+		logger.Info("Recorded second backend NotFound observation; requeueing for the confirming observation",
+			"resource", resourceName, "clusterID", wfe.Spec.ClusterID)
+		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: electedPassRequeue}, nil
 	}
 	return backendMissingConfirmed, ctrl.Result{}, nil
 }
@@ -584,6 +621,15 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 // clear would leave the old True condition persisted, and a later single
 // NotFound could confirm off its stale timestamp — so the caller requeues
 // and retries the clear instead of continuing.
+//
+// Accepted invariant (#2796 adversarial review): a failed clear of a
+// SECOND-reason condition leaves a persisted SecondNotFoundObservation that
+// the next NotFound confirms immediately (no additional delay). That is
+// sound: the Second was written by a genuine 30s-spaced pair of NotFound
+// reconciles, and the confirming NotFound is itself a fresh third
+// observation, so a deletion still requires three NotFound observations in
+// total. Only the stale-FIRST hazard (a single fresh NotFound confirming)
+// is possible without the persisted protocol, and that is closed.
 func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) error {
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
 	if cond == nil || cond.Status != metav1.ConditionTrue {

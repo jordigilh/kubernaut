@@ -29,10 +29,13 @@ import (
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
@@ -246,7 +249,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
 		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
 			"a single remote NotFound never terminal-marks")
-		cond := condOf(&got, weconditions.ConditionBackendNotFoundObserved)
+		cond := condOf(&got)
 		Expect(cond).NotTo(BeNil(), "the first observation is persisted")
 
 		By("second observation before the delay elapsed: still requeueing")
@@ -256,11 +259,27 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 
-		By("second observation after the delay: terminal after the audit retry")
+		By("second observation after the delay: promote to the persisted second observation, not yet terminal")
 		stale := metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Second))
 		cond.LastTransitionTime = stale
 		wfe.Status.Conditions = got.Status.Conditions
-		_, _, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
+		_, result, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(electedPassRequeue),
+			"the promotion requeues short for the confirming observation")
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		promoted := condOf(&got)
+		Expect(promoted).NotTo(BeNil())
+		Expect(promoted.Reason).To(Equal(reasonSecondNotFoundObservation),
+			"the second observation is persisted before it is relied upon")
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"the promotion is not a terminal decision")
+
+		By("third observation sees the persisted second observation: terminal after the audit retry")
+		wfe2 := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), wfe2)).To(Succeed())
+		_, _, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe2, "wfe-017-remote-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(err).NotTo(HaveOccurred())
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
@@ -268,9 +287,9 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 	})
 })
 
-func condOf(wfe *workflowexecutionv1alpha1.WorkflowExecution, condType string) *metav1.Condition {
+func condOf(wfe *workflowexecutionv1alpha1.WorkflowExecution) *metav1.Condition {
 	for i := range wfe.Status.Conditions {
-		if wfe.Status.Conditions[i].Type == condType {
+		if wfe.Status.Conditions[i].Type == weconditions.ConditionBackendNotFoundObserved {
 			return &wfe.Status.Conditions[i]
 		}
 	}
@@ -335,7 +354,7 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 		Expect(reconciler.clearBackendNotFoundObserved(ctx, wfe)).To(Succeed())
 		got := &workflowexecutionv1alpha1.WorkflowExecution{}
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
-		cond := condOf(got, weconditions.ConditionBackendNotFoundObserved)
+		cond := condOf(got)
 		Expect(cond).NotTo(BeNil())
 		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		cond.LastTransitionTime = metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute))
@@ -519,3 +538,251 @@ func persistRecorderEvents(r *WorkflowExecutionReconciler) []string {
 		}
 	}
 }
+
+// UT-WE-2792-017h/i close the round-3 gaps (#2796, CodeRabbit 7A1GDJ): a
+// failed condition clear must not let a later single NotFound confirm off
+// the stale timestamp, and the Job executor's post-AlreadyExists
+// verification NotFound must preserve the collision classification.
+var _ = Describe("Confirmation reset across reconciles and Job create-collision (#2796)", func() {
+	It("UT-WE-2792-017h: a stale first observation left by a failed clear promotes — a single fresh NotFound never confirms", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-017h-failed-clear", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-017h-failed-clear-pr"},
+				// A first observation left behind by a FAILED clear: True,
+				// aged well past the delay.
+				Conditions: []metav1.Condition{{
+					Type:               weconditions.ConditionBackendNotFoundObserved,
+					Status:             metav1.ConditionTrue,
+					Reason:             reasonFirstNotFoundObservation,
+					LastTransitionTime: metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute)),
+				}},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: fake.NewClientBuilder().WithScheme(scheme).Build()}},
+		}
+
+		By("a fresh NotFound against the stale first observation: promote, never confirm")
+		_, result, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(electedPassRequeue),
+			"the stale observation promotes to a persisted second observation — the deletion is NOT confirmed yet")
+
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"a single fresh NotFound after a failed clear never terminal-marks")
+		promoted := condOf(got)
+		Expect(promoted).NotTo(BeNil())
+		Expect(promoted.Reason).To(Equal(reasonSecondNotFoundObservation))
+
+		By("the next NotFound sees the persisted second observation and confirms")
+		wfe2 := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), wfe2)).To(Succeed())
+		_, _, err, shouldReturn = reconciler.recordPendingSelectionAudit(ctx, wfe2, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed),
+			"confirmation requires a NotFound reconcile that OBSERVES the persisted second observation")
+	})
+
+	It("UT-WE-2792-017i: a Job executor verification NotFound preserves the collision classification — requeue, never terminal", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-017i-job-collision", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"},
+				},
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-017i", UID: "uid-rr-017i"},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhasePending,
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+
+		// The Job executor's client: Create reports AlreadyExists (the Job
+		// exists server-side) but the verification Get reads a stale cache
+		// and returns NotFound.
+		laggingExecutorClient := &laggingJobClient2796{}
+		executorFactory := staticClientFactory2796{c: laggingExecutorClient}
+		jobExecutor := weexecutor.NewJobExecutorWithFactory(executorFactory)
+		registry := weexecutor.NewRegistry()
+		registry.Register(jobExecutor.Engine(), jobExecutor)
+
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ExecutorRegistry:   registry,
+			// The collision lane's owner lookup ALSO reads the stale cache
+			// and requeues on NotFound.
+			ClientFactory: staticClientFactory2796{c: staticClient2796{reader: fake.NewClientBuilder().WithScheme(scheme).Build()}},
+		}
+
+		_, _, createErr, shouldReturn := reconciler.createPendingExecutionResource(
+			ctx, wfe, "wfe-017i-job-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).To(HaveOccurred(),
+			"the unresolvable collision requeues through the owner-lookup error, never terminal-marks")
+		Expect(createErr.Error()).To(ContainSubstring("owner classification"),
+			"the collision classification is preserved: the flow reached the owner lookup, not the Unknown mark")
+
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"a Job whose create collided but whose verification read lagged is never terminal-marked")
+	})
+})
+
+// laggingJobClient2796 models a stale cache lane for the Job executor:
+// Create reports the server-side AlreadyExists, the verification Get reads
+// a lagging cache and returns NotFound.
+type laggingJobClient2796 struct{}
+
+func (laggingJobClient2796) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(batchv1.Resource("jobs"), "lagging")
+}
+
+func (laggingJobClient2796) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
+	return nil
+}
+
+func (laggingJobClient2796) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
+}
+
+func (laggingJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
+	return nil
+}
+
+// UT-WE-2792-017j drives the ACTUAL failed-clear sequence (#2796,
+// CodeRabbit 7A1GDJ round 3): the backend is found but the condition-clear
+// status write fails server-side, the error propagates as a requeue, and
+// the stale True condition persists — the next fresh NotFound must promote,
+// never confirm.
+var _ = Describe("Failed condition clear across reconciles (#2796)", func() {
+	It("UT-WE-2792-017j: a failed clear write propagates and leaves a stale First that only promotes", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-017j-failed-clear", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-017j-failed-clear-pr"},
+				Conditions: []metav1.Condition{{
+					Type:               weconditions.ConditionBackendNotFoundObserved,
+					Status:             metav1.ConditionTrue,
+					Reason:             reasonFirstNotFoundObservation,
+					LastTransitionTime: metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute)),
+				}},
+			},
+		}
+
+		// The factory lane FINDS the backend (a PR named for the target in
+		// the execution namespace), so the found-path attempts the clear;
+		// the interceptor on the WFE store rejects the clear's status write
+		// (a real server-side failure, not a stub).
+		pr := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{
+			Name:      weexecutor.ExecutionResourceName(wfe.Spec.TargetResource),
+			Namespace: "kubernaut-system",
+		}}
+		factoryReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pr).Build()
+		clearRejected := false
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					updated := obj.(*workflowexecutionv1alpha1.WorkflowExecution)
+					if meta.FindStatusCondition(updated.Status.Conditions, weconditions.ConditionBackendNotFoundObserved) != nil &&
+						meta.FindStatusCondition(updated.Status.Conditions, weconditions.ConditionBackendNotFoundObserved).Status == metav1.ConditionFalse {
+						clearRejected = true
+						return fmt.Errorf("etcdserver: request timed out")
+					}
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+			}).
+			Build()
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: factoryReader}},
+		}
+
+		By("the backend is found but the clear write fails: the error propagates as a requeue")
+		_, _, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).To(HaveOccurred(),
+			"a failed clear is a requeue error, never silently continued")
+		Expect(err.Error()).To(ContainSubstring("persist backend NotFound observation clear"))
+		Expect(clearRejected).To(BeTrue(), "the interceptor actually rejected the clear write")
+
+		By("the stale True First condition persists server-side")
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		stale := condOf(got)
+		Expect(stale).NotTo(BeNil())
+		Expect(stale.Status).To(Equal(metav1.ConditionTrue))
+		Expect(stale.Reason).To(Equal(reasonFirstNotFoundObservation))
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending))
+	})
+})
