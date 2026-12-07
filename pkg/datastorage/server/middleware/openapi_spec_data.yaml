@@ -8483,7 +8483,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8633,7 +8633,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8662,7 +8662,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8692,7 +8692,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8755,7 +8755,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8784,7 +8784,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; always null for this dimension-less Console read because the read contract declares no cluster dimension
+          description: Cluster identity for the read; null for newly written events of this dimension-less Console read (the read contract declares no cluster dimension); historical records written before that contract may still contain a legacy value
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
