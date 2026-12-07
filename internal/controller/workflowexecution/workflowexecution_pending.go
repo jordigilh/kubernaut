@@ -503,6 +503,12 @@ func (r *WorkflowExecutionReconciler) createPendingExecutionResource(ctx context
 	}
 	if !apierrors.IsAlreadyExists(createErr) {
 		logger.Error(createErr, "Failed to create execution resource", "engine", wfe.Spec.WorkflowRef.ExecutionEngine)
+		// #2792 defense in depth: classify the permanent fleet-disabled
+		// mismatch before the generic Unknown mark (unreachable today — the
+		// pending existence check terminalizes the class first).
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, createErr); handled {
+			return &weexecutor.CreateResult{}, ctrl.Result{}, markErr, true
+		}
 		markErr := r.MarkFailedWithReason(ctx, wfe, "Unknown",
 			fmt.Sprintf("Failed to create %s execution resource: %v", wfe.Spec.WorkflowRef.ExecutionEngine, createErr))
 		return &weexecutor.CreateResult{}, ctrl.Result{}, markErr, true
@@ -532,6 +538,14 @@ func (r *WorkflowExecutionReconciler) handleCreateAlreadyExists(ctx context.Cont
 	// recognized an exact same-WFE retry; reaching this branch means the
 	// collision is foreign or could not be verified.
 	if wfe.Spec.WorkflowRef.ExecutionEngine == executionEngineJob {
+		// #2792 defense in depth: classify the permanent fleet-disabled
+		// mismatch before the generic Unknown mark (unreachable today — the
+		// pending existence check terminalizes the class first).
+		if _, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID); clientErr != nil {
+			if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+				return &weexecutor.CreateResult{}, ctrl.Result{}, markErr
+			}
+		}
 		originalWFE := r.getOriginalWFEFromJob(ctx, wfe.Spec.ClusterID, resourceName)
 		if originalWFE != "" && originalWFE != wfe.Name {
 			// Issue #190: preserve the existing collision classification, but

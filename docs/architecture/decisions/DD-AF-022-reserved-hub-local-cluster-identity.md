@@ -162,9 +162,9 @@ owner decision.
   and standalone fail-close (UT-WE-2378-001/002 and the IT counterpart
   inverted). `UT-WE-2792-004` pins the ansible sentinel exemption
   (DD-FLEET-007's remote-execution rejection applies to fleet identities
-  only), and `UT-WE-2792-005` pins the pending-lane terminal
-  ConfigurationError: the pending existence checks (Job and Tekton) and every
-  execution-client entry point in HandleAlreadyExists classify
+  only), and `UT-WE-2792-005/006/007` pin the pending-lane terminal
+  ConfigurationError: the pending existence checks (Job and Tekton) and the
+  collision-lane execution-client entry points classify
   `fleet.ErrFleetDisabled` via `markFleetDisabled`, and the terminal outcome
   propagates as an early return so it is never overwritten by the
   Deduplicated classification.
