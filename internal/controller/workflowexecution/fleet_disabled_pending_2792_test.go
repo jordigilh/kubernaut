@@ -155,6 +155,9 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 			ExecutionNamespace: "kubernaut-system",
 			ClientFactory:      fleetDisabledClientFactory2792{},
 		}
+		// Steady state: the elected provenance re-pass completed and opened
+		// the pending-lane gate (UT-WE-2792-015 covers the gated window).
+		reconciler.MarkElectedProvenanceComplete()
 
 		exists, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-fleet-mismatch-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
@@ -201,6 +204,8 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 			ExecutionNamespace: "kubernaut-system",
 			ClientFactory:      fleetDisabledClientFactory2792{},
 		}
+		// Steady state: gate open (see UT-WE-2792-015 for the gated window).
+		reconciler.MarkElectedProvenanceComplete()
 
 		_, _, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
 		Expect(shouldReturn).To(BeTrue())

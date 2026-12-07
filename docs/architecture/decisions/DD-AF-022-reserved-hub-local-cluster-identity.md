@@ -170,6 +170,41 @@ fleet-disabled standalone deployment the stamp converts would-be-terminal
 misconfigurations into bounded one-minute requeues — conservative by
 design, and observable via the requeue events.
 
+**Elected provenance re-pass + pending-lane gate (CodeRabbit 7Am4Da).** The
+pre-start pass probes can interleave with an OLD controller still running
+during a rolling upgrade: the pass probes a WFE's backend NotFound, the old
+controller (which writes `ExecutionRef` only after its started audit)
+dispatches it right after the probe, and this replica's conclusions are
+stale. Once THIS manager is elected the old controller has stopped
+dispatching, so a re-pass makes the conclusions final.
+`RunElectedProvenanceRepass` (goroutine on `mgr.Elected()`, under a
+cancellable child of the signal context) re-runs the pass after election; a
+non-ctx failure records the error and cancels the manager context —
+`mgr.Start` returns nil on graceful cancel, so `main` checks the captured
+error after Start returns and exits 1 (a failed re-pass re-opens the window;
+the replica must not continue as leader). Until the re-pass completes, the
+pending-lane gate (`electedPassComplete` on the reconciler) defers every
+no-evidence WFE's pre-creation lane — validation events and terminal marks
+alike — with a one-second bounded requeue (the window is bounded by the
+re-pass duration), including the fleet-disabled terminal decision and the
+deletion backend-safeguard skip (which then takes the conservative path —
+its retry budget finalizes regardless, so it cannot hang). Evidence-carrying
+WFEs (including startup-pass `ProvenanceUnknown` stamps) are never deferred;
+brand-new no-evidence WFEs created during the window are also deferred
+(~1s requeues, dispatch included) — strictly conservative and bounded by
+the re-pass duration. With the shipped default `leaderElection: false` (`weconfig`), `Elected()`
+closes at manager start, so the gate window is just the re-pass duration.
+
+**`leaderElection: false` residual risk (documented, accepted).** The shipped
+WFE default disables leader election: with the supported single-replica /
+Recreate upgrade shape, the pre-start pass is authoritative and the elected
+re-pass degenerates to an immediate post-start re-verification. Multi-replica
+rolling upgrades under `leaderElection: false` can run two dispatching
+controllers simultaneously — the re-pass narrows but cannot fully close that
+window (it fires on `Elected()`, which closes immediately for every replica
+when leader election is off). Operators running multi-replica WFE must enable
+leader election; single-replica deployments need no change.
+
 **Residual windows (documented, accepted).** Two narrow interleavings can
 still leave a backend running without its WFE tracking it: (1) the
 creation-attempt status write itself fails after a backend was created —
@@ -263,7 +298,13 @@ reintroduces the endless-requeue failure mode this change removes.
   sequence re-run, evidence arriving mid-retry, cancelled ctx during
   backoff); `IT-WE-2792-004a/b/c` — the startup provenance pass against a
   pre-Start manager (stamp/no-stamp/skips, fleet-enabled probe, concurrent
-  replicas).
+  replicas); `UT-WE-2792-014` — the elected re-pass sequence (election gate,
+  pass-under-cancellable-ctx, non-ctx failure callback, ctx-class
+  shutdown silence, never-elected silence); `UT-WE-2792-015` — the
+  pending-lane gate (closed-gate deferral without events or terminal marks,
+  open-gate steady state, evidence-carrying WFEs never deferred,
+  fleet-disabled terminal deferral, deletion-safeguard skip requires the
+  gate).
 - The EM and SP integration suites route remote reads through the
   production `mcpclient` factory against an in-process mock MCP gateway
   (CodeRabbit no-mocks policy: real routing component, endpoint double).

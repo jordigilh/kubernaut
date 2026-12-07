@@ -526,8 +526,12 @@ func (r *WorkflowExecutionReconciler) reconcileDeleteExecutionStop(
 	// #2792 (CodeRabbit CR-D): a WFE with durable evidence that it failed
 	// before any execution backend was created has nothing to stop — skip
 	// stop verification so deletion does not retry the (fleet-disabled)
-	// execution client forever and retain the finalizer.
-	if executionNeverCreatedBackend(wfe) {
+	// execution client forever and retain the finalizer. The elected
+	// provenance re-pass gate is also required (#2792, DD-AF-022): before
+	// the gate opens, deletion takes the conservative path (safeguards
+	// retained), which cannot hang — the retry budget below finalizes
+	// regardless.
+	if r.maySkipBackendSafeguards(wfe) {
 		logger.Info("Skipping backend stop verification: WFE failed before any execution backend was created")
 		return ctrl.Result{}, false, nil
 	}
@@ -592,8 +596,10 @@ func (r *WorkflowExecutionReconciler) persistDeletionCancellationRetry(
 // pure code motion, no behavior change.
 func (r *WorkflowExecutionReconciler) cleanupExecutionResourceForDelete(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, logger logr.Logger) error {
 	// #2792 (CodeRabbit CR-D): nothing to clean when the WFE durably records
-	// that it failed before any execution backend was created.
-	if executionNeverCreatedBackend(wfe) {
+	// that it failed before any execution backend was created. Gated on the
+	// elected provenance re-pass (#2792, DD-AF-022): before the gate opens
+	// the conservative path (cleanup retained) stays in force.
+	if r.maySkipBackendSafeguards(wfe) {
 		logger.Info("Skipping executor cleanup: WFE failed before any execution backend was created")
 		return nil
 	}

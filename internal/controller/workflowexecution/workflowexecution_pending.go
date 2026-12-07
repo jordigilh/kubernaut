@@ -121,6 +121,17 @@ func (r *WorkflowExecutionReconciler) reconcilePending(ctx context.Context, wfe 
 		return result, err
 	}
 
+	// #2792 (DD-AF-022) rolling-upgrade dispatch race: until the elected
+	// provenance re-pass completes, a no-evidence WFE may be one the OLD
+	// controller dispatched right after this replica's pre-start probe
+	// (backend running, ExecutionRef not yet written). Defer the entire
+	// pre-creation lane — validation events and terminal marks alike — for
+	// such WFEs. The deferral is bounded by the re-pass duration.
+	if r.deferPreCreationDecision(wfe) {
+		logger.Info("Deferring pre-creation decision until elected provenance re-pass completes", "wfe", wfe.Name)
+		return ctrl.Result{RequeueAfter: electedPassRequeue}, nil
+	}
+
 	// V1.0: No routing logic - RO makes ALL routing decisions before creating WFE
 	// If WFE exists, execute it. RO already checked routing.
 
@@ -399,6 +410,16 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // error is a wrapped requeue error.
 func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
 	if !executionBackendMayExist(wfe) {
+		if !r.electedPassComplete.Load() {
+			// #2792 (DD-AF-022): the elected provenance re-pass has not
+			// completed — this WFE may be one the old controller dispatched
+			// after the pre-start probe. Requeue at a bounded cadence instead
+			// of terminal-marking; the re-pass will either find and stamp its
+			// backend or prove it absent.
+			log.FromContext(ctx).Info("Fleet-disabled terminal decision deferred until elected provenance re-pass completes",
+				"wfe", wfe.Name, "clusterID", wfe.Spec.ClusterID)
+			return ctrl.Result{RequeueAfter: electedPassRequeue}, nil
+		}
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
 			return ctrl.Result{}, markErr
 		}

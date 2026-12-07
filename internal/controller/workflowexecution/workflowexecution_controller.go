@@ -45,6 +45,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -188,6 +189,14 @@ type WorkflowExecutionReconciler struct {
 	// ClientFactory routes controller-side execution-resource reads to the same
 	// local/remote cluster as the selected executor (BR-FLEET-054).
 	ClientFactory weexecutor.ClientFactory
+
+	// electedPassComplete gates terminal marking of no-evidence Pending WFEs
+	// and backend-safeguard skips in finalization until the elected provenance
+	// re-pass has completed (#2792 rolling-upgrade dispatch race, DD-AF-022).
+	// Written once by the elected re-pass goroutine after mgr.Start; read by
+	// reconcile/finalize workers. Per-process flag matching the per-replica
+	// pass.
+	electedPassComplete atomic.Bool
 }
 
 // ReconcilerOptions groups the business-specific dependencies for the
