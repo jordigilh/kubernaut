@@ -8326,7 +8326,7 @@ components:
           description: '#2787 tri-state — "true" (rules fetch succeeded), "false" (attempted and failed — transport-fault class), "not_attempted" (pipeline never reached the rules fetch).'
         transport_failures:
           type: string
-          description: '#2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g. "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent federation lag (OWASP ASVS V7.3 — redacted before persistence).'
+          description: '#2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g. "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent federation lag (OWASP ASVS V7.3 — redacted before persistence). Omitted from the persisted payload when no transport failure occurred (the guarded adapter mapping never writes an empty value).'
 
     ApifrontendSeverityTriageAmbiguousPayload:
       type: object

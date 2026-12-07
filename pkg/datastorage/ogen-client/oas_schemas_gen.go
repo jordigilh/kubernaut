@@ -12244,7 +12244,9 @@ type ApifrontendSeverityTriageFailedPayload struct {
 	RulesFetched OptString `json:"rules_fetched"`
 	// #2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g.
 	// "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent
-	// federation lag (OWASP ASVS V7.3 — redacted before persistence).
+	// federation lag (OWASP ASVS V7.3 — redacted before persistence). Omitted from the persisted
+	// payload when no transport failure occurred (the guarded adapter mapping never writes an empty
+	// value).
 	TransportFailures OptString `json:"transport_failures"`
 }
 
