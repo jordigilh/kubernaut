@@ -53,14 +53,15 @@ jobs:
       - name: Deepen the scanned ref to full history
         # Equivalent to fetch-depth: 0 for the ONE ref under scan: gitleaks
         # sees the complete history of the PR head (or the pushed branch on
-        # main), and nothing from unrelated branches.
+        # main), and nothing from unrelated branches. Fetch the exact SHA
+        # the checkout selected: the live PR ref can move (force-push)
+        # between checkout and fetch, decoupling the fetched history from
+        # the scanned commit and silently truncating at the shallow
+        # boundary. An unfetchable SHA fails loudly here, which is
+        # preferable to a silent partial scan.
         run: |
-          if [ -n "${{ github.event.pull_request.number }}" ]; then
-            FETCH_REF="refs/pull/${{ github.event.pull_request.number }}/head"
-          else
-            FETCH_REF="${GITHUB_REF}"
-          fi
-          git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${FETCH_REF}"
+          SCAN_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${SCAN_SHA}"
 
       - name: Install gitleaks (pinned release, checksum-verified)
         run: |
