@@ -7998,8 +7998,8 @@ func (s *ApifrontendConsoleClusterListReadPayloadResultState) UnmarshalText(data
 type ApifrontendConsoleExecutionGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleExecutionGetReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleExecutionGetReadPayloadResultState `json:"result_state"`
@@ -8177,8 +8177,8 @@ func (s *ApifrontendConsoleExecutionGetReadPayloadResultState) UnmarshalText(dat
 type ApifrontendConsoleExecutionListReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleExecutionListReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleExecutionListReadPayloadResultState `json:"result_state"`
@@ -8356,8 +8356,8 @@ func (s *ApifrontendConsoleExecutionListReadPayloadResultState) UnmarshalText(da
 type ApifrontendConsoleExecutionVerificationReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleExecutionVerificationReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only. not_found covers unresolvable, out-of-scope
 	// and broken-chain fail-closed outcomes (never another record's verification data).
@@ -8892,8 +8892,8 @@ func (s *ApifrontendConsoleManagedResourceListReadPayloadResultState) UnmarshalT
 type ApifrontendConsolePolicyContextReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsolePolicyContextReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsolePolicyContextReadPayloadResultState `json:"result_state"`
@@ -9736,8 +9736,8 @@ func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Unmar
 type ApifrontendConsoleWorkflowGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleWorkflowGetReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleWorkflowGetReadPayloadResultState `json:"result_state"`
@@ -9914,8 +9914,8 @@ func (s *ApifrontendConsoleWorkflowGetReadPayloadResultState) UnmarshalText(data
 type ApifrontendConsoleWorkflowListReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleWorkflowListReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Cluster identity for the read; always null for this dimension-less Console read because the read
+	// contract declares no cluster dimension.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleWorkflowListReadPayloadResultState `json:"result_state"`
