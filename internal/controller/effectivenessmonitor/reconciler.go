@@ -309,11 +309,18 @@ func (r *Reconciler) SetReaderFactory(rf fleet.ReaderFactory) {
 }
 
 // ReaderFor returns the appropriate client.Reader for the given clusterID.
-// Empty clusterID returns the local targetReader (cached client).
-// Non-empty clusterID delegates to the ReaderFactory for remote reads.
+// Empty clusterID (and the reserved hub-local sentinel) returns the local
+// targetReader (cached client). Any other clusterID delegates to the
+// ReaderFactory for remote reads — and fails closed when no factory is
+// configured: a fleet-routed target must never be read against the hub
+// cluster (#2792, DD-AF-022; cmd wiring documents this exact wrong-cluster
+// hazard).
 func (r *Reconciler) ReaderFor(ctx context.Context, clusterID string) (client.Reader, error) {
-	if clusterID == "" || r.readerFactory == nil {
+	if clusterID == "" || clusterID == fleet.ReservedHubClusterID {
 		return r.targetReader, nil
+	}
+	if r.readerFactory == nil {
+		return nil, fmt.Errorf("cluster %q is not readable: no fleet reader factory configured (fleet federation disabled); refusing to read the hub cluster for a fleet-routed target", clusterID)
 	}
 	return r.readerFactory.ReaderFor(ctx, clusterID)
 }

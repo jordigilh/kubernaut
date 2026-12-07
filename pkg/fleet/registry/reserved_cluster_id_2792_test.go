@@ -14,15 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package registry_test
+package registry
 
 import (
+	"errors"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
 
 // Issue #2792: the hub-local sentinel ("local") collides with the
@@ -32,6 +32,9 @@ import (
 // must be rejected fail-closed and never enter the registry. A colliding
 // registration's data may never be served under the hub-local identity (AC-4:
 // no identity aliasing; SI-10: reserved input rejected).
+//
+// Internal package so the Kuadrant extractor is exercised through the same
+// private name the watch path uses.
 var _ = Describe("reserved cluster identity (BR-INTEGRATION-065, #2792)", func() {
 
 	buildBackend := func(name string) *unstructured.Unstructured {
@@ -54,7 +57,7 @@ var _ = Describe("reserved cluster identity (BR-INTEGRATION-065, #2792)", func()
 	buildRegistration := func(name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{
 			Object: map[string]interface{}{
-				"apiVersion": "kuadrant.io/v1",
+				"apiVersion": "mcp.kuadrant.io/v1",
 				"kind":       "MCPServerRegistration",
 				"metadata": map[string]interface{}{
 					"name":      name,
@@ -69,28 +72,30 @@ var _ = Describe("reserved cluster identity (BR-INTEGRATION-065, #2792)", func()
 	}
 
 	It("UT-FLEET-2792-001 [BR-INTEGRATION-065, AC-4, SI-10]: rejects an Envoy AI Gateway Backend named with the reserved hub-local sentinel", func() {
-		_, err := registry.ExtractClusterInfo(buildBackend(registry.ReservedHubClusterID))
+		_, err := ExtractClusterInfo(buildBackend(ReservedHubClusterID))
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("reserved"))
+		Expect(errors.Is(err, ErrReservedClusterID)).To(BeTrue(),
+			"the typed sentinel must survive wrapping (no message-text matching)")
 	})
 
 	It("UT-FLEET-2792-002 [BR-INTEGRATION-065, AC-4, SI-10]: rejects an MCPServerRegistration named with the reserved hub-local sentinel", func() {
-		_, err := registry.ExtractKuadrantClusterInfo(buildRegistration(registry.ReservedHubClusterID))
+		_, err := extractKuadrantClusterInfo(buildRegistration(ReservedHubClusterID))
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("reserved"))
+		Expect(errors.Is(err, ErrReservedClusterID)).To(BeTrue(),
+			"the typed sentinel must survive wrapping (no message-text matching)")
 	})
 
 	It("UT-FLEET-2792-003 [BR-INTEGRATION-065]: accepts registrations whose names merely contain the sentinel as a substring", func() {
-		info, err := registry.ExtractClusterInfo(buildBackend("local-prod"))
+		info, err := ExtractClusterInfo(buildBackend("local-prod"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(info.ID).To(Equal("local-prod"))
 
-		kuadrantInfo, kuadrantErr := registry.ExtractKuadrantClusterInfo(buildRegistration("locally-managed"))
+		kuadrantInfo, kuadrantErr := extractKuadrantClusterInfo(buildRegistration("locally-managed"))
 		Expect(kuadrantErr).NotTo(HaveOccurred())
 		Expect(kuadrantInfo.ID).To(Equal("locally-managed"))
 	})
 
 	It("UT-FLEET-2792-004 [#2792]: exports the sentinel matching the AF hub-local identity exactly", func() {
-		Expect(registry.ReservedHubClusterID).To(Equal("local"))
+		Expect(ReservedHubClusterID).To(Equal("local"))
 	})
 })

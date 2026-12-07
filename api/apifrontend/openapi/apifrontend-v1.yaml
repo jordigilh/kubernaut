@@ -1440,13 +1440,13 @@ components:
       required: true
       description: Explicit cluster identity. `local` is the reserved identity
         for the hub cluster (DD-AF-018/DD-AF-022) and is supported for list and
-        policy-scope reads, while non-local identities are gateway-MCP-CRD-
-        derived names served for exact reads and — with a granted non-local
-        namespace-list SAR — for managed-resource lists dispatched to FMC. The
-        cluster identity is required (an empty value is rejected), and a fleet
-        registration named `local` is rejected fail-closed by the fleet
-        registry/read path rather than aliased onto the hub-local identity
-        space (#2792)
+        policy-scope reads, while non-local identities are names derived from
+        the gateway MCP server CRDs, served for exact reads and — with a
+        granted non-local namespace-list SAR — for managed-resource lists
+        dispatched to FMC. The cluster identity is required (an empty value is
+        rejected), and a fleet registration named `local` is rejected
+        fail-closed by the fleet registry/read path rather than aliased onto
+        the hub-local identity space (#2792)
       schema:
         type: string
         minLength: 1

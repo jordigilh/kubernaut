@@ -97,7 +97,11 @@ func ResolveSession(static *mcp.ClientSession, provider SessionProvider) (*mcp.C
 }
 
 func (f *mcpReaderFactory) ReaderFor(ctx context.Context, clusterID string) (client.Reader, error) {
-	if clusterID == "" {
+	// The reserved hub-local sentinel identifies the hub cluster in every
+	// mode (issue #2792, DD-AF-022): resolve it with the local client, never
+	// through the gateway — the gateway lane cannot reach the hub and an
+	// unprefixed tool call would be ambiguous.
+	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
 		return f.localClient, nil
 	}
 

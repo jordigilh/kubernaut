@@ -278,6 +278,36 @@ var _ = Describe("PrometheusAdapter — Fleet remote owner chain (P1)", func() {
 		})
 	})
 
+	It("UT-GW-2792-001 [BR-INTEGRATION-065, AC-4, #2792]: local mode fails closed for a non-hub cluster attribution instead of fingerprinting hub objects", func() {
+		localResolver := &stubOwnerResolver{
+			ownerKind: "Deployment",
+			ownerName: "local-nginx",
+		}
+		adapter := adapters.NewPrometheusAdapter(localResolver, nil, logr.Discard())
+
+		_, err := adapter.Parse(ctx, buildAlertPayload("prod-east"))
+		Expect(err).To(HaveOccurred(),
+			"a fleet-cluster alert must not be owner-resolved against the hub cluster in local mode")
+		Expect(err.Error()).To(ContainSubstring("prod-east"))
+	})
+
+	It("UT-GW-2792-002 [BR-INTEGRATION-065, AC-4, #2792]: fleet mode resolves the reserved hub-local sentinel with the local resolver, never the gateway", func() {
+		localResolver := &stubOwnerResolver{
+			ownerKind: "Deployment",
+			ownerName: "local-nginx",
+		}
+		adapter := adapters.NewPrometheusAdapter(localResolver, registry, logr.Discard())
+		adapter.SetReaderFactory(&fleettest.StubReaderFactory{
+			Readers: map[string]client.Reader{}, // no fleet reader for any ID
+		})
+
+		signal, err := adapter.Parse(ctx, buildAlertPayload("local"))
+		Expect(err).ToNot(HaveOccurred(),
+			"the reserved hub-local sentinel identifies the hub in every mode")
+		Expect(signal.Resource.Name).To(Equal("local-nginx"),
+			"the reserved sentinel must resolve ownership with the local resolver")
+	})
+
 	// Issue #2362: AlertManager groups by alertname by default, so `cluster`
 	// never reaches commonLabels even when the firing alert carries it --
 	// the adapter must fall back to the per-alert label instead of

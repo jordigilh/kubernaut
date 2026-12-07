@@ -26,6 +26,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
@@ -72,6 +73,12 @@ var _ = Describe("K8sEnricher Cluster Classification Labels (BR-FLEET-003, #1511
 
 		e := enricher.NewK8sEnricher(fakeClient, nil, zap.New(zap.UseDevMode(true)), newMetrics(), 5*time.Second, 30*time.Second)
 		e.SetClusterRegistry(querier)
+		// #2792: a fleet-cluster signal requires a reader factory (fail-closed
+		// otherwise); these tests exercise classification labels, so the stub
+		// routes the remote read to the same fake client.
+		e.SetReaderFactory(&fleettest.StubReaderFactory{
+			Readers: map[string]client.Reader{"prod-east-1": fakeClient},
+		})
 
 		signal := &signalprocessingv1.SignalData{
 			ClusterID: "prod-east-1",
@@ -96,6 +103,11 @@ var _ = Describe("K8sEnricher Cluster Classification Labels (BR-FLEET-003, #1511
 		fakeClient := fake.NewClientBuilder().WithScheme(localScheme).Build()
 		e := enricher.NewK8sEnricher(fakeClient, nil, zap.New(zap.UseDevMode(true)), newMetrics(), 5*time.Second, 30*time.Second)
 		e.SetClusterRegistry(querier)
+		// #2792: a fleet-cluster signal requires a reader factory
+		// (fail-closed otherwise); see UT-SP-1511-002a.
+		e.SetReaderFactory(&fleettest.StubReaderFactory{
+			Readers: map[string]client.Reader{"unregistered-cluster": fakeClient},
+		})
 
 		signal := &signalprocessingv1.SignalData{
 			ClusterID: "unregistered-cluster",

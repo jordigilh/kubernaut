@@ -287,13 +287,6 @@ func (w *KuadrantRegistry) emit(event ClusterEvent) {
 }
 
 // extractKuadrantClusterInfo builds ClusterInfo from a Kuadrant MCPServerRegistration.
-// ExtractKuadrantClusterInfo extracts ClusterInfo from an unstructured
-// Kuadrant MCPServerRegistration CRD. A registration whose name is the
-// reserved hub-local sentinel is rejected fail-closed (issue #2792).
-func ExtractKuadrantClusterInfo(u *unstructured.Unstructured) (ClusterInfo, error) {
-	return extractKuadrantClusterInfo(u)
-}
-
 func extractKuadrantClusterInfo(u *unstructured.Unstructured) (ClusterInfo, error) {
 	name := u.GetName()
 	if name == "" {

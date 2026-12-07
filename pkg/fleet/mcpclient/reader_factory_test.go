@@ -27,6 +27,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
 )
@@ -48,6 +49,24 @@ import (
 // stream: exceeded 5 retries without progress" after the underlying session
 // died mid-lifetime, even though the MCP Gateway and kube-mcp-server both
 // stayed healthy throughout.
+var _ = Describe("mcpReaderFactory.ReaderFor reserved hub-local identity (#2792)", func() {
+	It("UT-FLEET-2792-005 [BR-INTEGRATION-054, AC-4]: resolves the reserved hub-local sentinel with the local client, never through the gateway", func() {
+		// No session and no session provider: any gateway-lane resolution
+		// would fail with "MCP session not available". The reserved sentinel
+		// must short-circuit to the local client instead (here nil, matching
+		// the constructed factory) without touching the gateway lane.
+		factory := mcpclient.NewMCPReaderFactory(nil, nil)
+
+		_, err := factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
+		Expect(err).ToNot(HaveOccurred(),
+			"the reserved hub-local sentinel must never consult the gateway lane")
+
+		_, err = factory.ReaderFor(context.Background(), "prod-east")
+		Expect(err).To(HaveOccurred(),
+			"a fleet cluster identity still requires the gateway lane (control assertion)")
+	})
+})
+
 var _ = Describe("mcpReaderFactory.ReaderFor reconnect-on-failure (issue #2317 gap)", func() {
 	var ctx context.Context
 

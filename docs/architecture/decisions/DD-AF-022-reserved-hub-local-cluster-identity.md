@@ -53,9 +53,21 @@ registry/read path.
      previous behavior — hub client for *any* ClusterID — was the fail-open
      class #2792 prohibits (previously asserted by UT-FLEET-RF-002, now
      inverted).
-   - The remediation routing engine logs the RemediationRequest's actual
-     cluster identity, labeling an empty (hub) identity explicitly instead of
-     fabricating the sentinel.
+   - The same reservation applies on every production nil-factory lane: the
+     effectiveness monitor's `Reconciler.ReaderFor`, the remediation
+     orchestrator's `readerForHash`, and the SP `K8sEnricher` all fail closed
+     for a non-hub cluster identity when fleet federation is not configured,
+     instead of silently reading the hub cluster for a fleet-routed target
+     (the wrong-cluster hazard the EM cmd wiring itself documents). The
+     Gateway's Prometheus adapter fails closed in local mode for an alert
+     carrying non-hub cluster attribution instead of fingerprinting hub
+     objects for a fleet-cluster alert; the reserved sentinel resolves with
+     the local resolver in every mode. `mcpclient.ReaderFor` short-circuits
+     the reserved sentinel to the local client so the kubectl tool lane never
+     dispatches an unprefixed gateway call for the hub identity.
+   - The remediation routing engine and the AF scope-check helper log the
+     request's actual cluster identity, labeling an empty (hub) identity
+     explicitly instead of fabricating the sentinel.
 4. **Persisted-record attribution (kept, made explicit).** An empty
    `AIAnalysis.Spec.ClusterID` is the CRD contract for "this record targets
    the hub cluster". `policyread.identityFromAI` and `historyKey` therefore
@@ -108,3 +120,12 @@ registry/read path.
 - `IT-AF-2792-001` — handler dispatch path returns 400 for the sentinel.
 - `UT-FLEET-RF-002` (inverted) / `UT-FLEET-RF-005` — local reader factory
   fail-close and reserved-sentinel acceptance.
+- `UT-EM-2792-001..004` — effectiveness monitor nil-factory fail-close and
+  reserved-sentinel hub reads.
+- `UT-RO-2792-001..003` — remediation orchestrator hash-capture nil-factory
+  fail-close.
+- `UT-SP-2792-001/002` — SP enricher fleet-signal fail-close and
+  reserved-sentinel hub enrichment.
+- `UT-GW-2792-001/002` — Gateway local-mode fail-close for non-hub cluster
+  attribution; fleet-mode reserved-sentinel local resolution.
+- `UT-FLEET-2792-005` — MCP reader factory reserved-sentinel short-circuit.

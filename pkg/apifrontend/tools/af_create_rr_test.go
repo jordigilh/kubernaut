@@ -1244,7 +1244,7 @@ var _ = Describe("HandleCreateRR (#1282 refactor)", func() {
 				"the label lecture misleads when the label may already exist on a spoke")
 		})
 
-		It("UT-AF-2362-002: nil lister keeps the legacy local message byte-for-byte", func() {
+		It("UT-AF-2362-002: nil lister keeps the local message byte-for-byte (hub label updated by #2792)", func() {
 			tc := newTypedFakeClient()
 			_, err := tools.HandleCreateRR(context.Background(), &tools.ToolDeps{
 				Client:       tc,
@@ -1257,7 +1257,9 @@ var _ = Describe("HandleCreateRR (#1282 refactor)", func() {
 			}, "carol")
 			Expect(err).To(HaveOccurred())
 			Expect(errors.Is(err, tools.ErrResourceNotManaged)).To(BeTrue())
-			Expect(err.Error()).To(ContainSubstring("(cluster=local)"))
+			// #2792: an empty cluster identity is the hub, labeled explicitly
+			// instead of fabricating the hub-local sentinel as a fleet identity.
+			Expect(err.Error()).To(ContainSubstring("(cluster=hub (empty cluster id))"))
 			Expect(err.Error()).To(ContainSubstring("Add label kubernaut.ai/managed=true"))
 		})
 

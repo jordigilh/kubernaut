@@ -31,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/gateway/middleware"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/k8s/ownerchain"
@@ -132,13 +133,24 @@ func (a *PrometheusAdapter) SetReaderFactory(rf readerFactory) {
 }
 
 // resolverForCluster returns the appropriate owner resolver for the given clusterID.
-// In local mode (no readerFactory), alert cluster attribution is ignored and
-// the local resolver is always used. In Fleet mode, an explicit registered
-// clusterID is required and every resolver is created through the MCP Gateway.
+// In local mode (no readerFactory), only hub-local signals (empty or the
+// reserved sentinel) use the local resolver — an alert carrying any other
+// cluster attribution fails closed rather than fingerprinting hub-cluster
+// objects for a fleet-cluster alert (#2792, DD-AF-022). In Fleet mode, an
+// explicit registered clusterID is required and every resolver is created
+// through the MCP Gateway.
 // On error, it returns an error rather than selecting the local resolver.
 func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID string) (types.OwnerResolver, error) {
-	if a.readerFactory == nil {
+	if clusterID == fleet.ReservedHubClusterID {
+		// The reserved hub-local sentinel identifies the hub cluster in every
+		// mode; resolve it with the local resolver, never the gateway.
 		return a.ownerResolver, nil
+	}
+	if a.readerFactory == nil {
+		if clusterID == "" {
+			return a.ownerResolver, nil
+		}
+		return nil, fmt.Errorf("alert carries cluster attribution %q but fleet mode is disabled; refusing hub-cluster owner resolution for a fleet-cluster alert", clusterID)
 	}
 	if clusterID == "" {
 		return nil, errors.New("cluster ID required when fleet mode is enabled")

@@ -59,6 +59,7 @@ var _ = Describe("reserved hub-local identity (BR-API-021, #2792)", func() {
 		detail, err := svc.GetCluster(context.Background(), user2792("alice"), "local")
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, clusterread.ErrInvalidClusterID)).To(BeTrue())
+		Expect(err.Error()).To(ContainSubstring("reserved"))
 		Expect(detail.State).To(Equal(inventory.StateUnavailable))
 	})
 
@@ -76,6 +77,8 @@ var _ = Describe("reserved hub-local identity (BR-API-021, #2792)", func() {
 
 		page, err := svc.ListClusters(context.Background(), user2792("alice"))
 		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, registry.ErrReservedClusterID)).To(BeTrue(),
+			"the typed sentinel must survive StateError wrapping (no message-text matching)")
 		Expect(err.Error()).To(ContainSubstring("reserved"))
 		Expect(page.State).To(Equal(inventory.StateUnavailable))
 	})

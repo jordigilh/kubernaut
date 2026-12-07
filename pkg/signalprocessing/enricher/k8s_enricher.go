@@ -164,7 +164,14 @@ func (e *K8sEnricher) Enrich(ctx context.Context, signal *signalprocessingv1alph
 // Extracted from Enrich (BR-FLEET-003, #1511) -- pure code motion so the new
 // cluster-label population step applies uniformly to every return path.
 func (e *K8sEnricher) enrichByKind(ctx context.Context, signal *signalprocessingv1alpha1.SignalData) (*signalprocessingv1alpha1.KubernetesContext, error) {
-	if signal.ClusterID != "" && e.readerFactory != nil {
+	if signal.ClusterID != "" && signal.ClusterID != fleet.ReservedHubClusterID {
+		if e.readerFactory == nil {
+			// #2792 (DD-AF-022): a fleet-cluster signal must never be
+			// enriched against the hub cluster. Fail closed — the SP
+			// controller records EnrichmentComplete=False, an audit event and
+			// a Warning K8s event for this outcome.
+			return nil, fmt.Errorf("signal carries cluster %q but no fleet reader factory is configured; refusing hub-cluster enrichment for a fleet-cluster signal", signal.ClusterID)
+		}
 		return e.enrichRemote(ctx, signal)
 	}
 
