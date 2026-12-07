@@ -1023,10 +1023,10 @@ var _ = Describe("Console execution read review-round-1 scenarios", func() {
 		deps.Assessments = &stubAssessmentSource{assessments: []eav1alpha1.EffectivenessAssessment{
 			*newEA("ea-rr-we-demo-01", func(ea *eav1alpha1.EffectivenessAssessment) {
 				ea.Status.Components = eav1alpha1.EAComponents{
-					HealthAssessed: true,
-					HealthScore:    &zero,
-					AlertAssessed:  true,
-					AlertScore:     &one,
+					HealthAssessed:  true,
+					HealthScore:     &zero,
+					AlertAssessed:   true,
+					AlertScore:      &one,
 				}
 			}),
 		}}

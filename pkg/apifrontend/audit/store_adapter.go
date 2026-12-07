@@ -905,10 +905,6 @@ func buildSeverityTriageFailedPayload(e *Event) ogenclient.AuditEventRequestEven
 	if v := detailStr(d, "failed_tier"); v != "" {
 		payload.FailedTier = ogenclient.NewOptString(v)
 	}
-	// #2787 (BR-AUDIT-005 / AU-3): the transport-vs-evidence discriminator
-	// must survive the typed adapter or it is discarded before persistence.
-	// Guarded form (A2A #1199 pattern): absent keys leave the OptStrings
-	// unset — NewOptString("") would be Set with an empty value.
 	if v := detailStr(d, "tiers_eligible"); v != "" {
 		payload.TiersEligible = ogenclient.NewOptString(v)
 	}

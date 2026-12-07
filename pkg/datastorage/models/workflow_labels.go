@@ -379,3 +379,4 @@ func (m *MandatoryLabels) Scan(value interface{}) error {
 func (m MandatoryLabels) Value() (driver.Value, error) {
 	return json.Marshal(m)
 }
+

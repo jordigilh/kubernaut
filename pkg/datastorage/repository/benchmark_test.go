@@ -27,16 +27,16 @@ import (
 
 func benchmarkAuditEventBaseline() *AuditEvent {
 	ev := AuditEvent{
-		EventID:           uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
-		EventTimestamp:    time.Date(2025, 3, 14, 15, 9, 26, 0, time.UTC),
-		EventDate:         DateOnly(time.Date(2025, 3, 14, 0, 0, 0, 0, time.UTC)),
-		EventType:         "gateway.signal.received",
-		Version:           "1.0",
-		EventCategory:     "gateway",
-		EventAction:       "signal_received",
-		EventOutcome:      "success",
-		CorrelationID:     "bench-correlation-" + uuid.New().String(),
-		EventHash:         "deadbeefcafebabedeadbeefcafebabedeadbeefcafebabedeadbeefcafebabe",
+		EventID:        uuid.MustParse("6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+		EventTimestamp: time.Date(2025, 3, 14, 15, 9, 26, 0, time.UTC),
+		EventDate:      DateOnly(time.Date(2025, 3, 14, 0, 0, 0, 0, time.UTC)),
+		EventType:      "gateway.signal.received",
+		Version:        "1.0",
+		EventCategory:  "gateway",
+		EventAction:    "signal_received",
+		EventOutcome:   "success",
+		CorrelationID:  "bench-correlation-" + uuid.New().String(),
+		EventHash:      "deadbeefcafebabedeadbeefcafebabedeadbeefcafebabedeadbeefcafebabe",
 		PreviousEventHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde",
 		EventData: map[string]interface{}{
 			"signal_name":       "BenchSignal",
