@@ -90,8 +90,10 @@ rejection, fail-closed states, typed audit events, OpenAPI as source of truth).
    existing grant to disclose Rego source text.
 8. **Audit.** One typed `apifrontend.console.policy_context_read` event per
    authenticated read outcome (success/forbidden/unavailable), carrying result
-   state, cluster identity and request attribution only — never policy text or
-   case ids (AU-2/AU-3; CC7.2 failure classification).
+   state, request attribution only — never policy text or
+   case ids, and no `cluster_id`: the read has no cluster dimension, so
+   recording one would fabricate an identity (#2793)
+   (AU-2/AU-3; CC7.2 failure classification).
 9. **Read budget.** The evaluation projection traverses the AIAnalysis
    collection in bounded pages under the 15 s operation timeout. Unlike the
    inventory/policy-scope reads it cannot short-circuit on an empty page, so it
