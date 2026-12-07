@@ -88,7 +88,7 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 		// and orphaning the colliding resource. The recorder's EventCorrelator
 		// rate-limits the repeated warning.
 		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
-			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonWorkflowValidationFailed,
+			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonFleetExecutionWait,
 				fmt.Sprintf("Execution resource exists but fleet execution is disabled; requeuing: %v", clientErr))
 			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 		}

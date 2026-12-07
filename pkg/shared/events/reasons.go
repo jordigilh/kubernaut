@@ -113,6 +113,12 @@ const (
 	// or an existing one is adopted.
 	EventReasonPipelineRunCreated = "PipelineRunCreated"
 
+	// EventReasonFleetExecutionWait is emitted when a WorkflowExecution with
+	// an existing (or possibly existing) execution backend requeues because
+	// fleet execution is disabled (#2792): the wait is bounded and resolves
+	// once fleet access returns.
+	EventReasonFleetExecutionWait = "FleetExecutionWait"
+
 	// EventReasonWorkflowCompleted is emitted when the workflow execution
 	// succeeds (Job/PipelineRun completed successfully).
 	EventReasonWorkflowCompleted = "WorkflowCompleted"

@@ -619,11 +619,14 @@ func (r *WorkflowExecutionReconciler) handleCreateAlreadyExists(ctx context.Cont
 		// #2792 (DD-AF-022): dispatch evidence exists (this branch follows a
 		// create attempt), so the fleet-disabled class requeues at the
 		// bounded cadence — the caller always sets shouldReturn=true, so the
-		// requeue cadence is honored.
+		// requeue cadence is honored. Non-fleet client errors surface as the
+		// wrapped error rather than falling into the generic Unknown mark
+		// with the cause omitted.
 		if _, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID); clientErr != nil {
 			if errors.Is(clientErr, fleet.ErrFleetDisabled) {
 				return &weexecutor.CreateResult{}, ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 			}
+			return &weexecutor.CreateResult{}, ctrl.Result{}, fmt.Errorf("get execution client for Job collision classification: %w", clientErr)
 		}
 		originalWFE := r.getOriginalWFEFromJob(ctx, wfe.Spec.ClusterID, resourceName)
 		if originalWFE != "" && originalWFE != wfe.Name {

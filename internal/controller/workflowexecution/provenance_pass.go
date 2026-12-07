@@ -44,8 +44,7 @@ import (
 // ExecutionRef nor the ConditionExecutionCreationAttempted evidence, so a
 // fleet-disabled reconcile after the upgrade could terminal-mark a WFE whose
 // backend is still running and let finalization skip backend cleanup. The
-// pass runs once per replica BEFORE the manager starts (so the cached client
-// is never touched — it would deadlock pre-informer-sync) and, for every
+// pass runs once per replica BEFORE the manager starts and, for every
 // Pending WFE in the controller namespace without evidence, probes the
 // execution resource:
 //
@@ -58,23 +57,29 @@ import (
 //     a RemediationRequestRef UID) → skip and log: the reconcile lane
 //     surfaces the same error per WFE and must not brick startup.
 //
-// Only pass-level infrastructure errors (List / re-get / status-write
-// failures) fail startup. The pass is idempotent across replicas: every
-// stamp re-gets the WFE, re-checks the evidence, and writes through the
-// status subresource with conflict retry. Post-stamp reconciliation is
+// hubClient MUST be an uncached direct client (client.New over the manager
+// config): the manager's cached client reads empty informer stores before
+// mgr.Start, silently answering NotFound for existing hub backends. The
+// clientFactory serves remote identities only. Only pass-level
+// infrastructure errors (List failures) fail startup; per-WFE write
+// failures — including conflict-retry exhaustion under a rolling upgrade —
+// are skipped and logged, restoring prior behavior for that one WFE. The
+// pass is idempotent across replicas. Post-stamp reconciliation is
 // triggered by the execution-resource watches' initial-sync Create events
 // and the RemediationRequest watch — status-only writes are filtered by the
 // generation predicate by design.
 func RunStartupProvenancePass(
 	ctx context.Context,
 	cfg *rest.Config,
+	hubClient client.Client,
 	clientFactory weexecutor.ClientFactory,
 	executionNamespace string,
 	controllerNS string,
 	logger logr.Logger,
 ) error {
-	// A direct (non-cached) client: mgr.GetClient()/StatusManager deadlock
-	// before informer sync (#2792 plan review, blocker).
+	// A direct (non-cached) client for the pass's own reads/writes:
+	// mgr.GetClient()/StatusManager deadlock or misanswer before informer
+	// sync (#2792 plan review, blocker).
 	runtimeScheme := runtime.NewScheme()
 	if err := workflowexecutionv1alpha1.AddToScheme(runtimeScheme); err != nil {
 		return fmt.Errorf("startup provenance pass scheme: %w", err)
@@ -103,7 +108,7 @@ func RunStartupProvenancePass(
 		}
 		for i := range list.Items {
 			wfe := &list.Items[i]
-			outcome, reason := provenanceOutcomeForWFE(ctx, clientFactory, executionNamespace, wfe, logger)
+			outcome, reason := provenanceOutcomeForWFE(ctx, hubClient, clientFactory, executionNamespace, wfe, logger)
 			switch outcome {
 			case provenanceSkip:
 				skipped++
@@ -111,9 +116,16 @@ func RunStartupProvenancePass(
 				// Backend-less: nothing to do.
 			default:
 				if stampErr := stampProvenanceUnknown(ctx, directClient, wfe, reason); stampErr != nil {
-					return fmt.Errorf("startup provenance pass stamp %s/%s: %w", wfe.Namespace, wfe.Name, stampErr)
+					// Per-WFE write failure — including conflict-retry
+					// exhaustion under a rolling upgrade — must not block
+					// the replica: skip and log, restoring prior behavior
+					// for that one WFE (#2792 implementation review).
+					logger.Error(stampErr, "Startup provenance pass: could not stamp WFE; leaving it to the reconcile lane",
+						"wfe", wfe.Name, "namespace", wfe.Namespace)
+					skipped++
+				} else {
+					stamped++
 				}
-				stamped++
 			}
 		}
 		continueToken = list.Continue
@@ -134,11 +146,44 @@ const (
 	provenanceStamp
 )
 
+// acquireProbeClient resolves the client to probe one WFE's backend with:
+// hub identities probe through the uncached hubClient; remote identities
+// through the ClientFactory. Returns (nil, outcome, reason) when the
+// classification is already decided (fleet-disabled or transient stamp).
+func acquireProbeClient(
+	ctx context.Context,
+	hubClient client.Client,
+	clientFactory weexecutor.ClientFactory,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	logger logr.Logger,
+) (weexecutor.ExecutorClient, provenanceOutcome, string) {
+	if wfe.Spec.ClusterID == "" || wfe.Spec.ClusterID == fleet.ReservedHubClusterID {
+		return hubClient, provenanceNoStamp, ""
+	}
+	factoryClient, clientErr := clientFactory.ClientFor(ctx, wfe.Spec.ClusterID)
+	if clientErr != nil {
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			return nil, provenanceStamp, "FleetDisabledAtStartup"
+		}
+		// Transient gateway/session error: stamping is conservative (it
+		// only converts terminal-marking into a bounded requeue and
+		// resolves correctly once the gateway returns), but the error
+		// itself must be observable.
+		logger.Error(clientErr, "Startup provenance pass: transient probe failure; stamping conservatively",
+			"wfe", wfe.Name, "namespace", wfe.Namespace, "clusterID", wfe.Spec.ClusterID)
+		return nil, provenanceStamp, "ProbeFailedAtStartup"
+	}
+	return factoryClient, provenanceNoStamp, ""
+}
+
 // provenanceOutcomeForWFE classifies one WFE for the pass. It performs no
 // writes; the caller owns idempotent stamping. The returned reason names the
-// probe outcome in the stamped condition.
+// probe outcome in the stamped condition. Hub identities probe through the
+// uncached hubClient (the cached manager client reads empty informer stores
+// pre-Start); remote identities probe through the ClientFactory.
 func provenanceOutcomeForWFE(
 	ctx context.Context,
+	hubClient client.Client,
 	clientFactory weexecutor.ClientFactory,
 	executionNamespace string,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
@@ -171,15 +216,9 @@ func provenanceOutcomeForWFE(
 			"wfe", wfe.Name, "namespace", wfe.Namespace, "reason", resolveErr.Error())
 		return provenanceSkip, ""
 	}
-	executionClient, clientErr := clientFactory.ClientFor(ctx, wfe.Spec.ClusterID)
-	if clientErr != nil {
-		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
-			return provenanceStamp, "FleetDisabledAtStartup"
-		}
-		// Transient gateway/session error: stamping is conservative (it only
-		// converts terminal-marking into a bounded requeue and resolves
-		// correctly once the gateway returns).
-		return provenanceStamp, "ProbeFailedAtStartup"
+	probeClient, clientOutcome, clientReason := acquireProbeClient(ctx, hubClient, clientFactory, wfe, logger)
+	if clientOutcome == provenanceStamp {
+		return clientOutcome, clientReason
 	}
 	var probe client.Object
 	switch wfe.Spec.WorkflowRef.ExecutionEngine {
@@ -194,7 +233,7 @@ func provenanceOutcomeForWFE(
 	default:
 		return provenanceSkip, ""
 	}
-	if getErr := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: executionNamespace}, probe); getErr != nil {
+	if getErr := probeClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: executionNamespace}, probe); getErr != nil {
 		if apierrors.IsNotFound(getErr) {
 			return provenanceNoStamp, ""
 		}

@@ -82,19 +82,15 @@ func (notFoundProbeClient) Delete(_ context.Context, _ client.Object, _ ...clien
 	return nil
 }
 
-// passFactory models the deployment modes under test: hub identities route
-// to the real local client (the production routing behavior for hub probes);
-// remote identities either fail with the permanent fleet-disabled class or
-// answer NotFound, per fleetEnabled.
+// passFactory models the deployment modes under test for REMOTE identities
+// (hub identities probe through the pass's explicit uncached hubClient, as
+// in production): remote identities either fail with the permanent
+// fleet-disabled class or answer NotFound, per fleetEnabled.
 type passFactory struct {
-	local        client.Client
 	fleetEnabled bool
 }
 
 func (f *passFactory) ClientFor(_ context.Context, clusterID string) (weexecutor.ExecutorClient, error) {
-	if clusterID == "" || clusterID == fleet.ReservedHubClusterID {
-		return f.local, nil
-	}
 	if !f.fleetEnabled {
 		return nil, fmt.Errorf("cluster %q is not executable: %w", clusterID, fleet.ErrFleetDisabled)
 	}
@@ -189,8 +185,8 @@ var _ = Describe("WFE startup provenance pass (#2792, DD-AF-022)", func() {
 		Expect(direct.Create(ctx, pr)).To(Succeed())
 
 		// Fleet-disabled deployment: the T6 upgrade scenario.
-		factory := &passFactory{local: direct, fleetEnabled: false}
-		Expect(wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), factory, passExecutionNS, passControllerNS, zap.New(zap.UseDevMode(true)))).To(Succeed())
+		factory := &passFactory{fleetEnabled: false}
+		Expect(wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), direct, factory, passExecutionNS, passControllerNS, zap.New(zap.UseDevMode(true)))).To(Succeed())
 
 		Expect(stampedCondition(fleetDisabledWFE.Name)).NotTo(BeNil(),
 			"the fleet-disabled remote WFE (upgrade scenario) is stamped")
@@ -215,8 +211,8 @@ var _ = Describe("WFE startup provenance pass (#2792, DD-AF-022)", func() {
 		ctx := context.Background()
 		remoteWFE := newWFE("wfe-pass-remote-probe", "prod-east", "tekton")
 
-		factory := &passFactory{local: direct, fleetEnabled: true}
-		Expect(wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), factory, passExecutionNS, passControllerNS, zap.New(zap.UseDevMode(true)))).To(Succeed())
+		factory := &passFactory{fleetEnabled: true}
+		Expect(wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), direct, factory, passExecutionNS, passControllerNS, zap.New(zap.UseDevMode(true)))).To(Succeed())
 
 		Expect(stampedCondition(remoteWFE.Name)).To(BeNil(),
 			"fleet enabled and the probe proved NotFound: no stamp, the WFE keeps its normal terminal-mark semantics")
@@ -225,13 +221,13 @@ var _ = Describe("WFE startup provenance pass (#2792, DD-AF-022)", func() {
 	It("IT-WE-2792-004c [BR-FLEET-054, AC-4]: the pass is idempotent across concurrent replicas", func() {
 		ctx := context.Background()
 		target := newWFE("wfe-pass-concurrent", "prod-east", "tekton")
-		factory := &passFactory{local: direct, fleetEnabled: false}
+		factory := &passFactory{fleetEnabled: false}
 		logger := zap.New(zap.UseDevMode(true))
 
 		done := make(chan error, 2)
 		for i := 0; i < 2; i++ {
 			go func() {
-				done <- wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), factory, passExecutionNS, passControllerNS, logger)
+				done <- wecontroller.RunStartupProvenancePass(ctx, mgr.GetConfig(), direct, factory, passExecutionNS, passControllerNS, logger)
 			}()
 		}
 		Expect(<-done).To(Succeed())

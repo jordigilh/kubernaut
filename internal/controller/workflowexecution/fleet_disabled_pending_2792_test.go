@@ -70,6 +70,40 @@ func (e *fleetDisabledCreateExecutor2792) Cleanup(_ context.Context, _ *workflow
 
 func (e *fleetDisabledCreateExecutor2792) Engine() string { return "tekton" }
 
+// workingClientFactory2792 returns a no-op ExecutorClient so a flow's client
+// check passes and the executor's Create failure is what gets classified.
+type workingClientFactory2792 struct{}
+
+func (workingClientFactory2792) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
+	return noOpExecutorClient2792{}, nil
+}
+
+// plainErrorClientFactory2792 returns a plain (non-fleet) error, proving the
+// job collision branch surfaces transient client errors with their cause.
+type plainErrorClientFactory2792 struct{}
+
+func (plainErrorClientFactory2792) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
+	return nil, errors.New("MCP session not available (gateway disconnected)")
+}
+
+type noOpExecutorClient2792 struct{}
+
+func (noOpExecutorClient2792) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return nil
+}
+
+func (noOpExecutorClient2792) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	return nil
+}
+
+func (noOpExecutorClient2792) Create(_ context.Context, _ client.Object, _ ...client.CreateOption) error {
+	return nil
+}
+
+func (noOpExecutorClient2792) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
+	return nil
+}
+
 // recordingAuditStore2792 is a minimal in-memory pkg/audit.AuditStore so the
 // mandatory workflow.failed event (ADR-032) can be recorded in-process.
 type recordingAuditStore2792 struct {
@@ -263,6 +297,42 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		var createGot workflowexecutionv1alpha1.WorkflowExecution
 		Expect(createClient.Get(ctx, client.ObjectKeyFromObject(createWFE), &createGot)).To(Succeed())
 		Expect(createGot.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending))
+
+		By("job collision-branch site: fleet-disabled requeues; non-fleet errors surface wrapped")
+		jobWFE := newWFE("wfe-2792-011-job-branch")
+		jobWFE.Spec.WorkflowRef.ExecutionEngine = executionEngineJob
+		jobReconciler, _ := build(jobWFE)
+		jobCreateResult, jobResult, jobErr := jobReconciler.handleCreateAlreadyExists(ctx, jobWFE, "wfe-2792-011-job-branch-job", errors.New("already exists"))
+		Expect(jobErr).NotTo(HaveOccurred())
+		Expect(jobCreateResult).NotTo(BeNil())
+		Expect(jobResult.RequeueAfter).To(Equal(configWaitFleetRestored),
+			"the job collision branch requeues on the fleet-disabled class (caller sets shouldReturn=true)")
+
+		By("job collision-branch site: a non-fleet client error surfaces as the wrapped error, not the generic Unknown mark")
+		plainErrWFE := newWFE("wfe-2792-011-job-plain-err")
+		plainErrWFE.Spec.WorkflowRef.ExecutionEngine = executionEngineJob
+		plainErrReconciler, _ := build(plainErrWFE)
+		plainErrReconciler.ClientFactory = plainErrorClientFactory2792{}
+		_, _, plainErr := plainErrReconciler.handleCreateAlreadyExists(ctx, plainErrWFE, "wfe-2792-011-job-plain-err-job", errors.New("already exists"))
+		Expect(plainErr).To(MatchError(ContainSubstring("get execution client for Job collision classification")),
+			"the transient gateway error is surfaced with its cause, never swallowed into the Unknown mark")
+
+		By("replacement-create site: a Create failing fleet-disabled requeues with handled=true")
+		replaceCreateWFE := newWFE("wfe-2792-011-replace-create")
+		replaceCreateReconciler, _ := build(replaceCreateWFE)
+		// The client check must PASS (a working execution client), so the
+		// flow reaches exec.Create, which fails with the fleet-disabled class.
+		replaceCreateReconciler.ClientFactory = &workingClientFactory2792{}
+		replaceCreateReconciler.ExecutorRegistry = registry
+		foreignFailedPR := &tektonv1.PipelineRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreign-failed-pr", Namespace: "kubernaut-system"},
+		}
+		foreignFailedPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		replaceRes, replaceHandled, replaceCreateErr := replaceCreateReconciler.createReplacementPipelineRun(ctx, replaceCreateWFE, foreignFailedPR)
+		Expect(replaceCreateErr).NotTo(HaveOccurred())
+		Expect(replaceHandled).To(BeTrue())
+		Expect(replaceRes.RequeueAfter).To(Equal(configWaitFleetRestored),
+			"the replacement-create site requeues on the fleet-disabled class")
 	})
 
 	It("UT-WE-2792-008 [#2792, AC-4]: a fleet-disabled WFE with an ExecutionRef requeues at the bounded cadence instead of terminal-failing", func() {

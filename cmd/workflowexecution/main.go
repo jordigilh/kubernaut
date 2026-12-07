@@ -256,13 +256,17 @@ func run() int {
 	// localClientFactory (pre-fleet behavior).
 	clientFactory, fleetResilientClient := buildClientFactory(ctx, cfg, mgr.GetClient(), setupLog)
 
-	// #2792 (DD-AF-022) upgrade path: before the manager starts (the cached
-	// client is unusable pre-informer-sync), stamp every evidence-less
-	// Pending WFE whose backend cannot be proven absent, so a fleet-disabled
-	// reconcile after the upgrade never terminal-marks or skips cleanup for
-	// a WFE whose backend may still be running. Pass-level infrastructure
-	// errors fail startup; per-WFE defects are skipped and logged.
-	if err := workflowexecution.RunStartupProvenancePass(ctx, mgr.GetConfig(), clientFactory, cfg.Execution.Namespace, controllerNS, setupLog); err != nil {
+	// DD-AUDIT-002 + BR-FLEET-054: flush audit events and close the fleet
+	// MCP client on any exit path (including os.Exit via mgr.Start failure).
+	// Wired before the provenance pass below so the pass's early return also
+	// flushes (#2792 implementation review).
+	defer wireShutdownHooks(auditStore, fleetResilientClient, setupLog)()
+
+	// #2792 (DD-AF-022) upgrade path: before the manager starts, stamp every
+	// evidence-less Pending WFE whose backend cannot be proven absent, so a
+	// fleet-disabled reconcile after the upgrade never terminal-marks or
+	// skips cleanup for a WFE whose backend may still be running.
+	if err := runStartupProvenancePass(ctx, mgr, clientFactory, cfg.Execution.Namespace, controllerNS); err != nil {
 		setupLog.Error(err, "Startup provenance pass failed; refusing to start with the #2792 upgrade window open")
 		return 1
 	}
@@ -271,6 +275,8 @@ func run() int {
 	// unreachability via readyz (pod-wide), instead of the previous
 	// fail-open behavior of only logging an error.
 	fleetGate := wireFleetReadinessGate(ctx, fleetResilientClient, setupLog)
+	// #1553: stop the Fleet readiness gate's probe loop on shutdown.
+	defer fleetGate.Stop()
 
 	// #1985 / BR-AUDIT-005: fail closed on DataStorage unreachability via
 	// /readyz (pod-wide), unconditionally.
@@ -324,14 +330,6 @@ func run() int {
 	// Issue #875: Log level hot-reload via FileWatcher
 	stopLogLevelWatcher := wireLogLevelHotReload(ctx, configPath, atomicLevel, setupLog)
 	defer stopLogLevelWatcher()
-
-	// DD-AUDIT-002 + BR-FLEET-054: flush audit events and close the fleet
-	// MCP client on any exit path (including os.Exit via mgr.Start failure).
-	defer wireShutdownHooks(auditStore, fleetResilientClient, setupLog)()
-	// #1553: stop the Fleet readiness gate's probe loop on shutdown.
-	if fleetGate != nil {
-		defer fleetGate.Stop()
-	}
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctx); err != nil {
@@ -484,6 +482,27 @@ func wireTLS(ctx context.Context, cfg *weconfig.Config, logger logr.Logger, audi
 // what allows /readyz to recover once Fleet comes back. Callers should
 // Close() a non-nil client on shutdown. localClient is pre-built by the
 // caller (independently testable with a fake).
+// runStartupProvenancePass wires and runs the #2792 (DD-AF-022) upgrade-path
+// pass. The pass gets its own UNCACHED hub probe client — the manager's
+// cached client reads empty informer stores before mgr.Start, which would
+// silently answer NotFound for existing hub backends. Pass-level
+// infrastructure errors fail startup; per-WFE defects and write failures
+// are skipped and logged by the pass itself.
+func runStartupProvenancePass(ctx context.Context, mgr ctrl.Manager, clientFactory weexecutor.ClientFactory, executionNamespace, controllerNS string) error {
+	provenanceScheme := runtime.NewScheme()
+	if err := clientgoscheme.AddToScheme(provenanceScheme); err != nil {
+		return fmt.Errorf("startup provenance pass scheme: %w", err)
+	}
+	if err := tektonv1.AddToScheme(provenanceScheme); err != nil {
+		return fmt.Errorf("startup provenance pass tekton scheme: %w", err)
+	}
+	hubClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: provenanceScheme})
+	if err != nil {
+		return fmt.Errorf("startup provenance pass client: %w", err)
+	}
+	return workflowexecution.RunStartupProvenancePass(ctx, mgr.GetConfig(), hubClient, clientFactory, executionNamespace, controllerNS, setupLog)
+}
+
 func buildClientFactory(ctx context.Context, cfg *weconfig.Config, localClient client.Client, logger logr.Logger) (weexecutor.ClientFactory, *fleetclient.ResilientClient) {
 	if cfg.Fleet.Endpoint == "" {
 		return weexecutor.NewLocalClientFactory(localClient), nil
