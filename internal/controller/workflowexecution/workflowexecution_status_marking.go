@@ -520,6 +520,11 @@ func (r *WorkflowExecutionReconciler) markFailedInternal(
 
 		weconditions.SetExecutionCreated(wfe, false, conditionReason, conditionMessage)
 		weconditions.SetReady(wfe, false, weconditions.ReasonNotReady, "Workflow execution failed")
+		// #2792: a terminal transition resolves the startup provenance stamp
+		// (defense in depth: a stale ProvenanceUnknown on a terminal WFE
+		// would retain the finalizer under fleet-disabled). Inside the
+		// closure so the refetch cannot discard it.
+		clearExecutionProvenanceUnknown(wfe)
 
 		return nil
 	}); err != nil {

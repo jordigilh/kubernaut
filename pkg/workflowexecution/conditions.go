@@ -61,6 +61,15 @@ const (
 	// have failed after a backend was created.
 	ConditionExecutionCreationAttempted = "ExecutionCreationAttempted"
 
+	// ConditionExecutionProvenanceUnknown indicates the WFE predates the
+	// current controller's evidence scheme and could not be proven
+	// backend-less at startup (#2792 upgrade path): the startup provenance
+	// pass stamps it when the execution backend could not be probed (fleet
+	// disabled at boot, transient gateway error) or was found. Treated as
+	// backend-may-exist: the WFE is never terminal-marked on the
+	// fleet-disabled class and finalization keeps both backend safeguards.
+	ConditionExecutionProvenanceUnknown = "ExecutionProvenanceUnknown"
+
 	// ConditionExecutionRunning indicates the execution resource (PipelineRun or Job) is executing
 	// Phase Alignment: PhaseRunning
 	// Set when execution resource reports active/running status

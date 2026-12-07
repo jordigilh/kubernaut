@@ -109,10 +109,17 @@ revisiting either is an RO owner decision.
 **WFE lifecycle refinements (CodeRabbit review).** The pending-lane terminal
 `ConfigurationError` fires only when no execution backend can exist —
 neither an `ExecutionRef` nor the `ExecutionCreationAttempted` condition
-(set durably *before* executor Create) is present; either evidence keeps the
+(set durably *before* executor Create) nor the startup-pass
+`ExecutionProvenanceUnknown` stamp is present; any such evidence keeps the
 WFE nonterminal at an explicit one-minute requeue cadence (no error, so
 controller-runtime honors it) and the backend is adopted or cleaned up once
-fleet returns. `finalizePendingToRunning` persists the `ExecutionRef` and
+fleet returns. **Every post-evidence fleet-disabled site requeues the same
+way** — the collision lane (`HandleAlreadyExists` entry and both
+replacement sites) and the pending create-path sites: an AlreadyExists
+collision or a create attempt is itself dispatch evidence, so terminal-
+marking there would orphan a recoverable backend. The warning event on the
+collision-entry requeue is rate-limited by the recorder's EventCorrelator.
+`finalizePendingToRunning` persists the `ExecutionRef` and
 `ExecutionCreated` evidence while still Pending and *before* the mandatory
 started-audit write (DD-WE-009's status-then-audit ordering), so an
 audit-write failure no longer leaves an adoptable backend undetectable.
@@ -123,6 +130,32 @@ EM `failAssessment` decay condition resolution is a direct consequence of
 this change: the fleet-disabled terminal transition is a *new* terminal path
 through `failAssessment`, and BR-EM-012 requires every terminal transition
 to resolve an active `AlertDecayDetected` condition.
+
+**Upgrade provenance pass (CodeRabbit round 4).** A startup pass
+(`RunStartupProvenancePass`, `cmd/workflowexecution`, before the manager
+starts, once per replica, idempotent) closes the upgrade residual window
+for the tekton and job engines: every Pending WFE in the controller
+namespace without `ExecutionRef` or `ExecutionCreationAttempted` evidence
+is probed by resource name through the production `ClientFactory` —
+NotFound proves backend-less (no stamp; normal behavior preserved, so
+routine restarts of a fleet-enabled deployment are unaffected); found,
+fleet-disabled, or a transient gateway error stamps
+`ExecutionProvenanceUnknown` (backend-may-exist). The pass uses its own
+direct (non-cached) client — the cached client deadlocks pre-informer-sync
+— with a namespace-scoped paginated List, re-get + evidence re-check before
+each status-subresource write, and conflict retry. Per-WFE defects (legacy
+Job WFEs without a `RemediationRequestRef` UID) are skipped and logged;
+only pass-level infrastructure errors fail startup. Ansible is skipped (no
+K8s resource to probe — `ExecutionRef` is its only idempotency signal);
+that residual window is accepted risk. Post-stamp reconciliation is
+triggered by the execution-resource watches' initial-sync Create events and
+the RemediationRequest watch — status-only stamps are filtered by the
+generation predicate by design. The stamp is cleared (reason
+`ProvenanceResolved`) when positive evidence replaces it: the
+`ExecutionRef` writers and the shared terminal-mark funnel. In a
+fleet-disabled standalone deployment the stamp converts would-be-terminal
+misconfigurations into bounded one-minute requeues — conservative by
+design, and observable via the requeue events.
 
 **Residual windows (documented, accepted).** Two narrow interleavings can
 still leave a backend running without its WFE tracking it: (1) the
@@ -206,5 +239,15 @@ reintroduces the endless-requeue failure mode this change removes.
   Deduplicated classification.
 - `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
   transient factory errors (typed `ErrFleetReaderUnavailable`).
+- `UT-WE-2792-011` — every post-evidence fleet-disabled site (collision
+  entry, both replacement sites, the pending create path) requeues at the
+  bounded cadence with `handled=true` escaping the Deduplicated
+  classification; `UT-WE-2792-012` — the `ExecutionProvenanceUnknown` stamp
+  is backend-may-exist evidence and is cleared by positive evidence;
+  `IT-WE-2792-004a/b/c` — the startup provenance pass against a pre-Start
+  manager (stamp/no-stamp/skips, fleet-enabled probe, concurrent replicas).
+- The EM and SP integration suites route remote reads through the
+  production `mcpclient` factory against an in-process mock MCP gateway
+  (CodeRabbit no-mocks policy: real routing component, endpoint double).
 - `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:
   the sentinel maps to the empty hub identity before persistence.

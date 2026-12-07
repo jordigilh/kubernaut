@@ -26,11 +26,14 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/fleet"
@@ -48,6 +51,24 @@ type fleetDisabledClientFactory2792 struct{}
 func (f fleetDisabledClientFactory2792) ClientFor(_ context.Context, clusterID string) (weexecutor.ExecutorClient, error) {
 	return nil, fmt.Errorf("cluster %q is not executable: %w", clusterID, fleet.ErrFleetDisabled)
 }
+
+// fleetDisabledCreateExecutor2792 is an Executor double whose Create fails
+// with the fleet-disabled class, proving the create-path requeue site.
+type fleetDisabledCreateExecutor2792 struct{}
+
+func (e *fleetDisabledCreateExecutor2792) Create(_ context.Context, _ *workflowexecutionv1alpha1.WorkflowExecution, _ string, _ weexecutor.CreateOptions) (*weexecutor.CreateResult, error) {
+	return nil, fmt.Errorf("create execution resource: %w", fleet.ErrFleetDisabled)
+}
+
+func (e *fleetDisabledCreateExecutor2792) GetStatus(_ context.Context, _ *workflowexecutionv1alpha1.WorkflowExecution, _ string) (*weexecutor.ExecutionResult, error) {
+	return nil, nil
+}
+
+func (e *fleetDisabledCreateExecutor2792) Cleanup(_ context.Context, _ *workflowexecutionv1alpha1.WorkflowExecution, _ string) error {
+	return nil
+}
+
+func (e *fleetDisabledCreateExecutor2792) Engine() string { return "tekton" }
 
 // recordingAuditStore2792 is a minimal in-memory pkg/audit.AuditStore so the
 // mandatory workflow.failed event (ADR-032) can be recorded in-process.
@@ -158,48 +179,90 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		Expect(got.Status.FailureReason).To(Equal("ConfigurationError"))
 	})
 
-	It("UT-WE-2792-007 [BR-FLEET-054, AC-4]: a collision-lane fleet-disabled mismatch is ConfigurationError and is never overwritten by the Deduplicated classification", func() {
+	It("UT-WE-2792-011 [BR-FLEET-054, AC-4]: every collision/create-lane fleet-disabled site requeues at the bounded cadence — no terminal mark, no Deduplicated overwrite", func() {
 		ctx := context.Background()
 		scheme := runtime.NewScheme()
 		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
 
-		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-fleet-mismatch-collision", Namespace: "kubernaut-system"},
-			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
-				TargetResource: "default/apps/v1/Deployment/web",
-				ClusterID:      "prod-east",
-				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
-					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+		newWFE := func(name string) *workflowexecutionv1alpha1.WorkflowExecution {
+			return &workflowexecutionv1alpha1.WorkflowExecution{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kubernaut-system"},
+				Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+					TargetResource: "default/apps/v1/Deployment/web",
+					ClusterID:      "prod-east",
+					WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+						WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+					},
 				},
-			},
-			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{Phase: workflowexecutionv1alpha1.PhasePending},
+				Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{Phase: workflowexecutionv1alpha1.PhasePending},
+			}
 		}
-		c := fake.NewClientBuilder().WithScheme(scheme).
-			WithObjects(wfe).
-			WithStatusSubresource(wfe).
-			Build()
-
-		reconciler := &WorkflowExecutionReconciler{
-			Client:             c,
-			Scheme:             scheme,
-			Recorder:           record.NewFakeRecorder(10),
-			StatusManager:      westatus.NewManager(c),
-			PhaseManager:       wephase.NewManager(),
-			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
-			ExecutionNamespace: "kubernaut-system",
-			ClientFactory:      fleetDisabledClientFactory2792{},
+		build := func(wfe *workflowexecutionv1alpha1.WorkflowExecution) (*WorkflowExecutionReconciler, client.Client) {
+			c := fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(wfe).
+				WithStatusSubresource(wfe).
+				Build()
+			return &WorkflowExecutionReconciler{
+				Client:             c,
+				Scheme:             scheme,
+				Recorder:           record.NewFakeRecorder(10),
+				StatusManager:      westatus.NewManager(c),
+				PhaseManager:       wephase.NewManager(),
+				AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+				ExecutionNamespace: "kubernaut-system",
+				ClientFactory:      fleetDisabledClientFactory2792{},
+			}, c
 		}
 
-		_, err := reconciler.HandleAlreadyExists(ctx, wfe, "already-existing-pr", errors.New("already exists"))
+		By("collision entry site: requeue, no error, no terminal mark")
+		entryWFE := newWFE("wfe-2792-011-entry")
+		entryReconciler, entryClient := build(entryWFE)
+		result, err := entryReconciler.HandleAlreadyExists(ctx, entryWFE, "already-existing-pr", errors.New("already exists"))
 		Expect(err).NotTo(HaveOccurred(),
-			"the terminal marking is the outcome; its own failure would be the only error")
-
+			"no error: controller-runtime must honor the explicit requeue cadence")
+		Expect(result.RequeueAfter).To(Equal(configWaitFleetRestored),
+			"the collision lane implies dispatch evidence: the WFE stays nonterminal")
 		var got workflowexecutionv1alpha1.WorkflowExecution
-		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
-		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed))
-		Expect(got.Status.FailureReason).To(Equal("ConfigurationError"),
-			"the fleet-disabled mismatch is a ConfigurationError, not a RaceConditionError")
-		Expect(got.Status.FailureDetails.Reason).To(Equal("ConfigurationError"))
+		Expect(entryClient.Get(ctx, client.ObjectKeyFromObject(entryWFE), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"the collision-lane fleet-disabled class must not terminal-fail a WFE whose backend exists")
+
+		By("replacement-client site: requeue with handled=true escaping the Deduplicated fall-through")
+		replacementWFE := newWFE("wfe-2792-011-replacement")
+		replacementReconciler, _ := build(replacementWFE)
+		foreignPR := &tektonv1.PipelineRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreign-pr", Namespace: "kubernaut-system"},
+		}
+		foreignPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		// createReplacementPipelineRun's client check is the first statement:
+		// the fleet-disabled factory fails there with the same classification
+		// the replacement-create site uses, proving both handled=true
+		// requeue contracts (the create site's errors.Is branch is identical
+		// and additionally exercised via the pending create-path spec below).
+		res, handled, replaceErr := replacementReconciler.createReplacementPipelineRun(ctx, replacementWFE, foreignPR)
+		Expect(replaceErr).NotTo(HaveOccurred())
+		Expect(handled).To(BeTrue(),
+			"handled=true stops HandleAlreadyExists before MarkFailedAsDeduplicated can overwrite the outcome")
+		Expect(res.RequeueAfter).To(Equal(configWaitFleetRestored))
+
+		By("pending create-path site: requeue instead of the Unknown terminal mark")
+		createWFE := newWFE("wfe-2792-011-create")
+		createWFE.Status.Conditions = []metav1.Condition{{
+			Type: weconditions.ConditionExecutionCreationAttempted, Status: metav1.ConditionTrue,
+		}}
+		createReconciler, createClient := build(createWFE)
+		registry := weexecutor.NewRegistry()
+		registry.Register("tekton", &fleetDisabledCreateExecutor2792{})
+		createReconciler.ExecutorRegistry = registry
+		_, createRes, createPathErr, shouldReturn := createReconciler.createPendingExecutionResource(
+			ctx, createWFE, "wfe-2792-011-create-pr", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createPathErr).NotTo(HaveOccurred())
+		Expect(createRes.RequeueAfter).To(Equal(configWaitFleetRestored),
+			"dispatch evidence exists: the fleet-disabled create failure requeues")
+		var createGot workflowexecutionv1alpha1.WorkflowExecution
+		Expect(createClient.Get(ctx, client.ObjectKeyFromObject(createWFE), &createGot)).To(Succeed())
+		Expect(createGot.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending))
 	})
 
 	It("UT-WE-2792-008 [#2792, AC-4]: a fleet-disabled WFE with an ExecutionRef requeues at the bounded cadence instead of terminal-failing", func() {
@@ -281,5 +344,37 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		}
 		Expect(executionNeverCreatedBackend(attempted)).To(BeFalse(),
 			"creation-attempt evidence means a backend may exist: stop verification and cleanup must not be skipped")
+	})
+
+	It("UT-WE-2792-012 [#2792, AC-4]: the startup provenance stamp is backend-may-exist evidence and is cleared by positive evidence", func() {
+		// The ProvenanceUnknown stamp (upgrade path) is treated as
+		// backend-may-exist by every consumer of the evidence model.
+		stamped := &workflowexecutionv1alpha1.WorkflowExecution{
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhasePending,
+				Conditions: []metav1.Condition{{
+					Type:   weconditions.ConditionExecutionProvenanceUnknown,
+					Status: metav1.ConditionTrue,
+				}},
+			},
+		}
+		Expect(executionBackendMayExist(stamped)).To(BeTrue(),
+			"the upgrade-path stamp means a backend may exist: no terminal mark, deletion safeguards retained")
+		Expect(executionNeverCreatedBackend(stamped)).To(BeFalse(),
+			"the upgrade-path stamp must never skip backend cleanup")
+
+		// Clearing: positive evidence (ExecutionRef / terminal transition)
+		// resolves the stamp so healthy WFEs carry no stale condition.
+		clearExecutionProvenanceUnknown(stamped)
+		cleared := meta.FindStatusCondition(stamped.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown)
+		Expect(cleared).NotTo(BeNil())
+		Expect(cleared.Status).To(Equal(metav1.ConditionFalse),
+			"cleared to False with a terminal reason, preserving observation history")
+		Expect(cleared.Reason).To(Equal("ProvenanceResolved"))
+
+		// Idempotent: clearing an unstamped WFE is a no-op.
+		plain := &workflowexecutionv1alpha1.WorkflowExecution{}
+		clearExecutionProvenanceUnknown(plain)
+		Expect(meta.FindStatusCondition(plain.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown)).To(BeNil())
 	})
 })

@@ -256,6 +256,17 @@ func run() int {
 	// localClientFactory (pre-fleet behavior).
 	clientFactory, fleetResilientClient := buildClientFactory(ctx, cfg, mgr.GetClient(), setupLog)
 
+	// #2792 (DD-AF-022) upgrade path: before the manager starts (the cached
+	// client is unusable pre-informer-sync), stamp every evidence-less
+	// Pending WFE whose backend cannot be proven absent, so a fleet-disabled
+	// reconcile after the upgrade never terminal-marks or skips cleanup for
+	// a WFE whose backend may still be running. Pass-level infrastructure
+	// errors fail startup; per-WFE defects are skipped and logged.
+	if err := workflowexecution.RunStartupProvenancePass(ctx, mgr.GetConfig(), clientFactory, cfg.Execution.Namespace, controllerNS, setupLog); err != nil {
+		setupLog.Error(err, "Startup provenance pass failed; refusing to start with the #2792 upgrade window open")
+		return 1
+	}
+
 	// #1553 / ADR-068 / BR-FLEET-054: fail closed on Fleet dependency
 	// unreachability via readyz (pod-wide), instead of the previous
 	// fail-open behavior of only logging an error.

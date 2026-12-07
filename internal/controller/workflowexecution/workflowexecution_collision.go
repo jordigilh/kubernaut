@@ -81,10 +81,16 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to get execution client for existing PipelineRun", "clusterID", wfe.Spec.ClusterID)
-		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
-		// terminal ConfigurationError, not a race condition.
-		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-			return ctrl.Result{}, markErr
+		// #2792 (DD-AF-022): an AlreadyExists collision means dispatch
+		// happened (ConditionExecutionCreationAttempted is written before
+		// exec.Create), so a backend definitively exists — the fleet-disabled
+		// class requeues at the bounded cadence instead of terminal-marking
+		// and orphaning the colliding resource. The recorder's EventCorrelator
+		// rate-limits the repeated warning.
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonWorkflowValidationFailed,
+				fmt.Sprintf("Execution resource exists but fleet execution is disabled; requeuing: %v", clientErr))
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 		}
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but execution client could not verify ownership: %v", clientErr))
 		return ctrl.Result{}, markErr
@@ -158,6 +164,9 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 		}
 		wfe.Status.StartTime = &now
 		wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: resourceName}
+		// #2792: positive evidence replaces the startup provenance stamp —
+		// inside the closure so the refetch cannot discard it.
+		clearExecutionProvenanceUnknown(wfe)
 		weconditions.SetExecutionCreated(wfe, true, weconditions.ReasonExecutionCreated,
 			fmt.Sprintf("PipelineRun %s already exists (race condition)", resourceName))
 		weconditions.SetAuditRecorded(wfe, true, weconditions.ReasonAuditSucceeded,
@@ -202,12 +211,13 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, existingPR *tektonv1.PipelineRun) (ctrl.Result, bool, error) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
-		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is
-		// terminal and must surface in WFE status, not an endless requeue
-		// (mirrors the pending lane's ConfigurationError handling). handled=
-		// true stops the caller before the Deduplicated classification.
-		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-			return ctrl.Result{}, true, markErr
+		// #2792 (DD-AF-022): the WFE carries dispatch evidence
+		// (ConditionExecutionCreationAttempted — this lane is only reached
+		// after a prior create), so the fleet-disabled class requeues at the
+		// bounded cadence; handled=true stops the caller before the
+		// Deduplicated classification so the terminal mark is never applied.
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, true, nil
 		}
 		return ctrl.Result{}, false, fmt.Errorf("get execution client for terminal PipelineRun replacement: %w", clientErr)
 	}
@@ -229,10 +239,12 @@ func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.C
 		if apierrors.IsAlreadyExists(createErr) {
 			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
-		// #2792: permanent fleet-disabled mismatch surfaces terminally in
-		// WFE status instead of an endless requeue.
-		if handled, markErr := r.markFleetDisabled(ctx, wfe, createErr); handled {
-			return ctrl.Result{}, true, markErr
+		// #2792 (DD-AF-022): dispatch evidence exists (this lane follows a
+		// prior create attempt), so the fleet-disabled class requeues like
+		// the sibling sites — on fleet restoration the existence probe
+		// resolves the collision and the WFE recovers.
+		if errors.Is(createErr, fleet.ErrFleetDisabled) {
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, true, nil
 		}
 		return ctrl.Result{}, false, fmt.Errorf("create replacement PipelineRun: %w", createErr)
 	}

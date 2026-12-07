@@ -411,15 +411,40 @@ func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Co
 }
 
 // executionBackendMayExist reports whether durable status evidence says an
-// execution backend may have been created for the WFE: an ExecutionRef, or
-// the ExecutionCreationAttempted condition set durably before executor
+// execution backend may have been created for the WFE: an ExecutionRef, the
+// ExecutionCreationAttempted condition set durably before executor
 // Create (#2792) — the latter covers a backend whose ExecutionRef write
-// failed after creation.
+// failed after creation — or the startup-pass ProvenanceUnknown stamp
+// (#2792 upgrade path: the WFE predates the evidence scheme and could not
+// be proven backend-less).
 func executionBackendMayExist(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
 	if wfe.Status.ExecutionRef != nil {
 		return true
 	}
-	return meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil
+	if meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil {
+		return true
+	}
+	return meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) != nil
+}
+
+// clearExecutionProvenanceUnknown drops the startup-pass provenance stamp
+// once positive evidence replaces it (an ExecutionRef write or a terminal
+// transition), so healthy WFEs do not carry a stale condition. Callers must
+// invoke it inside the atomic status-write closure that establishes the
+// positive evidence, so a refetch inside the closure cannot discard it.
+func clearExecutionProvenanceUnknown(wfe *workflowexecutionv1alpha1.WorkflowExecution) {
+	if meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) == nil {
+		return
+	}
+	// Set to False with a terminal reason rather than removing, preserving
+	// the observation history (#2792).
+	meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+		Type:               weconditions.ConditionExecutionProvenanceUnknown,
+		Status:             metav1.ConditionFalse,
+		Reason:             "ProvenanceResolved",
+		Message:            "Execution provenance resolved by positive evidence",
+		ObservedGeneration: wfe.Generation,
+	})
 }
 
 func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (bool, ctrl.Result, error, bool) {
@@ -553,11 +578,14 @@ func (r *WorkflowExecutionReconciler) createPendingExecutionResource(ctx context
 	}
 	if !apierrors.IsAlreadyExists(createErr) {
 		logger.Error(createErr, "Failed to create execution resource", "engine", wfe.Spec.WorkflowRef.ExecutionEngine)
-		// #2792 defense in depth: classify the permanent fleet-disabled
-		// mismatch before the generic Unknown mark (unreachable today — the
-		// pending existence check terminalizes the class first).
-		if handled, markErr := r.markFleetDisabled(ctx, wfe, createErr); handled {
-			return &weexecutor.CreateResult{}, ctrl.Result{}, markErr, true
+		// #2792 (DD-AF-022): dispatch evidence was durably written above
+		// (ConditionExecutionCreationAttempted, before exec.Create), so the
+		// fleet-disabled class requeues at the bounded cadence like the
+		// sibling sites instead of terminal-marking — the probe-order race
+		// (fleet flips off between the existence check and Create) must not
+		// discard a WFE that can recover once fleet returns.
+		if errors.Is(createErr, fleet.ErrFleetDisabled) {
+			return &weexecutor.CreateResult{}, ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil, true
 		}
 		markErr := r.MarkFailedWithReason(ctx, wfe, "Unknown",
 			fmt.Sprintf("Failed to create %s execution resource: %v", wfe.Spec.WorkflowRef.ExecutionEngine, createErr))
@@ -588,12 +616,13 @@ func (r *WorkflowExecutionReconciler) handleCreateAlreadyExists(ctx context.Cont
 	// recognized an exact same-WFE retry; reaching this branch means the
 	// collision is foreign or could not be verified.
 	if wfe.Spec.WorkflowRef.ExecutionEngine == executionEngineJob {
-		// #2792 defense in depth: classify the permanent fleet-disabled
-		// mismatch before the generic Unknown mark (unreachable today — the
-		// pending existence check terminalizes the class first).
+		// #2792 (DD-AF-022): dispatch evidence exists (this branch follows a
+		// create attempt), so the fleet-disabled class requeues at the
+		// bounded cadence — the caller always sets shouldReturn=true, so the
+		// requeue cadence is honored.
 		if _, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID); clientErr != nil {
-			if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-				return &weexecutor.CreateResult{}, ctrl.Result{}, markErr
+			if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+				return &weexecutor.CreateResult{}, ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 			}
 		}
 		originalWFE := r.getOriginalWFEFromJob(ctx, wfe.Spec.ClusterID, resourceName)
@@ -661,6 +690,9 @@ func (r *WorkflowExecutionReconciler) finalizePendingToRunning(ctx context.Conte
 	wfe.Status.ExecutionRef = &corev1.LocalObjectReference{
 		Name: createdName,
 	}
+	// #2792: positive evidence replaces the startup provenance stamp before
+	// this status commit.
+	clearExecutionProvenanceUnknown(wfe)
 	if err := r.updateStatus(ctx, wfe, "Pending with execution reference"); err != nil {
 		return ctrl.Result{}, err
 	}
