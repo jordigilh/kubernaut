@@ -169,15 +169,3 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^pkg/shared/scope/group_2658_test\.go$''']
 regexes = ['''^prod/unresolved/unresolved/Pod/api$''']
-
-# #2800 / #2799: the redaction regression fixture deliberately carries
-# fake credential-shaped text (token=opaqueSecret123, basicuser:basicpass)
-# to prove the allowlisted failure class never relays it into the audit
-# trail (UT-AF-2787-007). Known-fake values, test-only, scoped to this file.
-[[allowlists]]
-description = "Redaction regression fixture; known-fake credentials (PR #2800, issue #2799)"
-targetRules = ["generic-api-key"]
-condition = "AND"
-regexTarget = "secret"
-paths = ['''^pkg/apifrontend/severity/triage_discriminator_2787_test\.go$''']
-regexes = ['''^opaqueSecret123$''']
