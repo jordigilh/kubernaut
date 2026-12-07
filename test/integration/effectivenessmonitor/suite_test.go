@@ -68,6 +68,7 @@ import (
 	emaudit "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/audit"
 	emclient "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/client"
 	emmetrics "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/metrics"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 
 	// Import audit infrastructure (ADR-032)
@@ -371,6 +372,14 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		return c
 	}())
 	reconciler.SetRESTMapper(k8sManager.GetRESTMapper())
+	// #2792 (DD-AF-022): a fleet-routed EA fails closed without a reader
+	// factory. The fleet-scoped specs (IT-EM-2274-*) exercise the Prom/AM
+	// query-scoping dimension of a fleet-configured deployment, so wire a
+	// factory that resolves every cluster ID to the (envtest) hub client —
+	// modeling remote readers without an MCP gateway in-process.
+	reconciler.SetReaderFactory(fleet.ReaderFactoryFunc(func(_ context.Context, _ string) (client.Reader, error) {
+		return k8sManager.GetClient(), nil
+	}))
 	err = reconciler.SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 

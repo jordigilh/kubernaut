@@ -32,9 +32,12 @@ import (
 
 // E2E-FP-2390-005 proves that catalog-declared execution metadata survives the
 // full selection path, while standalone WorkflowExecution dispatch remains on
-// the local Kubernetes client.
+// the hub Kubernetes client. #2792 (DD-AF-022): the declared ID is the
+// reserved hub-local sentinel — a catalog-declared *fleet* cluster ID is
+// preserved the same way but fails closed (terminal ConfigurationError)
+// instead of executing against the hub.
 var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
-	It("preserves the declared cluster ID and completes a local Job execution", func() {
+	It("preserves the declared hub-local cluster ID and completes a local Job execution", func() {
 		Expect(workflowUUIDs).To(HaveKey("standalone-exec-cluster-id-v1:production"))
 		targetNamespace, ok := fpRemediateNS["standalone-exec-cluster-id"]
 		Expect(ok).To(BeTrue(), "standalone execution cluster test namespace must be provisioned")
@@ -88,8 +91,8 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 				return candidate.Spec.ClusterID
 			}
 			return ""
-		}, timeout, interval).Should(Equal("standalone-declared-cluster"),
-			"WorkflowExecution must preserve the catalog-declared cluster ID")
+		}, timeout, interval).Should(Equal("local"),
+			"WorkflowExecution must preserve the catalog-declared hub-local cluster ID")
 
 		Expect(we.Spec.WorkflowRef.ExecutionEngine).To(Equal("job"))
 		Expect(we.Spec.WorkflowRef.WorkflowName).To(Equal("standalone-exec-cluster-id-v1"))
