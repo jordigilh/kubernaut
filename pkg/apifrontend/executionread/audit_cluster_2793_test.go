@@ -30,10 +30,10 @@ var _ = Describe("BR-AUDIT-005: dimension-less execution read audit events", fun
 	It("UT-AF-2793-003 [BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2]: the list read audit records no cluster identity", func() {
 		recorder := &recordingAuditor{}
 		service, err := executionread.NewService(executionread.Dependencies{
-			Executions:  &stubExecutionSource{},
-			Authorizer:  &stubAuthorizer{allow: true},
-			Auditor:     recorder,
-			Namespace:   testNamespace,
+			Executions: &stubExecutionSource{},
+			Authorizer: &stubAuthorizer{allow: true},
+			Auditor:    recorder,
+			Namespace:  testNamespace,
 		})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -46,10 +46,10 @@ var _ = Describe("BR-AUDIT-005: dimension-less execution read audit events", fun
 	It("UT-AF-2793-004 [BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2]: the exact read audit records no cluster identity", func() {
 		recorder := &recordingAuditor{}
 		service, err := executionread.NewService(executionread.Dependencies{
-			Executions:  &stubExecutionSource{},
-			Authorizer:  &stubAuthorizer{allow: true},
-			Auditor:     recorder,
-			Namespace:   testNamespace,
+			Executions: &stubExecutionSource{},
+			Authorizer: &stubAuthorizer{allow: true},
+			Auditor:    recorder,
+			Namespace:  testNamespace,
 		})
 		Expect(err).NotTo(HaveOccurred())
 

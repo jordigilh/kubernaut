@@ -103,7 +103,7 @@ This test plan defines the testing strategy for normalizing the AF audit system 
 | F-11: impersonation.created | Emitted when K8s impersonated client created, payload has `target_user`, `groups` |
 | F-12: jwt.delegation | Emitted when JWT forwarded to KA, payload has `target_service` |
 | F-13: severity_triage.completed | Emitted after triage pipeline succeeds, payload has `severity`, `source_tier` |
-| F-14: severity_triage.failed | Emitted after triage pipeline fails, payload has `error`, `failed_tier` |
+| F-14: severity_triage.failed | Emitted after triage pipeline fails, payload has `error`, plus the #2787 transport-vs-evidence discriminator `tiers_eligible`, `rules_fetched` (tri-state), `transport_failures` |
 | F-15: mcp.session_init | Emitted when MCP session initialized, payload has `session_id`, `protocol_version` |
 | F-16: session.completed | Emitted at terminal phase, payload has `session_id`, `total_duration_ms` |
 | F-17: triage.started | Emitted at agent entry, payload has `session_id`, `persona` |
@@ -235,7 +235,7 @@ Table-driven test: for each of the 30 event types, verify:
 | UT-AF-1156-051 | `impersonation.created` | `DynamicClientFactory` | Client created for user | `target_user`, `groups` |
 | UT-AF-1156-052 | `jwt.delegation` | `JWTDelegationTransport` | JWT forwarded | `target_service` |
 | UT-AF-1156-053 | `severity_triage.completed` | `severity/triage.go` | Triage succeeds | `severity`, `source_tier` |
-| UT-AF-1156-054 | `severity_triage.failed` | `severity/triage.go` | Triage fails | `error`, `failed_tier` |
+| UT-AF-1156-054 | `severity_triage.failed` | `severity/triage.go` | Triage fails | `error`, `tiers_eligible`, `rules_fetched`, `transport_failures` (#2787; `failed_tier` has no writer) |
 | UT-AF-1156-055 | `mcp.session_init` | `handler/mcp.go` | New MCP session | `mcp_session_id`, `protocol_version` |
 | UT-AF-1156-056 | `session.completed` | `session/statemachine.go` | `IsTerminal(to)` | `session_id`, `total_duration_ms` |
 | UT-AF-1156-057 | `triage.started` | `session/service.go` | Session created | `session_id`, `persona` |
