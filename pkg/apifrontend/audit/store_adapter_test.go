@@ -418,7 +418,7 @@ var _ = Describe("StoreAdapter", func() {
 	})
 
 	Describe("Issue #2787: transport-vs-evidence discriminator in severity_triage.failed payloads", func() {
-		It("UT-AF-2787-005: tiers_eligible/rules_fetched/transport_failures persist through the typed adapter", func() {
+		It("UT-AF-2799-005: tiers_eligible/rules_fetched/transport_failures persist through the typed adapter", func() {
 			// BR-AUDIT-005 / AU-3: CodeRabbit round on #2798 — the typed
 			// payload builder must carry the three discriminator fields, or
 			// they are discarded before persistence and the audit trail
@@ -451,7 +451,7 @@ var _ = Describe("StoreAdapter", func() {
 			Expect(payload.FailedTier.Value).To(Equal("tier2"))
 		})
 
-		It("UT-AF-2787-006: a failed event without the discriminator keys leaves the OptStrings unset", func() {
+		It("UT-AF-2799-006: a failed event without the discriminator keys leaves the OptStrings unset", func() {
 			adapter.Emit(context.Background(), &audit.Event{
 				Type: audit.EventSeverityTriageFailed,
 				Detail: map[string]string{

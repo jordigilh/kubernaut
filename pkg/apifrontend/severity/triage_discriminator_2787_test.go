@@ -29,7 +29,9 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 )
 
-// UT-AF-2787-001..002 (#2787, run 47735398055 mechanism 2, BR-AUDIT-005):
+// UT-AF-2799-001..002 (issue #2799, forked from #2787; run 47735398055
+// mechanism 2, BR-AUDIT-005). IDs live in the #2799 namespace: UT-AF-2787-001..006
+// are owned by the scope-retry specs in pkg/apifrontend/tools/scope_retry_2787_test.go.
 // the terminal 'no correlated alert or rule' triage failure is
 // wire-identical whether every Prometheus query succeeded with no matching
 // evidence (federation propagation lag) or a rules transport failure
@@ -81,7 +83,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 		return events[0]
 	}
 
-	It("UT-AF-2787-001: healthy transport records rules_fetched=true and full tier eligibility", func() {
+	It("UT-AF-2799-001: healthy transport records rules_fetched=true and full tier eligibility", func() {
 		// Queries succeed but nothing matches: the federation-lag regime.
 		prom := &mockPromClient{}
 		err := triage(prom)
@@ -97,7 +99,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"no transport failure: this is the evidence-absent (lag) class, not a transport fault")
 	})
 
-	It("UT-AF-2787-002: a rules transport failure names its class and drops tier eligibility", func() {
+	It("UT-AF-2799-002: a rules transport failure names its class and drops tier eligibility", func() {
 		// Both legs fail. runTier1 logs and continues on a GetAlerts error,
 		// so the terminal failure is still ErrSeverityUndetermined — the
 		// rules leg must be named in transport_failures to distinguish this
@@ -119,7 +121,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"the failure class is allowlisted, never raw error text")
 	})
 
-	It("UT-AF-2787-003: a canceled context before the pipeline records no rules fetch, not a failure", func() {
+	It("UT-AF-2799-003: a canceled context before the pipeline records no rules fetch, not a failure", func() {
 		// #2787 CodeRabbit remediation: the pipeline never reached its rules
 		// fetch, so the audit event must state that — never a probe result
 		// and never a transport failure that did not occur.
@@ -141,7 +143,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"no transport failure occurred")
 	})
 
-	It("UT-AF-2787-004: a Tier-1 short-circuit into undetermined records no rules fetch", func() {
+	It("UT-AF-2799-004: a Tier-1 short-circuit into undetermined records no rules fetch", func() {
 		// A firing alert matches the namespace but carries no usable
 		// severity label: runTier1 returns done with an empty severity and
 		// the pipeline terminates undetermined BEFORE the rules fetch —
@@ -164,7 +166,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", ""))
 	})
 
-	It("UT-AF-2787-007: credential-bearing endpoint error text never reaches transport_failures", func() {
+	It("UT-AF-2799-007: credential-bearing endpoint error text never reaches transport_failures", func() {
 		// CodeRabbit security finding on #2800: a misbehaving rules endpoint
 		// can echo credentials in its API error envelope; RedactError does
 		// not strip token=value or Basic-credential text. The audit field
@@ -184,7 +186,7 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"Basic-credential material must not reach the audit trail")
 	})
 
-	It("UT-AF-2787-008: a production-shaped redacted error still classifies by its text", func() {
+	It("UT-AF-2799-008: a production-shaped redacted error still classifies by its text", func() {
 		// The prom client's redactErr rewrites errors via errors.New,
 		// destroying wrap chains — errors.Is is dead on real client errors.
 		// The substring fallback is the branch production executes; pin it
