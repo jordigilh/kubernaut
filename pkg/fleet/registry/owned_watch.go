@@ -18,6 +18,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -193,7 +194,18 @@ func (o *ownedWatch) run(ctx context.Context, cfg registryWatchConfig) {
 		if ctx.Err() != nil {
 			return
 		}
-		cfg.logger.Error(err, "fleet registry session retired")
+		// #2787: the designed resync (defaultResyncPeriod = 5m) retires the
+		// session on a rotation timer — that is normal operation, not an
+		// error, and logging it at error level made three weeks of healthy
+		// rotations look like a registry failure cascade. Only genuine
+		// failure retirements (LIST/establish errors) carry error weight.
+		if errors.Is(err, errRegistryWatchRotation) {
+			cfg.logger.Info("fleet registry session retired (designed resync rotation)",
+				"retry_after", registryRetry.Calculate(max(attempt, 1)).String())
+		} else {
+			cfg.logger.Error(err, "fleet registry session retired",
+				"retry_after", registryRetry.Calculate(max(attempt, 1)).String())
+		}
 		timer := time.NewTimer(registryRetry.Calculate(max(attempt, 1)))
 		select {
 		case <-ctx.Done():
@@ -250,6 +262,14 @@ func (cfg registryWatchConfig) session(ctx context.Context, installed func()) (s
 	return cfg.consume(streamCtx, stream)
 }
 
+// errRegistryWatchRotation is the typed sentinel for the designed resync
+// retirement (#2787): defaultResyncPeriod's timer ends the session so a
+// fresh authoritative LIST re-establishes the view. Matched with errors.Is
+// by the watch loop so healthy rotations log at Info while genuine
+// LIST/establish failures keep error weight — mirroring the errSearchDenied
+// typed-sentinel pattern in pkg/fleet/acm.
+var errRegistryWatchRotation = errors.New("fleet registry watch rotation")
+
 func (cfg registryWatchConfig) consume(ctx context.Context, stream watch.Interface) error {
 	rotation := time.NewTimer(defaultResyncPeriod)
 	defer rotation.Stop()
@@ -258,7 +278,7 @@ func (cfg registryWatchConfig) consume(ctx context.Context, stream watch.Interfa
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-rotation.C:
-			return fmt.Errorf("fleet registry watch rotation")
+			return errRegistryWatchRotation
 		case event, open := <-stream.ResultChan():
 			if err := cfg.validateEvent(event, open); err != nil {
 				return err

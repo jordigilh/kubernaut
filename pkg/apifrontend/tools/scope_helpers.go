@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -69,6 +70,77 @@ func RESTMapperFromContext(ctx context.Context) meta.RESTMapper {
 // (#2362). Nil-safe: a nil lister (fleet disabled, single cluster) preserves
 // the legacy message byte-for-byte -- with no remotes, local is the only
 // possible cluster and there is nothing to disambiguate.
+// scopeRetry is the #2787 bounded retry policy for Retryable scope
+// results: three attempts with a short backoff, covering the fleet
+// registry's retire->re-LIST->install window (its designed rotation is
+// 5:01; the invalid slice inside it is far shorter, so a fresh attempt
+// typically observes the re-installed view within the first retry).
+const (
+	scopeRetryAttempts = 3
+	scopeRetryBackoff  = 750 * time.Millisecond
+)
+
+// checkRRScopeWithRetry runs checker.Check, retrying while the result is
+// non-verified AND Retryable (cluster_unknown during a registry rotation
+// window). The first non-retryable outcome — verified, invalid, or a hard
+// error — returns immediately. The last attempt's result is returned
+// as-is so the caller's fail-closed path records the final reason.
+func checkRRScopeWithRetry(ctx context.Context, checker scope.ScopeChecker, target scope.ResourceIdentity) (scope.ScopeResult, error) {
+	var result scope.ScopeResult
+	var err error
+	for attempt := 1; attempt <= scopeRetryAttempts; attempt++ {
+		result, err = checker.Check(ctx, target)
+		if err != nil {
+			return result, err
+		}
+		verified := result.State == scope.ScopeVerifiedManaged || result.State == scope.ScopeVerifiedUnmanaged
+		if verified || !result.Retryable {
+			return result, nil
+		}
+		if attempt == scopeRetryAttempts {
+			return result, nil
+		}
+		logr.FromContextOrDiscard(ctx).Info("scope check retryable, retrying after backoff",
+			"cluster", target.ClusterID, "namespace", target.Namespace, "kind", target.Kind, "name", target.Name,
+			"scope_reason", result.Reason, "attempt", attempt, "max_attempts", scopeRetryAttempts)
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case <-time.After(scopeRetryBackoff):
+		}
+	}
+	return result, nil
+}
+
+// CheckRRScopeForTest exposes the #2787 retry policy for unit-tier specs
+// (the internal checkRRScope path requires the full ToolDeps surface).
+func CheckRRScopeForTest(ctx context.Context, checker scope.ScopeChecker, target scope.ResourceIdentity) (scope.ScopeResult, error) {
+	return checkRRScopeWithRetry(ctx, checker, target)
+}
+
+// ScopeRejectedReasonForTest exposes scopeRejectedReason for unit-tier
+// assertion of the typed-discriminator contract.
+func ScopeRejectedReasonForTest(result scope.ScopeResult, err error) string {
+	return scopeRejectedReason(result, err)
+}
+
+// scopeRejectedReason surfaces the checker's typed failure reason in the
+// audit event and error detail (#2787): the checker's instant-fail branches
+// carry distinct Reasons (missing_cluster_attribution, cluster_unknown,
+// registry_unhealthy) that were previously collapsed into the generic
+// "scope validation unavailable", making the failure class undiagnosable
+// from artifacts alone — three weeks of this family were judged flake
+// partly because the discriminator was invisible.
+func scopeRejectedReason(result scope.ScopeResult, err error) string {
+	if result.Reason != "" {
+		return result.Reason
+	}
+	if err != nil {
+		return "remote_scope_failed"
+	}
+	return "scope validation unavailable"
+}
+
 func checkRRScope(ctx context.Context, checker scope.ScopeChecker, auditor audit.Emitter, username string, target scope.ResourceIdentity, lister ClusterLister) error {
 	clusterCtx := "local"
 	if target.ClusterID != "" {
@@ -88,7 +160,16 @@ func checkRRScope(ctx context.Context, checker scope.ScopeChecker, auditor audit
 		return fmt.Errorf("%w; refusing to create a remediation request", ErrScopeUnavailable)
 	}
 
-	result, err := checker.Check(ctx, target)
+	// #2787 / #2660 n5 pattern extended to the AF-local lane: a Retryable
+	// scope result (cluster_unknown against a briefly-invalid registry view
+	// during the fleet watch's designed 5-minute rotation, or a transient
+	// registry-view miss) is retried with a bounded backoff before failing
+	// closed. The registry retires and re-installs on a 5:01 cadence by
+	// design (defaultResyncPeriod), so a Retryable rejection is expected to
+	// clear within one rotation window. Non-retryable results (ScopeInvalid:
+	// missing_cluster_attribution, unmanaged) fail closed immediately — a
+	// request defect must surface loudly, not be retried into noise.
+	result, err := checkRRScopeWithRetry(ctx, checker, target)
 	if err == nil {
 		err = result.Validate()
 	}
@@ -116,7 +197,21 @@ func checkRRScope(ctx context.Context, checker scope.ScopeChecker, auditor audit
 		return nil
 	}
 	if err != nil || result.State != scope.ScopeVerifiedUnmanaged {
-		emitScopeRejected(ctx, auditor, username, target, map[string]string{"namespace": target.Namespace, "kind": target.Kind, "name": target.Name, "reason": "scope validation unavailable"})
+		// #2787 instrumentation: the checker's instant-fail branches
+		// (missing_cluster_attribution, cluster_unknown, remote failures)
+		// return non-verified states with a nil error, so this path
+		// previously emitted NO log at all — three verification rounds
+		// misread the resulting silence. Record the typed reason,
+		// provenance, and retryability so the failure class is diagnosable
+		// from AF's log alone (AU-3).
+		logr.FromContextOrDiscard(ctx).Error(err, "scope validation rejected RR creation (fail-closed)",
+			"cluster", clusterCtx, "namespace", target.Namespace, "kind", target.Kind, "name", target.Name,
+			"scope_state", string(result.State), "scope_reason", result.Reason,
+			"scope_provenance", string(result.Provenance), "scope_retryable", result.Retryable)
+		emitScopeRejected(ctx, auditor, username, target, map[string]string{
+			"namespace": target.Namespace, "kind": target.Kind, "name": target.Name,
+			"reason": scopeRejectedReason(result, err),
+		})
 		return fmt.Errorf("%w; refusing to create a remediation request", ErrScopeUnavailable)
 	}
 
