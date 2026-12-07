@@ -755,8 +755,11 @@ var _ = Describe("Job Backend Lifecycle (BR-WE-014)", func() {
 			By("Verifying all 4 conditions are present")
 			updated := &workflowexecutionv1alpha1.WorkflowExecution{}
 			Expect(k8sClient.Get(ctx, key, updated)).To(Succeed())
-			Expect(updated.Status.Conditions).To(HaveLen(5),
-				"Complete Job lifecycle should have 5 conditions: Created, Running, Complete, AuditRecorded, Ready")
+			// #2792: ExecutionCreationAttempted is persisted durably before
+			// executor Create (deletion-safeguard evidence), adding a sixth
+			// condition to the successful lifecycle.
+			Expect(updated.Status.Conditions).To(HaveLen(6),
+				"Complete Job lifecycle should have 6 conditions: CreationAttempted, Created, Running, Complete, AuditRecorded, Ready")
 
 			Expect(weconditions.IsConditionTrue(updated, weconditions.ConditionExecutionCreated)).To(BeTrue())
 			Expect(weconditions.IsConditionTrue(updated, weconditions.ConditionExecutionRunning)).To(BeTrue())
