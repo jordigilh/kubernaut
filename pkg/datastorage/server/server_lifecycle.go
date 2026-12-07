@@ -336,10 +336,10 @@ func (s *Server) GetDLQClient() *dlq.Client {
 // - tls.key (PEM private key)
 //
 // cert-manager Compatibility:
-// - Managed by the operator-owned Certificate CRD; the repository's test fixture is
-//   test/fixtures/kubernetes/datastorage/certificate.yaml
-// - Auto-rotates 30 days before expiry
-// - Self-signed via selfsigned-issuer ClusterIssuer
+//   - Managed by the operator-owned Certificate CRD; the repository's test fixture is
+//     test/fixtures/kubernetes/datastorage/certificate.yaml
+//   - Auto-rotates 30 days before expiry
+//   - Self-signed via selfsigned-issuer ClusterIssuer
 //
 // #1048 Phase 5 / AU-9: Missing or invalid provisioning is a fatal startup error (no fallback).
 func loadSigningCertificate(logger logr.Logger, certDir string) (*cert.Signer, error) {

@@ -47,19 +47,19 @@ import (
 
 func newTestMessage(eventType, correlationID string, retryCount int) []byte {
 	payload := map[string]interface{}{
-		"event_id":       "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-		"version":        "1.0",
-		"event_type":     eventType,
-		"event_category": "system",
-		"event_action":   "test",
-		"event_outcome":  "success",
-		"actor_type":     "service",
-		"actor_id":       "test-service",
-		"resource_type":  "test",
-		"resource_id":    "test-1",
-		"correlation_id": correlationID,
-		"event_data":     map[string]string{"test": "data"},
-		"retention_days": 2555,
+		"event_id":        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+		"version":         "1.0",
+		"event_type":      eventType,
+		"event_category":  "system",
+		"event_action":    "test",
+		"event_outcome":   "success",
+		"actor_type":      "service",
+		"actor_id":        "test-service",
+		"resource_type":   "test",
+		"resource_id":     "test-1",
+		"correlation_id":  correlationID,
+		"event_data":      map[string]string{"test": "data"},
+		"retention_days":  2555,
 		"event_timestamp": time.Now().UTC().Format(time.RFC3339),
 	}
 	payloadJSON, _ := json.Marshal(payload)
@@ -241,7 +241,7 @@ var _ = Describe("QE-1: PEL Recovery Behavioral Tests (AU-2)", func() {
 			Eventually(func() int64 {
 				deadLetterLen, _ := redisClient.XLen(ctx, deadLetterKey).Result()
 				return deadLetterLen
-			}).WithTimeout(2 * time.Second).WithPolling(50 * time.Millisecond).Should(BeNumerically(">=", 0),
+			}).WithTimeout(2*time.Second).WithPolling(50*time.Millisecond).Should(BeNumerically(">=", 0),
 				"Dead letter stream should exist (may be 0 if processMessage"+
 					" path for poison requires DB repos)")
 			worker.Stop()

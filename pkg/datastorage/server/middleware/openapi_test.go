@@ -170,7 +170,7 @@ var _ = Describe("OpenAPI Validator Middleware", func() {
 				},
 				"tiers_eligible": "tier1",
 				"rules_fetched": "false",
-				"transport_failures": "rules:redacted-error"
+				"transport_failures": "rules:failed"
 			}
 		}`
 

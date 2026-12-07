@@ -54,7 +54,7 @@ var _ = Describe("Phase 9C: Retention Category Floors (FED-H1, FED-M3)", func() 
 			now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 			event := retention.AuditEvent{
 				EventDate:     time.Date(2026, 5, 1, 0, 0, 0, 0, time.UTC), // 31 days ago
-				RetentionDays: 30,                                           // per-event: 30 days
+				RetentionDays: 30,                                          // per-event: 30 days
 				LegalHold:     false,
 			}
 			categoryFloor := 365 // category policy: 1 year minimum

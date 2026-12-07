@@ -78,8 +78,8 @@ type RemediationWorkflow struct {
 	// Description is a structured JSONB description (BR-WORKFLOW-004, migration 026)
 	// Format: {"what": "...", "whenToUse": "...", "whenNotToUse": "...", "preconditions": "..."}
 	Description StructuredDescription `json:"description" db:"description" validate:"required"`
-	Owner       *string `json:"owner,omitempty" db:"owner" validate:"omitempty,max=255"`
-	Maintainer  *string `json:"maintainer,omitempty" db:"maintainer" validate:"omitempty,max=255,email"`
+	Owner       *string               `json:"owner,omitempty" db:"owner" validate:"omitempty,max=255"`
+	Maintainer  *string               `json:"maintainer,omitempty" db:"maintainer" validate:"omitempty,max=255,email"`
 
 	// ========================================
 	// CONTENT

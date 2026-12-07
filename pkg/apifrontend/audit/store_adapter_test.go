@@ -430,9 +430,10 @@ var _ = Describe("StoreAdapter", func() {
 					"kind":               "Deployment",
 					"name":               "web",
 					"error":              "no correlated alert or rule",
+					"failed_tier":        "tier2",
 					"tiers_eligible":     "tier1",
 					"rules_fetched":      "false",
-					"transport_failures": "rules:redacted-error",
+					"transport_failures": "rules:failed",
 				},
 			})
 			evt := store.lastEvent()
@@ -445,7 +446,9 @@ var _ = Describe("StoreAdapter", func() {
 			Expect(payload.RulesFetched.IsSet()).To(BeTrue(), "RulesFetched should be set")
 			Expect(payload.RulesFetched.Value).To(Equal("false"))
 			Expect(payload.TransportFailures.IsSet()).To(BeTrue(), "TransportFailures should be set")
-			Expect(payload.TransportFailures.Value).To(Equal("rules:redacted-error"))
+			Expect(payload.TransportFailures.Value).To(Equal("rules:failed"))
+			Expect(payload.FailedTier.IsSet()).To(BeTrue(), "FailedTier should be set when the detail carries it")
+			Expect(payload.FailedTier.Value).To(Equal("tier2"))
 		})
 
 		It("UT-AF-2787-006: a failed event without the discriminator keys leaves the OptStrings unset", func() {
@@ -463,6 +466,8 @@ var _ = Describe("StoreAdapter", func() {
 			Expect(payload.TiersEligible.IsSet()).To(BeFalse())
 			Expect(payload.RulesFetched.IsSet()).To(BeFalse())
 			Expect(payload.TransportFailures.IsSet()).To(BeFalse())
+			Expect(payload.FailedTier.IsSet()).To(BeFalse(),
+				"the guarded mapping must never write failed_tier as an empty string")
 		})
 	})
 

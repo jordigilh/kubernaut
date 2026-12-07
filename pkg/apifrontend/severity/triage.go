@@ -396,12 +396,39 @@ type triageDiagnostics struct {
 func (d *triageDiagnostics) recordRulesFetch(err error) {
 	if err != nil {
 		d.rulesFetchState = "false"
-		d.transportFailures = "rules:" + security.RedactError(err)
+		d.transportFailures = rulesFailureClass(err)
 		d.tiersEligible = "tier1"
 		return
 	}
 	d.rulesFetchState = "true"
 	d.tiersEligible = "tier1,tier15,tier2"
+}
+
+// rulesFailureClass maps a rules-fetch error to its ALLOWLISTED audit
+// discriminator class — never the error text itself (CodeRabbit security
+// finding on #2800: a misbehaving endpoint can echo credentials in its
+// API error envelope, and security.RedactError does not strip token=value
+// or Basic-credential text). The full error is logged at Info by the
+// pipeline; the audit field only needs the class.
+//
+// errors.Is is checked first, but the prom client's redactErr rewrites
+// every error via errors.New(security.RedactError(...)), destroying wrap
+// chains — so the substring fallback is the branch production actually
+// executes for canceled/deadline errors. Known, accepted imprecisions: a
+// 256+ character error whose trailing "context canceled" is truncated by
+// RedactError classifies as rules:failed, and a spurious "context
+// canceled" inside an upstream envelope misclassifies as rules:canceled —
+// both are still transport-fault classes, so the discriminator's
+// transport-vs-evidence purpose is unaffected.
+func rulesFailureClass(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled"):
+		return "rules:canceled"
+	case errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "context deadline exceeded"):
+		return "rules:deadline"
+	default:
+		return "rules:failed"
+	}
 }
 
 func newTriageDiagnostics() triageDiagnostics {

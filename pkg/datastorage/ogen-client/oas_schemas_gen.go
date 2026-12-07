@@ -12242,11 +12242,11 @@ type ApifrontendSeverityTriageFailedPayload struct {
 	// #2787 tri-state — "true" (rules fetch succeeded), "false" (attempted and failed —
 	// transport-fault class), "not_attempted" (pipeline never reached the rules fetch).
 	RulesFetched OptString `json:"rules_fetched"`
-	// #2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g.
-	// "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent
-	// federation lag (OWASP ASVS V7.3 — redacted before persistence). Omitted from the persisted
-	// payload when no transport failure occurred (the guarded adapter mapping never writes an empty
-	// value).
+	// #2787 — the allowlisted rules-leg failure class ("rules:canceled" | "rules:deadline" |
+	// "rules:failed") when the fetch was attempted and failed; never raw error text (a misbehaving
+	// endpoint can echo credentials in its API error envelope — OWASP ASVS V7.3). Distinguishes a
+	// Prometheus transport fault from evidence-absent federation lag. Omitted from the persisted payload
+	// when no transport failure occurred.
 	TransportFailures OptString `json:"transport_failures"`
 }
 

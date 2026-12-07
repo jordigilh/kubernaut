@@ -18,6 +18,7 @@ package severity_test
 
 import (
 	"context"
+	"errors"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -82,8 +83,11 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 
 	It("UT-AF-2787-001: healthy transport records rules_fetched=true and full tier eligibility", func() {
 		// Queries succeed but nothing matches: the federation-lag regime.
-		err := triage(&mockPromClient{})
+		prom := &mockPromClient{}
+		err := triage(prom)
 		Expect(err).To(HaveOccurred())
+		Expect(prom.rulesCallCount).To(Equal(1),
+			"exactly the pipeline's own fetch — no preliminary diagnostic probe")
 
 		event := failedEvent()
 		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "tier1,tier15,tier2"),
@@ -93,23 +97,26 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"no transport failure: this is the evidence-absent (lag) class, not a transport fault")
 	})
 
-	It("UT-AF-2787-002: a rules transport failure names itself and drops tier eligibility", func() {
+	It("UT-AF-2787-002: a rules transport failure names its class and drops tier eligibility", func() {
 		// Both legs fail. runTier1 logs and continues on a GetAlerts error,
 		// so the terminal failure is still ErrSeverityUndetermined — the
 		// rules leg must be named in transport_failures to distinguish this
 		// from the lag regime.
-		err := triage(&mockPromClient{
+		prom := &mockPromClient{
 			alertsErr: context.DeadlineExceeded,
 			rulesErr:  context.DeadlineExceeded,
-		})
+		}
+		err := triage(prom)
 		Expect(err).To(HaveOccurred())
+		Expect(prom.rulesCallCount).To(Equal(1),
+			"exactly the pipeline's own fetch — no preliminary diagnostic probe")
 
 		event := failedEvent()
 		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "false"))
 		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "tier1"),
 			"only tier 1 is eligible when the rules endpoint does not answer")
-		Expect(event.Detail["transport_failures"]).To(ContainSubstring("rules:"),
-			"the rules-leg failure must be named in the audit event")
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", "rules:deadline"),
+			"the failure class is allowlisted, never raw error text")
 	})
 
 	It("UT-AF-2787-003: a canceled context before the pipeline records no rules fetch, not a failure", func() {
@@ -119,8 +126,11 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
-		err := triageCtx(ctx, &mockPromClient{})
+		prom := &mockPromClient{}
+		err := triageCtx(ctx, prom)
 		Expect(err).To(HaveOccurred())
+		Expect(prom.rulesCallCount).To(Equal(0),
+			"the pipeline returned before any rules request")
 
 		event := failedEvent()
 		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "not_attempted"),
@@ -136,18 +146,57 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 		// severity label: runTier1 returns done with an empty severity and
 		// the pipeline terminates undetermined BEFORE the rules fetch —
 		// rules_fetched must be not_attempted, not the probe's stale fetch.
-		err := triage(&mockPromClient{
+		prom := &mockPromClient{
 			alerts: []prom.Alert{{
 				State:  "firing",
 				Labels: map[string]string{"namespace": "prod", "alertname": "NoSeverityLabel"},
 			}},
-		})
+		}
+		err := triage(prom)
 		Expect(err).To(HaveOccurred())
+		Expect(prom.rulesCallCount).To(Equal(0),
+			"Tier 1 short-circuited before any rules request")
 
 		event := failedEvent()
 		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "not_attempted"),
 			"Tier 1 short-circuited before the rules fetch")
 		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "unknown"))
 		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", ""))
+	})
+
+	It("UT-AF-2787-007: credential-bearing endpoint error text never reaches transport_failures", func() {
+		// CodeRabbit security finding on #2800: a misbehaving rules endpoint
+		// can echo credentials in its API error envelope; RedactError does
+		// not strip token=value or Basic-credential text. The audit field
+		// must carry the allowlisted class only — never relayed error text.
+		prom := &mockPromClient{
+			rulesErr: errors.New(`rules API error: authentication failed: token=opaqueSecret123 for basicuser:basicpass@example.com`),
+		}
+		err := triage(prom)
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", "rules:failed"),
+			"the allowlisted class, never raw error text")
+		Expect(event.Detail["transport_failures"]).NotTo(ContainSubstring("opaqueSecret123"),
+			"opaque token material must not reach the audit trail")
+		Expect(event.Detail["transport_failures"]).NotTo(ContainSubstring("basicpass"),
+			"Basic-credential material must not reach the audit trail")
+	})
+
+	It("UT-AF-2787-008: a production-shaped redacted error still classifies by its text", func() {
+		// The prom client's redactErr rewrites errors via errors.New,
+		// destroying wrap chains — errors.Is is dead on real client errors.
+		// The substring fallback is the branch production executes; pin it
+		// with the production shape (URL already redacted by RedactError).
+		prom := &mockPromClient{
+			rulesErr: errors.New("querying rules: Get [URL_REDACTED]: context deadline exceeded"),
+		}
+		err := triage(prom)
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", "rules:deadline"),
+			"the unwrappable production error shape must classify as deadline, not the generic class")
 	})
 })
