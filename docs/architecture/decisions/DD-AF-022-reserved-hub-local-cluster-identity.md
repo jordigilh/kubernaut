@@ -272,7 +272,20 @@ governs the create-collision lanes: a Job or PipelineRun that produced an
 AlreadyExists and then reads NotFound (cache lag or deletion race) requeues
 — for hub PipelineRuns one authoritative APIReader re-read resolves the
 lag in-reconcile and classifies the collision from the authoritative
-object — never a terminal RaceConditionError/Unknown.
+object — never a terminal RaceConditionError/Unknown. An own-labeled Job
+collision (the Job carries the CURRENT WFE's owner label) requeues too:
+the owner label alone authorizes nothing, and the next reconcile's
+existence check performs the real identity verification
+(`IsExpectedJob`/`verifyExistingJob`: immutable bundle image and provenance)
+before any adoption; only a second spaced observation of the same
+own-labeled collision falls back to the fail-closed Unknown mark, bounding
+the loop for a permanently mismatched occupant. An unlabeled occupant of
+the deterministic per-WFE Job name terminal-marks immediately — no
+adoption path exists for it (our creates always label). Tekton's
+label-based adoption (`pipelineRunOwnedByWFE`) is scoped out of #2796 as
+the pre-existing Issue #190 contract: PipelineRun names are per-target, so
+cross-WFE collision is the designed-for case and labels are the
+discriminator.
 
 **Pass request deadlines (#2796, CodeRabbit 7A1GB0).** Every API request the
 pass issues (List pages, backend probes, stamp reads and writes) runs under

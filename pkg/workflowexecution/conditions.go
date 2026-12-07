@@ -80,6 +80,17 @@ const (
 	// is observed again.
 	ConditionBackendNotFoundObserved = "BackendNotFoundObserved"
 
+	// ConditionOwnBackendCollisionObserved records the first observation of
+	// a create-collision whose Job carries the CURRENT WFE's owner label
+	// (#2796, CodeRabbit 7A1GDJ round 4): the owner label alone authorizes
+	// nothing, so the collision lane requeues (the next reconcile's
+	// existence check performs the real identity verification and adopts on
+	// a match) and only a SECOND observation after
+	// backendNotFoundConfirmDelay falls back to the fail-closed Unknown
+	// mark — bounding the loop for a permanently mismatched occupant
+	// (label forgery, external mutation, cross-version template drift).
+	ConditionOwnBackendCollisionObserved = "OwnBackendCollisionObserved"
+
 	// ConditionExecutionRunning indicates the execution resource (PipelineRun or Job) is executing
 	// Phase Alignment: PhaseRunning
 	// Set when execution resource reports active/running status

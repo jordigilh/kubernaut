@@ -30,6 +30,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -784,5 +785,171 @@ var _ = Describe("Failed condition clear across reconciles (#2796)", func() {
 		Expect(stale.Status).To(Equal(metav1.ConditionTrue))
 		Expect(stale.Reason).To(Equal(reasonFirstNotFoundObservation))
 		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending))
+	})
+})
+
+// UT-WE-2792-017k pins the own-backend collision contract (#2796,
+// CodeRabbit 7A1GDJ round 4): the executor's verification read lags
+// (NotFound) while the collision-lane owner lookup sees the warmed cache
+// and finds the Job carrying the CURRENT WFE's owner label. The label
+// alone authorizes nothing — the collision requeues for the next
+// reconcile's identity verification — and only a second spaced observation
+// falls back to the Unknown mark.
+//
+// Production-divergence note (fixture ground truth): in production both
+// lanes draw clients from ONE shared ClientFactory, but the divergence this
+// fixture models is reachable in both modes — remote lanes construct a
+// fresh remoteClient per ClientFor call (client_factory.go), and hub lanes
+// share one cached client whose informer warms BETWEEN the executor's
+// verification Get (T1) and the collision-lane's owner-lookup Get (T2>T1).
+var _ = Describe("Own-backend Job collision (#2796)", func() {
+	buildCollisionWFE := func(name string) *workflowexecutionv1alpha1.WorkflowExecution {
+		return &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"},
+				},
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-" + name, UID: types.UID("uid-" + name)},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhasePending,
+			},
+		}
+	}
+
+	// warmedCollisionLane returns a factory client whose Get finds a Job
+	// with the given owner label — the informer warmed between the
+	// executor's lagging verification read and this lookup.
+	warmedCollisionLane := func(scheme *runtime.Scheme, ownerLabel string) client.Client {
+		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name:      "wfe-017k-own-collision-job",
+			Namespace: "kubernaut-system",
+			// The real Job wire shape carries both owner labels (and the
+			// provenance UID label buildJob sets); the lookup reads only the
+			// workflow-execution label today, but the fixture matches the
+			// ground truth so it cannot silently pass if the lookup grows a
+			// second label (#2796 fixture-fidelity rule).
+			Labels: map[string]string{
+				"kubernaut.ai/workflow-execution": ownerLabel,
+				"kubernaut.ai/source-namespace":   "kubernaut-system",
+			},
+		}}
+		job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+	}
+
+	buildReconciler := func(c client.Client, factoryReader client.Client, scheme *runtime.Scheme) *WorkflowExecutionReconciler {
+		registry := weexecutor.NewRegistry()
+		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: laggingJobClient2796{}})
+		registry.Register(jobExecutor.Engine(), jobExecutor)
+		return &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ExecutorRegistry:   registry,
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: factoryReader}},
+		}
+	}
+
+	It("UT-WE-2792-017k: an own-labeled collision after a lagging verification requeues — never the Unknown terminal", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := buildCollisionWFE("wfe-017k-own-collision")
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(c, warmedCollisionLane(scheme, wfe.Name), scheme)
+
+		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
+			ctx, wfe, "wfe-017k-own-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred(),
+			"the own-labeled collision is a bounded requeue decision, not an error")
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay),
+			"the first own-label observation requeues for the identity verification reconcile")
+
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"an own-labeled live backend is never terminally marked on the first observation")
+		collision := meta.FindStatusCondition(got.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		Expect(collision).NotTo(BeNil(), "the first observation is persisted")
+		Expect(collision.Status).To(Equal(metav1.ConditionTrue))
+
+		By("regression: a DIFFERENT WFE's owner label still terminal-marks Deduplicated")
+		foreignWFE := buildCollisionWFE("wfe-017k-foreign-owner")
+		Expect(c.Create(ctx, foreignWFE)).To(Succeed())
+		foreignReconciler := buildReconciler(c, warmedCollisionLane(scheme, "some-other-wfe"), scheme)
+		_, _, foreignErr, foreignReturn := foreignReconciler.createPendingExecutionResource(
+			ctx, foreignWFE, "wfe-017k-own-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(foreignReturn).To(BeTrue())
+		Expect(foreignErr).NotTo(HaveOccurred())
+		foreignGot := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(foreignWFE), foreignGot)).To(Succeed())
+		Expect(foreignGot.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed))
+		Expect(foreignGot.Status.FailureReason).To(Equal("Deduplicated"))
+
+		By("regression: an empty owner label still terminal-marks Unknown")
+		unlabeledReader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+			func() *batchv1.Job {
+				job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+					Name:      "wfe-017k-own-collision-job",
+					Namespace: "kubernaut-system",
+				}}
+				job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+				return job
+			}(),
+		).Build()
+		unlabeledWFE := buildCollisionWFE("wfe-017k-unlabeled")
+		Expect(c.Create(ctx, unlabeledWFE)).To(Succeed())
+		unlabeledReconciler := buildReconciler(c, unlabeledReader, scheme)
+		_, _, unlabeledErr, unlabeledReturn := unlabeledReconciler.createPendingExecutionResource(
+			ctx, unlabeledWFE, "wfe-017k-own-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(unlabeledReturn).To(BeTrue())
+		Expect(unlabeledErr).NotTo(HaveOccurred())
+		unlabeledGot := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(unlabeledWFE), unlabeledGot)).To(Succeed())
+		Expect(unlabeledGot.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed))
+		Expect(unlabeledGot.Status.FailureReason).To(Equal("Unknown"))
+	})
+
+	It("UT-WE-2792-017k-b: a second spaced own-label observation falls back to the Unknown mark — the loop is bounded", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := buildCollisionWFE("wfe-017k-bounded")
+		wfe.Status.Conditions = []metav1.Condition{{
+			Type:               weconditions.ConditionOwnBackendCollisionObserved,
+			Status:             metav1.ConditionTrue,
+			Reason:             "OwnLabelCollisionObserved",
+			LastTransitionTime: metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute)),
+		}}
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(c, warmedCollisionLane(scheme, wfe.Name), scheme)
+
+		_, _, createErr, shouldReturn := reconciler.createPendingExecutionResource(
+			ctx, wfe, "wfe-017k-own-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred())
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed),
+			"a permanently mismatched own-labeled occupant eventually terminal-marks")
+		Expect(got.Status.FailureReason).To(Equal("Unknown"))
 	})
 })

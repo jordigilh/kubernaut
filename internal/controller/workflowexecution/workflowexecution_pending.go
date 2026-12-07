@@ -383,13 +383,21 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // classifyJobCollision resolves a Job-engine AlreadyExists collision
 // (DD-WE-010: never resolved by deleting the existing Job). Returns
 // (result, decided, error): decided=true means the caller must return the
-// decision immediately (fleet-disabled requeue, transient lookup error, or
-// the Deduplicated terminal mark); decided=false falls through to the
-// generic Unknown classification. #2792 (DD-AF-022): dispatch evidence
-// exists (this lane follows a create attempt), so the fleet-disabled class
-// requeues at the bounded cadence. The acquired client is reused for the
-// owner lookup so a transient lookup failure requeues instead of
-// terminal-marking the WFE as Unknown (#2796, CodeRabbit 7A1GDF).
+// decision immediately (fleet-disabled requeue, transient lookup error, the
+// Deduplicated terminal mark, or the bounded own-backend-collision requeue
+// below); decided=false falls through to the generic Unknown classification
+// (a foreign or unlabeled occupant of the deterministic per-WFE Job name).
+// #2792 (DD-AF-022): dispatch evidence exists (this lane follows a create
+// attempt), so the fleet-disabled class requeues at the bounded cadence. The
+// acquired client is reused for the owner lookup so a transient lookup
+// failure requeues instead of terminal-marking the WFE as Unknown (#2796,
+// CodeRabbit 7A1GDF). #2796 (CodeRabbit 7A1GDJ round 4): when the owner
+// label names the CURRENT WFE, the label alone authorizes nothing — the
+// collision requeues so the next reconcile's existence check performs the
+// real identity verification (IsExpectedJob / verifyExistingJob) and adopts
+// on a match; only a second spaced observation of the same own-labeled
+// collision falls back to the Unknown mark, bounding the loop for a
+// permanently mismatched occupant.
 func (r *WorkflowExecutionReconciler) classifyJobCollision(
 	ctx context.Context,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
@@ -413,6 +421,49 @@ func (r *WorkflowExecutionReconciler) classifyJobCollision(
 		// never delete or replace the Job that supplied the evidence.
 		return ctrl.Result{}, true, r.MarkFailedAsDeduplicated(ctx, wfe, originalWFE)
 	}
+	if originalWFE == wfe.Name {
+		return r.requeueOrBoundOwnBackendCollision(ctx, wfe, resourceName)
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// requeueOrBoundOwnBackendCollision handles a create-collision whose Job
+// carries the CURRENT WFE's owner label (#2796, CodeRabbit 7A1GDJ round 4).
+// The owner label alone must not authorize adoption: the first observation
+// persists the OwnBackendCollisionObserved condition and requeues (the next
+// reconcile's existence check performs the real identity verification —
+// IsExpectedJob on the warmed cache, then verifyExistingJob on the create
+// path — and adopts on a match). Only a SECOND observation at least
+// backendNotFoundConfirmDelay after the first falls back to the generic
+// Unknown mark, bounding the requeue loop for a permanently mismatched
+// occupant (label forgery, external mutation, cross-version template
+// drift). The condition is inert outside this lane: adoption transitions
+// the WFE past Pending, where it is never read again.
+func (r *WorkflowExecutionReconciler) requeueOrBoundOwnBackendCollision(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	resourceName string,
+) (ctrl.Result, bool, error) {
+	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+			Type:               weconditions.ConditionOwnBackendCollisionObserved,
+			Status:             metav1.ConditionTrue,
+			Reason:             "OwnLabelCollisionObserved",
+			Message:            fmt.Sprintf("Execution Job %s collided carrying this WFE's owner label; requeueing for identity verification (#2796)", resourceName),
+			ObservedGeneration: wfe.Generation,
+		})
+		if err := r.updateStatus(ctx, wfe, "record own-backend collision observation"); err != nil {
+			return ctrl.Result{}, true, fmt.Errorf("persist own-backend collision observation: %w", err)
+		}
+		return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, true, nil
+	}
+	if time.Since(cond.LastTransitionTime.Time) < backendNotFoundConfirmDelay {
+		return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - time.Since(cond.LastTransitionTime.Time)}, true, nil
+	}
+	// Second spaced observation of the same own-labeled collision: the
+	// identity verification had its chance and did not adopt. Fall back to
+	// the generic fail-closed Unknown classification via decided=false.
 	return ctrl.Result{}, false, nil
 }
 
