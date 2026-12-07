@@ -238,8 +238,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	reader, err := r.ReaderFor(ctx, ea.Spec.ClusterID)
 	if err != nil {
+		// #2792 (DD-AF-022): a fleet-routed EA on a fleet-disabled deployment
+		// is a permanent configuration mismatch, not a transient failure —
+		// failing the assessment terminal surfaces it in EA status instead of
+		// requeueing forever (mirrors RO's terminal PhaseFailed for the same
+		// class).
 		logger.Error(err, "Failed to get reader for cluster", "clusterID", ea.Spec.ClusterID)
-		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
+		return r.failAssessment(ctx, ea, err.Error())
 	}
 
 	rctx := &reconcileContext{

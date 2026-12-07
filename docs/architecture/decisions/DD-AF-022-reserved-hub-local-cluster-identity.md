@@ -36,7 +36,7 @@ registry/read path.
    `registry.ReservedHubClusterID` and aliased by `policyread.LocalClusterID`
    and `fleet.ReservedHubClusterID` so the identity spaces cannot drift.
 2. **Fail-closed reservation.** The fleet registry extractors
-   (`registry.ExtractClusterInfo`, `registry.ExtractKuadrantClusterInfo`)
+   (`registry.ExtractClusterInfo`, `registry.extractKuadrantClusterInfo`)
    reject a registration named exactly `local` (`ErrReservedClusterID`): the
    entry never enters the registry, so its data can never be served under the
    hub-local identity. Substrings (`local-prod`) are not reserved. Defense in
@@ -58,13 +58,20 @@ registry/read path.
      orchestrator's `readerForHash`, and the SP `K8sEnricher` all fail closed
      for a non-hub cluster identity when fleet federation is not configured,
      instead of silently reading the hub cluster for a fleet-routed target
-     (the wrong-cluster hazard the EM cmd wiring itself documents). The
+     (the wrong-cluster hazard the EM cmd wiring itself documents); the EM
+     routes that permanent mismatch to a terminal `PhaseFailed` assessment
+     rather than an endless requeue. The
      Gateway's Prometheus adapter fails closed in local mode for an alert
      carrying non-hub cluster attribution instead of fingerprinting hub
      objects for a fleet-cluster alert; the reserved sentinel resolves with
      the local resolver in every mode. `mcpclient.ReaderFor` short-circuits
      the reserved sentinel to the local client so the kubectl tool lane never
-     dispatches an unprefixed gateway call for the hub identity.
+     dispatches an unprefixed gateway call for the hub identity. KA's
+     investigation prescope (`prescopeFleetOverlay`) and workflow-selection
+     enrichment treat the reserved sentinel as hub-local (no fleet overlay),
+     and the gateway overlay resolver rejects the reserved ID as defense in
+     depth, so a hub-targeted investigation can never run against a gateway
+     registration that collides with the sentinel.
    - The remediation routing engine and the AF scope-check helper log the
      request's actual cluster identity, labeling an empty (hub) identity
      explicitly instead of fabricating the sentinel.
@@ -89,7 +96,7 @@ registry/read path.
   follow-up lands would break the Console. Tracked as the console follow-up.
 - **Reserve the name in CRD validation.** Rejected: the gateway CRDs are
   managed by the external MCP Gateway; kubernaut does not own their admission.
--**Fail the whole registry sync when one colliding registration appears.**
+- **Fail the whole registry sync when one colliding registration appears.**
   Rejected at the extractor level: rejecting the single colliding entry
   (error log, never registered) keeps the rest of the fleet readable while the
   colliding cluster is never served. The clusterread list does fail closed on

@@ -296,6 +296,13 @@ func (r *gatewayOverlayResolver) overlayForCluster(ctx context.Context, clusterI
 }
 
 func (r *gatewayOverlayResolver) resolveToolPrefix(clusterID string, defs []fleetclient.ToolDefinition) (string, error) {
+	// #2792 (DD-AF-022): the reserved hub-local sentinel is never a fleet
+	// identity; rejecting it here is defense in depth behind the callers that
+	// already short-circuit it, so a colliding gateway registration can never
+	// be resolved as the hub.
+	if clusterID == fleet.ReservedHubClusterID {
+		return "", fmt.Errorf("cluster id %q is reserved for the hub cluster", clusterID)
+	}
 	names := make([]string, len(defs))
 	for i, def := range defs {
 		names[i] = def.Name

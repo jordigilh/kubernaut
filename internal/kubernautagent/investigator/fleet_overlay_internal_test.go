@@ -26,6 +26,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools"
 )
 
@@ -221,6 +222,37 @@ var _ = Describe("UT-KA-FLEET-028 [AU-3, GA Readiness Dim. 12]: prescopeFleetOve
 		Expect(store.events).To(BeEmpty(),
 			"UT-KA-FLEET-028: a hub-local investigation (no target cluster) must stay silent -- "+
 				"this is the expected, unchanged zero-regression path, not a degraded one")
+	})
+
+	It("UT-KA-2792-001 [#2792, AC-4]: treats the reserved hub-local sentinel as hub-local — no fleet overlay, even with a nil resolver", func() {
+		store := &fleetOverlayRecordingAuditStore{}
+		inv := &Investigator{
+			logger:               logr.Discard(),
+			auditStore:           store,
+			fleetOverlayResolver: nil,
+		}
+
+		_, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-1")
+
+		Expect(err).ToNot(HaveOccurred(),
+			"the reserved hub-local sentinel identifies the hub cluster: the investigation uses local/hub tools")
+		Expect(store.events).To(BeEmpty(),
+			"a hub-targeted investigation must never resolve — or fail over — a fleet overlay for the sentinel")
+	})
+
+	It("UT-KA-2792-002 [#2792, AC-4]: never resolves a fleet overlay for the reserved hub-local sentinel even with a configured resolver", func() {
+		store := &fleetOverlayRecordingAuditStore{}
+		inv := &Investigator{
+			logger:               logr.Discard(),
+			auditStore:           store,
+			fleetOverlayResolver: fleetOverlaySuccessResolver{},
+		}
+
+		_, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-2")
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(store.events).To(BeEmpty(),
+			"a colliding gateway registration named 'local' must never serve tools to a hub-targeted investigation")
 	})
 
 	It("fails closed and emits the pre-existing EventTypeFleetOverlayFailed (not Unavailable) when a real resolver errors", func() {

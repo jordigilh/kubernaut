@@ -21,6 +21,7 @@ import (
 	"fmt"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools"
 )
 
@@ -121,6 +122,14 @@ func FleetOverlayFromContext(ctx context.Context) (map[string]tools.Tool, bool) 
 // integration tests do).
 func (inv *Investigator) prescopeFleetOverlay(ctx context.Context, clusterID, correlationID string) (context.Context, error) {
 	if clusterID == "" {
+		return ctx, nil
+	}
+	// #2792 (DD-AF-022): the reserved hub-local sentinel identifies the hub
+	// cluster. A hub-targeted investigation uses the local (hub) tool
+	// registry — no fleet overlay — and must never resolve an overlay for a
+	// gateway registration that happens to collide with the sentinel: that
+	// would run a hub-targeted investigation against a fleet cluster's tools.
+	if clusterID == fleet.ReservedHubClusterID {
 		return ctx, nil
 	}
 	if scopedClusterID, ok := audit.ClusterIDFromContext(ctx); ok && scopedClusterID == clusterID {
