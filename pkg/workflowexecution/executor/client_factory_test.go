@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -62,17 +63,45 @@ var _ = Describe("UT-WE-054-CF: ClientFactory", func() {
 			Expect(client).ToNot(BeNil())
 		})
 
-		It("UT-WE-2378-001: should use local client for non-empty clusterID when fleet is not configured", func() {
+		It("UT-WE-2378-001: fails closed for a non-hub clusterID in standalone mode (#2792)", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewLocalClientFactory(localClient)
 
 			execClient, err := factory.ClientFor(ctx, "prod-east")
+			Expect(err).To(HaveOccurred(),
+				"a fleet-routed workflow must never execute against the hub cluster in standalone mode")
+			Expect(err.Error()).To(ContainSubstring("prod-east"))
+			Expect(execClient).To(BeNil())
+		})
+
+		It("UT-WE-2792-001 [#2792, AC-4]: uses the local client for the reserved hub-local sentinel in standalone mode", func() {
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			factory := executor.NewLocalClientFactory(localClient)
+
+			execClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(execClient).To(BeIdenticalTo(localClient))
 		})
 	})
 
 	Context("MCPClientFactory", func() {
+		It("UT-WE-2792-002 [#2792, AC-4]: resolves the reserved hub-local sentinel with the local client, never through the gateway", func() {
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			// No session and no provider: any gateway-lane resolution fails
+			// with "MCP session not available". The reserved sentinel must
+			// short-circuit to the local client instead.
+			factory := executor.NewMCPClientFactory(localClient, nil)
+
+			execClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			Expect(err).ToNot(HaveOccurred(),
+				"the reserved hub-local sentinel must never consult the gateway lane")
+			Expect(execClient).To(BeIdenticalTo(localClient))
+
+			_, err = factory.ClientFor(ctx, "prod-east")
+			Expect(err).To(HaveOccurred(),
+				"a fleet cluster identity still requires the gateway lane (control assertion)")
+		})
+
 		It("UT-WE-054-CF-003: should return local client for empty clusterID", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewMCPClientFactory(localClient, nil)

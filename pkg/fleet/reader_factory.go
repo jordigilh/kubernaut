@@ -18,6 +18,7 @@ package fleet
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -30,6 +31,13 @@ import (
 // fleet consumers share one reservation without every caller importing the
 // registry package.
 const ReservedHubClusterID = registry.ReservedHubClusterID
+
+// ErrFleetDisabled reports a permanent configuration mismatch: a fleet-routed
+// target/read on a deployment with no fleet reader factory configured
+// (#2792, DD-AF-022). It is terminal for the owning request; transient
+// factory errors (dead sessions, gateway blips) are a different class and
+// must stay retryable.
+var ErrFleetDisabled = errors.New("no fleet reader factory configured")
 
 // ReaderFactory abstracts how client.Reader instances are obtained based on
 // ClusterID. When ClusterID is empty, the local K8s client is returned.

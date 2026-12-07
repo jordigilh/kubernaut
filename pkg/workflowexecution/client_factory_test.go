@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -78,8 +79,8 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 		})
 	})
 
-	Describe("UT-WE-2378-002: localClientFactory uses the local client for non-empty ClusterID", func() {
-		It("returns the local client when clusterID is non-empty", func() {
+	Describe("UT-WE-2378-002: localClientFactory fails closed for a non-hub ClusterID (#2792)", func() {
+		It("returns an error when clusterID is a non-hub fleet identity", func() {
 			scheme := runtime.NewScheme()
 			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
 			Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -88,6 +89,20 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 			factory := executor.NewLocalClientFactory(localClient)
 
 			result, err := factory.ClientFor(ctx, "prod-east")
+			Expect(err).To(HaveOccurred(),
+				"a fleet-routed workflow must never execute against the hub cluster in standalone mode (#2792, DD-AF-022)")
+			Expect(result).To(BeNil())
+		})
+
+		It("returns the local client for the reserved hub-local sentinel", func() {
+			scheme := runtime.NewScheme()
+			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+			Expect(corev1.AddToScheme(scheme)).To(Succeed())
+
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			factory := executor.NewLocalClientFactory(localClient)
+
+			result, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result).To(BeIdenticalTo(localClient))
 		})

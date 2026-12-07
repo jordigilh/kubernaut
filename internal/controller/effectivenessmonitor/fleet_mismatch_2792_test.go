@@ -99,6 +99,9 @@ var _ = Describe("EffectivenessAssessment fleet identity mismatch (#2792)", func
 		})
 		Expect(err).To(HaveOccurred(),
 			"a transient factory error must surface as a requeued error, not a terminal failure")
+		// Documentation-only: controller-runtime derives its backoff from the
+		// returned error; the load-bearing assertions are the error and the
+		// unchanged phase below.
 		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
 
 		var got eav1.EffectivenessAssessment

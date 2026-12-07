@@ -15,6 +15,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/resilience"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 )
 
 // Client is a REST client for the Kubernaut Agent API.
@@ -153,7 +154,7 @@ func (c *Client) Analyze(ctx context.Context, req AnalyzeRequest) (string, error
 		Priority:          "P2",
 		RiskTolerance:     "medium",
 		BusinessCategory:  "infrastructure",
-		ClusterName:       "local",
+		ClusterName:       fleet.ReservedHubClusterID,
 	}
 	resp, err := c.doJSON(ctx, http.MethodPost, "/api/v1/incident/analyze", body)
 	if err != nil {

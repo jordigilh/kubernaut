@@ -47,12 +47,17 @@ registry/read path.
 3. **No silent defaulting.**
    - Console read requests already require a non-empty `cluster_id`
      (`inventory.Filters.Normalize` rejects empty).
-   - `fleet.NewLocalReaderFactory.ReaderFor` (local-only deployments, no MCP
-     Gateway) returns the hub client only for the empty identity and the
+   - `fleet.NewLocalReaderFactory.ReaderFor` and WFE's
+     `executor.NewLocalClientFactory.ClientFor` (standalone deployments, no
+     MCP Gateway) return the hub client only for the empty identity and the
      reserved sentinel; every other cluster identity fails closed. The
      previous behavior — hub client for *any* ClusterID — was the fail-open
-     class #2792 prohibits (previously asserted by UT-FLEET-RF-002, now
-     inverted).
+     class #2792 prohibits (previously asserted by UT-FLEET-RF-002 and
+     UT-WE-2378-001, now inverted). Note: `fleet.NewLocalReaderFactory` has
+     no `cmd/` wiring today (it is the integration-test seam); the production
+     protection for local-only deployments comes from the nil-factory
+     fail-close branches below. WFE's local factory is production-wired
+     (`cmd/workflowexecution` standalone mode).
    - The same reservation applies on every production nil-factory lane: the
      effectiveness monitor's `Reconciler.ReaderFor`, the remediation
      orchestrator's `readerForHash`, and the SP `K8sEnricher` all fail closed
@@ -64,9 +69,11 @@ registry/read path.
      Gateway's Prometheus adapter fails closed in local mode for an alert
      carrying non-hub cluster attribution instead of fingerprinting hub
      objects for a fleet-cluster alert; the reserved sentinel resolves with
-     the local resolver in every mode. `mcpclient.ReaderFor` short-circuits
-     the reserved sentinel to the local client so the kubectl tool lane never
-     dispatches an unprefixed gateway call for the hub identity. KA's
+     the local resolver in every mode. `mcpclient.ReaderFor` and WFE's
+     `mcpClientFactory.ClientFor` short-circuit
+     the reserved sentinel to the local client so the kubectl tool lane and
+     the workflow-execution lane never dispatch an unprefixed gateway call
+     for the hub identity. KA's
      investigation prescope (`prescopeFleetOverlay`) and workflow-selection
      enrichment treat the reserved sentinel as hub-local (no fleet overlay),
      and the gateway overlay resolver rejects the reserved ID as defense in
@@ -85,7 +92,17 @@ registry/read path.
    Gateway's `effectiveClusterID` and KA's `clusterIDFleetTarget` both map
    `local` to `""` — so persisted records keep the "empty = hub" contract and
    the DS `cluster_id` identity space is never fragmented between `""` and
-   `local`. The sentinel is a read/display identity only.
+   `local`. The sentinel is a read/display identity only; the remaining
+   display literals (executionread, workflowread audit attribution) reference
+   `policyread.LocalClusterID` so the reservation cannot drift.
+
+**Known follow-ups (deliberately out of scope).** RO's terminal treatment of
+*all* pre-remediation hash errors (including transient factory errors) is the
+pinned #214/#545 contract (UT-ANZ-H-015) and is unchanged here; only the
+fleet-disabled class is now typed (`fleet.ErrFleetDisabled`) for
+classification. A fleet-disabled EA completing a Verifying RR as "Remediated"
+follows the pinned #280 contract (UT-VERIFY-004); revisiting either is an RO
+owner decision.
 5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
    embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
    They remain stable: no migration, no rehash. Changing the hash input would
@@ -140,7 +157,9 @@ registry/read path.
   reserved-sentinel hub enrichment.
 - `UT-GW-2792-001/002` — Gateway local-mode fail-close for non-hub cluster
   attribution; fleet-mode reserved-sentinel local resolution.
-- `UT-FLEET-2792-005` — MCP reader factory reserved-sentinel short-circuit.
+- `UT-FLEET-2792-005`, `UT-WE-2792-001/002` — MCP/local reader and WFE
+  client factories' reserved-sentinel short-circuit and standalone fail-close
+  (UT-WE-2378-001 inverted).
 - `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
   transient factory errors (typed `ErrFleetReaderUnavailable`).
 - `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:

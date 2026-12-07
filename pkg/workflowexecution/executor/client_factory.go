@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/go-logr/logr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -50,25 +49,26 @@ type ClientFactory interface {
 	ClientFor(ctx context.Context, clusterID string) (ExecutorClient, error)
 }
 
-// localClientFactory always returns the injected local client.
-// Used in non-fleet deployments where remote execution is disabled. A
-// catalog-declared ClusterID is metadata for fleet deployments and is ignored
-// here because this factory has no remote client to select.
+// localClientFactory returns the injected local client only for hub-local
+// identities (empty or the reserved hub-local sentinel). Used in non-fleet
+// deployments where remote execution is disabled. Any other cluster identity
+// fails closed: a fleet-routed workflow must never execute against the hub
+// cluster in a standalone deployment (#2792, DD-AF-022).
 type localClientFactory struct {
 	localClient client.Client
 }
 
-// NewLocalClientFactory creates a ClientFactory that only supports local execution.
+// NewLocalClientFactory creates a ClientFactory that only supports local (hub) execution.
 func NewLocalClientFactory(c client.Client) ClientFactory {
 	return &localClientFactory{localClient: c}
 }
 
-func (f *localClientFactory) ClientFor(ctx context.Context, clusterID string) (ExecutorClient, error) {
-	if clusterID != "" {
-		logr.FromContextOrDiscard(ctx).Info("warning: ignoring catalog-declared execution cluster in standalone mode",
-			"cluster_id", clusterID)
+func (f *localClientFactory) ClientFor(_ context.Context, clusterID string) (ExecutorClient, error) {
+	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
+		return f.localClient, nil
 	}
-	return f.localClient, nil
+	return nil, fmt.Errorf("cluster %q is not executable: fleet execution is not configured (standalone mode); "+
+		"refusing to execute a fleet-routed workflow against the hub cluster", clusterID)
 }
 
 // mcpClientFactory returns local clients for empty ClusterID and MCP-backed
@@ -136,7 +136,11 @@ func NewMCPClientFactoryWithProvider(localClient client.Client, provider mcpclie
 }
 
 func (f *mcpClientFactory) ClientFor(ctx context.Context, clusterID string) (ExecutorClient, error) {
-	if clusterID == "" {
+	// #2792 (DD-AF-022): the reserved hub-local sentinel identifies the hub
+	// cluster in every mode — resolve it with the local client, never through
+	// the gateway, so a hub-targeted workflow cannot execute a colliding
+	// gateway registration's tools.
+	if clusterID == "" || clusterID == registry.ReservedHubClusterID {
 		return f.localClient, nil
 	}
 	// A transient disconnect (initial-connect failure, or a later

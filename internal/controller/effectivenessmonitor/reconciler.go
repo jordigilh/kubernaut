@@ -319,7 +319,9 @@ func (r *Reconciler) SetReaderFactory(rf fleet.ReaderFactory) {
 // fleet-routed target on a deployment with no fleet reader factory configured
 // (#2792, DD-AF-022). It is terminal for the EA; transient factory errors
 // (dead sessions, gateway blips) are a different class and stay retryable.
-var ErrFleetReaderUnavailable = errors.New("no fleet reader factory configured")
+// Aliased to the shared fleet.ErrFleetDisabled so RO and EM classify the
+// same permanent class identically.
+var ErrFleetReaderUnavailable = fleet.ErrFleetDisabled
 
 // ReaderFor returns the appropriate client.Reader for the given clusterID.
 // Empty clusterID (and the reserved hub-local sentinel) returns the local
