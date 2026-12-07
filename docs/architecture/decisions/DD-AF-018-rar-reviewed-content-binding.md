@@ -163,11 +163,15 @@ Adopt Alternative A.
    not support in-place upgrades or backward compatibility for this contract,
    so there is no legacy, optional or feature-flagged path, and none is
    planned. A caller that does not forward the token is denied fail-closed,
-   never applied to unseen content. Agents, E2E fixtures and
-   `kubernaut-console` implement the contract; the console live adapter carries
-   the server token and sends it verbatim on decide with a re-read action for
-   stale tokens (`kubernaut-console` PR #245, `d6fa00f3`, merged 2026-12-07;
-   tracked by kubernaut #2783). Remaining post-GA hardening is kubernaut #2790.
+   never applied to unseen content. The human decision client is
+   `kubernaut-console`: its live adapter carries the server token and sends it
+   verbatim on decide, with a re-read action for stale tokens
+   (`kubernaut-console` PR #245, `d6fa00f3`, merged 2026-12-07; tracked by
+   kubernaut #2783). The A2A agent is read-only for approvals: it can read via
+   `kubernaut_get_approval_request` but cannot call `kubernaut_approve`
+   (#1415), so it delegates decisions to the console. E2E and support harnesses
+   implement the same decision contract. Remaining post-GA hardening is
+   kubernaut #2790.
 
 - The digest is defense in depth because the CRD spec is immutable; instance
   identity is what closes the window.
