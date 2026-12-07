@@ -107,25 +107,38 @@ RR as "Remediated" follows the pinned #280 contract (UT-VERIFY-004);
 revisiting either is an RO owner decision.
 
 **WFE lifecycle refinements (CodeRabbit review).** The pending-lane terminal
-`ConfigurationError` fires only when no execution backend can exist
-(`ExecutionRef == nil` and no `ExecutionCreationAttempted` condition — the
-latter is set durably *before* executor Create, so a backend whose
-`ExecutionRef` write failed keeps both deletion safeguards in force);
-`finalizePendingToRunning` persists the `ExecutionRef` and
+`ConfigurationError` fires only when no execution backend can exist —
+neither an `ExecutionRef` nor the `ExecutionCreationAttempted` condition
+(set durably *before* executor Create) is present; either evidence keeps the
+WFE nonterminal at an explicit one-minute requeue cadence (no error, so
+controller-runtime honors it) and the backend is adopted or cleaned up once
+fleet returns. `finalizePendingToRunning` persists the `ExecutionRef` and
 `ExecutionCreated` evidence while still Pending and *before* the mandatory
 started-audit write (DD-WE-009's status-then-audit ordering), so an
-audit-write failure no longer leaves an adoptable backend undetectable — a
-fleet-disabled reconcile in that state requeues at an explicit one-minute
-cadence (no error, so controller-runtime honors it) and the backend is
-adopted or cleaned up once fleet returns. Finalization skips backend stop
-verification and executor cleanup only on durable evidence that the WFE
-failed before any backend was created (terminal pre-execution failure with
-no `ExecutionRef` and no creation attempt); both safeguards remain in force
-whenever backend creation may have occurred. The EM `failAssessment` decay
-condition resolution is a direct consequence of this change: the
-fleet-disabled terminal transition is a *new* terminal path through
-`failAssessment`, and BR-EM-012 requires every terminal transition to
-resolve an active `AlertDecayDetected` condition.
+audit-write failure no longer leaves an adoptable backend undetectable.
+Finalization skips backend stop verification and executor cleanup only on
+durable evidence that the WFE failed before any backend was created; both
+safeguards remain in force whenever backend creation may have occurred. The
+EM `failAssessment` decay condition resolution is a direct consequence of
+this change: the fleet-disabled terminal transition is a *new* terminal path
+through `failAssessment`, and BR-EM-012 requires every terminal transition
+to resolve an active `AlertDecayDetected` condition.
+
+**Residual windows (documented, accepted).** Two narrow interleavings can
+still leave a backend running without its WFE tracking it: (1) the
+creation-attempt status write itself fails after a backend was created —
+the evidence is exactly what failed to persist; the controller requeues and
+recovers as soon as any status write succeeds, and the pre-existing class
+(a Pending WFE with an unrecorded backend) behaves identically on `main`.
+(2) A controller upgrade to this version while fleet is disabled, with
+pre-upgrade Pending WFEs whose backends were created by the older controller
+(no `ExecutionCreationAttempted` evidence): those terminal-fail
+observably (`ConfigurationError`) and their backends are deleted by the
+terminal cleanup path once fleet is restored — operators upgrading a
+fleet-disabled deployment with in-flight executions should restore fleet
+first. Both are documented here rather than engineered around; the
+alternative (never terminal-marking an evidence-less Pending WFE)
+reintroduces the endless-requeue failure mode this change removes.
 5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
    embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
    They remain stable: no migration, no rehash. Changing the hash input would

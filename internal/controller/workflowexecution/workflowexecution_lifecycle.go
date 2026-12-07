@@ -30,7 +30,6 @@ import (
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -607,17 +606,14 @@ func (r *WorkflowExecutionReconciler) cleanupExecutionResourceForDelete(ctx cont
 // executionNeverCreatedBackend reports durable status evidence that the WFE
 // failed before any execution backend was created (#2792, CodeRabbit): a
 // terminal pre-execution failure (FailureDetails.WasExecutionFailure=false)
-// with no ExecutionRef AND no creation-attempt evidence (the
+// with neither an ExecutionRef nor creation-attempt evidence (the
 // ExecutionCreationAttempted condition is set durably before executor
 // Create, so a backend that was created but whose ExecutionRef write failed
 // keeps both deletion safeguards in force). Stop verification and executor
 // cleanup are unnecessary for such WFEs — and would retry a fleet-disabled
 // execution client forever, retaining the finalizer.
 func executionNeverCreatedBackend(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
-	if wfe.Status.ExecutionRef != nil {
-		return false
-	}
-	if meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil {
+	if executionBackendMayExist(wfe) {
 		return false
 	}
 	return wfe.Status.FailureDetails != nil &&

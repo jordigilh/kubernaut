@@ -232,6 +232,30 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 			"a backend may exist (ExecutionRef set): the WFE stays nonterminal at the documented one-minute cadence")
 	})
 
+	It("UT-WE-2792-010 [#2792, AC-4]: creation-attempt evidence without an ExecutionRef also requeues instead of terminal-failing", func() {
+		ctx := context.Background()
+		// A backend was created but the ExecutionRef status write failed;
+		// the ExecutionCreationAttempted condition (persisted before
+		// executor Create) is the durable evidence (CodeRabbit).
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhasePending,
+				Conditions: []metav1.Condition{{
+					Type:   weconditions.ConditionExecutionCreationAttempted,
+					Status: metav1.ConditionTrue,
+				}},
+			},
+		}
+		reconciler := &WorkflowExecutionReconciler{
+			ClientFactory: fleetDisabledClientFactory2792{},
+		}
+
+		result, err := reconciler.pendingExecutionClientError(ctx, wfe, fmt.Errorf("cluster %q is not executable: %w", "prod-east", fleet.ErrFleetDisabled), "Job existence check")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(time.Minute),
+			"creation-attempt evidence means a backend may exist: no terminal mark")
+	})
+
 	It("UT-WE-2792-009 [#2792, AC-4]: executionNeverCreatedBackend keeps the deletion safeguards once creation was attempted", func() {
 		// Pre-execution failure with no ref and no creation-attempt
 		// evidence: nothing to stop or clean.

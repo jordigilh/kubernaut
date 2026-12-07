@@ -390,14 +390,15 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // pendingExecutionClientError classifies a pending-lane execution-client
 // error for the caller to return immediately (#2792, CodeRabbit CR-C):
 // the permanent fleet-disabled mismatch is a terminal ConfigurationError —
-// but only when no execution backend can exist (ExecutionRef == nil). With
-// an ExecutionRef set, a backend may be running, so the WFE stays nonterminal
-// with an explicit one-minute requeue (no error, so controller-runtime
-// honors the cadence instead of applying its own backoff) and the backend is
-// adopted or cleaned up once fleet returns. Every other error is a wrapped
-// requeue error.
+// but only when no execution backend can exist: neither an ExecutionRef nor
+// the ExecutionCreationAttempted evidence (persisted durably before executor
+// Create) is present. With either set, a backend may be running, so the WFE
+// stays nonterminal with an explicit one-minute requeue (no error, so
+// controller-runtime honors the cadence instead of applying its own backoff)
+// and the backend is adopted or cleaned up once fleet returns. Every other
+// error is a wrapped requeue error.
 func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
-	if wfe.Status.ExecutionRef == nil {
+	if !executionBackendMayExist(wfe) {
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
 			return ctrl.Result{}, markErr
 		}
@@ -407,6 +408,18 @@ func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Co
 		return ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
 	}
 	return ctrl.Result{}, fmt.Errorf("get execution client for %s: %w", what, clientErr)
+}
+
+// executionBackendMayExist reports whether durable status evidence says an
+// execution backend may have been created for the WFE: an ExecutionRef, or
+// the ExecutionCreationAttempted condition set durably before executor
+// Create (#2792) — the latter covers a backend whose ExecutionRef write
+// failed after creation.
+func executionBackendMayExist(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
+	if wfe.Status.ExecutionRef != nil {
+		return true
+	}
+	return meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil
 }
 
 func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (bool, ctrl.Result, error, bool) {
