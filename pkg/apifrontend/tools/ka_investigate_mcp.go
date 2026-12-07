@@ -538,6 +538,8 @@ func setTakeoverRRContext(ctx context.Context, cfg *InvestigateConfig, rrID stri
 				AlertName: rr.Spec.SignalName,
 				Phase:     "Investigating",
 				ClusterID: rr.Spec.ClusterID,
+				// #1414: artifact signal_name, straight from the RR spec.
+				SignalName: rr.Spec.SignalName,
 			})
 			return
 		}
@@ -619,7 +621,7 @@ func createRRForInvestigation(ctx context.Context, cfg *InvestigateConfig, args 
 	}
 	args.RRID = result.RRID
 
-	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, result.SignalName, result.ClusterID))
+	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, result.SignalName, result.ClusterID, result.SignalName))
 
 	return result.Severity, nil, *signaledISCRDName, nil
 }

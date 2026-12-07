@@ -2208,3 +2208,48 @@ var _ = Describe("Fleet cluster_id propagation into investigation_summary (#1409
 			"AU-3: without trusted RRContext, model-supplied cluster_id must not establish attribution")
 	})
 })
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// #1414: RR spec.signalName propagation into investigation_summary artifact
+// ═══════════════════════════════════════════════════════════════════════════════
+
+var _ = Describe("signal_name propagation into investigation_summary (#1414)", func() {
+	It("UT-AF-1414-002: decision artifact takes signal_name only from RRContext.SignalName, never from AlertName (SI-4, SI-10)", func() {
+		convert := launcher.BuildPartConverterForTest()
+		queue, ctx := partConverterBridgeCtx()
+		decision := func() *genai.Part {
+			return &genai.Part{FunctionCall: &genai.FunctionCall{
+				Name: "kubernaut_present_decision",
+				Args: map[string]any{
+					"session_id": "sess-1414-002",
+					"summary":    "Pod crash-looping",
+					"rca":        map[string]any{"explanation": "bad config"},
+					"options":    []any{},
+				},
+			}}
+		}
+		dataPartAt := func(i int) map[string]any {
+			artifactEvt, ok := queue.events[i].(*a2a.TaskArtifactUpdateEvent)
+			Expect(ok).To(BeTrue())
+			dp, ok := artifactEvt.Artifact.Parts[0].(a2a.DataPart)
+			Expect(ok).To(BeTrue())
+			return dp.Data
+		}
+
+		// AlertName can come from caller args (kubernaut_investigate_alert);
+		// without a spec-sourced SignalName nothing must be projected.
+		launcher.SetRRContextSafe(ctx, &launcher.RRContext{RRID: "rr-1414-002", AlertName: "CallerSuppliedAlert", Phase: "Investigating"})
+		_, err := convert(ctx, nil, decision())
+		Expect(err).NotTo(HaveOccurred())
+
+		launcher.SetRRContextSafe(ctx, &launcher.RRContext{RRID: "rr-1414-002", AlertName: "CallerSuppliedAlert", SignalName: "KubePodCrashLooping", Phase: "Investigating"})
+		_, err = convert(ctx, nil, decision())
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(queue.events).To(HaveLen(2))
+		Expect(dataPartAt(0)).NotTo(HaveKey("signal_name"),
+			"no signal_name (and no caller alert name) when the RR spec.signalName is unknown")
+		Expect(dataPartAt(1)).To(HaveKeyWithValue("signal_name", "KubePodCrashLooping"),
+			"SI-4: investigation_summary must carry the RR spec.signalName, not the caller alert name")
+	})
+})

@@ -177,7 +177,7 @@ func HandleInvestigateAlert(
 		signalInteractiveIfConfigured(ctx, cfg.Signaler, result.RRID, username)
 	}
 
-	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, args.AlertName, result.ClusterID))
+	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, args.AlertName, result.ClusterID, result.SignalName))
 
 	return InvestigateAlertResult{
 		RRID:           result.RRID,

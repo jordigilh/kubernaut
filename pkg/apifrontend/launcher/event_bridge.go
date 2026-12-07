@@ -102,6 +102,12 @@ type RRContext struct {
 	// (single-cluster) RRs, in which case it is omitted from event metadata
 	// entirely (#1409, SI-10: no false attribution via empty-string noise).
 	ClusterID string `json:"cluster_id,omitempty"`
+	// SignalName is the RR's spec.signalName, projected as signal_name on
+	// investigation_summary artifacts (#1414). Unlike AlertName it is only
+	// set from the RR object or from the create result that wrote the spec,
+	// never from caller arguments, so it is empty on a dedup hit where the
+	// existing RR's signal name was not read (the field is then omitted).
+	SignalName string `json:"signal_name,omitempty"`
 }
 
 // EventBridge enables tool handlers to emit progressive A2A events directly to
@@ -275,6 +281,27 @@ func (b *EventBridge) projectDecisionSelection(ctx context.Context, data map[str
 		projectedData[key] = value
 	}
 	return projectedData
+}
+
+// projectSignalName adds the RR's spec.signalName (RRContext.SignalName) as a
+// top-level signal_name on investigation_summary payloads so the Console
+// banner can show the alert name (#1414, SI-4). The value overwrites any
+// caller value. When the RR context has no signal name (no context yet, the
+// takeover RR fetch failed, or a dedup hit) the payload is returned
+// unchanged, so the field is absent rather than empty or wrong.
+func (b *EventBridge) projectSignalName(data map[string]any) map[string]any {
+	b.mu.Lock()
+	var signalName string
+	if b.rrCtx != nil {
+		signalName = b.rrCtx.SignalName
+	}
+	b.mu.Unlock()
+	if signalName == "" {
+		return data
+	}
+	projected := cloneMap(data)
+	projected["signal_name"] = signalName
+	return projected
 }
 
 // RRContextSafe is a nil-safe helper that returns a copy of the RR context
@@ -679,6 +706,7 @@ func (b *EventBridge) EmitArtifact(ctx context.Context, data map[string]any, tex
 	}
 	if meta["schema"] == "investigation_summary" && data != nil {
 		data = b.projectDecisionSelection(ctx, data)
+		data = b.projectSignalName(data)
 	}
 
 	parts := make(a2a.ContentParts, 0, 2)
