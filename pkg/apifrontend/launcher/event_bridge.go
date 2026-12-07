@@ -285,10 +285,11 @@ func (b *EventBridge) projectDecisionSelection(ctx context.Context, data map[str
 
 // projectSignalName adds the RR's spec.signalName (RRContext.SignalName) as a
 // top-level signal_name on investigation_summary payloads so the Console
-// banner can show the alert name (#1414, SI-4). The value overwrites any
-// caller value. When the RR context has no signal name (no context yet, the
-// takeover RR fetch failed, or a dedup hit) the payload is returned
-// unchanged, so the field is absent rather than empty or wrong.
+// banner can show the alert name (#1414, SI-4). signal_name is server-owned:
+// any caller value is dropped and replaced with the RR's value. When the RR
+// context has no signal name (no context yet, the takeover RR fetch failed,
+// or a dedup hit) the key is removed, so the field is absent rather than
+// empty or wrong. The caller's map is never modified.
 func (b *EventBridge) projectSignalName(data map[string]any) map[string]any {
 	b.mu.Lock()
 	var signalName string
@@ -296,11 +297,14 @@ func (b *EventBridge) projectSignalName(data map[string]any) map[string]any {
 		signalName = b.rrCtx.SignalName
 	}
 	b.mu.Unlock()
-	if signalName == "" {
+	if _, callerSet := data["signal_name"]; signalName == "" && !callerSet {
 		return data
 	}
 	projected := cloneMap(data)
-	projected["signal_name"] = signalName
+	delete(projected, "signal_name")
+	if signalName != "" {
+		projected["signal_name"] = signalName
+	}
 	return projected
 }
 

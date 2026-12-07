@@ -2252,4 +2252,40 @@ var _ = Describe("signal_name propagation into investigation_summary (#1414)", f
 		Expect(dataPartAt(1)).To(HaveKeyWithValue("signal_name", "KubePodCrashLooping"),
 			"SI-4: investigation_summary must carry the RR spec.signalName, not the caller alert name")
 	})
+
+	It("UT-AF-1414-004: EmitArtifactSafe drops a caller-supplied signal_name and only ever emits the RR spec.signalName (SI-10)", func() {
+		queue, ctx := partConverterBridgeCtx()
+		meta := map[string]any{"type": "decision", "schema": "investigation_summary", "schema_version": "1.0"}
+		payload := func() map[string]any {
+			return map[string]any{
+				"session_id":  "sess-1414-004",
+				"summary":     "Pod crash-looping",
+				"rca":         map[string]any{"explanation": "bad config"},
+				"signal_name": "WrongAlert",
+			}
+		}
+		dataPartAt := func(i int) map[string]any {
+			artifactEvt, ok := queue.events[i].(*a2a.TaskArtifactUpdateEvent)
+			Expect(ok).To(BeTrue())
+			dp, ok := artifactEvt.Artifact.Parts[0].(a2a.DataPart)
+			Expect(ok).To(BeTrue())
+			return dp.Data
+		}
+
+		// RR signal name unknown (e.g. dedup hit): the caller value must not leak.
+		launcher.SetRRContextSafe(ctx, &launcher.RRContext{RRID: "rr-1414-004", Phase: "Investigating"})
+		unknown := payload()
+		Expect(launcher.EmitArtifactSafe(ctx, unknown, "summary", meta)).To(Succeed())
+		Expect(unknown).To(HaveKeyWithValue("signal_name", "WrongAlert"), "the caller's map must not be modified")
+
+		// RR signal name known: the RR value wins over the caller value.
+		launcher.SetRRContextSafe(ctx, &launcher.RRContext{RRID: "rr-1414-004", SignalName: "KubePodCrashLooping", Phase: "Investigating"})
+		Expect(launcher.EmitArtifactSafe(ctx, payload(), "summary", meta)).To(Succeed())
+
+		Expect(queue.events).To(HaveLen(2))
+		Expect(dataPartAt(0)).NotTo(HaveKey("signal_name"),
+			"SI-10: a caller-supplied signal_name must be dropped when the RR spec.signalName is unknown")
+		Expect(dataPartAt(1)).To(HaveKeyWithValue("signal_name", "KubePodCrashLooping"),
+			"SI-4: the RR spec.signalName overrides a caller-supplied value")
+	})
 })
