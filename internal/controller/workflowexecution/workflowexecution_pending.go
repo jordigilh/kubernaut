@@ -39,6 +39,7 @@ import (
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 	"github.com/jordigilh/kubernaut/pkg/shared/workflowidentity"
@@ -53,6 +54,11 @@ const (
 	executionEngineJob          = "job"
 	awxLaunchRecoveryMaxRetries = 5
 	awxLaunchRecoveryRequeue    = 10 * time.Second
+	// configWaitFleetRestored bounds the requeue cadence for a Pending WFE
+	// whose execution backend may exist while fleet execution is disabled
+	// (#2792, CodeRabbit CR-C): the WFE stays nonterminal so the backend can
+	// be adopted or cleaned up once fleet returns.
+	configWaitFleetRestored = time.Minute
 )
 
 // resolveSchemaMetadataFromWorkflow builds executor.CreateOptions from the
@@ -332,12 +338,10 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 		var clientErr error
 		executionClient, clientErr = r.executionClientFor(ctx, wfe.Spec.ClusterID)
 		if clientErr != nil {
-			// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
-			// terminal ConfigurationError, not an endless requeue.
-			if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-				return resourceName, ctrl.Result{}, markErr, true
-			}
-			return resourceName, ctrl.Result{}, fmt.Errorf("get execution client for PipelineRun existence check: %w", clientErr), true
+			// #2792 (DD-AF-022): see pendingExecutionClientError for the
+			// terminal-vs-requeue classification.
+			result, err := r.pendingExecutionClientError(ctx, wfe, clientErr, "PipelineRun existence check")
+			return resourceName, result, err, true
 		}
 		existingPR := &tektonv1.PipelineRun{}
 		existingPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
@@ -383,18 +387,32 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 	return resourceName, ctrl.Result{}, nil, false
 }
 
+// pendingExecutionClientError classifies a pending-lane execution-client
+// error for the caller to return immediately (#2792, CodeRabbit CR-C):
+// the permanent fleet-disabled mismatch is a terminal ConfigurationError —
+// but only when no execution backend can exist (ExecutionRef == nil). With
+// an ExecutionRef set, a backend may be running, so the WFE stays nonterminal
+// with a bounded requeue cadence and the backend is adopted or cleaned up
+// once fleet returns. Every other error is a wrapped requeue error.
+func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
+	if wfe.Status.ExecutionRef == nil {
+		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
+			return ctrl.Result{}, markErr
+		}
+	} else if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+		return ctrl.Result{RequeueAfter: configWaitFleetRestored},
+			fmt.Errorf("get execution client for %s: %w", what, clientErr)
+	}
+	return ctrl.Result{}, fmt.Errorf("get execution client for %s: %w", what, clientErr)
+}
+
 func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (bool, ctrl.Result, error, bool) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
-		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch is a
-		// terminal ConfigurationError, not an endless requeue.
-		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
-			return false, ctrl.Result{}, markErr, true
-		}
-		logger.Error(clientErr, "Failed to get execution client for Job existence check",
-			"clusterID", wfe.Spec.ClusterID,
-		)
-		return false, ctrl.Result{}, fmt.Errorf("get execution client for Job existence check: %w", clientErr), true
+		// #2792 (DD-AF-022): see pendingExecutionClientError for the
+		// terminal-vs-requeue classification.
+		result, err := r.pendingExecutionClientError(ctx, wfe, clientErr, "Job existence check")
+		return false, result, err, true
 	}
 
 	existingJob := &batchv1.Job{}
@@ -583,6 +601,39 @@ func (r *WorkflowExecutionReconciler) finalizePendingToRunning(ctx context.Conte
 	}
 
 	// ========================================
+	// BR-WE-006: Set ExecutionCreated condition
+	// ========================================
+	// #2792 (CodeRabbit CR-C): the ExecutionRef and ExecutionCreated
+	// evidence are persisted BEFORE the started-audit write (DD-WE-009's
+	// status-then-audit ordering). If the audit write fails, the WFE stays
+	// Pending but durably records that a backend exists, so a later
+	// fleet-disabled reconcile requeues instead of terminal-failing and
+	// orphaning the running PipelineRun.
+	weconditions.SetExecutionCreated(wfe, true,
+		weconditions.ReasonExecutionCreated,
+		fmt.Sprintf("%s execution resource %s created in %s namespace",
+			wfe.Spec.WorkflowRef.ExecutionEngine, createdName, r.ExecutionNamespace))
+
+	// ========================================
+	// Step 3: Persist the execution reference while still Pending, BEFORE
+	// the mandatory started audit (#2792 / CodeRabbit CR-C).
+	// DD-WE-009 ordering note: this first commit records durable evidence
+	// that a backend exists; if the audit write below fails, the WFE stays
+	// Pending WITH the reference, so a retry re-enters the pending lane,
+	// finds the existing resource, and re-attempts the audit — and a
+	// fleet-disabled reconcile in between requeues (backend may exist)
+	// instead of terminal-failing and orphaning the running resource.
+	// ========================================
+	now := metav1.Now()
+	wfe.Status.StartTime = &now
+	wfe.Status.ExecutionRef = &corev1.LocalObjectReference{
+		Name: createdName,
+	}
+	if err := r.updateStatus(ctx, wfe, "Pending with execution reference"); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// ========================================
 	// Gap #6: Record execution workflow started audit event (BR-AUDIT-005)
 	// ========================================
 	if err := r.AuditManager.RecordExecutionWorkflowStarted(ctx, wfe, createdName, r.ExecutionNamespace); err != nil {
@@ -598,26 +649,12 @@ func (r *WorkflowExecutionReconciler) finalizePendingToRunning(ctx context.Conte
 	}
 
 	// ========================================
-	// BR-WE-006: Set ExecutionCreated condition
+	// Step 4: Transition to Running (P0: Phase State Machine) only after the
+	// mandatory audit succeeded (ADR-032), committing the audit condition.
 	// ========================================
-	weconditions.SetExecutionCreated(wfe, true,
-		weconditions.ReasonExecutionCreated,
-		fmt.Sprintf("%s execution resource %s created in %s namespace",
-			wfe.Spec.WorkflowRef.ExecutionEngine, createdName, r.ExecutionNamespace))
-
-	// ========================================
-	// Step 3: Prepare status update to Running (P0: Phase State Machine)
-	// ========================================
-	now := metav1.Now()
 	if err := r.PhaseManager.TransitionTo(wfe, wephase.Running); err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to transition to Running: %w", err)
 	}
-	wfe.Status.StartTime = &now
-	wfe.Status.ExecutionRef = &corev1.LocalObjectReference{
-		Name: createdName,
-	}
-
-	// Single atomic status update with all changes
 	if err := r.updateStatus(ctx, wfe, "Running with conditions"); err != nil {
 		return ctrl.Result{}, err
 	}

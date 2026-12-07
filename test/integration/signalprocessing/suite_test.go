@@ -65,7 +65,7 @@ import (
 	"github.com/jordigilh/kubernaut/internal/controller/signalprocessing"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
+	"github.com/jordigilh/kubernaut/pkg/fleet/fleettest"
 	spaudit "github.com/jordigilh/kubernaut/pkg/signalprocessing/audit"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/classifier"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
@@ -491,12 +491,16 @@ proactive_signal_mappings:
 	sharedK8sEnricher = k8sEnricher // BR-FLEET-003 (#1511): exposed for IT-SP-1511-002
 	// #2792 (DD-AF-022): a fleet-cluster signal fails closed without a
 	// reader factory. The classification specs (IT-SP-1511-002a/b) exercise
-	// the registry dimension of a fleet-configured deployment, so wire a
-	// factory that resolves every cluster ID to the (envtest) hub client —
-	// modeling remote readers without an MCP gateway in-process.
-	k8sEnricher.SetReaderFactory(fleet.ReaderFactoryFunc(func(_ context.Context, _ string) (client.Reader, error) {
-		return k8sManager.GetClient(), nil
-	}))
+	// the registry dimension of a fleet-configured deployment, so wire the
+	// cluster-keyed test factory (routing by cluster ID, mirroring the
+	// production factory's routing semantics) resolving the specs' cluster
+	// IDs to the (envtest) hub client.
+	k8sEnricher.SetReaderFactory(&fleettest.StubReaderFactory{
+		Readers: map[string]client.Reader{
+			"prod-east-1":         k8sManager.GetClient(),
+			"unregistered-cluster": k8sManager.GetClient(),
+		},
+	})
 
 	// Initialize StatusManager (DD-PERF-001: Atomic Status Updates)
 	// SP-CACHE-001: Pass APIReader to bypass cache for fresh refetches

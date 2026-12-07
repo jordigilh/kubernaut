@@ -242,17 +242,22 @@ var _ = Describe("UT-KA-FLEET-028 [AU-3, GA Readiness Dim. 12]: prescopeFleetOve
 
 	It("UT-KA-2792-002 [#2792, AC-4]: never resolves a fleet overlay for the reserved hub-local sentinel even with a configured resolver", func() {
 		store := &fleetOverlayRecordingAuditStore{}
+		resolver := &fleetOverlayCountingResolver{}
 		inv := &Investigator{
 			logger:               logr.Discard(),
 			auditStore:           store,
-			fleetOverlayResolver: fleetOverlaySuccessResolver{},
+			fleetOverlayResolver: resolver,
 		}
 
-		_, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-2")
+		got, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-2")
 
 		Expect(err).ToNot(HaveOccurred())
-		Expect(store.events).To(BeEmpty(),
-			"a colliding gateway registration named 'local' must never serve tools to a hub-targeted investigation")
+		Expect(resolver.calls).To(BeZero(),
+			"a colliding gateway registration named 'local' must never even be consulted for a hub-targeted investigation")
+		Expect(store.events).To(BeEmpty())
+		_, hasOverlay := FleetOverlayFromContext(got)
+		Expect(hasOverlay).To(BeFalse(),
+			"the returned context must carry no fleet overlay for the hub-local identity")
 	})
 
 	It("fails closed and emits the pre-existing EventTypeFleetOverlayFailed (not Unavailable) when a real resolver errors", func() {

@@ -28,7 +28,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -199,12 +198,13 @@ var _ = Describe("WE Fleet Executor Integration (BR-FLEET-054)", func() {
 		It("errors for a non-hub cluster identity instead of executing on the hub", func() {
 			gw = mockgw.NewMockGateway(mockgw.WithMultiCluster("remote-cluster"))
 
-			scheme := runtime.NewScheme()
-			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
-			Expect(corev1.AddToScheme(scheme)).To(Succeed())
-			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-			factory := weexecutor.NewLocalClientFactory(localClient)
+			// The routing contract (sentinel/empty resolve to the local
+			// client; non-hub IDs fail closed) is pinned in the unit tier
+			// (UT-WE-2792-001/002, UT-WE-2378-001/002). This integration
+			// spec proves only the wiring-level guarantee that standalone
+			// dispatch never reaches the gateway; the error path never
+			// touches a K8s client, so none is constructed (ADR-004).
+			factory := weexecutor.NewLocalClientFactory(nil)
 
 			execClient, err := factory.ClientFor(ctx, "remote-cluster")
 			Expect(err).To(HaveOccurred(),
@@ -213,24 +213,6 @@ var _ = Describe("WE Fleet Executor Integration (BR-FLEET-054)", func() {
 			Expect(execClient).To(BeNil())
 			Expect(gw.CallLog()).To(BeEmpty(),
 				"standalone local execution must not generate MCP tool calls")
-		})
-
-		It("IT-WE-2792-003: uses the local client for the reserved hub-local sentinel and the empty identity", func() {
-			scheme := runtime.NewScheme()
-			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
-			Expect(corev1.AddToScheme(scheme)).To(Succeed())
-			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-			factory := weexecutor.NewLocalClientFactory(localClient)
-
-			sentinelClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
-			Expect(err).ToNot(HaveOccurred(),
-				"the reserved hub-local sentinel identifies the hub in every mode")
-			Expect(sentinelClient).To(BeIdenticalTo(localClient))
-
-			emptyClient, err := factory.ClientFor(ctx, "")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(emptyClient).To(BeIdenticalTo(localClient))
 		})
 	})
 })

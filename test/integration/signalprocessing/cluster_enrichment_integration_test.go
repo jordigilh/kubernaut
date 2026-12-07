@@ -17,7 +17,6 @@ limitations under the License.
 package signalprocessing
 
 import (
-	"context"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -32,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
+	"github.com/jordigilh/kubernaut/pkg/fleet/fleettest"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
@@ -103,10 +102,10 @@ var _ = Describe("IT-SP-1511-001: ClusterRegistry wiring reachable through K8sEn
 		// #2792 (DD-AF-022): a fleet-cluster signal fails closed without a
 		// reader factory; this spec exercises the registry classification
 		// dimension of a fleet-configured deployment, so route the remote
-		// read to the same envtest client.
-		e.SetReaderFactory(fleet.ReaderFactoryFunc(func(_ context.Context, _ string) (client.Reader, error) {
-			return k8sClient, nil
-		}))
+		// read through the cluster-keyed test factory to the envtest client.
+		e.SetReaderFactory(&fleettest.StubReaderFactory{
+			Readers: map[string]client.Reader{"prod-east-1": k8sClient},
+		})
 
 		signal := &signalprocessingv1.SignalData{
 			ClusterID: "prod-east-1",

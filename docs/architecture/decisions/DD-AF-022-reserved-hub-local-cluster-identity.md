@@ -100,9 +100,24 @@ registry/read path.
 *all* pre-remediation hash errors (including transient factory errors) is the
 pinned #214/#545 contract (UT-ANZ-H-015) and is unchanged here; only the
 fleet-disabled class is now typed (`fleet.ErrFleetDisabled`) for
-classification. A fleet-disabled EA completing a Verifying RR as "Remediated"
-follows the pinned #280 contract (UT-VERIFY-004); revisiting either is an RO
-owner decision.
+classification — and the post-approval hash capture propagates that class so
+an approved fleet-routed target fails the RR instead of executing without a
+pre-remediation hash (CodeRabbit). A fleet-disabled EA completing a Verifying
+RR as "Remediated" follows the pinned #280 contract (UT-VERIFY-004);
+revisiting either is an RO owner decision.
+
+**WFE lifecycle refinements (CodeRabbit review).** The pending-lane terminal
+`ConfigurationError` fires only when no execution backend can exist
+(`ExecutionRef == nil`); `finalizePendingToRunning` persists the
+`ExecutionRef` and `ExecutionCreated` evidence while still Pending and
+*before* the mandatory started-audit write (DD-WE-009's status-then-audit
+ordering), so an audit-write failure no longer leaves an adoptable backend
+undetectable — a fleet-disabled reconcile in that state requeues (bounded
+cadence) instead of terminal-failing, and the backend is adopted or cleaned
+up once fleet returns. Finalization skips backend stop verification and
+executor cleanup only on durable evidence that the WFE failed before any
+backend was created (terminal pre-execution failure with no `ExecutionRef`);
+both safeguards remain in force whenever backend creation may have occurred.
 5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
    embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
    They remain stable: no migration, no rehash. Changing the hash input would

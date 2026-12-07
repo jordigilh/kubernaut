@@ -75,6 +75,16 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 
 	conditions.SetCondition(ea, conditions.ConditionAssessmentComplete, metav1.ConditionFalse, conditionReason, ea.Status.Message)
 
+	// BR-EM-012: If the EA was in active decay monitoring (AlertDecayRetries > 0),
+	// resolve the AlertDecayDetected condition on any terminal transition —
+	// including this failure transition (#2792 note): later reconciles stop at
+	// the terminal-state guard and can no longer clear it.
+	if ea.Status.Components.AlertDecayRetries > 0 {
+		conditions.SetCondition(ea, conditions.ConditionAlertDecayDetected,
+			metav1.ConditionFalse, conditions.ReasonDecayResolved,
+			"Alert decay monitoring ended: assessment failed")
+	}
+
 	if err := r.Status().Update(ctx, ea); err != nil {
 		logger.Error(err, "Failed to update EA to Failed",
 			"reason", reason, "resourceVersion", ea.ResourceVersion)
