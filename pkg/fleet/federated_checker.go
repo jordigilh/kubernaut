@@ -127,7 +127,54 @@ func (f *FederatedScopeChecker) Check(ctx context.Context, resource scope.Resour
 	if err := result.Validate(); err != nil {
 		return unavailableScopeResult("remote_protocol_error"), fmt.Errorf("fleet scope: %w", err)
 	}
+	// #2787 (run 47735398055): a completed remote ScopeUnavailable arrived
+	// with an empty reason and Retryable=false — the pre-#2787 wire dropped
+	// the reason, and the decoded result flowed to checkRRScopeWithRetry
+	// as a non-retryable rejection that the local retry correctly refused
+	// to absorb. A completed unavailable from the remote lane is by
+	// definition in the transient class (the FMC HTTP client already ran
+	// its own bounded retry before returning it): map it to the retryable
+	// unavailable, preserving the wire reason when present, so the AF-side
+	// #2789 retry can absorb the remote registry's rotation window.
+	if result.State == scope.ScopeUnavailable {
+		reason := result.Reason
+		if reason == "" {
+			reason = "remote_unavailable"
+		}
+		return unavailableScopeResult(reason), nil
+	}
+	// #2787 review round 2, finding A: the wire carries the reason only on
+	// the unavailable lane (old-client skew safety — see the writeScope
+	// guard), so a remote PERMANENT outcome with an empty reason arrives
+	// unclassified. AF's typed logging (scope_helpers.go) consumes
+	// result.Reason for every rejected state, so synthesize the known class
+	// per state instead of letting the discriminator collapse to "".
+	if result.Reason == "" {
+		if reason, ok := remotePermanentReason(result.State); ok {
+			result.Reason = reason
+		}
+	}
 	return result, nil
+}
+
+// remotePermanentReason maps a completed non-unavailable state to its typed
+// class when the remote omitted the reason (#2787). These mirror the
+// FMC-side scopecache/manager reason constants; only the states the remote
+// can legitimately complete with are listed.
+func remotePermanentReason(state scope.ScopeState) (string, bool) {
+	switch state {
+	case scope.ScopeUnsupported:
+		return scope.ReasonClusterScopedTargetUnsupported, true
+	case scope.ScopeUnauthorized:
+		return "scope_access_denied", true
+	case scope.ScopeInvalid:
+		return "invalid_remote_scope_request", true
+	case scope.ScopeVerifiedManaged, scope.ScopeVerifiedUnmanaged:
+		// Verified outcomes are not rejections; no reason to synthesize.
+		return "", false
+	default:
+		return "", false
+	}
 }
 
 func unavailableScopeResult(reason string) scope.ScopeResult {

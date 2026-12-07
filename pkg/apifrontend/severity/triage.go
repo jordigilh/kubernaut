@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -173,6 +174,16 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 		}
 	}
 
+	// #2787: triageDiagnostics records which tiers ran and whether any
+	// Prometheus transport failed, so the failed-triage audit event can
+	// carry the transport-vs-evidence discriminator (AU-3). Run
+	// 47735398055 mechanism 2: the terminal 'no correlated alert or rule'
+	// message is identical whether every query succeeded with no evidence
+	// (federation lag) or a transport error skipped a tier — the
+	// discriminator existed only in Info-level tier lines nobody knew to
+	// grep.
+	diag := t.triageDiagnostics(ctx)
+
 	result, err := t.triagePipeline(ctx, input)
 	if err == nil && strings.TrimSpace(result.Severity) == "" {
 		err = ErrSeverityUndetermined
@@ -185,10 +196,13 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 					"apifrontend", "ERR_UPSTREAM_FAILURE", security.RedactError(err), true,
 				),
 				Detail: map[string]string{
-					"namespace": input.Namespace,
-					"kind":      input.Kind,
-					"name":      input.Name,
-					"error":     security.RedactError(err),
+					"namespace":          input.Namespace,
+					"kind":               input.Kind,
+					"name":               input.Name,
+					"error":              security.RedactError(err),
+					"tiers_eligible":     diag.tiersEligible,
+					"transport_failures": diag.transportFailures,
+					"rules_fetched":      strconv.FormatBool(diag.rulesFetched),
 				},
 			})
 		}
@@ -354,6 +368,48 @@ func (t *Triager) applyGroupScopeGate(ctx context.Context, input TriageInput, re
 		}
 	}
 	return ambiguous(AmbiguityReasonGroupUnscopable, siblings)
+}
+
+// triageDiagnostics captures the transport-vs-evidence discriminators from
+// one diagnostic probe over the Prometheus deps (#2787): whether the rules
+// endpoint answers (rulesFetched) and hence which tiers the pipeline is
+// ELIGIBLE to run. Run 47735398055 mechanism 2: the terminal 'no correlated
+// alert or rule' message is identical whether every query succeeded with no
+// evidence (federation lag) or a rules transport failure silently skipped
+// two of three tiers — the discriminator existed only in Info-level lines
+// nobody knew to grep. The audit event now carries it (AU-3).
+//
+// #2787 review findings 5/6: (a) the probe is unconditional, so a cold
+// cache pays one extra GetRules per 30s TTL window even on Tier-1-hit
+// triages, and a failing rules endpoint sees the probe's live call plus
+// the pipeline's own (the cache stores only successes) — bounded,
+// fail-safe, accepted as the price of always-present diagnostics;
+// (b) the tier list is an ELIGIBILITY statement, not an execution trace —
+// Tier 1 can short-circuit, and tier1 runs only when input labels exist.
+type triageDiagnostics struct {
+	tiersEligible     string
+	transportFailures string
+	rulesFetched      bool
+}
+
+func (t *Triager) triageDiagnostics(ctx context.Context) triageDiagnostics {
+	diag := triageDiagnostics{tiersEligible: "tier1"}
+	_, rulesErr := t.fetchRules(ctx)
+	if rulesErr != nil {
+		// #2787 review finding 3: redact like the sibling "error" entry —
+		// a Prometheus client error can embed endpoint URLs/token material,
+		// and this flows into a persisted audit event (AU-3).
+		diag.transportFailures = "rules:" + security.RedactError(rulesErr)
+	} else {
+		diag.rulesFetched = true
+		diag.tiersEligible = "tier1,tier15,tier2"
+	}
+	// Tier 1 (GetAlerts) runs inside the pipeline; probing it separately
+	// would double the alert query. The pipeline's own Info-level
+	// 'Tier 1 failed, continuing' line remains the alert-transport
+	// discriminator; this probe covers the rules leg because its failure
+	// silently skips Tier 1.5 and Tier 2 entirely.
+	return diag
 }
 
 func (t *Triager) triagePipeline(ctx context.Context, input TriageInput) (TriageResult, error) {

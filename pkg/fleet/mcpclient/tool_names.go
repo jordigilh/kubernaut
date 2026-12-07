@@ -44,4 +44,3 @@ func ClusterTool(clusterID, tool string) string {
 func ClusterToolWithPrefix(prefix, tool string) string {
 	return prefix + tool
 }
-
