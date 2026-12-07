@@ -868,7 +868,9 @@ paths:
         - name: clusterID
           in: path
           required: true
-          description: Exact registry cluster ID (no name, partial or latest resolution)
+          description: Exact registry cluster ID (no name, partial or latest
+            resolution). The reserved hub-local identity `local` is not a
+            fleet cluster and is rejected with 400 (#2792, DD-AF-022)
           schema:
             type: string
             minLength: 1

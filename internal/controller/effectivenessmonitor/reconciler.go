@@ -31,6 +31,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -238,13 +239,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	reader, err := r.ReaderFor(ctx, ea.Spec.ClusterID)
 	if err != nil {
-		// #2792 (DD-AF-022): a fleet-routed EA on a fleet-disabled deployment
-		// is a permanent configuration mismatch, not a transient failure —
-		// failing the assessment terminal surfaces it in EA status instead of
-		// requeueing forever (mirrors RO's terminal PhaseFailed for the same
-		// class).
 		logger.Error(err, "Failed to get reader for cluster", "clusterID", ea.Spec.ClusterID)
-		return r.failAssessment(ctx, ea, err.Error())
+		// #2792 (DD-AF-022): only the permanent fleet-disabled mismatch is
+		// terminal; transient factory errors (dead session, gateway blip)
+		// stay retryable.
+		if errors.Is(err, ErrFleetReaderUnavailable) {
+			return r.failAssessment(ctx, ea, err.Error(), "FleetReaderUnavailable")
+		}
+		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
 	rctx := &reconcileContext{
@@ -313,19 +315,26 @@ func (r *Reconciler) SetReaderFactory(rf fleet.ReaderFactory) {
 	r.readerFactory = rf
 }
 
+// ErrFleetReaderUnavailable reports a permanent configuration mismatch: a
+// fleet-routed target on a deployment with no fleet reader factory configured
+// (#2792, DD-AF-022). It is terminal for the EA; transient factory errors
+// (dead sessions, gateway blips) are a different class and stay retryable.
+var ErrFleetReaderUnavailable = errors.New("no fleet reader factory configured")
+
 // ReaderFor returns the appropriate client.Reader for the given clusterID.
 // Empty clusterID (and the reserved hub-local sentinel) returns the local
 // targetReader (cached client). Any other clusterID delegates to the
-// ReaderFactory for remote reads — and fails closed when no factory is
-// configured: a fleet-routed target must never be read against the hub
-// cluster (#2792, DD-AF-022; cmd wiring documents this exact wrong-cluster
-// hazard).
+// ReaderFactory for remote reads — and fails closed with
+// ErrFleetReaderUnavailable when no factory is configured: a fleet-routed
+// target must never be read against the hub cluster (#2792, DD-AF-022; cmd
+// wiring documents this exact wrong-cluster hazard).
 func (r *Reconciler) ReaderFor(ctx context.Context, clusterID string) (client.Reader, error) {
 	if clusterID == "" || clusterID == fleet.ReservedHubClusterID {
 		return r.targetReader, nil
 	}
 	if r.readerFactory == nil {
-		return nil, fmt.Errorf("cluster %q is not readable: no fleet reader factory configured (fleet federation disabled); refusing to read the hub cluster for a fleet-routed target", clusterID)
+		return nil, fmt.Errorf("cluster %q is not readable: %w (fleet federation disabled); refusing to read the hub cluster for a fleet-routed target",
+			clusterID, ErrFleetReaderUnavailable)
 	}
 	return r.readerFactory.ReaderFor(ctx, clusterID)
 }

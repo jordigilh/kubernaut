@@ -306,6 +306,8 @@ var _ = Describe("PrometheusAdapter — Fleet remote owner chain (P1)", func() {
 			"the reserved hub-local sentinel identifies the hub in every mode")
 		Expect(signal.Resource.Name).To(Equal("local-nginx"),
 			"the reserved sentinel must resolve ownership with the local resolver")
+		Expect(signal.ClusterID).To(BeEmpty(),
+			"#2792: the sentinel is normalized to the empty hub identity at ingestion so persisted records keep the CRD contract 'empty ClusterID = hub'")
 	})
 
 	// Issue #2362: AlertManager groups by alertname by default, so `cluster`

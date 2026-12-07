@@ -80,7 +80,12 @@ registry/read path.
    the hub cluster". `policyread.identityFromAI` and `historyKey` therefore
    attribute such records to the hub-local sentinel. This is explicit
    persisted-record attribution, not request-path defaulting, and is pinned by
-   UT-AF-2792-003/004/005.
+   UT-AF-2792-003/004/005. Correspondingly, the sentinel is normalized to the
+   empty hub identity at every ingestion boundary before persistence — the
+   Gateway's `effectiveClusterID` and KA's `clusterIDFleetTarget` both map
+   `local` to `""` — so persisted records keep the "empty = hub" contract and
+   the DS `cluster_id` identity space is never fragmented between `""` and
+   `local`. The sentinel is a read/display identity only.
 5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
    embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
    They remain stable: no migration, no rehash. Changing the hash input would
@@ -136,3 +141,7 @@ registry/read path.
 - `UT-GW-2792-001/002` — Gateway local-mode fail-close for non-hub cluster
   attribution; fleet-mode reserved-sentinel local resolution.
 - `UT-FLEET-2792-005` — MCP reader factory reserved-sentinel short-circuit.
+- `UT-EM-2792-005/006` — EM terminal fleet-disabled mismatch vs retryable
+  transient factory errors (typed `ErrFleetReaderUnavailable`).
+- `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:
+  the sentinel maps to the empty hub identity before persistence.

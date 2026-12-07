@@ -166,9 +166,16 @@ func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID st
 
 // effectiveClusterID returns the cluster identity that may cross the Gateway
 // boundary. Local mode intentionally discards alert-provided attribution;
-// Fleet mode preserves the validated registered identity.
+// Fleet mode preserves the validated registered identity. The reserved
+// hub-local sentinel is normalized to the empty (hub) identity so persisted
+// records keep the CRD contract "empty ClusterID = hub" — the sentinel is a
+// read/display identity only and must never fragment the DS cluster_id
+// identity space (#2792, DD-AF-022).
 func (a *PrometheusAdapter) effectiveClusterID(clusterID string) string {
 	if a.readerFactory == nil {
+		return ""
+	}
+	if clusterID == fleet.ReservedHubClusterID {
 		return ""
 	}
 	return clusterID

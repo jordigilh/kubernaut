@@ -57,8 +57,16 @@ func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.Effectiven
 // failAssessment transitions the EA to PhaseFailed for unrecoverable conditions (#573).
 // Unlike completeAssessment (which uses PhaseCompleted), this sets PhaseFailed and
 // reason "unrecoverable". The RO handles PhaseFailed in trackEffectivenessStatus.
-func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) (ctrl.Result, error) {
+// An optional conditionReason overrides the default "ValidationFailed" so the
+// EA condition names the actual failure class (e.g. reader unavailability,
+// #2792) instead of mislabeling it as spec validation.
+func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string, conditionReason ...string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+
+	condReason := "ValidationFailed"
+	if len(conditionReason) > 0 && conditionReason[0] != "" {
+		condReason = conditionReason[0]
+	}
 
 	now := metav1.Now()
 	ea.Status.Phase = eav1.PhaseFailed
@@ -66,7 +74,7 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 	ea.Status.AssessmentReason = eav1.AssessmentReasonUnrecoverable
 	ea.Status.Message = fmt.Sprintf("Assessment failed: %s", reason)
 
-	conditions.SetCondition(ea, conditions.ConditionAssessmentComplete, metav1.ConditionFalse, "ValidationFailed", ea.Status.Message)
+	conditions.SetCondition(ea, conditions.ConditionAssessmentComplete, metav1.ConditionFalse, condReason, ea.Status.Message)
 
 	if err := r.Status().Update(ctx, ea); err != nil {
 		logger.Error(err, "Failed to update EA to Failed",

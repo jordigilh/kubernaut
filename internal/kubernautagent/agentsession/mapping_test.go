@@ -28,6 +28,7 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/agentsession"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -165,6 +166,24 @@ var _ = Describe("MapSpecToSignal — BR-AA-KA-065.2", func() {
 			sc := agentsession.MapSpecToSignal(spec)
 
 			Expect(sc.ClusterID).To(Equal("remote-cluster"))
+		})
+
+		It("UT-KA-2792-003 [#2792, AC-4]: normalizes the reserved hub-local sentinel to the empty hub identity", func() {
+			// A ClusterName of "local" identifies the hub cluster; promoting
+			// the sentinel into ClusterID would fragment the persisted
+			// identity space (hub records are stored under cluster_id="")
+			// and could alias a gateway registration colliding with the
+			// sentinel (DD-AF-022).
+			spec := agentsessionv1.AgentSessionSpec{
+				SignalName:  "PodPending",
+				Severity:    "warning",
+				ClusterName: fleet.ReservedHubClusterID,
+			}
+
+			sc := agentsession.MapSpecToSignal(spec)
+
+			Expect(sc.ClusterID).To(BeEmpty(),
+				"the reserved hub-local sentinel maps to the empty hub identity, never a fleet target")
 		})
 	})
 })
