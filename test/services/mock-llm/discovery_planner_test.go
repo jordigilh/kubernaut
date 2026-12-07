@@ -109,7 +109,10 @@ var _ = Describe("Provider-neutral workflow discovery planner", func() {
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
 				Transcript: transcript(
 					call(listActionsTool), result(listActionsTool, `{}`),
-					call(listWorkflowsTool), result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-1"}}`),
+					// #2746: production transcripts carry serialized call
+					// arguments (adapters), and the pagination pairing
+					// requires the producing call's action type.
+					callWithArgs(`{"action_type":"remediation"}`), result(listWorkflowsTool, `{"workflows":[],"pagination":{"hasNext":true,"nextCursor":"cursor-1"}}`),
 				),
 				ExpectedWorkflowID: workflowID,
 				ActionType:         "remediation",
@@ -125,8 +128,10 @@ var _ = Describe("Provider-neutral workflow discovery planner", func() {
 			plan := conversation.PlanDiscovery(conversation.DiscoveryPlannerInput{
 				Transcript: transcript(
 					call(listActionsTool), result(listActionsTool, `{}`),
-					call(listWorkflowsTool), result(listWorkflowsTool, `{"workflows":[{"workflowId":"other"}],"pagination":{"hasNext":true,"nextCursor":"cursor-1"}}`),
-					call(listWorkflowsTool), result(listWorkflowsTool, `{"workflows":[{"workflowId":"workflow-target"}]}`),
+					// #2746: fixture ground truth — production call events
+					// carry serialized arguments.
+					callWithArgs(`{"action_type":"remediation"}`), result(listWorkflowsTool, `{"workflows":[{"workflowId":"other"}],"pagination":{"hasNext":true,"nextCursor":"cursor-1"}}`),
+					callWithArgs(`{"action_type":"remediation"}`), result(listWorkflowsTool, `{"workflows":[{"workflowId":"workflow-target"}]}`),
 				),
 				ExpectedWorkflowID: workflowID,
 			})

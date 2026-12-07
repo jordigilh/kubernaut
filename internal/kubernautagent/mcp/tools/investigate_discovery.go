@@ -421,6 +421,46 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 		}
 		return reason
 	}
+	return typedTerminalCloseReason(workflowResult, nothingSelectable)
+}
+
+// typedTerminalCloseReason maps the non-failure typed terminal outcomes onto
+// their close reasons.
+//
+// #2746: the rca_incomplete short-circuits in RunWorkflowDiscoveryFromRCA
+// reach this discover in more than one shape, and the close predicate must
+// match the PRESENTATION predicate (extractDiscoveryResult presents a
+// recommendation only for completed_selected results), not the raw
+// WorkflowID: (a) the pre-selection API-version validation gate's exhaustion
+// exit (apiVersionGateExhaustion) sets HumanReviewNeeded with reason
+// rca_incomplete, clears the workflow fields (ClearWorkflowSelectionFields),
+// and markRCAIncomplete then types the result not_started/rca_incomplete;
+// (b) the POST-selection revalidate gate (revalidateFinalizedWorkflowTarget)
+// can exhaust the same way on a result whose status is already
+// completed_selected — the gate clears the workflow fields but leaves the
+// status, so a status-keyed predicate misses it. Both shapes have nothing
+// presentable (no recommendation survives the presentation gate, no
+// alternatives) and nothing retries inside this discover — the same zombie
+// class as #2013/#2769 until the blunt inactivity timeout. HumanReviewNeeded
+// is deliberately NOT excluded: a human-review decision with nothing
+// presentable has no selection to offer, and #2769 already auto-closes
+// human-review typed failures for the same reason. Terminal-close with the
+// typed reason so the session_ended event (AU-2/AU-3) carries the taxonomy
+// and the console can prompt a re-investigate.
+func typedTerminalCloseReason(workflowResult *katypes.InvestigationResult, nothingSelectable bool) string {
+	// #2746 review r3 finding 2: the rca_incomplete taxonomy is server-owned
+	// on TerminalOutcome (investigation_outcome maps llm_parsing_error and
+	// non-started human-review results to TerminalOutcomeRCAIncomplete even
+	// when the HumanReviewReason literal differs or is empty), so key on
+	// either signal — the reason literal alone misses the loop-exhaustion and
+	// parsing-error shapes.
+	if workflowResult.HumanReviewNeeded &&
+		(workflowResult.HumanReviewReason == katypes.HumanReviewReasonRCAIncomplete ||
+			workflowResult.TerminalOutcome == sharedtypes.TerminalOutcomeRCAIncomplete) &&
+		len(workflowResult.AlternativeWorkflows) == 0 &&
+		nothingPresentable(workflowResult) {
+		return "workflow_discovery_rca_incomplete"
+	}
 	// #2769 review: completed_no_match without the no_matching_workflows
 	// reason (problem_resolved / not-actionable) is equally terminal with
 	// nothing selectable — previously the same zombie class.
@@ -429,6 +469,17 @@ func terminalDiscoveryCloseReason(workflowResult *katypes.InvestigationResult) s
 		return "workflow_discovery_no_match"
 	}
 	return ""
+}
+
+// nothingPresentable mirrors extractDiscoveryResult's presentation gate: a
+// result presents a recommendation only when a workflow was selected AND the
+// discovery completed that selection. A result that kept a stale WorkflowID
+// without completed_selected (a stored RCA short-circuit, #2745 keep-workflow
+// semantics) presents nothing, so it is terminal-with-nothing-presentable for
+// close purposes even though its raw WorkflowID is non-empty.
+func nothingPresentable(workflowResult *katypes.InvestigationResult) bool {
+	return workflowResult.WorkflowID == "" ||
+		workflowResult.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusCompletedSelected
 }
 
 // sanitizeCloseReasonSuffix makes an LLM-extracted HumanReviewReason (or a
@@ -467,8 +518,9 @@ func sanitizeCloseReasonSuffix(reason string) string {
 // overwrite when passed a nil result.
 //
 // No-op for terminal auto-close outcomes (#2013 no_matching_workflows,
-// #2769 workflow_discovery_failed) -- those are proactively closed by
-// autoCloseOnTerminalDiscovery instead of leaving a decision pending.
+// #2769 workflow_discovery_failed, #2746 workflow_discovery_rca_incomplete)
+// -- those are proactively closed by autoCloseOnTerminalDiscovery instead of
+// leaving a decision pending.
 func (t *InvestigateTool) persistPendingDecision(rrID string, workflowResult *katypes.InvestigationResult) {
 	if terminalDiscoveryCloseReason(workflowResult) != "" {
 		return
@@ -481,6 +533,48 @@ func (t *InvestigateTool) persistPendingDecision(rrID string, workflowResult *ka
 		return
 	}
 	preview := *workflowResult
+	// #2746 review r2 finding 2: the inactivity timeout preserves this
+	// preview verbatim, so a stale WorkflowID that the presentation gate
+	// (extractDiscoveryResult) refused to present — a retained selection
+	// without completed_selected — must not leak into the finalized RR as an
+	// executable workflow the select gate would reject with
+	// invalid_workflow. Strip the execution identity (and its workflow-level
+	// rationale, which describes the stripped workflow) from such previews;
+	// the RCA summary stays for display.
+	//
+	// Deliberate asymmetry with the CRD boundary (#2746 review r5 finding 3):
+	// this strip fires for an EMPTY status too (an untyped legacy preview
+	// carries no confirmation), while the AgentSession mapping's
+	// applyTypedOutcomeFallback normalizes an empty-status retained WorkflowID
+	// to completed_selected (a legacy stored selection remains selectable
+	// there). The pair is intentional — the preview is an unconfirmed timeout
+	// fallback, the CRD normalizes legacy shapes — do not "fix" one to match
+	// the other without re-tracing both contracts.
+	if preview.WorkflowID != "" &&
+		preview.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusCompletedSelected {
+		// Mirror investigator.ClearWorkflowSelectionFields' execution-identity
+		// sweep (review r4 finding 3): every field that could execute or
+		// identify the stale workflow goes, not just the headline trio.
+		// Display-only RCA fields (summary, alternatives, repeat reasoning)
+		// stay.
+		preview.WorkflowID = ""
+		preview.WorkflowName = ""
+		preview.ExecutionBundle = ""
+		preview.ExecutionBundleDigest = ""
+		preview.ServiceAccountName = ""
+		preview.ExecutionEngine = ""
+		preview.EngineConfig = nil
+		preview.ExecutionClusterID = ""
+		preview.WorkflowRationale = ""
+		preview.WorkflowVersion = ""
+		preview.WorkflowSelectionConfidence = nil
+		preview.ActionType = ""
+		preview.Dependencies = nil
+		preview.Resources = nil
+		preview.DeclaredParameterNames = nil
+		preview.ParameterSchema = nil
+		preview.Parameters = nil
+	}
 	preview.HumanReviewNeeded = true
 	preview.HumanReviewReason = katypes.HumanReviewReasonDecisionExpired
 	t.httpCompleter.PersistPendingDecisionResult(httpSessionID, &preview)
@@ -530,6 +624,14 @@ func (t *InvestigateTool) authorizeActiveDriver(rrID string, user mcpinternal.Us
 //
 // Fallback: if no stored result exists (e.g. pure interactive session),
 // reconstruct conversation from audit traces and re-extract RCA.
+//
+// Caching contract (#2746): the stored-RCA reuse means a discover_workflows
+// response can be derived from a stored recommendation without a fresh
+// catalog query when Phase 3 short-circuits (authoritative human-review
+// decision, or target verification failure). Such results are typed
+// (WorkflowDiscoveryStatus not_started / terminal rca_incomplete) and
+// extractDiscoveryResult presents no recommendation for them, so the select
+// gate is never satisfied by a stale stored workflow_id.
 //
 // Dead end (#2259): when neither a stored RCA nor any reconstructable
 // conversation exists, self-heal via triggerFreshInvestigationForDiscovery
@@ -754,12 +856,24 @@ func extractDiscoveryResult(result *katypes.InvestigationResult) *mcpinternal.Wo
 		FullResult:           result,
 	}
 
-	// #2769 (CodeRabbit major): a failed discovery result can retain its
-	// WorkflowID (catalog-unavailable, self-correction exhaustion) — it is
-	// not a confirmed recommendation and must not be presented as one.
+	// #2746: only a result whose discovery COMPLETED a selection may present a
+	// recommendation. The stored-RCA Phase 3 short-circuits return without a
+	// fresh catalog query: the authoritative human-review route returns the
+	// stored result unchanged (a prior cycle's result can still carry its
+	// WorkflowID under #2745 keep-workflow semantics), and the target
+	// API-version validation gate's exhaustion exit clears the workflow fields
+	// entirely — both typed not_started/started/empty rather than
+	// completed_selected. Presenting a retained WorkflowID here would
+	// re-present the previous cycle's recommendation as this run's discovery:
+	// the select gate (v1.5 strict gating, BR-WORKFLOW-004) reads this field,
+	// so a stale Recommended would restrict selection to the stale workflow_id
+	// (invalid_workflow for everything else). A completed_selected result —
+	// including a same-session takeover's stored selection (#1425,
+	// UT-KA-DW-012) — still presents. Failed/skipped statuses were already
+	// excluded (#2769 CodeRabbit major); this generalizes the gate to every
+	// non-completed status.
 	if result.WorkflowID != "" &&
-		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusFailed &&
-		result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure {
+		result.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedSelected {
 		dr.Recommended = &mcpinternal.DiscoveredWorkflow{
 			WorkflowID:      result.WorkflowID,
 			ExecutionBundle: result.ExecutionBundle,

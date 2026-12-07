@@ -50,10 +50,13 @@ func NormalizeOpenAITranscript(req openai.ChatCompletionRequest) conversation.Di
 			for _, toolCall := range message.ToolCalls {
 				toolNamesByID[toolCall.ID] = toolCall.Function.Name
 				pendingNames = append(pendingNames, toolCall.Function.Name)
+				// #2746: the planner needs the list_workflows action_type
+				// argument to know which action types were already queried.
 				transcript.Events = append(transcript.Events, conversation.DiscoveryEvent{
 					Kind:       conversation.DiscoveryToolCallEvent,
 					ToolName:   toolCall.Function.Name,
 					ToolCallID: toolCall.ID,
+					Payload:    toolCall.Function.Arguments,
 				})
 			}
 			continue
@@ -96,9 +99,21 @@ func NormalizeGeminiTranscript(contents []response.GeminiContent, tools []respon
 		appendGeminiTextEvents(&transcript, content)
 		for _, part := range content.Parts {
 			if part.FunctionCall != nil {
+				// #2746: serialize the call arguments so the planner can see
+				// which list_workflows action types were already queried.
+				// json.Marshal of an already-decoded JSON map cannot fail in
+				// practice (no channels/funcs/cycles in decoded JSON); the
+				// nil fallback keeps the event, and the planner's
+				// cursorOwningActionType documents the empty-payload
+				// degradation.
+				args, err := json.Marshal(part.FunctionCall.Args)
+				if err != nil {
+					args = nil
+				}
 				transcript.Events = append(transcript.Events, conversation.DiscoveryEvent{
 					Kind:     conversation.DiscoveryToolCallEvent,
 					ToolName: part.FunctionCall.Name,
+					Payload:  string(args),
 				})
 			}
 			if part.FunctionResponse == nil {

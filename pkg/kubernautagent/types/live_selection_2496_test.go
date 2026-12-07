@@ -176,6 +176,10 @@ func liveProjectionResult2496() *katypes.InvestigationResult {
 	confidence := .84
 	return &katypes.InvestigationResult{
 		WorkflowID: "catalog-id", WorkflowName: "catalog-name", Confidence: .99,
+		// #2746: only a completed_selected discovery confirms a selection for
+		// the live projection (mirrors extractDiscoveryResult's presentation
+		// gate); fixtures asserting selected_workflow must carry the status.
+		WorkflowDiscoveryStatus:     sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 		WorkflowSelectionConfidence: &confidence,
 		RepeatJustification: &sharedtypes.RepeatJustification{
 			EvidenceBasis: "Current observation", PriorOutcomeRelevance: "Prior Full assessment", ExpectedMechanism: "Increase memory",
