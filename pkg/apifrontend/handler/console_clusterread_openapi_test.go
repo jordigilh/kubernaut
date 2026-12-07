@@ -110,6 +110,20 @@ var _ = Describe("IT-AF-2750-007: Console cluster read OpenAPI contract", func()
 		Expect(unavailableSchema.VisitJSON(unavailableBody)).To(Succeed(), "the unavailable envelope must match the documented schema")
 	})
 
+	It("IT-AF-2792-001 [#2792, BR-API-021, AC-4, SI-10]: rejects the reserved hub-local sentinel on the exact cluster read through the production dispatch path", func() {
+		// The hub-local sentinel is not a fleet cluster identity (DD-AF-022).
+		// Even when a colliding registry record exists, the exact read must
+		// fail closed as an invalid request rather than alias the record onto
+		// the hub-local identity space.
+		colliding := &clusterRegistryStub{ready: true, clusters: []registry.ClusterInfo{
+			{ID: "local", RegistrationUID: "uid-local"},
+		}}
+		response := clusterGet(newClusterHandler(colliding), "/api/v1/console/clusters/local")
+		Expect(response.Code).To(Equal(http.StatusBadRequest))
+		body := decodeConsoleBody(response)
+		Expect(body).To(HaveKeyWithValue("title", "Invalid request"))
+	})
+
 	It("serves a schema-valid problem+json envelope for the parameterless list's 400", func() {
 		doc := loadConsoleOpenAPI()
 		problemSchema := consoleResponseSchema(doc, "/api/v1/console/clusters", "application/problem+json", http.StatusBadRequest)

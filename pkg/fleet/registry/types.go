@@ -54,6 +54,31 @@ type ClusterInfo struct {
 // matching message text.
 var ErrRegistrationChanged = errors.New("cluster registration changed")
 
+// ReservedHubClusterID is the cluster identity reserved for Kubernaut's hub
+// cluster in the Console read contract (DD-AF-018, policyread.LocalClusterID).
+// Fleet cluster identities are gateway-MCP-CRD-derived names and must never
+// collide with it: the gateway CRDs are managed by the external MCP Gateway
+// and kubernaut does not control their admission, so the reservation is
+// enforced fail-closed in this registry/read path (issue #2792, DD-AF-022).
+// A registration named with the reserved ID is rejected and never enters the
+// registry, so its data can never be served under the hub-local identity.
+const ReservedHubClusterID = "local"
+
+// ErrReservedClusterID reports a fleet cluster identity that collides with the
+// reserved hub-local sentinel (issue #2792). It is a permanent registration
+// defect (SI-10), never a retryable state.
+var ErrReservedClusterID = errors.New("cluster id is reserved for the hub cluster")
+
+// validateNotReservedClusterID rejects a fleet registration whose CR name is
+// the reserved hub-local sentinel. Substrings are not reserved: only the exact
+// identity is ambiguous with the hub.
+func validateNotReservedClusterID(name string) error {
+	if name == ReservedHubClusterID {
+		return ErrReservedClusterID
+	}
+	return nil
+}
+
 // RegistrationSnapshot is an immutable view of one current registry entry and
 // its per-registration revision (DD-FLEET-013).
 type RegistrationSnapshot struct {

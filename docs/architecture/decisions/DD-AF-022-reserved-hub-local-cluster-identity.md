@@ -1,0 +1,110 @@
+# DD-AF-022: Reserved Hub-Local Cluster Identity and Fail-Closed Fleet Identity Resolution
+
+- **Status**: Accepted
+- **Date**: 2026-12-06
+- **Issue**: [#2792](https://github.com/jordigilh/kubernaut/issues/2792)
+- **Supersedes / amends**: DD-AF-018 (explicit cluster identity), DD-AF-020 (fleet-registry cluster projection)
+- **Related**: #2584, #2604, #2661, #2750, #2793, kubernaut-console#226
+
+## Context
+
+Real `cluster_id` values in Kubernaut are derived from gateway MCP server CRD
+names (`MCPServerRegistration` for Kuadrant, `Backend` for Envoy AI Gateway).
+AF's Console read projection instead uses the internally defined sentinel
+`LocalClusterID = "local"` for the hub cluster. Two consequences were reported
+in #2792:
+
+1. **Namespace collision.** A gateway MCP server CRD legitimately named
+   `local` is indistinguishable from the hub-local sentinel: its fleet reads
+   route to the hub-local reader, its authorization takes the hub-local SAR
+   branch, and its audit events are attributed as hub-local traffic.
+2. **Silent fail-open defaulting.** Empty or unrecognized cluster identities
+   quietly resolve to the hub cluster in several paths instead of failing
+   closed (console design rule N04: unknown never silently becomes local).
+
+Kubernaut does not control admission of the gateway CRDs (they are managed by
+the external MCP Gateway), so any reservation must live in kubernaut's own
+registry/read path.
+
+## Decision
+
+1. **Identity model.** `local` remains the explicit reserved wire identity for
+   the hub cluster (DD-AF-018 wire contract unchanged). Console-side removal
+   of `cluster_id=local` in local mode is a separate console follow-up
+   (kubernaut-console#226) and a non-goal of #2792. Fleet-mode reads carry
+   gateway-MCP-CRD-derived IDs only. The reservation is exported once as
+   `registry.ReservedHubClusterID` and aliased by `policyread.LocalClusterID`
+   and `fleet.ReservedHubClusterID` so the identity spaces cannot drift.
+2. **Fail-closed reservation.** The fleet registry extractors
+   (`registry.ExtractClusterInfo`, `registry.ExtractKuadrantClusterInfo`)
+   reject a registration named exactly `local` (`ErrReservedClusterID`): the
+   entry never enters the registry, so its data can never be served under the
+   hub-local identity. Substrings (`local-prod`) are not reserved. Defense in
+   depth: `clusterread` rejects the sentinel as a fleet cluster reference
+   (`ErrInvalidClusterID` → HTTP 400) and fails the fleet list closed
+   (all-or-nothing, like every other registry defect) if a pluggable
+   `RegistrySource` snapshot still carries a colliding record.
+3. **No silent defaulting.**
+   - Console read requests already require a non-empty `cluster_id`
+     (`inventory.Filters.Normalize` rejects empty).
+   - `fleet.NewLocalReaderFactory.ReaderFor` (local-only deployments, no MCP
+     Gateway) returns the hub client only for the empty identity and the
+     reserved sentinel; every other cluster identity fails closed. The
+     previous behavior — hub client for *any* ClusterID — was the fail-open
+     class #2792 prohibits (previously asserted by UT-FLEET-RF-002, now
+     inverted).
+   - The remediation routing engine logs the RemediationRequest's actual
+     cluster identity, labeling an empty (hub) identity explicitly instead of
+     fabricating the sentinel.
+4. **Persisted-record attribution (kept, made explicit).** An empty
+   `AIAnalysis.Spec.ClusterID` is the CRD contract for "this record targets
+   the hub cluster". `policyread.identityFromAI` and `historyKey` therefore
+   attribute such records to the hub-local sentinel. This is explicit
+   persisted-record attribution, not request-path defaulting, and is pinned by
+   UT-AF-2792-003/004/005.
+5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
+   embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
+   They remain stable: no migration, no rehash. Changing the hash input would
+   orphan every hub-local resource ID, every persisted `inventoryLink`, and
+   every history join, with no security gain — the sentinel is never exposed
+   as a decodable component of the ID.
+
+## Alternatives considered
+
+- **Reject the sentinel on the Console read wire entirely (local mode carries
+  no `cluster_id`).** Rejected for this change: the console currently sends
+  `cluster_id=local` in local mode; removing AF support before the console
+  follow-up lands would break the Console. Tracked as the console follow-up.
+- **Reserve the name in CRD validation.** Rejected: the gateway CRDs are
+  managed by the external MCP Gateway; kubernaut does not own their admission.
+-**Fail the whole registry sync when one colliding registration appears.**
+  Rejected at the extractor level: rejecting the single colliding entry
+  (error log, never registered) keeps the rest of the fleet readable while the
+  colliding cluster is never served. The clusterread list does fail closed on
+  a colliding snapshot as defense in depth, because a `RegistrySource` that
+  presents a colliding record indicates a broken/sealed source, matching its
+  existing all-or-nothing contract.
+- **Migrate canonical resource IDs off the sentinel.** Rejected: see Decision
+  5.
+
+## Compliance mapping
+
+| Control | Application |
+|---------|-------------|
+| FedRAMP AC-4 | No identity aliasing between the fleet and hub-local identity spaces |
+| FedRAMP AC-6 | Authorization-branch integrity: a fleet cluster cannot take the hub-local SAR branch |
+| FedRAMP SI-10 | Reserved identity rejected as invalid input (extractor, clusterread, local reader factory) |
+| FedRAMP AU-2/AU-3 | A colliding cluster's reads can no longer be misattributed as hub-local audit traffic |
+| SOC2 CC7.2 | Collision attempts are observable (extractor error log, 400 problem+json, audit events) |
+| OWASP ASVS 5.1/4.1 | Input validation: reserved value rejected; no silent fallback to a default identity |
+
+## Testing evidence
+
+- `UT-FLEET-2792-001..004` — registry extractor rejection, substring
+  tolerance, single source of the reservation.
+- `UT-AF-2792-001/002` — clusterread exact-read and list fail-closed behavior.
+- `UT-AF-2792-003..005` — persisted history attribution contract (empty =
+  hub, non-empty never coerced, canonical-ID join preserved).
+- `IT-AF-2792-001` — handler dispatch path returns 400 for the sentinel.
+- `UT-FLEET-RF-002` (inverted) / `UT-FLEET-RF-005` — local reader factory
+  fail-close and reserved-sentinel acceptance.

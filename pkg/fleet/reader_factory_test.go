@@ -57,12 +57,21 @@ var _ = Describe("ReaderFactory (BR-INTEGRATION-054)", func() {
 			Expect(reader).To(Equal(localClient))
 		})
 
-		It("UT-FLEET-RF-002: returns local client for any ClusterID (local-only mode)", func() {
+		It("UT-FLEET-RF-002: fails closed for a non-hub ClusterID (local-only mode never silently substitutes the hub client, #2792)", func() {
 			factory := fleet.NewLocalReaderFactory(localClient)
 			reader, err := factory.ReaderFor(ctx, "remote-cluster-1")
+			Expect(err).To(HaveOccurred(),
+				"local-only factory must never answer a fleet cluster identity with the hub client (issue #2792: empty/unrecognized identities fail closed)")
+			Expect(err.Error()).To(ContainSubstring("remote-cluster-1"))
+			Expect(reader).To(BeNil())
+		})
+
+		It("UT-FLEET-RF-005 [BR-INTEGRATION-054, #2792]: returns the local client only for the reserved hub-local sentinel", func() {
+			factory := fleet.NewLocalReaderFactory(localClient)
+			reader, err := factory.ReaderFor(ctx, fleet.ReservedHubClusterID)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(reader).To(Equal(localClient),
-				"local-only factory always returns local client regardless of clusterID")
+				"the reserved hub-local sentinel explicitly identifies the hub cluster in local-only mode")
 		})
 	})
 

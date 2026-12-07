@@ -13,12 +13,16 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
 const (
-	// LocalClusterID is the explicit identity used for AF's hub cluster.
-	LocalClusterID = "local"
+	// LocalClusterID is the explicit identity used for AF's hub cluster. It is
+	// the same reservation as registry.ReservedHubClusterID (issue #2792,
+	// DD-AF-022): fleet identities are gateway-MCP-CRD-derived names and can
+	// never collide with it.
+	LocalClusterID = registry.ReservedHubClusterID
 	// PolicyScopeAPIVersion is the stable response version for Console policy reads.
 	PolicyScopeAPIVersion = "console.kubernaut.ai/v1"
 	// PolicyScopeKind is the stable response kind for Console policy reads.

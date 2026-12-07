@@ -317,6 +317,9 @@ func ExtractClusterInfo(u *unstructured.Unstructured) (ClusterInfo, error) {
 	if name == "" {
 		return ClusterInfo{}, fmt.Errorf("backend CRD has empty name")
 	}
+	if err := validateNotReservedClusterID(name); err != nil {
+		return ClusterInfo{}, fmt.Errorf("backend CRD %q: %w", name, err)
+	}
 
 	info := ClusterInfo{
 		ID:              name,

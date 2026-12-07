@@ -18,9 +18,18 @@ package fleet
 
 import (
 	"context"
+	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
+
+// ReservedHubClusterID mirrors registry.ReservedHubClusterID: the cluster
+// identity reserved for the hub cluster (issue #2792, DD-AF-022). Alias so
+// fleet consumers share one reservation without every caller importing the
+// registry package.
+const ReservedHubClusterID = registry.ReservedHubClusterID
 
 // ReaderFactory abstracts how client.Reader instances are obtained based on
 // ClusterID. When ClusterID is empty, the local K8s client is returned.
@@ -47,12 +56,19 @@ type localReaderFactory struct {
 	localClient client.Reader
 }
 
-// NewLocalReaderFactory creates a ReaderFactory that always returns the local
-// client regardless of ClusterID. Used when MCP Gateway is not configured.
+// NewLocalReaderFactory creates a ReaderFactory for local-only deployments
+// (MCP Gateway not configured). It returns the local client only for the
+// empty ClusterID and the reserved hub-local sentinel; any other cluster
+// identity fails closed — a local-only deployment must never silently answer
+// a fleet cluster identity with the hub client (issue #2792, DD-AF-022).
 func NewLocalReaderFactory(localClient client.Reader) ReaderFactory {
 	return &localReaderFactory{localClient: localClient}
 }
 
-func (f *localReaderFactory) ReaderFor(_ context.Context, _ string) (client.Reader, error) {
-	return f.localClient, nil
+func (f *localReaderFactory) ReaderFor(_ context.Context, clusterID string) (client.Reader, error) {
+	if clusterID == "" || clusterID == ReservedHubClusterID {
+		return f.localClient, nil
+	}
+	return nil, fmt.Errorf("cluster %q is not available in local-only mode (no MCP Gateway configured); "+
+		"only the hub cluster (empty or %q cluster id) is readable", clusterID, ReservedHubClusterID)
 }
