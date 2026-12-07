@@ -71,6 +71,7 @@ var _ = Describe("IT-AF-2766-AUDIT / IT-AF-2766-AUDIT-ADAPTER: typed Console exe
 			Expect(err).NotTo(HaveOccurred())
 			payloadText := string(payload)
 			Expect(payloadText).To(ContainSubstring(`"result_state":"` + e.resultState + `"`))
+			Expect(payloadText).To(ContainSubstring(`"cluster_id":null`), "#2793: no cluster dimension, so the DS payload must carry a null cluster_id")
 			Expect(payloadText).NotTo(ContainSubstring("returned_records"))
 			Expect(payloadText).NotTo(ContainSubstring("target"))
 			Expect(payloadText).NotTo(ContainSubstring("payment-api"))

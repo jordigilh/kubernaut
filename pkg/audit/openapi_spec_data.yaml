@@ -8483,7 +8483,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8633,7 +8633,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8662,7 +8662,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8692,7 +8692,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8755,7 +8755,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
@@ -8784,7 +8784,7 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Explicit cluster identity used for the read; null when the authenticated request was rejected before a cluster identity could be validated
+          description: Cluster identity for the read; always null for this dimension-less Console read (no cluster dimension in the read contract, #2793)
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]

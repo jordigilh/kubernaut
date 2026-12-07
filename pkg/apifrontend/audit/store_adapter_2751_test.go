@@ -34,7 +34,7 @@ var _ = Describe("IT-AF-2751-AUDIT: typed Console workflow read audit events", f
 				CorrelationID: "request-2751-correlation",
 				RequestID:     "request-2751",
 				UserID:        "alice",
-				ClusterID:     "local",
+				// #2793: the workflow-catalog read emits no cluster identity.
 				Detail: map[string]string{
 					"result_state":         resultState,
 					"filter_fingerprint":   "sha256:filter-fingerprint",
@@ -58,6 +58,7 @@ var _ = Describe("IT-AF-2751-AUDIT: typed Console workflow read audit events", f
 			Expect(err).NotTo(HaveOccurred())
 			payloadText := string(payload)
 			Expect(payloadText).To(ContainSubstring(`"result_state":"` + resultState + `"`))
+			Expect(payloadText).To(ContainSubstring(`"cluster_id":null`), "#2793: no cluster dimension, so the DS payload must carry a null cluster_id")
 			Expect(payloadText).NotTo(ContainSubstring("workflow_names"))
 			Expect(payloadText).NotTo(ContainSubstring("secret-token"))
 			Expect(payloadText).NotTo(ContainSubstring("arbitrary_filter"))
@@ -74,7 +75,6 @@ var _ = Describe("IT-AF-2751-AUDIT: typed Console workflow read audit events", f
 			Type:          audit.EventType("console.workflow_get_read"),
 			CorrelationID: "request-2751-union",
 			UserID:        "alice",
-			ClusterID:     "local",
 			Detail: map[string]string{
 				"result_state":         "not_found",
 				"resource_fingerprint": "sha256:resource-fingerprint",
@@ -85,5 +85,8 @@ var _ = Describe("IT-AF-2751-AUDIT: typed Console workflow read audit events", f
 		Expect(event).NotTo(BeNil())
 		Expect(event.EventData.Validate()).To(Succeed())
 		Expect(event.EventData.Type).To(Equal(ogenclient.AuditEventRequestEventDataType("apifrontend.console.workflow_get_read")))
+		payload, err := json.Marshal(event.EventData)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(payload)).To(ContainSubstring(`"cluster_id":null`))
 	})
 })
