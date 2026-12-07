@@ -76,10 +76,10 @@ exact reviewed RAR instance and spec content that the reviewer read.
   condition) does not invalidate a legitimate review.
 - `kubernaut_approve` **requires** the token (enforced by the trusted handler,
   not the JSON schema, so the denial is auditable). This is a breaking wire change
-  for callers that do not first read the approval request. The upstream
-  console (`kubernaut-console` #163 / PR #220) must forward the token it reads;
-  until it does, console decisions are denied fail-closed, never decided
-  against unseen content.
+  for callers that do not first read the approval request. The console client
+  now forwards the token it reads (`kubernaut-console` PR #245, `d6fa00f3`,
+  tracked by kubernaut #2783); clients that do not are denied fail-closed,
+  never decided against unseen content.
 - The RAR spec is immutable (`self == oldSelf` CEL rule), so the content digest
   is defense in depth; instance identity is the authoritative delete/recreate
   guard.
