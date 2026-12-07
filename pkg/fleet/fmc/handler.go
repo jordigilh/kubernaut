@@ -100,6 +100,22 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 //	-> 200 verified state/provenance; nonverified domain outcomes use 4xx/503
 //	-> 400 if required params missing
 //	-> 405 if not GET
+//
+// scopeCheckIdentityInvalid gates malformed scope-check inputs (extracted
+// from handleScopeCheck). #2592 (SI-10): a missing or partial GVK is a
+// permanent input defect and must be a 400, never a retryable 503 or a
+// final managed=false. Group is optional (core API); version is mandatory.
+func scopeCheckIdentityInvalid(resource scope.ResourceIdentity) bool {
+	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
+		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
+		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
+		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
+		return true
+	}
+	_, err := scope.GVKForIdentity(resource)
+	return err != nil
+}
+
 func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
 		return
@@ -115,17 +131,7 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		Name:      q.Get("name"),
 	}
 
-	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
-		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
-		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
-		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
-		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
-		return
-	}
-	// #2592 (SI-10): a missing or partial GVK is a permanent input defect and
-	// must be a 400, never a retryable 503 or a final managed=false. Group is
-	// optional (core API); version is mandatory.
-	if _, err := scope.GVKForIdentity(resource); err != nil {
+	if scopeCheckIdentityInvalid(resource) {
 		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
 		return
 	}
