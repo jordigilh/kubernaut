@@ -70,6 +70,16 @@ const (
 	// fleet-disabled class and finalization keeps both backend safeguards.
 	ConditionExecutionProvenanceUnknown = "ExecutionProvenanceUnknown"
 
+	// ConditionBackendNotFoundObserved records the first NotFound
+	// observation of a referenced execution backend on a remote cluster
+	// (#2796, CodeRabbit 7A1GDJ): a single NotFound through the (possibly
+	// cached or gateway-relayed) execution client is not authoritative, so
+	// the externally-deleted classification is confirmed only by a second
+	// observation after backendNotFoundConfirmDelay. LastTransitionTime
+	// carries the first observation's time. Cleared as soon as the backend
+	// is observed again.
+	ConditionBackendNotFoundObserved = "BackendNotFoundObserved"
+
 	// ConditionExecutionRunning indicates the execution resource (PipelineRun or Job) is executing
 	// Phase Alignment: PhaseRunning
 	// Set when execution resource reports active/running status

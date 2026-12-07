@@ -75,12 +75,16 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 
 		// The WorkflowExecution is created only after AA has copied the
 		// catalog-selected execution cluster into the RO snapshot. Assert the
-		// persisted CRD fields rather than relying on controller logs.
+		// persisted CRD fields rather than relying on controller logs. The
+		// closure must only report success once the WFE exists: returning ""
+		// for "not created yet" would let BeEmpty() pass against the zero
+		// value and fail later on a zero-valued we (#2796, CodeRabbit).
 		var we workflowexecutionv1.WorkflowExecution
+		wfeFound := false
 		Eventually(func() string {
 			weList := &workflowexecutionv1.WorkflowExecutionList{}
 			if err := apiReader.List(ctx, weList, client.InNamespace(namespace)); err != nil {
-				return ""
+				return "\x00list-error"
 			}
 			for i := range weList.Items {
 				candidate := &weList.Items[i]
@@ -88,11 +92,14 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 					continue
 				}
 				we = *candidate
+				wfeFound = true
 				return candidate.Spec.ClusterID
 			}
-			return ""
+			return "\x00not-created-yet"
 		}, timeout, interval).Should(BeEmpty(),
 			"WorkflowExecution must preserve the catalog-declared empty (hub) cluster ID")
+		Expect(wfeFound).To(BeTrue(),
+			"the assertions below read the matched WorkflowExecution, not a zero value")
 
 		Expect(we.Spec.WorkflowRef.ExecutionEngine).To(Equal("job"))
 		Expect(we.Spec.WorkflowRef.WorkflowName).To(Equal("standalone-exec-cluster-id-v1"))

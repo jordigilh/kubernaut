@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -70,12 +71,35 @@ func (e *fleetDisabledCreateExecutor2792) Cleanup(_ context.Context, _ *workflow
 
 func (e *fleetDisabledCreateExecutor2792) Engine() string { return "tekton" }
 
-// workingClientFactory2792 returns a no-op ExecutorClient so a flow's client
-// check passes and the executor's Create failure is what gets classified.
-type workingClientFactory2792 struct{}
+// workingClientFactory2792 returns a delegating ExecutorClient so a flow's
+// client check passes and the executor's Create failure is what gets
+// classified. Delete delegates to the fake client, making the
+// replacement-create test's retained-PipelineRun deletion causal
+// (CodeRabbit #2796: a no-op Delete proved nothing).
+type workingClientFactory2792 struct {
+	delegate client.Client
+}
 
-func (workingClientFactory2792) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
-	return noOpExecutorClient2792{}, nil
+func (f workingClientFactory2792) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
+	return delegatingExecutorClient2792{f.delegate}, nil
+}
+
+type delegatingExecutorClient2792 struct{ c client.Client }
+
+func (d delegatingExecutorClient2792) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return d.c.Get(ctx, key, obj, opts...)
+}
+
+func (d delegatingExecutorClient2792) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return d.c.List(ctx, list, opts...)
+}
+
+func (d delegatingExecutorClient2792) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return d.c.Create(ctx, obj, opts...)
+}
+
+func (d delegatingExecutorClient2792) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	return d.c.Delete(ctx, obj, opts...)
 }
 
 // plainErrorClientFactory2792 returns a plain (non-fleet) error, proving the
@@ -86,23 +110,7 @@ func (plainErrorClientFactory2792) ClientFor(_ context.Context, _ string) (weexe
 	return nil, errors.New("MCP session not available (gateway disconnected)")
 }
 
-type noOpExecutorClient2792 struct{}
 
-func (noOpExecutorClient2792) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-	return nil
-}
-
-func (noOpExecutorClient2792) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
-	return nil
-}
-
-func (noOpExecutorClient2792) Create(_ context.Context, _ client.Object, _ ...client.CreateOption) error {
-	return nil
-}
-
-func (noOpExecutorClient2792) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-	return nil
-}
 
 // recordingAuditStore2792 is a minimal in-memory pkg/audit.AuditStore so the
 // mandatory workflow.failed event (ADR-032) can be recorded in-process.
@@ -155,9 +163,6 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 			ExecutionNamespace: "kubernaut-system",
 			ClientFactory:      fleetDisabledClientFactory2792{},
 		}
-		// Steady state: the elected provenance re-pass completed and opened
-		// the pending-lane gate (UT-WE-2792-015 covers the gated window).
-		reconciler.MarkElectedProvenanceComplete()
 
 		exists, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-fleet-mismatch-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
@@ -204,8 +209,6 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 			ExecutionNamespace: "kubernaut-system",
 			ClientFactory:      fleetDisabledClientFactory2792{},
 		}
-		// Steady state: gate open (see UT-WE-2792-015 for the gated window).
-		reconciler.MarkElectedProvenanceComplete()
 
 		_, _, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
@@ -222,6 +225,7 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		ctx := context.Background()
 		scheme := runtime.NewScheme()
 		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
 
 		newWFE := func(name string) *workflowexecutionv1alpha1.WorkflowExecution {
 			return &workflowexecutionv1alpha1.WorkflowExecution{
@@ -324,20 +328,28 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 
 		By("replacement-create site: a Create failing fleet-disabled requeues with handled=true")
 		replaceCreateWFE := newWFE("wfe-2792-011-replace-create")
-		replaceCreateReconciler, _ := build(replaceCreateWFE)
+		replaceCreateReconciler, replaceCreateClient := build(replaceCreateWFE)
 		// The client check must PASS (a working execution client), so the
 		// flow reaches exec.Create, which fails with the fleet-disabled class.
-		replaceCreateReconciler.ClientFactory = &workingClientFactory2792{}
+		replaceCreateReconciler.ClientFactory = workingClientFactory2792{delegate: replaceCreateClient}
 		replaceCreateReconciler.ExecutorRegistry = registry
 		foreignFailedPR := &tektonv1.PipelineRun{
 			ObjectMeta: metav1.ObjectMeta{Name: "foreign-failed-pr", Namespace: "kubernaut-system"},
 		}
 		foreignFailedPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		// Seed the retained PipelineRun in the same fake client the working
+		// factory delegates to, so the deletion is observable (#2796,
+		// CodeRabbit: a no-op Delete double proved nothing).
+		Expect(replaceCreateClient.Create(ctx, foreignFailedPR)).To(Succeed())
 		replaceRes, replaceHandled, replaceCreateErr := replaceCreateReconciler.createReplacementPipelineRun(ctx, replaceCreateWFE, foreignFailedPR)
 		Expect(replaceCreateErr).NotTo(HaveOccurred())
 		Expect(replaceHandled).To(BeTrue())
 		Expect(replaceRes.RequeueAfter).To(Equal(configWaitFleetRestored),
 			"the replacement-create site requeues on the fleet-disabled class")
+		probePR := &tektonv1.PipelineRun{}
+		probePR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		Expect(apierrors.IsNotFound(replaceCreateClient.Get(ctx, client.ObjectKeyFromObject(foreignFailedPR), probePR))).To(BeTrue(),
+			"the retained PipelineRun was actually deleted before the replacement create was attempted")
 	})
 
 	It("UT-WE-2792-008 [#2792, AC-4]: a fleet-disabled WFE with an ExecutionRef requeues at the bounded cadence instead of terminal-failing", func() {

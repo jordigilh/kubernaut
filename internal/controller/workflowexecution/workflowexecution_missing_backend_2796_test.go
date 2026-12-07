@@ -1,0 +1,397 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package workflowexecution
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	batchv1 "k8s.io/api/batch/v1"
+	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
+	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
+	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
+	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
+	westatus "github.com/jordigilh/kubernaut/pkg/workflowexecution/status"
+	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
+	ctrl "sigs.k8s.io/controller-runtime"
+
+	"github.com/jordigilh/kubernaut/pkg/audit"
+)
+
+// failingAuditStore2796 rejects every write so the started-audit retry path
+// is observable (#2796, CodeRabbit 7A1GDQ).
+type failingAuditStore2796 struct{}
+
+func (s *failingAuditStore2796) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
+	return errors.New("datastorage unavailable")
+}
+
+func (s *failingAuditStore2796) Flush(_ context.Context) error { return nil }
+
+func (s *failingAuditStore2796) Close() error { return nil }
+
+// staticClient2796 wraps a fixed client as the factory's ExecutorClient so
+// the pending-lane existence check reads through it while APIReader reads
+// through a different (authoritative) client.
+type staticClient2796 struct {
+	reader client.Client
+}
+
+func (c staticClient2796) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	return c.reader.Get(ctx, key, obj, opts...)
+}
+
+func (c staticClient2796) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	return c.reader.List(ctx, list, opts...)
+}
+
+func (c staticClient2796) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
+	return c.reader.Create(ctx, obj, opts...)
+}
+
+func (c staticClient2796) Delete(ctx context.Context, obj client.Object, opts ...client.DeleteOption) error {
+	return c.reader.Delete(ctx, obj, opts...)
+}
+
+type staticClientFactory2796 struct {
+	c weexecutor.ExecutorClient
+}
+
+func (f staticClientFactory2796) ClientFor(context.Context, string) (weexecutor.ExecutorClient, error) {
+	return f.c, nil
+}
+
+// UT-WE-2792-017 pins the externally-deleted backend confirmation contract
+// (#2796, CodeRabbit 7A1GDJ/7A1GDQ): a single NotFound through the
+// execution client is never authoritative — hub identities confirm via the
+// uncached APIReader in-reconcile, remote identities across reconciles at
+// least backendNotFoundConfirmDelay apart — and the mandatory started audit
+// is retried before any terminal mark.
+var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
+	newPendingJobWFE := func(name, clusterID string) *workflowexecutionv1alpha1.WorkflowExecution {
+		return &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      clusterID,
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"},
+				},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: name + "-job"},
+			},
+		}
+	}
+
+	// buildReconciler wires a reconciler whose execution client reads
+	// through factoryReader (what the existence check sees) while APIReader
+	// reads through authoritativeReader (what the hub confirmation sees).
+	buildReconciler := func(wfe *workflowexecutionv1alpha1.WorkflowExecution, factoryReader, authoritativeReader client.Client, auditFail bool) *WorkflowExecutionReconciler {
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		c := authoritativeReader
+		if c == nil {
+			c = fake.NewClientBuilder().WithScheme(scheme).
+				WithObjects(wfe).
+				WithStatusSubresource(wfe).
+				Build()
+		}
+		store := audit.AuditStore(&recordingAuditStore2792{})
+		if auditFail {
+			store = &failingAuditStore2796{}
+		}
+		return &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(store, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: factoryReader}},
+		}
+	}
+
+	factoryWithoutJob := func(scheme *runtime.Scheme) client.Client {
+		return fake.NewClientBuilder().WithScheme(scheme).Build()
+	}
+
+	It("UT-WE-2792-017a: hub informer-cache lag does not terminal-mark — the authoritative read finds the backend", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newPendingJobWFE("wfe-017-hub-lag", "")
+		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "wfe-017-hub-lag-job", Namespace: "kubernaut-system"}}
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe, job).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+
+		exists, result, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-hub-lag-job", logr.Discard())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(shouldReturn).To(BeFalse())
+		Expect(exists).To(BeTrue(),
+			"the backend is present on the authoritative read: informer lag must not fail the WFE")
+		Expect(result).To(Equal(ctrl.Result{}))
+
+		var got workflowexecutionv1alpha1.WorkflowExecution
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"no terminal mark on cache lag")
+	})
+
+	It("UT-WE-2792-017b: a confirmed hub absence terminal-marks only after the started-audit retry succeeds", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newPendingJobWFE("wfe-017-hub-gone", "")
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+
+		_, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-hub-gone-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred(),
+			"the terminal mark is a decision, not an error")
+
+		var got workflowexecutionv1alpha1.WorkflowExecution
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed),
+			"an authoritative absence terminal-marks after the audit retry")
+	})
+
+	It("UT-WE-2792-017c: a failed started-audit retry keeps the WFE Pending instead of terminal-marking", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newPendingJobWFE("wfe-017-audit-fail", "")
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, true)
+
+		_, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-audit-fail-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).To(HaveOccurred(),
+			"the audit retry failure is a requeue error, not a terminal decision")
+
+		var got workflowexecutionv1alpha1.WorkflowExecution
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"the mandatory started audit must not be skipped by a terminal mark")
+	})
+
+	It("UT-WE-2792-017d: a remote NotFound requires a second observation after the confirm delay", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newPendingJobWFE("wfe-017-remote", "prod-east")
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+
+		By("first observation: record the condition and requeue")
+		_, result, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay),
+			"the confirmation is spaced across reconciles")
+
+		var got workflowexecutionv1alpha1.WorkflowExecution
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"a single remote NotFound never terminal-marks")
+		cond := condOf(&got, weconditions.ConditionBackendNotFoundObserved)
+		Expect(cond).NotTo(BeNil(), "the first observation is persisted")
+
+		By("second observation before the delay elapsed: still requeueing")
+		wfe.Status.Conditions = got.Status.Conditions
+		_, result, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+
+		By("second observation after the delay: terminal after the audit retry")
+		stale := metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Second))
+		cond.LastTransitionTime = stale
+		wfe.Status.Conditions = got.Status.Conditions
+		_, _, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed))
+	})
+})
+
+func condOf(wfe *workflowexecutionv1alpha1.WorkflowExecution, condType string) *metav1.Condition {
+	for i := range wfe.Status.Conditions {
+		if wfe.Status.Conditions[i].Type == condType {
+			return &wfe.Status.Conditions[i]
+		}
+	}
+	return nil
+}
+
+// UT-WE-2792-017e/017f close the two gaps found by the #2796
+// implementation review: the confirmation must restart after the backend
+// reappeared (a cleared condition is no observation), and the Tekton
+// hub-lag path must not fall through into a create/collision terminal
+// mark.
+var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)", func() {
+	newTektonWFE := func(name, clusterID string, refName string) *workflowexecutionv1alpha1.WorkflowExecution {
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      clusterID,
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:       workflowexecutionv1alpha1.PhasePending,
+				ExecutionRef: &corev1.LocalObjectReference{Name: refName},
+			},
+		}
+		return wfe
+	}
+
+	It("UT-WE-2792-017e: a reappear-then-disappear sequence restarts the confirmation from scratch", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newTektonWFE("wfe-017e-reappear", "prod-east", "wfe-017e-reappear-pr")
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: fake.NewClientBuilder().WithScheme(scheme).Build()}},
+		}
+
+		// First disappearance: first observation recorded, requeue.
+		_, result, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay))
+
+		// The backend reappears: the condition is cleared (False, timestamp
+		// moved to the clear time), then ages well past the delay.
+		reconciler.clearBackendNotFoundObserved(ctx, wfe)
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		cond := condOf(got, weconditions.ConditionBackendNotFoundObserved)
+		Expect(cond).NotTo(BeNil())
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		cond.LastTransitionTime = metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute))
+
+		// A FRESH NotFound must restart from the first observation — not
+		// confirm off the stale (cleared) condition's aged timestamp.
+		wfe2 := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), wfe2)).To(Succeed())
+		wfe2.Status.Conditions = got.Status.Conditions
+		_, result, err, shouldReturn = reconciler.recordPendingSelectionAudit(ctx, wfe2, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay),
+			"a cleared condition is no observation: the confirmation restarts, never confirms off the stale timestamp")
+		final := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), final)).To(Succeed())
+		Expect(final.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"no terminal mark off a single fresh NotFound")
+	})
+
+	It("UT-WE-2792-017f: a Tekton hub cache-lag NotFound continues with the resource marked existing — no create, no terminal mark", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(tektonv1.AddToScheme(scheme)).To(Succeed())
+		wfe := newTektonWFE("wfe-017f-hub-lag", "", "wfe-017f-hub-lag-pr")
+		// The Tekton existence check probes the target-derived resource name
+		// (weexecutor.ExecutionResourceName), not the ExecutionRef name.
+		pr := &tektonv1.PipelineRun{ObjectMeta: metav1.ObjectMeta{
+			Name:      weexecutor.ExecutionResourceName(wfe.Spec.TargetResource),
+			Namespace: "kubernaut-system",
+		}}
+		// The authoritative (APIReader) client HAS the PipelineRun; the
+		// factory's client (stale cache) does not.
+		authoritative := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe, pr).
+			WithStatusSubresource(wfe).
+			Build()
+		staleFactoryReader := fake.NewClientBuilder().WithScheme(scheme).Build()
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             authoritative,
+			APIReader:          authoritative,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(authoritative),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: staleFactoryReader}},
+		}
+
+		_, _, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(shouldReturn).To(BeFalse(),
+			"a disproven NotFound continues the pending flow, it does not terminal-mark or error")
+
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"the hub-lag path never terminal-marks a WFE whose backend exists")
+	})
+})

@@ -562,7 +562,7 @@ func runElectedProvenanceRepass(ctx context.Context, cancel context.CancelFunc, 
 		func(ctx context.Context) error {
 			return runStartupProvenancePass(ctx, opts.Manager, opts.ClientFactory, opts.ExecutionNamespace, opts.ControllerNS)
 		},
-		opts.Reconciler.MarkElectedProvenanceComplete,
+		opts.Reconciler.MarkElectedProvenanceRepassComplete,
 		func(err error) {
 			opts.RepassErr.Store(&err)
 			cancel()
@@ -582,6 +582,11 @@ func runElectedProvenanceRepass(ctx context.Context, cancel context.CancelFunc, 
 func startManagerWithElectedRepass(ctx context.Context, mgr ctrl.Manager, cfg *weconfig.Config, clientFactory weexecutor.ClientFactory, controllerNS string, reconciler *workflowexecution.WorkflowExecutionReconciler) int {
 	ctx2, cancelRepass := context.WithCancel(ctx)
 	defer cancelRepass()
+	// Arm the pending-lane gate for exactly the re-pass window: no-evidence
+	// WFE decisions are deferred until the re-pass completes (or the manager
+	// stops). Arming lives here, next to the re-pass itself, so no
+	// production path can run the manager without the gate.
+	reconciler.ArmPendingLaneGate()
 	var repassErr atomic.Pointer[error]
 	runElectedProvenanceRepass(ctx2, cancelRepass, electedRepassOptions{
 		Elected:            mgr.Elected(),

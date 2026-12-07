@@ -242,15 +242,27 @@ var _ = Describe("fleet spoke Prometheus Operator manifests", func() {
 	})
 
 	It("UT-INFRA-DEMO-PROMETHEUS-001 [BR-PLATFORM-003]: renders a local operator-managed Prometheus without Thanos", func() {
-		manifest := buildLocalManagedPrometheusManifest("monitoring", "local", "alertmanager-svc.monitoring.svc.cluster.local:9093")
+		manifest := buildLocalManagedPrometheusManifest("monitoring", "prod-east", "alertmanager-svc.monitoring.svc.cluster.local:9093")
 
 		Expect(manifest).To(ContainSubstring("name: local\n"))
-		Expect(manifest).To(ContainSubstring("cluster: local"))
+		Expect(manifest).To(ContainSubstring("cluster: prod-east"))
 		Expect(manifest).To(ContainSubstring("serviceMonitorNamespaceSelector: {}"))
 		Expect(manifest).To(ContainSubstring("name: alertmanager-svc"))
 		Expect(manifest).NotTo(ContainSubstring("thanos:"))
 		Expect(manifest).NotTo(ContainSubstring("image: " + ThanosImage))
 		Expect(manifest).NotTo(ContainSubstring("KAInteractiveFleetBridgeGrounding"))
+	})
+
+	It("UT-INFRA-DEMO-PROMETHEUS-002 [#2796, DD-AF-022 v2]: the hub identity omits the cluster label entirely", func() {
+		// `cluster: ""` is not the same as an absent label: the gateway's
+		// hub-local lane accepts label-less alerts, so the hub demo must
+		// render no cluster external label and no cluster rule label.
+		manifest := buildLocalManagedPrometheusManifest("monitoring", "", "alertmanager-svc.monitoring.svc.cluster.local:9093")
+
+		Expect(manifest).NotTo(ContainSubstring("externalLabels"),
+			"the hub identity carries no cluster label at all")
+		Expect(manifest).NotTo(ContainSubstring("cluster:"),
+			"neither the demo rule nor externalLabels may stamp an empty cluster label")
 	})
 
 	It("UT-2492-MONITORING-001 [BR-PLATFORM-014]: renders CA-verified HTTPS for Prometheus and AlertManager", func() {

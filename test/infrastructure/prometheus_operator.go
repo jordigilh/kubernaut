@@ -260,6 +260,17 @@ subsets:
 	if options.thanosEnabled {
 		thanosConfig = fmt.Sprintf("  thanos:\n    image: %s\n", ThanosImage)
 	}
+	// #2796 (DD-AF-022 v2): the hub identity carries NO cluster label —
+	// `cluster: ""` is not the same as an absent label, and the gateway
+	// treats a present-but-empty cluster label differently from a label-less
+	// hub-local alert. Omit both the rule label and externalLabels entirely
+	// for the hub.
+	clusterRuleLabel := ""
+	clusterExternalLabels := ""
+	if options.clusterLabel != "" {
+		clusterRuleLabel = fmt.Sprintf("        cluster: %s\n", options.clusterLabel)
+		clusterExternalLabels = fmt.Sprintf("  externalLabels:\n    cluster: %s\n", options.clusterLabel)
+	}
 	prometheusWebConfig := ""
 	prometheusServicePortName := "http"
 	alertManagerTLSConfig := ""
@@ -414,8 +425,7 @@ spec:
       for: 30s
       labels:
         severity: critical
-        cluster: %[4]s
-      annotations:
+%[13]s      annotations:
         summary: 'Container {{ $labels.container }} in pod {{ $labels.pod }} is restarting repeatedly ({{ $value | humanize }} restarts in 5m).'
         description: 'A container in namespace {{ $labels.namespace }} is failing to reach a stable running state. Elevated restart rate may indicate service degradation.'
 ---
@@ -432,9 +442,7 @@ spec:
   podMetadata:
     labels:
       app: prometheus
-  externalLabels:
-    cluster: %[4]s
-  scrapeInterval: 15s
+%[14]s  scrapeInterval: 15s
   evaluationInterval: 15s
   retention: 6h
   storage:
@@ -456,5 +464,5 @@ spec:
         namespace: %[1]s
         port: %[9]s
 %[11]s
-%[8]s`, namespace, alertManagerBridge, PrometheusNodePort, options.clusterLabel, options.prometheusName, PrometheusImage, alertManagerName, thanosConfig, alertManagerPortName, prometheusServicePortName, alertManagerTLSConfig, prometheusWebConfig), nil
+%[8]s`, namespace, alertManagerBridge, PrometheusNodePort, options.clusterLabel, options.prometheusName, PrometheusImage, alertManagerName, thanosConfig, alertManagerPortName, prometheusServicePortName, alertManagerTLSConfig, prometheusWebConfig, clusterRuleLabel, clusterExternalLabels), nil
 }

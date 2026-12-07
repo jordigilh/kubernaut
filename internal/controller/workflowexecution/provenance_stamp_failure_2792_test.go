@@ -36,6 +36,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/go-logr/logr"
+
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
@@ -205,5 +207,134 @@ var _ = Describe("Provenance stamp-failure contract (#2792)", func() {
 		err := stampProvenanceUnknown(cancelledCtx, c, wfe, "FleetDisabledAtStartup", sleepWithContext)
 		Expect(err).To(MatchError(context.Canceled),
 			"the ctx-aware sleep surfaces the shutdown instead of blocking it")
+	})
+})
+
+// UT-WE-2792-016 pins the pass's per-request deadline and stamp-identity
+// contracts (#2796, CodeRabbit): a request the API server accepts but never
+// answers must fail the pass as a refusal (never as shutdown, which would
+// leave the elected re-pass gate closed with no error), and a stamp decided
+// for a listed WFE must never land on a recreated same-name object.
+var _ = Describe("Provenance pass request deadlines and stamp identity (#2796)", func() {
+	var (
+		ctx      context.Context
+		cancel   context.CancelFunc
+		schemeSR *runtime.Scheme
+	)
+
+	BeforeEach(func() {
+		ctx, cancel = context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		schemeSR = runtime.NewScheme()
+		Expect(clientgoscheme.AddToScheme(schemeSR)).To(Succeed())
+		Expect(workflowexecutionv1alpha1.AddToScheme(schemeSR)).To(Succeed())
+	})
+
+	It("UT-WE-2792-016a: the deadline sentinel is not ctx-classified", func() {
+		sentinel := &PassRequestDeadlineError{Op: "list WorkflowExecutions"}
+		Expect(errors.Is(sentinel, context.DeadlineExceeded)).To(BeFalse(),
+			"main and the elected re-pass classify ctx errors as shutdown; a request deadline must be a refusal")
+		Expect(errors.Is(sentinel, context.Canceled)).To(BeFalse())
+	})
+
+	It("UT-WE-2792-016b: a request exceeding its deadline becomes the sentinel while the parent ctx is alive", func() {
+		err := callWithPassDeadline(ctx, 5*time.Millisecond, "probe backend", func(ctx context.Context) error {
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(err, &sentinel)).To(BeTrue(),
+			"the child deadline must be translated, not passed through as ctx-class")
+		Expect(sentinel.Op).To(Equal("probe backend"))
+	})
+
+	It("UT-WE-2792-016c: a parent shutdown propagates the raw ctx error, not the sentinel", func() {
+		shutdownCtx, cancelNow := context.WithCancel(context.Background())
+		cancelNow()
+		err := callWithPassDeadline(shutdownCtx, time.Hour, "list WorkflowExecutions", func(ctx context.Context) error {
+			return ctx.Err()
+		})
+		Expect(errors.Is(err, context.Canceled)).To(BeTrue(),
+			"shutdown keeps the ctx-class error so callers classify it as shutdown-interrupted")
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(err, &sentinel)).To(BeFalse())
+	})
+
+	It("UT-WE-2792-016d: a fired request deadline returns promptly instead of burning the stamp retry budget", func() {
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-016-deadline", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+		}
+		c := fake.NewClientBuilder().WithScheme(schemeSR).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					return &PassRequestDeadlineError{Op: "stamp " + obj.GetName()}
+				},
+			}).
+			Build()
+		sleepCalls := 0
+		countingSleep := func(context.Context, time.Duration) error { sleepCalls++; return nil }
+		err := stampProvenanceUnknown(ctx, c, wfe, "FleetDisabledAtStartup", countingSleep)
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(err, &sentinel)).To(BeTrue(),
+			"the deadline error fails the pass (and startup)")
+		Expect(sleepCalls).To(Equal(0),
+			"the deadline must return promptly, not retry the whole sequence")
+	})
+
+	It("UT-WE-2792-016e: a recreated same-name WFE does not receive the old object's stamp", func() {
+		// The pass's List saw UID "uid-listed"; by the time the stamp's
+		// fresh Get runs, the name maps to a recreated object.
+		listed := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-016-recreated", Namespace: "kubernaut-system", UID: "uid-listed"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+		}
+		recreated := listed.DeepCopy()
+		recreated.UID = "uid-recreated"
+		c := fake.NewClientBuilder().WithScheme(schemeSR).
+			WithObjects(recreated).
+			WithStatusSubresource(recreated).
+			Build()
+		instantSleep := func(context.Context, time.Duration) error { return nil }
+		Expect(stampProvenanceUnknown(ctx, c, listed, "FleetDisabledAtStartup", instantSleep)).To(Succeed(),
+			"a recreated object is not an error: its own lifecycle produces its evidence")
+		fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, types.NamespacedName{Namespace: "kubernaut-system", Name: "wfe-016-recreated"}, fresh)).To(Succeed())
+		Expect(meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown)).To(BeNil(),
+			"the stamp decision belonged to the deleted object")
+	})
+
+	It("UT-WE-2792-016f: the elected re-pass treats the deadline sentinel as a failure, not shutdown", func() {
+		elected := make(chan struct{})
+		close(elected)
+		var failed error
+		var completed bool
+		RunElectedProvenanceRepass(
+			ctx,
+			elected,
+			func(context.Context) error { return &PassRequestDeadlineError{Op: "list WorkflowExecutions"} },
+			func() { completed = true },
+			func(err error) { failed = err },
+			logr.Discard(),
+		)
+		Expect(failed).To(HaveOccurred(),
+			"the re-pass must stop the manager: a silent return would leave the pending-lane gate closed forever")
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(failed, &sentinel)).To(BeTrue())
+		Expect(completed).To(BeFalse())
 	})
 })

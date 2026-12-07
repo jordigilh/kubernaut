@@ -247,7 +247,11 @@ func SetupDemoMonitoringInfrastructure(ctx context.Context, kubeconfigPath strin
 		return fmt.Errorf("alertmanager deployment failed: %w", err)
 	}
 	alertManagerTarget := fmt.Sprintf("alertmanager-svc.%s.svc.cluster.local:9093", monitoringNamespace)
-	if err := DeployLocalManagedPrometheusTLS(ctx, monitoringNamespace, kubeconfigPath, "local", alertManagerTarget, writer); err != nil {
+	// #2796 (DD-AF-022 v2): the hub identity carries no cluster label — the
+	// demo Prometheus omits the `cluster` external label and the demo alert
+	// rule omits its `cluster` label, so alerts enter the hub-local lane
+	// instead of being rejected as a stale "local" sentinel identity.
+	if err := DeployLocalManagedPrometheusTLS(ctx, monitoringNamespace, kubeconfigPath, "", alertManagerTarget, writer); err != nil {
 		return fmt.Errorf("managed Prometheus deployment failed: %w", err)
 	}
 	return nil

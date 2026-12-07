@@ -120,7 +120,9 @@ func RunStartupProvenancePass(
 		if continueToken != "" {
 			opts = append(opts, client.Continue(continueToken))
 		}
-		if err := directClient.List(ctx, list, opts...); err != nil {
+		if err := callWithPassDeadline(ctx, provenancePassRequestTimeout, "list WorkflowExecutions", func(ctx context.Context) error {
+			return directClient.List(ctx, list, opts...)
+		}); err != nil {
 			return fmt.Errorf("startup provenance pass list: %w", err)
 		}
 		for i := range list.Items {
@@ -161,6 +163,52 @@ const (
 	provenanceSkip
 	provenanceStamp
 )
+
+// provenancePassRequestTimeout bounds each individual API request the pass
+// issues (List pages, backend probes, stamp reads and writes). Without it, a
+// request the API server accepts but never answers blocks the pass until
+// shutdown — before the manager starts, with no health checks registered
+// (CodeRabbit #2796).
+const provenancePassRequestTimeout = 30 * time.Second
+
+// PassRequestDeadlineError reports that a single pass request exceeded its
+// per-request deadline while the pass's parent context was still alive.
+// Its chain deliberately does NOT wrap context.DeadlineExceeded: main and
+// the elected re-pass classify ctx-class errors as shutdown-interrupted,
+// and a request deadline must be a startup refusal / re-pass failure
+// instead — a misclassified one would leave the pending-lane gate closed
+// with the manager running as leader and no error recorded (a silent
+// liveness hole, #2796 plan review).
+type PassRequestDeadlineError struct {
+	Op string
+}
+
+func (e *PassRequestDeadlineError) Error() string {
+	return fmt.Sprintf("startup provenance pass request deadline exceeded: %s (bound %s)", e.Op, provenancePassRequestTimeout)
+}
+
+// callWithPassDeadline runs one pass request under a per-request timeout,
+// translating a child deadline that fired while the parent context is alive
+// into a *PassRequestDeadlineError. A parent shutdown propagates the raw
+// error so callers keep classifying it as shutdown-interrupted.
+func callWithPassDeadline(ctx context.Context, timeout time.Duration, op string, call func(ctx context.Context) error) error {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	err := call(reqCtx)
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil {
+		// Parent shutdown arrived: keep the ctx-class error.
+		return err
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Only a genuine deadline error is translated; a different error
+		// that coincided with child-ctx expiry surfaces with its true cause.
+		return &PassRequestDeadlineError{Op: op}
+	}
+	return err
+}
 
 // acquireProbeClient resolves the client to probe one WFE's backend with:
 // hub identities probe through the uncached hubClient; remote identities
@@ -249,7 +297,10 @@ func provenanceOutcomeForWFE(
 	default:
 		return provenanceSkip, ""
 	}
-	if getErr := probeClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: executionNamespace}, probe); getErr != nil {
+	getErr := callWithPassDeadline(ctx, provenancePassRequestTimeout, "probe backend "+resourceName, func(ctx context.Context) error {
+		return probeClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: executionNamespace}, probe)
+	})
+	if getErr != nil {
 		if apierrors.IsNotFound(getErr) {
 			return provenanceNoStamp, ""
 		}
@@ -336,6 +387,14 @@ func stampProvenanceUnknown(ctx context.Context, directClient client.Client, lis
 			// no-op extra iteration.
 			return lastErr
 		}
+		var deadlineErr *PassRequestDeadlineError
+		if errors.As(lastErr, &deadlineErr) {
+			// A per-request deadline fired while the pass context is alive:
+			// the server accepted the request but never answered. Retrying
+			// adds ~30s per attempt with the same expected outcome — return
+			// promptly; the caller fails the pass (and startup).
+			return lastErr
+		}
 	}
 	return lastErr
 }
@@ -353,7 +412,7 @@ func stampOnceWithConflictRetry(ctx context.Context, directClient client.Client,
 				return err
 			}
 		}
-		stampErr := stampOneAttempt(ctx, directClient, key, reason)
+		stampErr := stampOneAttempt(ctx, directClient, key, listWFE.UID, reason)
 		if stampErr == nil {
 			return nil
 		}
@@ -367,15 +426,26 @@ func stampOnceWithConflictRetry(ctx context.Context, directClient client.Client,
 
 // stampOneAttempt is one Get + evidence-re-check + status write. NotFound on
 // either side and evidence-arrival are success; conflicts are returned for
-// the caller's retry loop.
-func stampOneAttempt(ctx context.Context, directClient client.Client, key types.NamespacedName, reason string) error {
+// the caller's retry loop. listedUID is the UID of the object the pass's
+// List observed: if the name now maps to a different UID the WFE was
+// deleted and recreated after the List, and the new object must not receive
+// a stamp decided for the old one (CodeRabbit #2796).
+func stampOneAttempt(ctx context.Context, directClient client.Client, key types.NamespacedName, listedUID types.UID, reason string) error {
 	fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
-	if err := directClient.Get(ctx, key, fresh); err != nil {
+	if err := callWithPassDeadline(ctx, provenancePassRequestTimeout, "re-get "+key.String(), func(ctx context.Context) error {
+		return directClient.Get(ctx, key, fresh)
+	}); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The WFE was deleted concurrently: nothing to protect.
 			return nil
 		}
 		return err
+	}
+	if listedUID != "" && fresh.UID != listedUID {
+		// Recreated with the same name: the stamp decision belonged to the
+		// deleted object. The new WFE's own lifecycle will produce its
+		// evidence; leave it unstamped.
+		return nil
 	}
 	if fresh.Status.ExecutionRef != nil ||
 		meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil ||
@@ -391,7 +461,9 @@ func stampOneAttempt(ctx context.Context, directClient client.Client, key types.
 		Message:            "Execution backend provenance could not be ruled out at controller startup (#2792); treated as backend-may-exist",
 		ObservedGeneration: fresh.Generation,
 	})
-	if err := directClient.Status().Update(ctx, fresh); err != nil {
+	if err := callWithPassDeadline(ctx, provenancePassRequestTimeout, "stamp "+key.String(), func(ctx context.Context) error {
+		return directClient.Status().Update(ctx, fresh)
+	}); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The WFE was deleted between the re-get and this write.
 			return nil

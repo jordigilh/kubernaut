@@ -24,8 +24,12 @@ package provenancepass_test
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -317,5 +321,123 @@ var _ = Describe("WFE startup provenance pass (#2792, DD-AF-022)", func() {
 			"the pass never transitions phase, and the denied write mutated nothing")
 		Expect(stampedCondition("wfe-pass-stamp-failure")).To(BeNil(),
 			"no partial stamp: the denied write left no trace")
+	})
+
+	It("IT-WE-2792-006 [BR-FLEET-054, AC-4]: the production binary refuses startup on a stamp failure — the manager never starts (CodeRabbit wiring ask)", func() {
+		ctx := context.Background()
+
+		// Same scenario as IT-WE-2792-005, but through the REAL process:
+		// the compiled cmd/workflowexecution binary boots against this
+		// envtest API server as an impersonated user whose stamp writes are
+		// Forbidden, and the wiring contract is proven at the process
+		// boundary: exit code 1, the refusal log line, and NO manager-start
+		// log line. This closes the gap between "the pass entry point
+		// returns an error" (IT-005) and "run() refuses to start the
+		// manager" (#2796, CodeRabbit 7AgFJH).
+		newWFE("wfe-binary-stamp-failure", "prod-east", "tekton")
+
+		role := &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{Name: "provenance-binary-stamp-denied"},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{"kubernaut.ai"},
+				Resources: []string{"workflowexecutions"},
+				Verbs:     []string{"get", "list", "watch"},
+			}},
+		}
+		Expect(direct.Create(ctx, role)).To(Succeed())
+		Expect(direct.Create(ctx, &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "provenance-binary-stamp-denied"},
+			Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: rbacv1.GroupName, Name: "binary-stamp-denied-user"}},
+			RoleRef:    rbacv1.RoleRef{Kind: "ClusterRole", Name: role.Name},
+		})).To(Succeed())
+
+		// A kubeconfig for the envtest API server that impersonates the
+		// denied user: the manager, the pass's direct client, and the local
+		// probe client are all built from it (ctrl.GetConfigOrDie reads
+		// KUBECONFIG).
+		b64 := func(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+		kubeconfig := fmt.Sprintf(`apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: %s
+    certificate-authority-data: %s
+  name: envtest
+contexts:
+- context:
+    cluster: envtest
+    user: envtest-user
+  name: envtest
+current-context: envtest
+users:
+- name: envtest-user
+  user:
+    client-certificate-data: %s
+    client-key-data: %s
+    as: binary-stamp-denied-user
+`, restCfg.Host, b64(restCfg.CAData), b64(restCfg.CertData), b64(restCfg.KeyData))
+
+		tmpDir, err := os.MkdirTemp("", "wfe-binary-it")
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(func() { _ = os.RemoveAll(tmpDir) })
+		kubeconfigPath := filepath.Join(tmpDir, "kubeconfig")
+		Expect(os.WriteFile(kubeconfigPath, []byte(kubeconfig), 0o600)).To(Succeed())
+
+		// Minimal valid config: defaults for everything (LoadFromFile
+		// starts from DefaultConfig), with ports disabled, leader election
+		// off, no fleet endpoint (standalone: remote identities fail closed
+		// fleet-disabled, making the seeded WFE stampable), and a dummy
+		// never-dialed DataStorage URL (the adapter constructs only).
+		configYAML := `
+execution:
+  namespace: ` + passExecutionNS + `
+controller:
+  metricsAddr: "0"
+  healthProbeAddr: "0"
+  leaderElection: false
+datastorage:
+  url: http://datastorage.invalid:8080
+  healthUrl: http://datastorage.invalid:8080/readyz
+`
+		configPath := filepath.Join(tmpDir, "config.yaml")
+		Expect(os.WriteFile(configPath, []byte(configYAML), 0o600)).To(Succeed())
+
+		// Build the production binary once for this spec.
+		repoRoot, err := filepath.Abs(filepath.Join("..", "..", "..", ".."))
+		Expect(err).NotTo(HaveOccurred())
+		binPath := filepath.Join(tmpDir, "workflowexecution")
+		build := exec.CommandContext(ctx, "go", "build", "-o", binPath, "./cmd/workflowexecution")
+		build.Dir = repoRoot
+		buildOut, err := build.CombinedOutput()
+		Expect(err).NotTo(HaveOccurred(), "building the production binary: %s", string(buildOut))
+
+		runCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+		defer cancel()
+		binary := exec.CommandContext(runCtx, binPath, "-config", configPath)
+		binary.Env = append(os.Environ(),
+			"KUBECONFIG="+kubeconfigPath,
+			"KUBERNAUT_CONTROLLER_NAMESPACE="+passControllerNS,
+		)
+		var stdout, stderr strings.Builder
+		binary.Stdout = &stdout
+		binary.Stderr = &stderr
+		runErr := binary.Run()
+		Expect(runErr).NotTo(BeNil(), "the process must not exit 0: a failed pass refuses startup")
+		exitErr, ok := runErr.(*exec.ExitError)
+		Expect(ok).To(BeTrue(), "the process was signaled or failed to run: %v (stderr: %s)", runErr, stderr.String())
+		Expect(exitErr.ExitCode()).To(Equal(1),
+			"run() returns 1 when the provenance pass fails; stderr: %s", stderr.String())
+
+		output := stdout.String() + stderr.String()
+		Expect(output).To(ContainSubstring("refusing to start"),
+			"the refusal must be observable in the process output")
+		Expect(output).NotTo(ContainSubstring("starting manager"),
+			"the wiring contract: a stamp failure stops startup BEFORE mgr.Start")
+
+		// The WFE was not stamped and not mutated by the failed process.
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(direct.Get(ctx, types.NamespacedName{Namespace: passControllerNS, Name: "wfe-binary-stamp-failure"}, wfe)).To(Succeed())
+		Expect(stampedCondition("wfe-binary-stamp-failure")).To(BeNil(),
+			"the denied process left no partial stamp")
 	})
 })

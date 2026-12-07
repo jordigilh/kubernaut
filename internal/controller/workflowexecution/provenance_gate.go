@@ -70,6 +70,10 @@ func RunElectedProvenanceRepass(
 	if err := passFn(ctx); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			// Shutdown mid-re-pass: the replacement replica re-runs it.
+			// NOTE: a pass request deadline (*PassRequestDeadlineError)
+			// deliberately does not match this classification — it must
+			// reach onFailure below, or the pending-lane gate would stay
+			// closed with the manager running as leader (#2796 plan review).
 			return
 		}
 		logger.Error(err, "Elected provenance re-pass failed; the #2792 upgrade window is re-opened — stopping the manager")
@@ -79,31 +83,41 @@ func RunElectedProvenanceRepass(
 	onComplete()
 }
 
-// MarkElectedProvenanceComplete opens the pending-lane gate: reconciles may
-// now terminal-mark no-evidence WFEs and finalization may skip backend
-// safeguards for proven backend-less WFEs again. Called exactly once, after
-// the elected re-pass succeeds, by the cmd wiring.
-func (r *WorkflowExecutionReconciler) MarkElectedProvenanceComplete() {
-	r.electedPassComplete.Store(true)
+// ArmPendingLaneGate arms the pending-lane gate window for the elected
+// provenance re-pass (see deferPreCreationDecision). Called by
+// startManagerWithElectedRepass immediately before mgr.Start — the only
+// production wiring that runs the re-pass — so a reconciler constructed
+// outside that wiring (tests, embedders) runs in the steady state: the
+// conservative window cannot outlive the process that opened it, and no
+// default-constructed reconciler can defer forever.
+func (r *WorkflowExecutionReconciler) ArmPendingLaneGate() {
+	r.pendingLaneGateArmed.Store(true)
+}
+
+// MarkElectedProvenanceRepassComplete closes the armed pending-lane gate
+// window after the elected re-pass succeeds.
+func (r *WorkflowExecutionReconciler) MarkElectedProvenanceRepassComplete() {
+	r.pendingLaneGateArmed.Store(false)
 }
 
 // deferPreCreationDecision reports whether reconcilePending must defer this
-// no-evidence WFE until the elected provenance re-pass completes. During the
-// window between manager start (when leader runnables begin reconciling)
-// and the re-pass completion, a no-evidence WFE may be one the old
-// controller dispatched after the pre-start probe — treating it as
-// backend-may-exist (requeue, never terminal-mark, never dispatch) is the
-// conservative posture. Evidence-carrying WFEs are never deferred.
+// no-evidence WFE until the elected provenance re-pass completes. The window
+// is armed only by the production wiring (startManagerWithElectedRepass),
+// between manager start and re-pass completion; during it, a no-evidence
+// WFE may be one the old controller dispatched after the pre-start probe —
+// treating it as backend-may-exist (requeue, never terminal-mark, never
+// dispatch) is the conservative posture. Evidence-carrying WFEs are never
+// deferred.
 func (r *WorkflowExecutionReconciler) deferPreCreationDecision(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
-	return !r.electedPassComplete.Load() && !executionBackendMayExist(wfe)
+	return r.pendingLaneGateArmed.Load() && !executionBackendMayExist(wfe)
 }
 
 // maySkipBackendSafeguards reports whether finalization may skip backend
 // stop-verification and executor cleanup for this WFE. It requires BOTH the
-// pure backend-less evidence AND the elected re-pass gate: before the gate
-// opens, deletion takes the conservative path (safeguards retained). The
+// pure backend-less evidence AND a closed gate window: while the window is
+// armed, deletion takes the conservative path (safeguards retained). The
 // conservative path cannot hang: reconcileDeleteExecutionStop exhausts its
 // cancellation retry budget and finalizes regardless.
 func (r *WorkflowExecutionReconciler) maySkipBackendSafeguards(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
-	return r.electedPassComplete.Load() && executionNeverCreatedBackend(wfe)
+	return !r.pendingLaneGateArmed.Load() && executionNeverCreatedBackend(wfe)
 }

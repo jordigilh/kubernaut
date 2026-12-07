@@ -335,7 +335,6 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 		resourceName = resolvedName
 	}
 	resourceExists := false
-	var executionClient weexecutor.ExecutorClient
 	switch wfe.Spec.WorkflowRef.ExecutionEngine {
 	case executionEngineJob:
 		var auditResult ctrl.Result
@@ -346,29 +345,12 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 			return resourceName, auditResult, auditErr, true
 		}
 	case workflowexecutionv1alpha1.ExecutionEngineTekton:
-		var clientErr error
-		executionClient, clientErr = r.executionClientFor(ctx, wfe.Spec.ClusterID)
-		if clientErr != nil {
-			// #2792 (DD-AF-022): see pendingExecutionClientError for the
-			// terminal-vs-requeue classification.
-			result, err := r.pendingExecutionClientError(ctx, wfe, clientErr, "PipelineRun existence check")
-			return resourceName, result, err, true
-		}
-		existingPR := &tektonv1.PipelineRun{}
-		existingPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
-		err := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, existingPR)
-		switch {
-		case err == nil:
-			resourceExists = true
-		case apierrors.IsNotFound(err):
-			if wfe.Status.ExecutionRef != nil {
-				logger.Error(err, "Execution resource not found - deleted externally during Pending phase",
-					"engine", wfe.Spec.WorkflowRef.ExecutionEngine)
-				result, markErr := r.MarkFailed(ctx, wfe, nil)
-				return resourceName, result, markErr, true
-			}
-		default:
-			return resourceName, ctrl.Result{}, fmt.Errorf("check existing PipelineRun %s/%s: %w", r.ExecutionNamespace, resourceName, err), true
+		var tekResult ctrl.Result
+		var tekErr error
+		var tekReturn bool
+		resourceExists, tekResult, tekErr, tekReturn = r.checkPendingPipelineRunExistence(ctx, wfe, resourceName, logger)
+		if tekReturn {
+			return resourceName, tekResult, tekErr, true
 		}
 	case executionEngineAnsible:
 		// AWX manages jobs externally — no K8s resource to check.
@@ -398,6 +380,241 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 	return resourceName, ctrl.Result{}, nil, false
 }
 
+// classifyJobCollision resolves a Job-engine AlreadyExists collision
+// (DD-WE-010: never resolved by deleting the existing Job). Returns
+// (result, decided, error): decided=true means the caller must return the
+// decision immediately (fleet-disabled requeue, transient lookup error, or
+// the Deduplicated terminal mark); decided=false falls through to the
+// generic Unknown classification. #2792 (DD-AF-022): dispatch evidence
+// exists (this lane follows a create attempt), so the fleet-disabled class
+// requeues at the bounded cadence. The acquired client is reused for the
+// owner lookup so a transient lookup failure requeues instead of
+// terminal-marking the WFE as Unknown (#2796, CodeRabbit 7A1GDF).
+func (r *WorkflowExecutionReconciler) classifyJobCollision(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	resourceName string,
+) (ctrl.Result, bool, error) {
+	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
+	if clientErr != nil {
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, true, nil
+		}
+		return ctrl.Result{}, true, fmt.Errorf("get execution client for Job collision classification: %w", clientErr)
+	}
+	originalWFE, lookupErr := r.getOriginalWFEFromJob(ctx, executionClient, resourceName)
+	if lookupErr != nil {
+		// Transient owner-lookup failure: requeue rather than guessing
+		// Unknown or Deduplicated.
+		return ctrl.Result{}, true, lookupErr
+	}
+	if originalWFE != "" && originalWFE != wfe.Name {
+		// Issue #190: preserve the existing collision classification, but
+		// never delete or replace the Job that supplied the evidence.
+		return ctrl.Result{}, true, r.MarkFailedAsDeduplicated(ctx, wfe, originalWFE)
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// checkPendingPipelineRunExistence runs the Tekton pending-lane existence
+// check (#2796): found → exists with the NotFound confirmation reset;
+// NotFound with an ExecutionRef → the externally-deleted confirmation
+// contract (classifyPendingPipelineRunMissing); other errors → wrapped
+// requeue. Returns (exists, result, err, shouldReturn).
+func (r *WorkflowExecutionReconciler) checkPendingPipelineRunExistence(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	resourceName string,
+	logger logr.Logger,
+) (bool, ctrl.Result, error, bool) {
+	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
+	if clientErr != nil {
+		// #2792 (DD-AF-022): see pendingExecutionClientError for the
+		// terminal-vs-requeue classification.
+		result, err := r.pendingExecutionClientError(ctx, wfe, clientErr, "PipelineRun existence check")
+		return false, result, err, true
+	}
+	existingPR := &tektonv1.PipelineRun{}
+	existingPR.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+	err := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, existingPR)
+	switch {
+	case err == nil:
+		r.clearBackendNotFoundObserved(ctx, wfe)
+		return true, ctrl.Result{}, nil, false
+	case apierrors.IsNotFound(err):
+		if wfe.Status.ExecutionRef != nil {
+			return r.classifyPendingPipelineRunMissing(ctx, wfe, resourceName, err, logger)
+		}
+		return false, ctrl.Result{}, nil, false
+	default:
+		return false, ctrl.Result{}, fmt.Errorf("check existing PipelineRun %s/%s: %w", r.ExecutionNamespace, resourceName, err), true
+	}
+}
+
+// classifyPendingPipelineRunMissing resolves a NotFound PipelineRun
+// existence check for a Pending WFE with an ExecutionRef (#2796, CodeRabbit
+// 7A1GDJ/7A1GDQ): a single NotFound is not authoritative (informer lag on
+// hub, gateway relay on remote) and the started audit is retried before any
+// terminal mark. Returns (exists, result, err, shouldReturn): a
+// cache-lag-disproven NotFound returns exists=true with shouldReturn=false —
+// mirroring the Job site — so the caller continues with the resource marked
+// existing (no duplicate selection audit, no create attempt against the
+// live backend); every other decision returns shouldReturn=true.
+func (r *WorkflowExecutionReconciler) classifyPendingPipelineRunMissing(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	resourceName string,
+	notFoundErr error,
+	logger logr.Logger,
+) (bool, ctrl.Result, error, bool) {
+	outcome, clsResult, clsErr := r.classifyMissingBackend(ctx, wfe, resourceName, func() client.Object {
+		pr := &tektonv1.PipelineRun{}
+		pr.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		return pr
+	}, logger)
+	switch outcome {
+	case backendMissingExists:
+		// Cache lag disproven: the backend is present on the authoritative
+		// read; continue the normal pending flow with the resource marked
+		// existing.
+		return true, ctrl.Result{}, nil, false
+	case backendMissingUnconfirmed:
+		return false, clsResult, clsErr, true
+	default:
+		if auditErr := r.retryStartedAuditBeforeTerminal(ctx, wfe); auditErr != nil {
+			logger.Error(auditErr, "Started-audit retry failed; staying Pending instead of terminal-marking")
+			return false, ctrl.Result{}, auditErr, true
+		}
+		logger.Error(notFoundErr, "Execution resource confirmed deleted externally during Pending phase",
+			"engine", wfe.Spec.WorkflowRef.ExecutionEngine)
+		result, markErr := r.MarkFailed(ctx, wfe, nil)
+		return false, result, markErr, true
+	}
+}
+
+// backendNotFoundConfirmDelay is the minimum spacing between the first and
+// the confirming NotFound observation of a remote execution backend
+// (#2796, CodeRabbit 7A1GDJ).
+const backendNotFoundConfirmDelay = 30 * time.Second
+
+// backendMissingOutcome classifies a NotFound existence-check result for a
+// WFE whose ExecutionRef is set (#2796, CodeRabbit 7A1GDJ/7A1GDQ).
+type backendMissingOutcome int
+
+const (
+	// backendMissingUnconfirmed: not yet authoritative — requeue, never
+	// terminal-mark.
+	backendMissingUnconfirmed backendMissingOutcome = iota
+	// backendMissingConfirmed: authoritative absence — the caller may
+	// terminal-mark after the started-audit retry.
+	backendMissingConfirmed
+	// backendMissingExists: the first NotFound was a stale/cached read; the
+	// backend is present.
+	backendMissingExists
+)
+
+// classifyMissingBackend decides whether a NotFound existence check for a
+// WFE's referenced backend is an authoritative externally-deleted
+// classification (#2796): a cached read (hub informer lag) or a
+// gateway-relayed read (remote cluster) is not authoritative on its own, so
+// a WFE whose backend may still exist must never be terminal-marked off a
+// single NotFound. Hub identities confirm in-reconcile through the uncached
+// APIReader; remote identities require a second observation across
+// reconciles, at least backendNotFoundConfirmDelay after the first, with
+// the first observation persisted as the BackendNotFoundObserved condition
+// so the delay survives requeues. newProbe builds the engine's backend
+// object for the authoritative hub re-read.
+func (r *WorkflowExecutionReconciler) classifyMissingBackend(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	resourceName string,
+	newProbe func() client.Object,
+	logger logr.Logger,
+) (backendMissingOutcome, ctrl.Result, error) {
+	if wfe.Spec.ClusterID == "" {
+		// Hub: the APIReader bypasses the informer cache — an immediate
+		// authoritative second observation in the same reconcile.
+		probe := newProbe()
+		err := r.APIReader.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, probe)
+		switch {
+		case err == nil:
+			logger.Info("Backend NotFound was informer-cache lag; backend present on authoritative read",
+				"resource", resourceName, "engine", wfe.Spec.WorkflowRef.ExecutionEngine)
+			return backendMissingExists, ctrl.Result{}, nil
+		case apierrors.IsNotFound(err):
+			return backendMissingConfirmed, ctrl.Result{}, nil
+		default:
+			return backendMissingUnconfirmed, ctrl.Result{}, fmt.Errorf("authoritative re-read of backend %s/%s: %w", r.ExecutionNamespace, resourceName, err)
+		}
+	}
+	// Remote: the gateway-side read cannot be verified uncached from the
+	// controller, so confirm across reconciles.
+	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
+	// A cleared (non-True) condition counts as NO observation: the
+	// confirmation must restart from scratch after the backend reappeared
+	// (#2796 implementation review) — measuring the delay from the clear
+	// time would let a single fresh NotFound confirm.
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+			Type:               weconditions.ConditionBackendNotFoundObserved,
+			Status:             metav1.ConditionTrue,
+			Reason:             "FirstNotFoundObservation",
+			Message:            fmt.Sprintf("Execution backend %s was NotFound once through the fleet client; confirming before terminal classification (#2796)", resourceName),
+			ObservedGeneration: wfe.Generation,
+		})
+		if err := r.updateStatus(ctx, wfe, "record first backend NotFound observation"); err != nil {
+			return backendMissingUnconfirmed, ctrl.Result{}, fmt.Errorf("persist first backend NotFound observation: %w", err)
+		}
+		logger.Info("Recorded first backend NotFound observation; requeueing to confirm",
+			"resource", resourceName, "clusterID", wfe.Spec.ClusterID)
+		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, nil
+	}
+	if elapsed := time.Since(cond.LastTransitionTime.Time); elapsed < backendNotFoundConfirmDelay {
+		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - elapsed}, nil
+	}
+	return backendMissingConfirmed, ctrl.Result{}, nil
+}
+
+// clearBackendNotFoundObserved resolves a stale first-observation condition
+// once the backend is observed again (the externally-deleted confirmation
+// must restart from scratch on any subsequent disappearance). Persists the
+// clear only when a True condition was present.
+func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) {
+	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
+	if cond == nil || cond.Status != metav1.ConditionTrue {
+		return
+	}
+	meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
+		Type:               weconditions.ConditionBackendNotFoundObserved,
+		Status:             metav1.ConditionFalse,
+		Reason:             "BackendObserved",
+		Message:            "Execution backend observed again; NotFound confirmation reset (#2796)",
+		ObservedGeneration: wfe.Generation,
+	})
+	// Best-effort: a failed clear only means a later disappearance needs one
+	// extra confirming observation.
+	_ = r.updateStatus(ctx, wfe, "clear backend NotFound observation")
+}
+
+// retryStartedAuditBeforeTerminal re-attempts the mandatory
+// execution.workflow.started audit for a Pending WFE with an ExecutionRef
+// whose backend is being classified as externally deleted (#2796,
+// CodeRabbit 7A1GDQ): the started audit is recorded only on the Running
+// transition, so a WFE whose started-audit write failed earlier would end
+// its life terminal without the event. The call needs only the recorded
+// reference, not the backend object. At-least-once: a WFE whose audit
+// already succeeded (phase-write failure case) may emit a duplicate.
+func (r *WorkflowExecutionReconciler) retryStartedAuditBeforeTerminal(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) error {
+	ref := wfe.Status.ExecutionRef
+	if ref == nil {
+		return nil
+	}
+	if err := r.AuditManager.RecordExecutionWorkflowStarted(ctx, wfe, ref.Name, r.ExecutionNamespace); err != nil {
+		return fmt.Errorf("retry started audit before externally-deleted classification: %w", err)
+	}
+	return nil
+}
+
 // pendingExecutionClientError classifies a pending-lane execution-client
 // error for the caller to return immediately (#2792, CodeRabbit CR-C):
 // the permanent fleet-disabled mismatch is a terminal ConfigurationError —
@@ -410,9 +627,9 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // error is a wrapped requeue error.
 func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
 	if !executionBackendMayExist(wfe) {
-		if !r.electedPassComplete.Load() {
-			// #2792 (DD-AF-022): the elected provenance re-pass has not
-			// completed — this WFE may be one the old controller dispatched
+		if r.pendingLaneGateArmed.Load() {
+			// #2792 (DD-AF-022): the elected provenance re-pass window is
+			// armed — this WFE may be one the old controller dispatched
 			// after the pre-start probe. Requeue at a bounded cadence instead
 			// of terminal-marking; the re-pass will either find and stamp its
 			// backend or prove it absent.
@@ -482,15 +699,34 @@ func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Contex
 	err := executionClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: r.ExecutionNamespace}, existingJob)
 	switch {
 	case err == nil:
+		r.clearBackendNotFoundObserved(ctx, wfe)
 		return r.jobMatchesPendingWFE(ctx, wfe, resourceName, existingJob, logger), ctrl.Result{}, nil, false
 	case apierrors.IsNotFound(err):
 		if wfe.Status.ExecutionRef == nil {
 			return false, ctrl.Result{}, nil, false
 		}
-		logger.Error(err, "Execution resource not found - deleted externally during Pending phase",
-			"engine", wfe.Spec.WorkflowRef.ExecutionEngine)
-		result, markErr := r.MarkFailed(ctx, wfe, nil)
-		return false, result, markErr, true
+		// #2796 (CodeRabbit 7A1GDJ/7A1GDQ): confirm the absence before any
+		// terminal mark, and retry the started audit first.
+		outcome, clsResult, clsErr := r.classifyMissingBackend(ctx, wfe, resourceName, func() client.Object {
+			job := &batchv1.Job{}
+			job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+			return job
+		}, logger)
+		switch outcome {
+		case backendMissingExists:
+			return true, ctrl.Result{}, nil, false
+		case backendMissingUnconfirmed:
+			return false, clsResult, clsErr, true
+		default:
+			if auditErr := r.retryStartedAuditBeforeTerminal(ctx, wfe); auditErr != nil {
+				logger.Error(auditErr, "Started-audit retry failed; staying Pending instead of terminal-marking")
+				return false, ctrl.Result{}, auditErr, true
+			}
+			logger.Error(err, "Execution resource confirmed deleted externally during Pending phase",
+				"engine", wfe.Spec.WorkflowRef.ExecutionEngine)
+			result, markErr := r.MarkFailed(ctx, wfe, nil)
+			return false, result, markErr, true
+		}
 	default:
 		logger.Error(err, "Failed to check existing Job",
 			"namespace", r.ExecutionNamespace,
@@ -637,24 +873,9 @@ func (r *WorkflowExecutionReconciler) handleCreateAlreadyExists(ctx context.Cont
 	// recognized an exact same-WFE retry; reaching this branch means the
 	// collision is foreign or could not be verified.
 	if wfe.Spec.WorkflowRef.ExecutionEngine == executionEngineJob {
-		// #2792 (DD-AF-022): dispatch evidence exists (this branch follows a
-		// create attempt), so the fleet-disabled class requeues at the
-		// bounded cadence — the caller always sets shouldReturn=true, so the
-		// requeue cadence is honored. Non-fleet client errors surface as the
-		// wrapped error rather than falling into the generic Unknown mark
-		// with the cause omitted.
-		if _, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID); clientErr != nil {
-			if errors.Is(clientErr, fleet.ErrFleetDisabled) {
-				return &weexecutor.CreateResult{}, ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
-			}
-			return &weexecutor.CreateResult{}, ctrl.Result{}, fmt.Errorf("get execution client for Job collision classification: %w", clientErr)
-		}
-		originalWFE := r.getOriginalWFEFromJob(ctx, wfe.Spec.ClusterID, resourceName)
-		if originalWFE != "" && originalWFE != wfe.Name {
-			// Issue #190: preserve the existing collision classification, but
-			// never delete or replace the Job that supplied the evidence.
-			markErr := r.MarkFailedAsDeduplicated(ctx, wfe, originalWFE)
-			return &weexecutor.CreateResult{}, ctrl.Result{}, markErr
+		result, res, err := r.classifyJobCollision(ctx, wfe, resourceName)
+		if err != nil || result.RequeueAfter > 0 || res {
+			return &weexecutor.CreateResult{}, result, err
 		}
 	}
 

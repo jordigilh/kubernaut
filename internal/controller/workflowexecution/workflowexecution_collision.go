@@ -51,23 +51,31 @@ import (
 // kubernaut.ai/workflow-execution label. Returns empty string if the Job cannot
 // be found or the label is absent. It is used only for collision classification;
 // labels are never used to authorize deletion or adoption (DD-WE-010).
-func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, clusterID, resourceName string) string {
-	executionClient, err := r.executionClientFor(ctx, clusterID)
-	if err != nil {
-		return ""
-	}
+// getOriginalWFEFromJob resolves the owning WFE recorded on a colliding
+// Job's kubernaut.ai/workflow-execution label. The lookup runs through the
+// caller's execution client (an uncached probe path per identity) so no
+// second client acquisition is needed. An empty owner with a nil error means
+// the Job is missing or carries no owner label; a non-nil error is a
+// transient lookup failure the caller must requeue on (CodeRabbit #2796:
+// swallowing it here would terminal-mark the WFE as Unknown).
+func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, executionClient weexecutor.ExecutorClient, resourceName string) (string, error) {
 	var job batchv1.Job
 	job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
 	if err := executionClient.Get(ctx, client.ObjectKey{
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, &job); err != nil {
-		return ""
+		if apierrors.IsNotFound(err) {
+			// The colliding Job vanished between the create attempt and
+			// this lookup: no owner evidence exists.
+			return "", nil
+		}
+		return "", fmt.Errorf("get colliding Job %s/%s for owner classification: %w", r.ExecutionNamespace, resourceName, err)
 	}
 	if job.Labels == nil {
-		return ""
+		return "", nil
 	}
-	return job.Labels["kubernaut.ai/workflow-execution"]
+	return job.Labels["kubernaut.ai/workflow-execution"], nil
 }
 
 // ========================================
