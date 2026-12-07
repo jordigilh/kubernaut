@@ -8318,6 +8318,15 @@ components:
         failed_tier:
           type: string
           description: Tier where failure occurred
+        tiers_eligible:
+          type: string
+          description: '#2787 transport-vs-evidence discriminator — which severity tiers were eligible to run ("tier1,tier15,tier2" when the rules fetch succeeded, "tier1" when it failed, "unknown" when the pipeline never reached the rules fetch). Never conflates an unreachable rules endpoint with a pipeline short-circuit (BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2).'
+        rules_fetched:
+          type: string
+          description: '#2787 tri-state — "true" (rules fetch succeeded), "false" (attempted and failed — transport-fault class), "not_attempted" (pipeline never reached the rules fetch).'
+        transport_failures:
+          type: string
+          description: '#2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g. "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent federation lag (OWASP ASVS V7.3 — redacted before persistence).'
 
     ApifrontendSeverityTriageAmbiguousPayload:
       type: object

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"strings"
 
 	"github.com/go-logr/logr"
@@ -174,9 +173,9 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 		}
 	}
 
-	diag := t.triageDiagnostics(ctx)
+	diag := newTriageDiagnostics()
 
-	result, err := t.triagePipeline(ctx, input)
+	result, err := t.triagePipeline(ctx, input, &diag)
 	if err == nil && strings.TrimSpace(result.Severity) == "" {
 		err = ErrSeverityUndetermined
 	}
@@ -194,7 +193,7 @@ func (t *Triager) Triage(ctx context.Context, input TriageInput) (TriageResult, 
 					"error":              security.RedactError(err),
 					"tiers_eligible":     diag.tiersEligible,
 					"transport_failures": diag.transportFailures,
-					"rules_fetched":      strconv.FormatBool(diag.rulesFetched),
+					"rules_fetched":      diag.rulesFetchState,
 				},
 			})
 		}
@@ -362,43 +361,54 @@ func (t *Triager) applyGroupScopeGate(ctx context.Context, input TriageInput, re
 	return ambiguous(AmbiguityReasonGroupUnscopable, siblings)
 }
 
-// triageDiagnostics captures the transport-vs-evidence discriminators from
-// one diagnostic probe over the Prometheus deps (#2787): whether the rules
-// endpoint answers (rulesFetched) and hence which tiers the pipeline is
-// ELIGIBLE to run. Run 47735398055 mechanism 2: the terminal 'no correlated
-// alert or rule' message is identical whether every query succeeded with no
-// evidence (federation lag) or a rules transport failure silently skipped
-// two of three tiers — the discriminator existed only in Info-level lines
-// nobody knew to grep. The audit event now carries it (AU-3).
+// triageDiagnostics carries the transport-vs-evidence discriminators for
+// the failed-triage audit event (#2787, run 47735398055 mechanism 2): the
+// terminal 'no correlated alert or rule' message is identical whether
+// every query succeeded with no evidence (federation lag) or a rules
+// transport failure silently skipped two of three tiers — the
+// discriminator existed only in Info-level lines nobody knew to grep. The
+// audit event carries it (AU-3).
 //
-// Cost profile: the probe is unconditional, so a cold cache pays one extra
-// GetRules per 30s TTL window even on Tier-1-hit triages, and a failing
-// rules endpoint sees the probe's live call plus the pipeline's own (the
-// cache stores only successes) — bounded, fail-safe, accepted as the price
-// of always-present diagnostics. The tier list is an ELIGIBILITY statement,
-// not an execution trace — Tier 1 can short-circuit, and tier1 runs only
-// when input labels exist. Tier 1's alert-transport discriminator remains
-// the pipeline's existing Info line (probing GetAlerts separately would
-// double the alert query).
+// The trace is recorded IN the pipeline, at its single fetchRules site:
+// Tier 1 always runs before any rules request, no extra GetRules is
+// issued for diagnostics, and the reported outcome is the fetch the
+// pipeline actually performed — never a preliminary probe result.
+//
+// rules_fetched is a tri-state: "true" (fetched), "false" (attempted and
+// failed — the transport-fault class), "not_attempted" (the pipeline
+// never reached the fetch: canceled context or a Tier-1 short-circuit
+// into undetermined). tiers_eligible is "tier1,tier15,tier2" when the
+// fetch succeeded, "tier1" when it failed (only Tier 1 remained), and
+// "unknown" when nothing ran — "unknown" is deliberately distinct from
+// "tier1" so an SRE reconstructing an incident (CC7.2) never conflates
+// 'the rules endpoint was broken' with 'the pipeline never asked'. The
+// tier list is an ELIGIBILITY statement, not an execution trace; Tier
+// 1's alert-transport discriminator remains the pipeline's existing Info
+// line (probing GetAlerts separately would double the alert query).
 type triageDiagnostics struct {
 	tiersEligible     string
 	transportFailures string
-	rulesFetched      bool
+	rulesFetchState   string
 }
 
-func (t *Triager) triageDiagnostics(ctx context.Context) triageDiagnostics {
-	diag := triageDiagnostics{tiersEligible: "tier1"}
-	_, rulesErr := t.fetchRules(ctx)
-	if rulesErr != nil {
-		diag.transportFailures = "rules:" + security.RedactError(rulesErr)
-	} else {
-		diag.rulesFetched = true
-		diag.tiersEligible = "tier1,tier15,tier2"
+// recordRulesFetch is called exactly once per pipeline run, at the
+// pipeline's own fetchRules call site.
+func (d *triageDiagnostics) recordRulesFetch(err error) {
+	if err != nil {
+		d.rulesFetchState = "false"
+		d.transportFailures = "rules:" + security.RedactError(err)
+		d.tiersEligible = "tier1"
+		return
 	}
-	return diag
+	d.rulesFetchState = "true"
+	d.tiersEligible = "tier1,tier15,tier2"
 }
 
-func (t *Triager) triagePipeline(ctx context.Context, input TriageInput) (TriageResult, error) {
+func newTriageDiagnostics() triageDiagnostics {
+	return triageDiagnostics{tiersEligible: "unknown", rulesFetchState: "not_attempted"}
+}
+
+func (t *Triager) triagePipeline(ctx context.Context, input TriageInput, diag *triageDiagnostics) (TriageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return TriageResult{}, err
 	}
@@ -416,8 +426,11 @@ func (t *Triager) triagePipeline(ctx context.Context, input TriageInput) (Triage
 		return TriageResult{}, err
 	}
 
-	// Fetch rules (cached or fresh) — shared by Tier 1.5 and Tier 2
+	// Fetch rules (cached or fresh) — shared by Tier 1.5 and Tier 2.
+	// #2787: the diagnostics trace records THIS fetch — the one the
+	// pipeline actually performs — never a preliminary probe result.
 	ruleGroups, rulesErr := t.fetchRules(ctx)
+	diag.recordRulesFetch(rulesErr)
 
 	// Tier 1.5: Check pending alerts from rules
 	if rulesErr == nil {

@@ -12234,6 +12234,18 @@ type ApifrontendSeverityTriageFailedPayload struct {
 	ErrorDetails ErrorDetails `json:"error_details"`
 	// Tier where failure occurred.
 	FailedTier OptString `json:"failed_tier"`
+	// #2787 transport-vs-evidence discriminator — which severity tiers were eligible to run ("tier1,
+	// tier15,tier2" when the rules fetch succeeded, "tier1" when it failed, "unknown" when the pipeline
+	// never reached the rules fetch). Never conflates an unreachable rules endpoint with a pipeline
+	// short-circuit (BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2).
+	TiersEligible OptString `json:"tiers_eligible"`
+	// #2787 tri-state — "true" (rules fetch succeeded), "false" (attempted and failed —
+	// transport-fault class), "not_attempted" (pipeline never reached the rules fetch).
+	RulesFetched OptString `json:"rules_fetched"`
+	// #2787 — the redacted rules-leg transport error when the fetch was attempted and failed (e.g.
+	// "rules:..."); empty otherwise. Distinguishes a Prometheus transport fault from evidence-absent
+	// federation lag (OWASP ASVS V7.3 — redacted before persistence).
+	TransportFailures OptString `json:"transport_failures"`
 }
 
 // GetEventType returns the value of EventType.
@@ -12256,6 +12268,21 @@ func (s *ApifrontendSeverityTriageFailedPayload) GetFailedTier() OptString {
 	return s.FailedTier
 }
 
+// GetTiersEligible returns the value of TiersEligible.
+func (s *ApifrontendSeverityTriageFailedPayload) GetTiersEligible() OptString {
+	return s.TiersEligible
+}
+
+// GetRulesFetched returns the value of RulesFetched.
+func (s *ApifrontendSeverityTriageFailedPayload) GetRulesFetched() OptString {
+	return s.RulesFetched
+}
+
+// GetTransportFailures returns the value of TransportFailures.
+func (s *ApifrontendSeverityTriageFailedPayload) GetTransportFailures() OptString {
+	return s.TransportFailures
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendSeverityTriageFailedPayload) SetEventType(val ApifrontendSeverityTriageFailedPayloadEventType) {
 	s.EventType = val
@@ -12274,6 +12301,21 @@ func (s *ApifrontendSeverityTriageFailedPayload) SetErrorDetails(val ErrorDetail
 // SetFailedTier sets the value of FailedTier.
 func (s *ApifrontendSeverityTriageFailedPayload) SetFailedTier(val OptString) {
 	s.FailedTier = val
+}
+
+// SetTiersEligible sets the value of TiersEligible.
+func (s *ApifrontendSeverityTriageFailedPayload) SetTiersEligible(val OptString) {
+	s.TiersEligible = val
+}
+
+// SetRulesFetched sets the value of RulesFetched.
+func (s *ApifrontendSeverityTriageFailedPayload) SetRulesFetched(val OptString) {
+	s.RulesFetched = val
+}
+
+// SetTransportFailures sets the value of TransportFailures.
+func (s *ApifrontendSeverityTriageFailedPayload) SetTransportFailures(val OptString) {
+	s.TransportFailures = val
 }
 
 // Event type for discriminator (matches parent event_type).

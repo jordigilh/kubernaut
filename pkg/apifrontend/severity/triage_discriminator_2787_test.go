@@ -24,6 +24,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 )
 
@@ -54,10 +55,10 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 		spy = &triageAuditSpy{}
 	})
 
-	triage := func(prom *mockPromClient) error {
-		// The LLM double is inert by construction: with no rule evidence
-		// runTier2 returns before the LLM is consulted, so both regimes
-		// terminate in ErrSeverityUndetermined from empty evidence.
+	// The LLM double is inert by construction: with no rule evidence
+	// runTier2 returns before the LLM is consulted, so both regimes
+	// terminate in ErrSeverityUndetermined from empty evidence.
+	triageCtx := func(ctx context.Context, prom *mockPromClient) error {
 		triager := severity.NewTriager(prom, &mockLLM{}, severity.Config{
 			Enabled:           true,
 			MaxQueriesPerCall: 10,
@@ -65,8 +66,12 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			CacheTTLSeconds:   30,
 			LLMConfidence:     0.7,
 		}, logr.Discard(), severity.WithAuditor(spy))
-		_, err := triager.Triage(context.Background(), triageInput)
+		_, err := triager.Triage(ctx, triageInput)
 		return err
+	}
+
+	triage := func(prom *mockPromClient) error {
+		return triageCtx(context.Background(), prom)
 	}
 
 	failedEvent := func() *audit.Event {
@@ -105,5 +110,44 @@ var _ = Describe("#2787: triage-failed audit event carries the transport-vs-evid
 			"only tier 1 is eligible when the rules endpoint does not answer")
 		Expect(event.Detail["transport_failures"]).To(ContainSubstring("rules:"),
 			"the rules-leg failure must be named in the audit event")
+	})
+
+	It("UT-AF-2787-003: a canceled context before the pipeline records no rules fetch, not a failure", func() {
+		// #2787 CodeRabbit remediation: the pipeline never reached its rules
+		// fetch, so the audit event must state that — never a probe result
+		// and never a transport failure that did not occur.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		err := triageCtx(ctx, &mockPromClient{})
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "not_attempted"),
+			"the pipeline never asked for rules: not a fetch failure")
+		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "unknown"),
+			"eligibility is unknown when nothing ran — never conflated with tier1 (endpoint-down class)")
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", ""),
+			"no transport failure occurred")
+	})
+
+	It("UT-AF-2787-004: a Tier-1 short-circuit into undetermined records no rules fetch", func() {
+		// A firing alert matches the namespace but carries no usable
+		// severity label: runTier1 returns done with an empty severity and
+		// the pipeline terminates undetermined BEFORE the rules fetch —
+		// rules_fetched must be not_attempted, not the probe's stale fetch.
+		err := triage(&mockPromClient{
+			alerts: []prom.Alert{{
+				State:  "firing",
+				Labels: map[string]string{"namespace": "prod", "alertname": "NoSeverityLabel"},
+			}},
+		})
+		Expect(err).To(HaveOccurred())
+
+		event := failedEvent()
+		Expect(event.Detail).To(HaveKeyWithValue("rules_fetched", "not_attempted"),
+			"Tier 1 short-circuited before the rules fetch")
+		Expect(event.Detail).To(HaveKeyWithValue("tiers_eligible", "unknown"))
+		Expect(event.Detail).To(HaveKeyWithValue("transport_failures", ""))
 	})
 })

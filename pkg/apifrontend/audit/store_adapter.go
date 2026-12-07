@@ -892,12 +892,26 @@ func detailJSONStringSlice(d map[string]string, key string) []string {
 
 func buildSeverityTriageFailedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendSeverityTriageFailedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSeverityTriageFailedPayload{
+	payload := ogenclient.ApifrontendSeverityTriageFailedPayload{
 		EventType:    ogenclient.ApifrontendSeverityTriageFailedPayloadEventTypeApifrontendSeverityTriageFailed,
 		Error:        detailStr(d, "error"),
 		ErrorDetails: errorDetails(e),
 		FailedTier:   ogenclient.NewOptString(detailStr(d, "failed_tier")),
-	})
+	}
+	// #2787 (BR-AUDIT-005 / AU-3): the transport-vs-evidence discriminator
+	// must survive the typed adapter or it is discarded before persistence.
+	// Guarded form (A2A #1199 pattern): absent keys leave the OptStrings
+	// unset — NewOptString("") would be Set with an empty value.
+	if v := detailStr(d, "tiers_eligible"); v != "" {
+		payload.TiersEligible = ogenclient.NewOptString(v)
+	}
+	if v := detailStr(d, "rules_fetched"); v != "" {
+		payload.RulesFetched = ogenclient.NewOptString(v)
+	}
+	if v := detailStr(d, "transport_failures"); v != "" {
+		payload.TransportFailures = ogenclient.NewOptString(v)
+	}
+	return ogenclient.NewApifrontendSeverityTriageFailedPayloadAuditEventRequestEventData(payload)
 }
 
 func buildTriageStartedPayload(e *Event) ogenclient.AuditEventRequestEventData {

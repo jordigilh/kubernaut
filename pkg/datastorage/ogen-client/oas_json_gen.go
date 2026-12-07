@@ -20443,13 +20443,34 @@ func (s *ApifrontendSeverityTriageFailedPayload) encodeFields(e *jx.Encoder) {
 			s.FailedTier.Encode(e)
 		}
 	}
+	{
+		if s.TiersEligible.Set {
+			e.FieldStart("tiers_eligible")
+			s.TiersEligible.Encode(e)
+		}
+	}
+	{
+		if s.RulesFetched.Set {
+			e.FieldStart("rules_fetched")
+			s.RulesFetched.Encode(e)
+		}
+	}
+	{
+		if s.TransportFailures.Set {
+			e.FieldStart("transport_failures")
+			s.TransportFailures.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendSeverityTriageFailedPayload = [4]string{
+var jsonFieldsNameOfApifrontendSeverityTriageFailedPayload = [7]string{
 	0: "event_type",
 	1: "error",
 	2: "error_details",
 	3: "failed_tier",
+	4: "tiers_eligible",
+	5: "rules_fetched",
+	6: "transport_failures",
 }
 
 // Decode decodes ApifrontendSeverityTriageFailedPayload from json.
@@ -20502,6 +20523,36 @@ func (s *ApifrontendSeverityTriageFailedPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"failed_tier\"")
+			}
+		case "tiers_eligible":
+			if err := func() error {
+				s.TiersEligible.Reset()
+				if err := s.TiersEligible.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"tiers_eligible\"")
+			}
+		case "rules_fetched":
+			if err := func() error {
+				s.RulesFetched.Reset()
+				if err := s.RulesFetched.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rules_fetched\"")
+			}
+		case "transport_failures":
+			if err := func() error {
+				s.TransportFailures.Reset()
+				if err := s.TransportFailures.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"transport_failures\"")
 			}
 		default:
 			return d.Skip()
@@ -27088,6 +27139,24 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.FailedTier.Set {
 					e.FieldStart("failed_tier")
 					s.FailedTier.Encode(e)
+				}
+			}
+			{
+				if s.TiersEligible.Set {
+					e.FieldStart("tiers_eligible")
+					s.TiersEligible.Encode(e)
+				}
+			}
+			{
+				if s.RulesFetched.Set {
+					e.FieldStart("rules_fetched")
+					s.RulesFetched.Encode(e)
+				}
+			}
+			{
+				if s.TransportFailures.Set {
+					e.FieldStart("transport_failures")
+					s.TransportFailures.Encode(e)
 				}
 			}
 		}
@@ -33793,6 +33862,24 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.FailedTier.Set {
 					e.FieldStart("failed_tier")
 					s.FailedTier.Encode(e)
+				}
+			}
+			{
+				if s.TiersEligible.Set {
+					e.FieldStart("tiers_eligible")
+					s.TiersEligible.Encode(e)
+				}
+			}
+			{
+				if s.RulesFetched.Set {
+					e.FieldStart("rules_fetched")
+					s.RulesFetched.Encode(e)
+				}
+			}
+			{
+				if s.TransportFailures.Set {
+					e.FieldStart("transport_failures")
+					s.TransportFailures.Encode(e)
 				}
 			}
 		}

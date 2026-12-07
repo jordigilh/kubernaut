@@ -143,6 +143,58 @@ var _ = Describe("OpenAPI Validator Middleware", func() {
 			}
 			Expect(rr.Code).To(Equal(http.StatusCreated))
 		})
+		It("IT-DS-2787-001: accepts apifrontend.severity_triage.failed carrying the #2787 discriminator fields", func() {
+			// Wire-contract proof for the audit-contract change: the embedded
+			// spec must validate a severity_triage.failed event_data carrying
+			// tiers_eligible / rules_fetched / transport_failures
+			// (BR-AUDIT-005 / AU-3 — the transport-vs-evidence discriminator
+			// must survive request validation).
+			body := `{
+			"version": "1.0",
+			"event_type": "apifrontend.severity_triage.failed",
+			"event_category": "apifrontend",
+			"event_action": "failed",
+			"event_outcome": "failure",
+			"correlation_id": "sess-2787",
+			"event_timestamp": "2026-12-07T12:00:00Z",
+			"actor_type": "system",
+			"actor_id": "apifrontend",
+			"event_data": {
+				"event_type": "apifrontend.severity_triage.failed",
+				"error": "no correlated alert or rule",
+				"error_details": {
+					"component": "apifrontend",
+					"code": "ERR_UPSTREAM_FAILURE",
+					"message": "no correlated alert or rule",
+					"retry_possible": true
+				},
+				"tiers_eligible": "tier1",
+				"rules_fetched": "false",
+				"transport_failures": "rules:redacted-error"
+			}
+		}`
+
+			req := httptest.NewRequest("POST", "/api/v1/audit/events", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+
+			rr := httptest.NewRecorder()
+
+			handlerCalled := false
+			handler := validator.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				handlerCalled = true
+				w.WriteHeader(http.StatusCreated)
+			}))
+
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusCreated {
+				GinkgoWriter.Printf("❌ Validation failed (severity_triage.failed discriminator test). Response: %d\nBody: %s\n", rr.Code, rr.Body.String())
+			}
+			Expect(rr.Code).To(Equal(http.StatusCreated),
+				"the embedded spec must accept a severity_triage.failed payload carrying the #2787 discriminator fields")
+			Expect(handlerCalled).To(BeTrue(), "Handler should be called after successful validation")
+		})
+
 		It("IT-DS-2716-001: accepts apifrontend.triage.started without the removed persona field (#2716, DD-AUDIT-011)", func() {
 			// Wire-contract proof for the audit-contract change: the embedded
 			// spec must validate a triage.started event_data carrying only
