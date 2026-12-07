@@ -23,10 +23,10 @@ import (
 )
 
 const (
-	MetricNameReconcileTotal   = "fleet_registry_reconcile_total"
-	MetricNameReconcileErrors  = "fleet_registry_reconcile_errors_total"
-	MetricNameClustersActive   = "fleet_registry_clusters_active"
-	MetricNameEventDropTotal   = "fleet_registry_event_drop_total"
+	MetricNameReconcileTotal  = "fleet_registry_reconcile_total"
+	MetricNameReconcileErrors = "fleet_registry_reconcile_errors_total"
+	MetricNameClustersActive  = "fleet_registry_clusters_active"
+	MetricNameEventDropTotal  = "fleet_registry_event_drop_total"
 )
 
 // Metrics holds Prometheus metrics for the cluster registry.

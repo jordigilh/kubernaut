@@ -31,6 +31,7 @@ import (
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 // ctxCapturingDiscoveryRunner captures the context passed to RunWorkflowDiscovery
@@ -401,6 +402,10 @@ var _ = Describe("Fix #1384 — Wiring Chain IT (discover -> select -> HTTP comp
 					RCASummary: "OOM on api-server pod",
 					WorkflowID: wfID,
 					Confidence: 0.85,
+					// #2746: production Phase 3 results carry the typed
+					// discovery status (applyWorkflowDiscoveryTypedStatus);
+					// extractDiscoveryResult's presentation gate requires it.
+					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
 				},
 			}
 

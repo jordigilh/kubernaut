@@ -23,7 +23,7 @@ var _ = Describe("IT-AF-2772-PERSIST: policy-context audit event survives the re
 			CorrelationID: "req-2772",
 			RequestID:     "req-2772",
 			UserID:        "author@corp",
-			ClusterID:     "local",
+			// #2793: the policy-context read emits no cluster identity.
 			Detail:        map[string]string{"result_state": "success"},
 		})
 

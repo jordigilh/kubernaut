@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
@@ -32,13 +33,43 @@ func (t *InvestigateTool) handleCancel(input InvestigateInput, user mcpinternal.
 	mu.Lock()
 	defer mu.Unlock()
 
+	// #2370: both no-driver lookups return the typed not_found MCPError —
+	// the plain ErrNoActiveSession was redacted by ErrorBoundary into an
+	// opaque internal_error on the MCP wire, leaving AF unable to
+	// distinguish "already terminal, nothing to cancel" (the browser-safe
+	// idempotent result) from a genuine server fault.
 	if !t.sessions.IsDriverActive(input.RRID) {
-		return InvestigateOutput{}, ErrNoActiveSession
+		// #2370 CodeRabbit AVNb9: an explicit cancel THIS process committed
+		// is the authoritative evidence that a no-driver retry's "already
+		// cancelled" state was caused by us — typically a cancel whose
+		// reply was lost in transport. Return the idempotent success WITH
+		// the original session identity so the caller (AF's browser-safe
+		// route) can finalize its session record on the retry. Without
+		// evidence, the not_found below stands: the investigation ended
+		// without this cancellation (expiry, another driver) and keeps its
+		// own terminal record.
+		if sessionID, found := t.recentCancelEvidence(input.RRID); found {
+			return InvestigateOutput{
+				SessionID: sessionID,
+				Status:    "cancelled",
+			}, nil
+		}
+		return InvestigateOutput{}, ErrCodeNotFound
 	}
 
 	sess, err := t.sessions.GetDriver(input.RRID)
 	if err != nil || sess == nil {
-		return InvestigateOutput{}, ErrNoActiveSession
+		// #2370 CodeRabbit F6: a cleanly-expired session (or a missing
+		// driver) is the typed not_found the browser-safe route maps to
+		// the idempotent result. An expiry whose cleanup FAILED (lease
+		// delete error, driver still registered) must never masquerade
+		// as "nothing to cancel" — propagate it so ErrorBoundary redacts
+		// it to internal_error and AF fails closed (503) instead of a
+		// false idempotent 200.
+		if err != nil && errors.Is(err, mcpinternal.ErrExpiryCleanupFailed) {
+			return InvestigateOutput{}, fmt.Errorf("cancel: load driver session: %w", err)
+		}
+		return InvestigateOutput{}, ErrCodeNotFound
 	}
 
 	// SEC-CRIT-01: Only the active driver may cancel the session.
@@ -68,10 +99,47 @@ func (t *InvestigateTool) handleCancel(input InvestigateInput, user mcpinternal.
 	t.reconHistory.Delete(input.RRID)
 	t.interactiveTurns.Delete(input.RRID)
 
+	// #2370 CodeRabbit AVNb9: the cancel committed — record the evidence a
+	// later no-driver retry checks before concluding "already cancelled by
+	// us" (covers a reply lost in transport).
+	t.recordCancelEvidence(input.RRID, sess.SessionID)
+
 	return InvestigateOutput{
 		SessionID: sess.SessionID,
 		Status:    "cancelled",
 	}, nil
+}
+
+// cancelEvidenceEntry is the per-RR record of a committed explicit cancel.
+type cancelEvidenceEntry struct {
+	sessionID string
+	at        time.Time
+}
+
+// cancelEvidenceTTL bounds how long committed-cancel evidence influences
+// retries. It must comfortably exceed the browser unload-retry window and
+// KA's disconnect grace period while keeping the map bounded by recently
+// cancelled RRs.
+const cancelEvidenceTTL = 1 * time.Hour
+
+// recordCancelEvidence stores the committed-cancel evidence for rrID.
+func (t *InvestigateTool) recordCancelEvidence(rrID, sessionID string) {
+	t.cancelEvidence.Store(rrID, cancelEvidenceEntry{sessionID: sessionID, at: time.Now()})
+}
+
+// recentCancelEvidence returns the session identity of a cancel this
+// process committed for rrID within the TTL, pruning expired entries.
+func (t *InvestigateTool) recentCancelEvidence(rrID string) (string, bool) {
+	raw, ok := t.cancelEvidence.Load(rrID)
+	if !ok {
+		return "", false
+	}
+	entry, ok := raw.(cancelEvidenceEntry)
+	if !ok || time.Since(entry.at) > cancelEvidenceTTL {
+		t.cancelEvidence.Delete(rrID)
+		return "", false
+	}
+	return entry.sessionID, true
 }
 
 func (t *InvestigateTool) handleStartAutonomous(ctx context.Context, input InvestigateInput, _ mcpinternal.UserInfo) (InvestigateOutput, error) {

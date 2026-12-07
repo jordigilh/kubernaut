@@ -838,6 +838,10 @@ func (s *Server) handleGetEffectivenessScoreRequest(args [1]string, argsEscaped 
 					Name: "correlation_id",
 					In:   "path",
 				}: params.CorrelationID,
+				{
+					Name: "namespace",
+					In:   "query",
+				}: params.Namespace,
 			},
 			Raw: r,
 		}

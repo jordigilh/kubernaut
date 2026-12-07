@@ -34,7 +34,7 @@ var _ = Describe("IT-AF-2772-AUDIT: typed Console policy-context read events", f
 				CorrelationID: "request-2772-correlation",
 				RequestID:     "request-2772",
 				UserID:        "alice",
-				ClusterID:     "local",
+				// #2793: the policy-context read emits no cluster identity.
 				Detail: map[string]string{
 					"result_state":  resultState,
 					"policy_source": "package main; secret-token",
@@ -55,6 +55,7 @@ var _ = Describe("IT-AF-2772-AUDIT: typed Console policy-context read events", f
 			Expect(err).NotTo(HaveOccurred())
 			payloadText := string(payload)
 			Expect(payloadText).To(ContainSubstring(`"result_state":"` + resultState + `"`))
+			Expect(payloadText).To(ContainSubstring(`"cluster_id":null`), "#2793: no cluster dimension, so the DS payload must carry a null cluster_id")
 			Expect(payloadText).NotTo(ContainSubstring("policy_source"))
 			Expect(payloadText).NotTo(ContainSubstring("case_ids"))
 			Expect(payloadText).NotTo(ContainSubstring("secret-token"))
@@ -69,7 +70,6 @@ var _ = Describe("IT-AF-2772-AUDIT: typed Console policy-context read events", f
 			Type:          audit.EventConsolePolicyContextRead,
 			CorrelationID: "request-2772-union",
 			UserID:        "alice",
-			ClusterID:     "local",
 			Detail:        map[string]string{"result_state": "success"},
 		})
 

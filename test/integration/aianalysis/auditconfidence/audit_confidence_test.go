@@ -47,6 +47,7 @@ import (
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	sharedauth "github.com/jordigilh/kubernaut/pkg/shared/auth"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 	testauth "github.com/jordigilh/kubernaut/test/shared/auth"
 )
@@ -242,7 +243,11 @@ reason := "user policy"`)).To(Succeed())
 		}{{"rr-ka-2586-missing", nil}, {"rr-ka-2586-zero", &zero}, {"rr-ka-2586-known", &known}} {
 			workflow := .95
 			for _, eventType := range []string{kaaudit.EventTypeRCAComplete, kaaudit.EventTypeResponseComplete} {
-				result := &katypes.InvestigationResult{RCASummary: "RCA", Severity: "high", Confidence: workflow, RCAConfidence: tc.score, WorkflowID: "workflow", WorkflowName: "workflow", WorkflowSelectionConfidence: &workflow}
+				// #2746: production response_complete audits fire after the
+				// typed status is applied; the live-selection projection
+				// demotes any unconfirmed selection, so the selected shape
+				// must carry completed_selected.
+				result := &katypes.InvestigationResult{RCASummary: "RCA", Severity: "high", Confidence: workflow, RCAConfidence: tc.score, WorkflowID: "workflow", WorkflowName: "workflow", WorkflowSelectionConfidence: &workflow, WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected}
 				if eventType == kaaudit.EventTypeRCAComplete {
 					result.WorkflowID, result.WorkflowName, result.WorkflowSelectionConfidence = "", "", nil
 					result.Confidence = 0

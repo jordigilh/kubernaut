@@ -96,9 +96,9 @@ type Event struct {
 | Event Type | Constant | NIST Control | Trigger | Detail Fields |
 |-----------|----------|-------------|---------|---------------|
 | `ka.delegated` | `EventKADelegated` | AU-2, AU-12 | Work delegated to KubernautAgent (takeover, reconnect, REST) | `session_id`, `ka_correlation_id`, `delegation_type` |
-| `ka.result_received` | `EventKAResultReceived` | AU-2, AU-12 | Result received from KubernautAgent (complete, cancel, REST) | `session_id`, `ka_correlation_id`, `result_type` |
+| `ka.result_received` | `EventKAResultReceived` | AU-2, AU-12 | Result received from KubernautAgent (complete, cancel, REST). #2370: also emitted by the browser-safe Console cancel route (`console_investigationcancel.go`, delivery=`console_browser_safe`) | `session_id`, `ka_correlation_id`, `result_type` |
 
-**Emitted from:** `pkg/apifrontend/tools/ka_investigate.go`, `pkg/apifrontend/tools/ka_interactive.go`
+**Emitted from:** `pkg/apifrontend/tools/ka_investigate.go`, `pkg/apifrontend/tools/ka_interactive.go`, `pkg/apifrontend/handler/console_investigationcancel.go` (#2370 browser-safe Console cancel)
 
 ---
 
@@ -168,7 +168,12 @@ Authenticated, read-only Console REST projections. One event per completed HTTP 
 | `console.managed_resource_get_read` | `EventConsoleManagedResourceGetRead` | AU-2, AU-3 | Console inventory exact read completes (#2584) | `result_state`, `cluster_id`, `resource_fingerprint`, `operation` |
 | `console.cluster_list_read` | `EventConsoleClusterListRead` | AU-2, AU-3, AC-6 | Console fleet-registry cluster list read completes (#2750, BR-API-021) | `result_state`, `cluster_id`, `operation` |
 | `console.cluster_get_read` | `EventConsoleClusterGetRead` | AU-2, AU-3, AC-6 | Console fleet-registry cluster exact read completes (#2750, BR-API-021) | `result_state`, `cluster_id`, `operation` |
-| `console.policy_context_read` | `EventConsolePolicyContextRead` | AU-2, AU-3, AC-6 | Console two-engine policy-context read completes (#2772, BR-AI-014/030, DD-AF-021) | `result_state`, `cluster_id`, `operation` (policy text and case ids are never copied) |
+| `console.policy_context_read` | `EventConsolePolicyContextRead` | AU-2, AU-3, AC-6 | Console two-engine policy-context read completes (#2772, BR-AI-014/030, DD-AF-021) | `result_state`, `operation` (policy text and case ids are never copied; the read has no cluster dimension, so no `cluster_id` is recorded — #2793) |
+| `console.workflow_list_read` | `EventConsoleWorkflowListRead` | AU-2, AU-3 | Console workflow-catalog list read completes (#2751) | `result_state`, `filter_fingerprint`, `operation` (hub-global catalog: no cluster dimension, so no `cluster_id` is recorded — #2793) |
+| `console.workflow_get_read` | `EventConsoleWorkflowGetRead` | AU-2, AU-3 | Console workflow-catalog exact read completes (#2751) | `result_state`, `resource_fingerprint`, `operation` (no cluster dimension, no `cluster_id` — #2793) |
+| `console.execution_list_read` | `EventConsoleExecutionListRead` | AU-2, AU-3 | Console execution-history list read completes (#2766) | `result_state`, `filter_fingerprint`, `operation` (no cluster dimension, no `cluster_id` — #2793) |
+| `console.execution_get_read` | `EventConsoleExecutionGetRead` | AU-2, AU-3 | Console execution exact read completes (#2766) | `result_state`, `resource_fingerprint`, `operation` (no cluster dimension, no `cluster_id` — #2793) |
+| `console.execution_verification_read` | `EventConsoleExecutionVerificationRead` | AU-2, AU-3 | Console execution verification/outcome read completes (#2766) | `result_state`, `resource_fingerprint`, `operation` (no cluster dimension, no `cluster_id` — #2793) |
 
 `result_state` is the bounded Console read state (`success`/`empty`/`partial`/`stale`/`unavailable`/`forbidden`/`not_found`); failures (any state other than success/empty) map to `EventOutcome=failure`. Raw filters, returned records and label values are never copied into payloads. A malformed cluster reference (SI-10 permanent caller defect, HTTP 400) is recorded as `result_state: unavailable` with no `cluster_id` — the bounded state union deliberately carries no `invalid` value, so forensic reconstruction reads it as "request rejected before a projection could answer"; an overlong reference is recorded without the cluster identity so the DS payload bound never drops the event.
 

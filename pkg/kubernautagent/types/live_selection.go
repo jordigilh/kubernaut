@@ -86,9 +86,27 @@ func LiveSelectionFromResult(result *InvestigationResult) LiveSelectionContext {
 	// project to the rejected-proposal assessment, never SelectedWorkflow —
 	// this choke point feeds the discover_workflows wire response, the
 	// session RCA event payload, and the validation audit event.
-	failedSelection := result.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
-		result.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
-	if failedSelection && result.WorkflowID != "" && result.ProposedWorkflowID == "" {
+	// #2746 (review r3 finding 1): the demotion is keyed on the same
+	// presentation contract as extractDiscoveryResult — only a
+	// completed_selected discovery confirms a selection. A stored-RCA
+	// short-circuit can retain WorkflowID+WorkflowName under any other
+	// status (not_started/started/empty); projecting it as SelectedWorkflow
+	// would contradict the null Recommended in the same wire response.
+	// The demotion fires only when a DISPLAYABLE selection existed
+	// (WorkflowID+WorkflowName — the same pair SelectedWorkflow requires):
+	// a name-less internal WorkflowID projected nothing before and must
+	// keep projecting nothing (MarshalRCASubset's bounded contract,
+	// UT-KA-1396-004/UT-KA-1918-002: no raw workflow id in the subset).
+	// Exception (#2746 review r5 finding 2): the ProposedWorkflowID guard
+	// predates #2746 (#2769) and is deliberately kept — a result carrying
+	// BOTH a retained WorkflowID and an explicit ProposedWorkflowID has
+	// already recorded its rejected proposal, and no traced production path
+	// produces that pair under a non-completed status (rejection paths clear
+	// WorkflowID). The demotion is therefore slightly narrower than
+	// extractDiscoveryResult's presentation gate; the parity claim above
+	// holds for every reachable shape.
+	unconfirmedSelection := result.WorkflowDiscoveryStatus != sharedtypes.WorkflowDiscoveryStatusCompletedSelected
+	if unconfirmedSelection && result.WorkflowID != "" && result.WorkflowName != "" && result.ProposedWorkflowID == "" {
 		result = result.withDemotedWorkflowID()
 	}
 	if result.WorkflowID != "" && result.WorkflowName != "" {

@@ -31,6 +31,7 @@ import (
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/prompt"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 type mockSessionManager struct {
@@ -43,6 +44,7 @@ type mockSessionManager struct {
 	isActive        bool
 	releasedID      string
 	releasedReason  string
+	releaseCalls    int
 	signalContext   *katypes.SignalContext
 }
 
@@ -57,7 +59,16 @@ func (m *mockSessionManager) Release(sessionID string, reason string) error {
 	defer m.mu.Unlock()
 	m.releasedID = sessionID
 	m.releasedReason = reason
+	m.releaseCalls++
 	return m.releaseErr
+}
+
+// releaseCount reports how many times Release was called (#2370
+// idempotency assertions).
+func (m *mockSessionManager) releaseCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.releaseCalls
 }
 
 func (m *mockSessionManager) GetDriver(_ string) (*mcpinternal.InteractiveSession, error) {
@@ -142,7 +153,14 @@ func (m *mockInvestigatorRunner) RunWorkflowDiscovery(_ context.Context, _ katyp
 	if m.workflowDiscoveryResult != nil {
 		return m.workflowDiscoveryResult, nil
 	}
-	return &katypes.InvestigationResult{RCASummary: "mock RCA", WorkflowID: "mock-workflow", Confidence: 0.85}, nil
+	return &katypes.InvestigationResult{
+		RCASummary: "mock RCA", WorkflowID: "mock-workflow", Confidence: 0.85,
+		// #2746: production Phase 3 results always carry a typed discovery
+		// status (applyWorkflowDiscoveryTypedStatus); the mock mirrors that
+		// shape so extractDiscoveryResult's presentation gate sees realistic
+		// fixtures.
+		WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+	}, nil
 }
 
 type mockContextReconstructor struct {

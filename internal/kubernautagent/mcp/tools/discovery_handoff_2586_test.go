@@ -29,6 +29,7 @@ import (
 
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/parser"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	openai "github.com/jordigilh/kubernaut/pkg/shared/types/openai"
 	mockconfig "github.com/jordigilh/kubernaut/test/services/mock-llm/config"
 	"github.com/jordigilh/kubernaut/test/services/mock-llm/handlers"
@@ -100,6 +101,10 @@ scenario_selectors:
 		Expect(result.WorkflowID).To(Equal(discoveryHandoff2586WorkflowID))
 		Expect(result.Parameters).To(HaveKeyWithValue("MEMORY_LIMIT_NEW", "512Mi"))
 
+		// #2746: the parsed selection is server-owned typed before it reaches
+		// the discovery presentation (applyWorkflowDiscoveryTypedStatus marks
+		// a selection completed_selected); mirror that gate here.
+		result.WorkflowDiscoveryStatus = sharedtypes.WorkflowDiscoveryStatusCompletedSelected
 		discovery := mcptools.ExtractDiscoveryResult(result)
 		Expect(discovery.Recommended).NotTo(BeNil())
 		Expect(discovery.Recommended.WorkflowID).To(Equal(discoveryHandoff2586WorkflowID))

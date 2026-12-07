@@ -37,14 +37,6 @@ import (
 
 const humanReviewReasonParameterValidationFailed = "parameter_validation_failed"
 
-// isFailedDiscoveryStatus reports whether a workflow-discovery status is a
-// terminal failure: a result carrying such a status was never confirmed as a
-// selectable selection, whatever its WorkflowID field still holds (#2769).
-func isFailedDiscoveryStatus(status sharedtypes.WorkflowDiscoveryStatus) bool {
-	return status == sharedtypes.WorkflowDiscoveryStatusFailed ||
-		status == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure
-}
-
 // synthesizeNilResultPlaceholder returns the curated placeholder used when
 // MapInvestigationResultToAgentSessionResult is called with a nil result —
 // a legitimate call pattern (nil-result completion paths, #2222/#2233); see
@@ -61,20 +53,41 @@ func synthesizeNilResultPlaceholder(log logr.Logger, incidentID string) *katypes
 }
 
 // demoteFailedSelection implements the #2769 CodeRabbit major at this
-// boundary: a failed discovery result can retain its WorkflowID
-// (catalog-unavailable, self-correction exhaustion —
-// markWorkflowDiscoveryFailed only sets the status). A non-confirmed
-// workflow must never surface as SelectedWorkflow on the completed session:
-// demote it to the rejected-proposal field, mirroring the
-// parameter-rejection path in MapInvestigationResultToAgentSessionResult and
-// validator.SelfCorrect's exhaustion behavior.
+// boundary, generalized by #2746 (review r4 finding 1): a discovery result
+// can retain its WorkflowID without the discovery ever confirming that
+// selection — failed/skipped statuses (#2769: catalog-unavailable,
+// self-correction exhaustion) AND any other non-completed status (#2746: a
+// stored-RCA short-circuit returning a prior cycle's keep-workflow selection
+// with status not_started/started). A non-confirmed workflow must never
+// surface as SelectedWorkflow on the completed session: demote it to the
+// rejected-proposal field, mirroring the parameter-rejection path in
+// MapInvestigationResultToAgentSessionResult and validator.SelfCorrect's
+// exhaustion behavior. Empty statuses are normalized by
+// applyTypedOutcomeFallback (which runs first) — a retained WorkflowID with
+// an empty status becomes completed_selected there, so this demotion only
+// fires on an explicit non-completed status.
 func demoteFailedSelection(r *katypes.InvestigationResult) *katypes.InvestigationResult {
-	if r == nil || r.WorkflowID == "" || !isFailedDiscoveryStatus(r.WorkflowDiscoveryStatus) {
+	if r == nil || r.WorkflowID == "" {
+		return r
+	}
+	if r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedSelected {
 		return r
 	}
 	copyResult := *r
 	copyResult.ProposedWorkflowID = r.WorkflowID
 	copyResult.WorkflowID = ""
+	// #2746 (CodeRabbit, plan-review finding 1): a string-VALID
+	// workflow_selected outcome can coexist with a non-completed status —
+	// markWorkflowDiscoveryStarted (the #2745 keep-workflow shape) keeps a
+	// prior workflow_selected while typing the result started, and
+	// terminalOutcomeAllowed explicitly permits that pair. If the session
+	// completes in that window, the demotion fires and the stale outcome
+	// would survive on the CRD as workflow_selected with no SelectedWorkflow.
+	// Reclassify it to the unconfirmed classification, mirroring the
+	// parameter-rejection reclassification below.
+	if copyResult.TerminalOutcome == sharedtypes.TerminalOutcomeWorkflowSelected {
+		copyResult.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
+	}
 	return &copyResult
 }
 
@@ -204,8 +217,23 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 		copyResult.ProposedWorkflowID, copyResult.WorkflowID = r.WorkflowID, ""
 		copyResult.HumanReviewNeeded, copyResult.HumanReviewReason = true, katypes.HumanReviewReasonRCAIncomplete
 		copyResult.RepeatValidationOutcome = "rejected"
+		// #2746 (implementation-review finding 3): this guard clears the
+		// selection BEFORE demoteFailedSelection runs (which no-ops on an
+		// empty WorkflowID), so a string-valid workflow_selected would
+		// survive as res.TerminalOutcome with no SelectedWorkflow — the same
+		// CRD inconsistency the demotion reclassification fixes. Reclassify
+		// here too.
+		if copyResult.TerminalOutcome == sharedtypes.TerminalOutcomeWorkflowSelected {
+			copyResult.TerminalOutcome = sharedtypes.TerminalOutcomeRCAIncomplete
+		}
 		r = &copyResult
 	}
+
+	// #2746 (CodeRabbit, plan-review finding 1): demote BEFORE constructing
+	// res so the reclassified terminal outcome (a demoted selection loses
+	// workflow_selected) is what the CRD carries — previously res copied the
+	// pre-demotion outcome.
+	r = demoteFailedSelection(r)
 
 	res := &agentsessionv1.AgentSessionResult{
 		IncidentID:              incidentID,
@@ -223,8 +251,6 @@ func MapInvestigationResultToAgentSessionResult(log logr.Logger, r *katypes.Inve
 	}
 
 	applyHumanReviewReason(res, log, r)
-
-	r = demoteFailedSelection(r)
 
 	if r.WorkflowID != "" {
 		selected, err := buildTypedSelectedWorkflow(r)
@@ -420,7 +446,15 @@ func applyTypedOutcomeFallback(r *katypes.InvestigationResult) {
 	case r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusFailed ||
 		r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusSkippedDueToFailure:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowDiscoveryFailed
-	case r.WorkflowID != "":
+	// #2746 (CodeRabbit): only a CONFIRMED selection may claim
+	// workflow_selected. A retained WorkflowID under a non-completed status
+	// (a stored-RCA short-circuit typed not_started/started) is demoted by
+	// demoteFailedSelection below — assigning workflow_selected here would
+	// leave the CRD reporting a selected workflow that is not present
+	// (SelectedWorkflow nil), which AA surfaces as an inconsistent
+	// investigation_inconclusive. The unconfirmed shape falls through to the
+	// review/no-match/default classification instead.
+	case r.WorkflowID != "" && r.WorkflowDiscoveryStatus == sharedtypes.WorkflowDiscoveryStatusCompletedSelected:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowSelected
 	case r.InvestigationOutcome == katypes.InvestigationOutcomeProblemResolved:
 		r.TerminalOutcome = sharedtypes.TerminalOutcomeProblemResolved

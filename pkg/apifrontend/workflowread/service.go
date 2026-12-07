@@ -436,10 +436,11 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 	if s.dependencies.Auditor == nil {
 		return
 	}
+	// #2793: the workflow catalog read has no cluster dimension in its
+	// contract, so the audit event records no cluster identity.
 	detail := map[string]string{
 		"result_state": string(state),
 		"operation":    "read",
-		"cluster_id":   "local",
 	}
 	if filterHash != "" {
 		detail["filter_fingerprint"] = filterHash
@@ -448,7 +449,7 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 		detail["resource_fingerprint"] = resourceHash
 	}
 	requestID := requestIDFromContext(ctx)
-	event := &audit.Event{Type: eventType, RequestID: requestID, CorrelationID: requestID, ClusterID: "local", Detail: detail}
+	event := &audit.Event{Type: eventType, RequestID: requestID, CorrelationID: requestID, Detail: detail}
 	if user != nil {
 		event.UserID = user.Username
 	}

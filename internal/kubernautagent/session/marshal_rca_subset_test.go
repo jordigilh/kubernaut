@@ -33,7 +33,9 @@ var _ = Describe("Marshal RCA Subset — TP-1395-1396 (#1396)", func() {
 		It("redacts credentials in new reasoning while retaining JSON-safe ordinary evidence", func() {
 			result := &katypes.InvestigationResult{
 				WorkflowID: "catalog-id-2496", WorkflowName: "increase-memory",
-				RepeatJustification: &sharedtypes.RepeatJustification{EvidenceBasis: "Current limit; password=sentinel-credential-2496", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase \"memory\"\nwithout retrying the old limit"},
+				// #2746: selected_workflow projection requires completed_selected.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+				RepeatJustification:     &sharedtypes.RepeatJustification{EvidenceBasis: "Current limit; password=sentinel-credential-2496", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase \"memory\"\nwithout retrying the old limit"},
 			}
 			wire := session.MarshalRCASubset(result)
 			var projected map[string]interface{}
@@ -64,7 +66,9 @@ var _ = Describe("Marshal RCA Subset — TP-1395-1396 (#1396)", func() {
 			result := &katypes.InvestigationResult{
 				Severity: "critical", RCASummary: "Current memory pressure", Confidence: selectionConfidence,
 				RCAConfidence: &rcaConfidence, WorkflowSelectionConfidence: &selectionConfidence,
-				WorkflowID: "catalog-id-2496", WorkflowName: "increase-memory",
+				// #2746: selected_workflow projection requires completed_selected.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+				WorkflowID:              "catalog-id-2496", WorkflowName: "increase-memory",
 				RepeatJustification: &sharedtypes.RepeatJustification{
 					EvidenceBasis: "Current memory limit observed", PriorOutcomeRelevance: "Prior Full assessment was ineffective", ExpectedMechanism: "Increase the limit"},
 				RepeatJustificationRequired: &required, PriorWorkflowMatch: &matched, RepeatValidationOutcome: "accepted",
@@ -117,6 +121,7 @@ var _ = Describe("Marshal RCA Subset — TP-1395-1396 (#1396)", func() {
 			Expect(projected).NotTo(HaveKey("selected_workflow"))
 			Expect(projected).NotTo(HaveKey("selection_assessment"))
 			result.WorkflowID, result.WorkflowName, result.Confidence = "catalog-id-2496", "increase-memory", .93
+			result.WorkflowDiscoveryStatus = sharedtypes.WorkflowDiscoveryStatusCompletedSelected
 			Expect(json.Unmarshal(session.MarshalRCASubset(result), &projected)).To(Succeed())
 			Expect(projected).To(HaveKey("selected_workflow"))
 			Expect(projected["selected_workflow"]).NotTo(HaveKey("workflow_selection_confidence"))

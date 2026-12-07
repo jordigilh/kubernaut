@@ -55,7 +55,10 @@ var _ = Describe("#2496 live completion projection", func() {
 			rcaConfidence, confidence, required, matched := .93, 0., true, true
 			result := &katypes.InvestigationResult{
 				Severity: "critical", RCASummary: "Current memory pressure", CausalChain: []string{"Current limit exceeded"}, RCAConfidence: &rcaConfidence,
-				WorkflowID: "catalog-id-2496", WorkflowName: "increase-memory", Confidence: confidence, WorkflowSelectionConfidence: &confidence,
+				// #2746: production typed selections carry completed_selected;
+				// the live-selection projection demotes unconfirmed selections.
+				WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+				WorkflowID:              "catalog-id-2496", WorkflowName: "increase-memory", Confidence: confidence, WorkflowSelectionConfidence: &confidence,
 				RepeatJustification:         &sharedtypes.RepeatJustification{EvidenceBasis: "Current limit observed", PriorOutcomeRelevance: "Prior Full zero", ExpectedMechanism: "Increase limit"},
 				RepeatJustificationRequired: &required, PriorWorkflowMatch: &matched, RepeatValidationOutcome: "accepted",
 				HandoffDigest: "sha256:" + strings.Repeat("b", 64), PriorRemediationUIDs: []string{"private-prior-2496"},

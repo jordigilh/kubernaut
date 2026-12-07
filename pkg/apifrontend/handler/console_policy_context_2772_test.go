@@ -203,6 +203,11 @@ var _ = Describe("IT-AF-2772: Console policy-context read", func() {
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsolePolicyContextRead))
 		Expect(auditor.events[0].UserID).To(Equal("alice"))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("success"))
+		// #2793: no cluster dimension in the read contract, so the handler-emitted
+		// audit event must not fabricate a cluster identity (AU-3; the DS
+		// payload's null cluster_id is proven by the store-adapter tests).
+		Expect(auditor.events[0].ClusterID).To(BeEmpty())
+		Expect(auditor.events[0].Detail).NotTo(HaveKey("cluster_id"))
 	})
 
 	It("IT-AF-2772-HTTP-006 [AU-2/AU-3]: a 400 is audited with its true wire state", func() {

@@ -473,6 +473,14 @@ func (t *SelectWorkflowTool) validateSelectionTarget(input SelectWorkflowInput, 
 	}
 	target := driver.RCAResult.RemediationTarget
 	if target.Kind == "" {
+		// #2746 review r6 finding 1: the HumanReviewNeeded rejection below is
+		// deliberately scoped to TARGETED RCAs. A targeted review-required RCA
+		// rejects here because the target itself is unverified; a target-less
+		// review-required RCA (e.g. a #2746 stored-RCA short-circuit whose
+		// alternatives remain presented) stays selectable so the operator can
+		// confirm a catalog-validated alternative — the review flag survives
+		// on the result and re-surfaces as NeedsHumanReview at the AgentSession
+		// boundary (mapping.go), where the approval flow gates execution.
 		return nil
 	}
 	if driver.RCAResult.HumanReviewNeeded {
@@ -636,6 +644,21 @@ func buildFinalResult(rca *katypes.InvestigationResult, workflow *CatalogWorkflo
 	// Re-inject KA-managed target resource parameters after the discovery
 	// merge, which may have replaced the RCA parameter map entirely.
 	investigator.InjectTargetResourceParameters(&result)
+
+	// #2746 (review r5 finding 1, BR-WORKFLOW-004): select_workflow IS the
+	// confirmation act — the strict gate validated membership at selection
+	// time. The stored RCA the selection was merged from can carry a
+	// non-completed discovery status (a #2746 stored-RCA short-circuit typed
+	// not_started), and downstream boundaries (AgentSession mapping's
+	// demoteFailedSelection, extractDiscoveryResult's presentation gate)
+	// demote any retained selection without completed_selected — which would
+	// wrongly demote THIS user-confirmed, catalog- and parameter-validated
+	// selection to a rejected proposal. Type it the same way the autonomous
+	// path does (markWorkflowDiscoverySelected semantics).
+	if result.WorkflowID != "" {
+		result.WorkflowDiscoveryStatus = sharedtypes.WorkflowDiscoveryStatusCompletedSelected
+		result.TerminalOutcome = sharedtypes.TerminalOutcomeWorkflowSelected
+	}
 
 	return &result
 }

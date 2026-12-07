@@ -27,6 +27,7 @@ import (
 	mcpinternal "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp"
 	mcptools "github.com/jordigilh/kubernaut/internal/kubernautagent/mcp/tools"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
 // orderRecorder captures the relative ordering of the async auto-close steps
@@ -281,10 +282,16 @@ var _ = Describe("#2013: discover_workflows auto-closes session on no_matching_w
 			}
 			runner := &mockInvestigatorRunner{
 				workflowDiscoveryResult: &katypes.InvestigationResult{
-					RCASummary:        "OOM crash",
-					WorkflowID:        "wf-recommended-2020",
-					Confidence:        0.9,
-					WorkflowRationale: "restart the crashlooping pod",
+					RCASummary: "OOM crash",
+					WorkflowID: "wf-recommended-2020",
+					Confidence: 0.9,
+					// #2746: production Phase 3 selections always carry the
+					// typed status (applyWorkflowDiscoveryTypedStatus marks a
+					// selection completed_selected); the pending-decision
+					// preview keeps the workflow identity only for completed
+					// selections.
+					WorkflowDiscoveryStatus: sharedtypes.WorkflowDiscoveryStatusCompletedSelected,
+					WorkflowRationale:       "restart the crashlooping pod",
 				},
 			}
 			recon := &mockContextReconstructor{}

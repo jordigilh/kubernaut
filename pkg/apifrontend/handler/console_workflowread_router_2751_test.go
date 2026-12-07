@@ -272,5 +272,12 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		Expect(recorder.events[1].Type).To(Equal(audit.EventType("console.workflow_get_read")))
 		Expect(recorder.events[1].Detail["result_state"]).To(Equal("not_found"))
 		Expect(recorder.events[2].Detail["result_state"]).To(Equal("unavailable"))
+		// #2793: no cluster dimension in the read contract, so the handler-emitted
+		// audit events must not fabricate a cluster identity (AU-3; the DS
+		// payload's null cluster_id is proven by the store-adapter tests).
+		for _, event := range recorder.events {
+			Expect(event.ClusterID).To(BeEmpty())
+			Expect(event.Detail).NotTo(HaveKey("cluster_id"))
+		}
 	})
 })
