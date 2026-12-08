@@ -25,8 +25,9 @@ const maxCorrelationIDLength = 253
 
 // validateCursor rejects anything outside the documented opaque-cursor wire
 // pattern ^[0-9]+$ (SI-10 / #2749 review finding 6: strconv.Atoi alone also
-// accepts forms like "+5").
-func validateCursor(cursor string) (int, error) {
+// accepts forms like "+5"). Exported as ValidateCursor so the RAR-scoped
+// evidence tool (#2761) shares one SI-10 validator instead of a divergent copy.
+func ValidateCursor(cursor string) (int, error) {
 	for i := 0; i < len(cursor); i++ {
 		if cursor[i] < '0' || cursor[i] > '9' {
 			return 0, fmt.Errorf("%w: cursor is not a valid forward cursor", ErrInvalidQuery)
@@ -73,7 +74,7 @@ func ValidateQuery(query Query) (offset int, limit int, err error) {
 
 	offset = 0
 	if query.Cursor != "" {
-		offset, err = validateCursor(query.Cursor)
+		offset, err = ValidateCursor(query.Cursor)
 		if err != nil {
 			return 0, 0, err
 		}
@@ -113,13 +114,39 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("audit read capability %s denied", AuditReadCapability))
 	}
 
-	page, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
-		CorrelationID: query.CorrelationID,
+	result, err := ReadPage(ctx, s.deps.Source, query.CorrelationID, offset, limit)
+	// ReadPage returns the served page's Total even on error (partial Page),
+	// so the error-path read-audit keeps emitting the real total_events
+	// (UT-AF-2749-021 pin).
+	s.emitRead(ctx, user, query.CorrelationID, stateOfPage(err, result), result.Paging.Total, result.Truncated)
+	return result, err
+}
+
+// stateOfPage classifies a ReadPage outcome for read-audit emission: the
+// error's state when present, otherwise the page's own state.
+func stateOfPage(err error, page Page) inventory.State {
+	if err != nil {
+		return StateOf(err)
+	}
+	return page.State
+}
+
+// ReadPage serves one bounded lifecycle page for the correlation ID from
+// source with NO capability check: each caller authorizes at its own boundary
+// (the Console route via AuditReadCapability; the RAR-scoped evidence tool via
+// the MCP RBAC guard's per-tool SAR, #2761/DD-AF-020). On error the returned
+// Page is partial and carries the served page's Total, so callers can audit
+// the real total_events on failure paths. Fail-closed semantics: zero events,
+// an unresolvable correlation, or one spanning multiple remediation cases
+// returns not_found -- never another record's events and never a partial set
+// (BR-AUDIT-005).
+func ReadPage(ctx context.Context, source Source, correlationID string, offset, limit int) (Page, error) {
+	page, err := source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
+		CorrelationID: correlationID,
 		Limit:         limit,
 		Offset:        offset,
 	})
 	if err != nil {
-		s.emitRead(ctx, user, query.CorrelationID, inventory.StateUnavailable, 0, false)
 		return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle query failed: %w", err))
 	}
 
@@ -129,10 +156,8 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	// not_found (never another record's events).
 	if !page.PaginationKnown {
 		if len(page.Events) > 0 {
-			s.emitRead(ctx, user, query.CorrelationID, inventory.StateUnavailable, 0, false)
-			return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle pagination metadata missing"))
+			return Page{Paging: Paging{Total: page.Total}}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle pagination metadata missing"))
 		}
-		s.emitRead(ctx, user, query.CorrelationID, inventory.StateNotFound, 0, false)
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
 	}
 
@@ -140,23 +165,18 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		// Zero matching events: the correlation is unresolvable from audit
 		// traces. Fail closed to not_found; never fall back to a broader
 		// query and never return another record's events.
-		s.emitRead(ctx, user, query.CorrelationID, inventory.StateNotFound, 0, false)
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
 	}
 
-	caseID, err := s.resolveCase(ctx, query.CorrelationID, page)
+	caseID, err := resolveCase(ctx, source, correlationID, page)
 	if err != nil {
-		// Persist the error's actual state: a scan failure or bound
-		// exhaustion is unavailable, a spanning correlation is not_found
-		// (CC7.2 signal fidelity).
-		s.emitRead(ctx, user, query.CorrelationID, StateOf(err), page.Total, false)
-		return Page{}, err
+		// A scan failure or bound exhaustion is unavailable, a spanning
+		// correlation is not_found (CC7.2 signal fidelity). The partial page
+		// carries the served Total for the error-path read audit.
+		return Page{Paging: Paging{Total: page.Total}}, err
 	}
 
-	result := projectPage(query.CorrelationID, caseID, page, offset, limit)
-
-	s.emitRead(ctx, user, query.CorrelationID, result.State, page.Total, result.Truncated)
-	return result, nil
+	return projectPage(correlationID, caseID, page, offset, limit), nil
 }
 
 // resolveCase derives the single remediation case for the whole correlation
@@ -168,7 +188,7 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 // included in the uniqueness set as well (CodeRabbit review): a served page
 // from a marginally different snapshot than the scan must not bypass the
 // check.
-func (s *Service) resolveCase(ctx context.Context, correlationID string, served ds.CorrelationAuditPage) (string, error) {
+func resolveCase(ctx context.Context, source Source, correlationID string, served ds.CorrelationAuditPage) (string, error) {
 	refs := map[string]struct{}{}
 	collectRefs := func(events []ds.CorrelationAuditEvent) {
 		for _, event := range events {
@@ -184,7 +204,7 @@ func (s *Service) resolveCase(ctx context.Context, correlationID string, served 
 
 	offset := 0
 	for scanned := 0; scanned < MaxCaseScanPages; scanned++ {
-		next, err := s.deps.Source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
+		next, err := source.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
 			CorrelationID: correlationID,
 			Limit:         MaxPageLimit,
 			Offset:        offset,

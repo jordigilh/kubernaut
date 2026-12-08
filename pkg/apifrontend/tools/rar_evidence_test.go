@@ -68,11 +68,22 @@ func rarEvidencePage(events ...ds.CorrelationAuditEvent) ds.CorrelationAuditPage
 	}
 }
 
-// rarEvidenceMockDS returns a MockClient answering every correlation query with page.
+// rarEvidenceMockDS returns a MockClient answering the served query with
+// page and the whole-correlation case scan (limit 200 from offset 0) with a
+// no-more-pages view of the same data, so has_more fixtures don't trip the
+// scan-bound exhaustion path.
 func rarEvidenceMockDS(page ds.CorrelationAuditPage, err error) *ds.MockClient {
 	return &ds.MockClient{QueryCorrelationAuditEventsFn: func(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
 		Expect(opts.CorrelationID).To(Equal("rr-oom-1"), "the correlation must be derived from the RAR, never client-supplied")
-		return page, err
+		if err != nil {
+			return ds.CorrelationAuditPage{}, err
+		}
+		if opts.Limit == auditlifecycle.MaxPageLimit {
+			scanView := page
+			scanView.HasMore = false
+			return scanView, nil
+		}
+		return page, nil
 	}}
 }
 
@@ -100,15 +111,16 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 	)
 
 	It("UT-AF-2761-001b: limit 0 defaults to 25", func() {
-		var seen ds.CorrelationAuditQuery
+		var seen []ds.CorrelationAuditQuery
 		mock := &ds.MockClient{QueryCorrelationAuditEventsFn: func(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
-			seen = opts
+			seen = append(seen, opts)
 			return rarEvidencePage(rarEvidenceEvent("e-1", "user")), nil
 		}}
 		rar := newTypedDetailedRAR("payments", "rar-oom-1")
 		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), mock, tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(seen.Limit).To(Equal(25))
+		Expect(seen).NotTo(BeEmpty())
+		Expect(seen[0].Limit).To(Equal(25), "the served query uses the default limit")
 		Expect(result.Paging.Limit).To(Equal(25))
 	})
 
@@ -169,10 +181,14 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 
 	// ── UT-AF-2761-006: state row 5 — correlation spans cases ────────────────
 	It("UT-AF-2761-006: correlation spanning multiple remediation cases returns not_found", func() {
-		foreign := rarEvidenceEvent("e-1", "user")
-		foreign.Attribution.CaseRef = "rr-other-case"
+		// Two distinct foreign case refs on the correlation: the whole-
+		// correlation uniqueness scan must fail the read closed.
+		foreignA := rarEvidenceEvent("e-1", "user")
+		foreignA.Attribution.CaseRef = "rr-case-a"
+		foreignB := rarEvidenceEvent("e-2", "user")
+		foreignB.Attribution.CaseRef = "rr-case-b"
 		rar := newTypedDetailedRAR("payments", "rar-oom-1")
-		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), rarEvidenceMockDS(rarEvidencePage(foreign), nil), tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
+		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), rarEvidenceMockDS(rarEvidencePage(foreignA, foreignB), nil), tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.State).To(Equal(string(inventory.StateNotFound)))
 	})
@@ -286,7 +302,9 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 	// ── UT-AF-2761-012: state row 12 — offset past end ───────────────────────
 	It("UT-AF-2761-012: offset past end of a resolvable correlation returns empty", func() {
 		rar := newTypedDetailedRAR("payments", "rar-oom-1")
-		page := rarEvidencePage(rarEvidenceEvent("e-1", "user"))
+		// The correlation is resolvable (Total=1) but this offset is past the
+		// end: DS serves no events and reports no more pages.
+		page := rarEvidencePage()
 		page.Total = 1
 		page.Offset = 10
 		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), rarEvidenceMockDS(page, nil), tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1", Cursor: "10"})
