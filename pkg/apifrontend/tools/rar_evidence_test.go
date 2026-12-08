@@ -172,11 +172,17 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 
 	It("UT-AF-2761-005c: PaginationKnown=false with events returns unavailable (state row 8)", func() {
 		rar := newTypedDetailedRAR("payments", "rar-oom-1")
-		page := rarEvidencePage(rarEvidenceEvent("e-1", "user"))
+		page := rarEvidencePage(rarEvidenceEvent("e-1", "user"), rarEvidenceEvent("e-2", "user"))
 		page.PaginationKnown = false
+		page.Total = 2
 		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), rarEvidenceMockDS(page, nil), tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.State).To(Equal(string(inventory.StateUnavailable)))
+		// Pin the extraction's intentional delta (adversarial review finding
+		// 4): this branch now carries the served page's Total on the error
+		// path (the pre-extraction Console route emitted 0). More honest for
+		// CC7.2; do not "fix" it back to zero.
+		Expect(result.Paging.Total).To(Equal(2))
 	})
 
 	// ── UT-AF-2761-006: state row 5 — correlation spans cases ────────────────
@@ -269,9 +275,20 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 			}
 			result, err := tools.HandleListApprovalRequestEvidence(ctx, client, mock, args)
 			Expect(err).NotTo(HaveOccurred())
+			// The FINAL wire shape — including next_cursor and the partial
+			// state flags — must fit the tool-output cap (adversarial review
+			// finding 2: measuring before adding the cursor ships past it).
+			encoded, err := json.Marshal(result)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(len(encoded)).To(BeNumerically("<=", 16384), "page %d ships %d bytes", pages, len(encoded))
 			if len(result.Events) == 0 {
 				// The only event-less page allowed is the past-the-end page.
 				Expect(result.State).To(Equal(string(inventory.StateEmpty)))
+			} else if result.Paging.NextCursor != "" && pages > 0 {
+				// A trimmed page is explicitly partial and truncated.
+				Expect(result.Truncated).To(BeTrue())
+				Expect(result.State).To(Equal(string(inventory.StatePartial)))
+				Expect(result.Completeness).To(Equal(string(inventory.CompletenessPartial)))
 			}
 			for _, event := range result.Events {
 				Expect(seen).NotTo(HaveKey(event.ID), "event %s served twice", event.ID)
@@ -284,7 +301,35 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 			cursor = result.Paging.NextCursor
 			Expect(pages).To(BeNumerically("<", 60), "paging must terminate")
 		}
+		Expect(pages).To(BeNumerically(">", 1), "the fixture must actually exercise the trim")
 		Expect(seen).To(HaveLen(30), "every event must be served exactly once across pages — no skip, no loss")
+	})
+
+	It("UT-AF-2761-010c: a single oversized event is served by the >=1-event floor with truncated + compensated cursor", func() {
+		rar := newTypedDetailedRAR("payments", "rar-oom-1")
+		// One event whose unbounded passthrough fields alone exceed the cap.
+		huge := rarEvidenceEvent("e-big", "user")
+		huge.ActorID = strings.Repeat("a", 20000)
+		huge.ResourceName = strings.Repeat("r", 20000)
+		mock := &ds.MockClient{QueryCorrelationAuditEventsFn: func(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
+			if opts.Offset > 0 {
+				return ds.CorrelationAuditPage{Total: 1, Limit: opts.Limit, Offset: opts.Offset, HasMore: false, PaginationKnown: true}, nil
+			}
+			return ds.CorrelationAuditPage{Events: []ds.CorrelationAuditEvent{huge}, Total: 1, Limit: opts.Limit, Offset: 0, HasMore: false, PaginationKnown: true}, nil
+		}}
+
+		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), mock, tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(1), "the floor keeps the single event, never an empty trimmed page")
+		Expect(result.Truncated).To(BeTrue())
+		Expect(result.State).To(Equal(string(inventory.StatePartial)))
+		Expect(result.Paging.NextCursor).To(Equal("1"), "cursor advances past the oversized event")
+
+		// Paging terminates: the next page is the past-the-end empty page.
+		second, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), mock, tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1", Cursor: "1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(second.State).To(Equal(string(inventory.StateEmpty)))
+		Expect(second.Paging.NextCursor).To(BeEmpty())
 	})
 
 	// ── UT-AF-2761-011: short-page cursor rule ───────────────────────────────

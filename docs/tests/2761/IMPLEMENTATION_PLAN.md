@@ -62,7 +62,7 @@ State-table coverage: 13/13 rows proven (rows 1–13 above).
 | IT-AF-2761-003 | production dispatch path: bridge call with fake DS + fake K8s client returns typed result envelope (state/paging/events) |
 | IT-AF-2761-004 | read trail: `tool_executed` audit event carries RAR name + correlation fingerprint via AuditableInput enrichment (AU-3/CC7.2) |
 
-#### Count-pin enumeration (one stateless core tool added; verified against root_test.go / mcp_test.go / mcp_conformance_test.go / mcp_bridge_test.go / agentcard_test.go — 17 `Expect` sites total. Note the per-surface totals differ: DefaultTestConfig registers 23, the MCP bridge 22)
+#### Count-pin enumeration (one stateless core tool added; verified against root_test.go / mcp_test.go / mcp_conformance_test.go / mcp_bridge_test.go / agentcard_test.go / test/e2e/apifrontend — 19 `Expect` sites total. Note the per-surface totals differ: DefaultTestConfig registers 23, the MCP bridge 22)
 
 | Site | Current | New |
 |---|---|---|
@@ -75,8 +75,10 @@ State-table coverage: 13/13 rows proven (rows 1–13 above).
 | handler/mcp_bridge_test.go:655 (stateless) | 11 | 12 |
 | handler/agentcard_test.go:140, 339 (skills) | 23 | 24 |
 | handler/agentcard_test.go:320 (stateless skills) | 12 | 13 |
+| test/e2e/apifrontend/phase1_test.go:84 (agent card skills) | 23 | 24 |
+| test/e2e/apifrontend/mcp_fullpath_test.go:153 (tools/list) | 23 | 24 |
 
-Also update every `It()` title that names a tool count (root_test.go:1229/1237; mcp_test.go:96; mcp_conformance_test.go:135 — already says 22 while expecting 23; mcp_bridge_test.go:609/658).
+Also update every `It()` title that names a tool count (root_test.go:1229/1237; mcp_test.go:96; mcp_conformance_test.go:135 — already says 22 while expecting 23; mcp_bridge_test.go:609/658/1250; mcp_fullpath_test.go:143).
 
 ### GREEN
 

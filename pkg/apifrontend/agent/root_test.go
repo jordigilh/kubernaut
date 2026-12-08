@@ -1226,7 +1226,7 @@ var _ = Describe("Conditional tool registration — interactive mode (#1366)", f
 		}
 	})
 
-	It("UT-AF-1366-011: InteractiveEnabled=true registers all 25 tools", func() {
+	It("UT-AF-1366-011: InteractiveEnabled=true registers all 24 tools", func() {
 		cfg := agentpkg.DefaultTestConfig()
 		cfg.InteractiveEnabled = true
 		_, tools, err := agentpkg.NewRootAgent(cfg)
@@ -1234,7 +1234,7 @@ var _ = Describe("Conditional tool registration — interactive mode (#1366)", f
 		Expect(tools).To(HaveLen(24), "all 24 tools when interactive enabled")
 	})
 
-	It("UT-AF-1366-012: default config (InteractiveEnabled zero-value) registers all 25 tools", func() {
+	It("UT-AF-1366-012: default config (InteractiveEnabled zero-value) registers all 24 tools", func() {
 		cfg := agentpkg.DefaultTestConfig()
 		_, tools, err := agentpkg.NewRootAgent(cfg)
 		Expect(err).NotTo(HaveOccurred())

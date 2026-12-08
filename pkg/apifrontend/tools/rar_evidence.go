@@ -145,14 +145,11 @@ func validateRAREvidenceArgs(args ListApprovalRequestEvidenceArgs) (rarEvidenceQ
 // arguments return ErrInvalidInput (client-error channel, consistent with
 // sibling tools).
 func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Client, dsClient ds.Client, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {
-	if client == nil {
-		return rarEvidenceUnavailable(""), nil
-	}
 	query, err := validateRAREvidenceArgs(args)
 	if err != nil {
 		return ListApprovalRequestEvidenceResult{}, err
 	}
-	if dsClient == nil {
+	if client == nil || dsClient == nil {
 		return rarEvidenceUnavailable(query.Name), nil
 	}
 
@@ -197,16 +194,11 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 		result.Events = []auditlifecycle.Event{}
 	}
 
-	// Byte-trim (CONTRACT §4/F1): drop the oldest (tail) events until the
-	// serialized result fits the tool-output cap, keeping at least one event
-	// so a single oversized event is served, never an empty trimmed page.
-	rarEvidenceFit(&result)
-
-	// Uniform cursor rule: offset + len(served) whenever more exists — a
-	// byte-trimmed or short page therefore never skips events.
-	if result.Paging.HasMore || result.Truncated {
-		result.Paging.NextCursor = strconv.Itoa(query.Offset + len(result.Events))
-	}
+	// Byte-trim and cursor are finalized atomically (CONTRACT §4/F1): every
+	// size measurement includes the final next_cursor and partial-state
+	// flags, so the shipped serialization always fits the tool-output cap —
+	// measuring before adding the cursor could ship past it (review finding).
+	rarEvidenceFinalize(&result, query.Offset)
 	return result, nil
 }
 
@@ -227,31 +219,45 @@ func rarEvidenceUnavailable(rarName string) ListApprovalRequestEvidenceResult {
 	return rarEvidenceState(rarName, "", inventory.StateUnavailable)
 }
 
-// rarEvidenceFit trims events from the tail (oldest, newest-first ordering)
-// until the serialized result fits maxToolOutputBytes, keeping at least one
-// event (trimResultToFit precedent). A trim marks the page truncated and
-// partial: the served page is an honest subset, never a complete one.
-func rarEvidenceFit(result *ListApprovalRequestEvidenceResult) {
-	encoded, err := json.Marshal(result)
-	if err != nil {
-		return
-	}
-	if len(encoded) <= maxToolOutputBytes {
-		return
-	}
-	for len(result.Events) > 1 {
-		result.Events = result.Events[:len(result.Events)-1]
-		encoded, err = json.Marshal(result)
-		if err != nil {
+// rarEvidenceFinalize applies the CONTRACT §4 wire signals and the 16 KB
+// byte-trim atomically. The trim drops the oldest (tail) events until the
+// serialized result fits maxToolOutputBytes, keeping at least one event
+// (trimResultToFit precedent) so a single oversized event is served, never an
+// empty trimmed page. A trim marks the page truncated and partial: the served
+// page is an honest subset, never a complete one.
+//
+// The uniform cursor rule — next_cursor = offset + len(served) whenever
+// has_more || truncated — is applied BEFORE every size measurement: the
+// cursor bytes are part of the final wire shape, so a result measured without
+// them could ship past the cap once they are added (adversarial review
+// finding 2; the A2A session trimmer would then stub the whole envelope and
+// strand the cursor).
+func rarEvidenceFinalize(result *ListApprovalRequestEvidenceResult, offset int) {
+	setCursor := func() {
+		if result.Paging.HasMore || result.Truncated {
+			result.Paging.NextCursor = strconv.Itoa(offset + len(result.Events))
 			return
 		}
-		if len(encoded) <= maxToolOutputBytes {
-			break
-		}
+		result.Paging.NextCursor = ""
 	}
+
+	setCursor()
+	encoded, err := json.Marshal(result)
+	if err != nil || len(encoded) <= maxToolOutputBytes {
+		return
+	}
+
 	result.Truncated = true
 	result.State = string(inventory.StatePartial)
 	result.Completeness = string(inventory.CompletenessPartial)
+	for {
+		setCursor()
+		encoded, err = json.Marshal(result)
+		if err != nil || len(encoded) <= maxToolOutputBytes || len(result.Events) <= 1 {
+			return
+		}
+		result.Events = result.Events[:len(result.Events)-1]
+	}
 }
 
 // NewListApprovalRequestEvidenceTool creates the

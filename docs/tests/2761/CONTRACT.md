@@ -37,7 +37,10 @@ point-in-time, not a snapshot. Events arriving mid-pagination appear on later pa
 **dedupe by `event.id`**. Keep `limit` constant across pages (changing it
 skips/duplicates). `paging.total` is point-in-time per page. An RAR deleted/recreated
 with a different `RemediationRequestRef` mid-pagination changes the correlation: later
-pages return `not_found` or a different event set — never a blend.
+pages return `not_found` or a different event set — never a blend. A page that serves
+zero events while `has_more=true` yields `next_cursor` equal to the current offset
+(no progress): treat it as a terminal read failure and retry from offset 0, not as an
+empty page.
 
 ## 4. Response
 
@@ -137,9 +140,13 @@ LLM call in the handler.
 
 - MCP path: `tool_executed` via `emitAudit` (mcp_bridge.go); A2A path:
   `newAuditToolCallback` (agent/root.go).
-- The tool's args **implement `tools.AuditableInput`** (`AuditFields`) carrying the
-  resolved RAR name + the **correlation fingerprint** (sha256, non-echo rule) so the
-  read trail records whose evidence was read, not just who ran the tool.
+- The tool's args **implement `tools.AuditableInput`** (`AuditFields`). Clarification
+  (v1.0.1, implementation review): the bridge lifts `AuditFields` from the raw args
+  pre-resolution, so the fingerprint covers the **requested RAR identity**
+  (`sha256("rar-evidence:" + rar_name)`) alongside `resource_name`; the resolved
+  correlation is never present in the args and therefore never echoed. The read trail
+  records whose evidence was requested; the business correlation stream is untouched
+  either way.
 - No read event ever joins the business correlation's stream (#2749 CodeRabbit finding).
 
 ## 9. Registration surface checklist

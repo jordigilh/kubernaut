@@ -156,6 +156,10 @@ func ReadPage(ctx context.Context, source Source, correlationID string, offset, 
 	// not_found (never another record's events).
 	if !page.PaginationKnown {
 		if len(page.Events) > 0 {
+			// The partial Page carries the served Total on this error path —
+			// an intentional delta from the pre-extraction Console route
+			// (which emitted total=0 here): a read that saw events audits the
+			// count it saw (CC7.2 signal fidelity). Pinned by UT-AF-2761-005c.
 			return Page{Paging: Paging{Total: page.Total}}, stateError(inventory.StateUnavailable, fmt.Errorf("audit lifecycle pagination metadata missing"))
 		}
 		return Page{}, stateError(inventory.StateNotFound, fmt.Errorf("no audit events for correlation id"))
