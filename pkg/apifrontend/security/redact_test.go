@@ -79,6 +79,59 @@ var _ = Describe("RedactMap", func() {
 	})
 })
 
+// Issue #2801: a misbehaving Prometheus endpoint can echo credential
+// material in its API error envelope ("token=…" assignments and
+// Basic-credential user:pass@host shapes), and that text flows to
+// agent-visible surfaces (tool results, MCP bridge responses) and the
+// audit trail. These specs prove the shared credential pass strips it
+// from both RedactError and RedactMap/RedactText values
+// (OWASP ASVS V7.3.1: no sensitive data in output; FedRAMP AU-3;
+// SOC2 CC7.2 — failure reconstruction without credential leakage;
+// BR-AUDIT-005).
+var _ = Describe("Credential redaction (#2801)", func() {
+	It("UT-AF-2801-001: RedactError strips opaque token=value assignments", func() {
+		err := errors.New("rules API error: authentication failed: token=opaqueSecret2801 for tenant prod")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(result).To(ContainSubstring("token=[REDACTED]"))
+	})
+
+	It("UT-AF-2801-002: RedactError strips key-style assignments case-insensitively with separator variants", func() {
+		err := errors.New("alerts API error: rejected API_KEY=fakeKeyVal2801, client-secret=notARealSecret2801 and Password=hunter2801")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("fakeKeyVal2801"))
+		Expect(result).NotTo(ContainSubstring("notARealSecret2801"))
+		Expect(result).NotTo(ContainSubstring("hunter2801"))
+		Expect(result).To(ContainSubstring("API_KEY=[REDACTED]"))
+		Expect(result).To(ContainSubstring("client-secret=[REDACTED]"))
+		Expect(result).To(ContainSubstring("Password=[REDACTED]"))
+	})
+
+	It("UT-AF-2801-003: RedactError strips Basic-credential user:pass@host shapes without a URL scheme", func() {
+		err := errors.New("rules API error: auth failed for basicuser:basicpass2801@example.com upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("basicpass2801"))
+		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	It("UT-AF-2801-004: RedactError preserves non-sensitive assignments (false-positive guard)", func() {
+		err := errors.New("query API error: invalid expression query=up and count=5, tenant=prod")
+		result := security.RedactError(err)
+		Expect(result).To(ContainSubstring("query=up"))
+		Expect(result).To(ContainSubstring("count=5"))
+		Expect(result).To(ContainSubstring("tenant=prod"))
+	})
+
+	It("UT-AF-2801-005: RedactMap values share the credential pass", func() {
+		input := map[string]string{
+			"debug_info": "upstream said token=opaqueSecret2801 to basicuser:basicpass2801@example.com",
+		}
+		result := security.RedactMap(input)
+		Expect(result["debug_info"]).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(result["debug_info"]).NotTo(ContainSubstring("basicpass2801"))
+	})
+})
+
 var _ = Describe("RedactError", func() {
 	It("returns empty string for nil error", func() {
 		Expect(security.RedactError(nil)).To(BeEmpty())

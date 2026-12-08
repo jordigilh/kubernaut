@@ -1244,6 +1244,42 @@ var _ = Describe("MCP Bridge - Tier 2: Security", Label("tier2", "bridge"), func
 			Expect(text).NotTo(ContainSubstring("/etc/kubernetes"))
 			Expect(text).To(ContainSubstring("REDACTED"))
 		})
+
+		// Issue #2801: a misbehaving Prometheus endpoint can echo
+		// credential material in its API error envelope; the bridge's
+		// tool-error response is agent-visible, so RedactError must strip
+		// token=value assignments and Basic-credential shapes
+		// (OWASP ASVS V7.3.1, FedRAMP AU-3, SOC2 CC7.2, BR-AUDIT-005).
+		It("UT-AF-2801-009: tool error responses redact credential assignments and Basic credentials", func() {
+			credErr := func(_ context.Context) error {
+				return fmt.Errorf("alerts API error: authentication failed: token=opaqueSecret2801 for basicuser:basicpass2801@example.com")
+			}
+			cfg := handler.MCPConfig{
+				ServerName:    "kubernaut-apifrontend",
+				ServerVersion: "v0.1.0-test",
+				Enabled:       true,
+				Bridge: &handler.MCPBridgeConfig{
+					K8sClient:   fakeK8s,
+					TypedClient: newErrorTypedClient(credErr),
+					Namespace:   "default",
+
+					Authorizer:         &allowAllAuthorizer{},
+					Auditor:            auditor,
+					ToolTimeout:        2 * time.Second,
+					MaxConcurrentTools: 5,
+				},
+			}
+			h, err := handler.NewMCPHandler(cfg)
+			Expect(err).NotTo(HaveOccurred())
+
+			user := &auth.UserIdentity{Username: "test", Groups: []string{"sre"}, Issuer: "test"}
+			sid := mcpInitialize(h, user)
+			_, body := mcpCallTool(h, sid, kubernautListRemediations, map[string]any{}, user)
+			text := extractTextContent(body)
+			Expect(text).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(text).NotTo(ContainSubstring("basicpass2801"))
+			Expect(text).To(ContainSubstring("REDACTED"))
+		})
 	})
 
 	Context("tools/list shows all tools regardless of RBAC", func() {

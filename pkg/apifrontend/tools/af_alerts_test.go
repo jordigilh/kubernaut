@@ -121,6 +121,26 @@ var _ = Describe("Alert Tools (#1367)", func() {
 				}
 			}
 		})
+
+		// Issue #2801: tool results are returned to the agent and console;
+		// a misbehaving Prometheus endpoint echoing credential material in
+		// its error envelope must never reach those surfaces
+		// (OWASP ASVS V7.3.1, FedRAMP SI-10/AU-3, SOC2 CC7.2, BR-AUDIT-005).
+		It("UT-AF-2801-008: relayed prom errors never reach the agent with credentials", func() {
+			credErr := fmt.Errorf("alerts API error: authentication failed: token=opaqueSecret2801 for basicuser:basicpass2801@example.com")
+			client := &mockAlertPromClient{alertsErr: credErr}
+
+			_, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
+			Expect(err.Error()).To(ContainSubstring("alerts API error"))
+
+			_, err = tools.HandleGetAlertDetails(context.Background(), client, tools.GetAlertDetailsArgs{AlertName: "HighCPU"})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
+		})
 	})
 
 	Describe("HandleGetAlertDetails", func() {

@@ -3,6 +3,7 @@ package prometheus_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"time"
@@ -235,6 +236,49 @@ var _ = Describe("Prometheus Client", func() {
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).NotTo(ContainSubstring("prometheus.monitoring"))
 			Expect(err.Error()).NotTo(ContainSubstring("9090"))
+		})
+
+		// Issue #2801: a misbehaving Prometheus endpoint can echo
+		// credential material in its API error envelope; the client
+		// relays that envelope on every error path, so the redaction
+		// rewrite must strip token=value assignments and Basic-credential
+		// shapes before the text reaches agent-visible surfaces
+		// (OWASP ASVS V7.3.1, FedRAMP AU-3, SOC2 CC7.2, BR-AUDIT-005).
+		It("UT-AF-2801-006: credential-bearing API error envelope is redacted", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"error","errorType":"unauthorized","error":"authentication failed: token=opaqueSecret2801 for basicuser:basicpass2801@example.com"}`))
+			}))
+			defer srv.Close()
+
+			client := prom.NewHTTPClient(srv.URL, &http.Client{Timeout: 5 * time.Second})
+			_, err := client.GetAlerts(context.Background())
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
+			Expect(err.Error()).To(ContainSubstring("alerts API error"))
+		})
+
+		// Issue #2801 (typed errors): redactErr rewrites errors via
+		// errors.New, destroying wrap chains — which forced the substring
+		// fallback in severity.rulesFailureClass (#2800). The rewrite must
+		// preserve context cancellation sentinels so errors.Is keeps
+		// working (FedRAMP AU-3: accurate failure classification).
+		It("UT-AF-2801-007: context cancellation survives the redaction rewrite", func() {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				time.Sleep(2 * time.Second)
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancel()
+
+			client := prom.NewHTTPClient(srv.URL, &http.Client{Timeout: 5 * time.Second})
+			_, err := client.GetRules(ctx)
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(),
+				"redaction rewrite must preserve the deadline sentinel for errors.Is callers")
 		})
 	})
 })
