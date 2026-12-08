@@ -180,7 +180,7 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 		Completeness:  string(page.Completeness),
 		// Truncated intentionally NOT copied from the #2749 Page (where it
 		// duplicates has_more): on this wire truncated means byte-trim only
-		// (CONTRACT §4) and is set by rarEvidenceFit below.
+		// (CONTRACT §4) and is set by rarEvidenceFinalize below.
 		Truncated: false,
 		Paging: RAREvidencePaging{
 			Total:   page.Paging.Total,
