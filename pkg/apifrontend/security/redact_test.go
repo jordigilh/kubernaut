@@ -200,7 +200,7 @@ var _ = Describe("Credential redaction (#2801)", func() {
 	// canonical shape of an endpoint echoing a rejected auth header —
 	// passed every pattern (two-word scheme value, <40-char base64).
 	It("UT-AF-2801-018: RedactError strips Authorization/Proxy-Authorization Basic headers", func() {
-		err := errors.New("rejecting: Authorization: Basic dXNlcjpwYXNzd29yZA== and Proxy-Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l")
+		err := errors.New("rejecting: Authorization: Basic dXNlcjpwYXNzd29yZA== and Proxy-Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l") // #notsecret
 		result := security.RedactError(err)
 		Expect(result).NotTo(ContainSubstring("dXNlcjpwYXNzd29yZA"))
 		Expect(result).NotTo(ContainSubstring("YWxhZGRpbjpvcGVuc2VzYW1l"))
@@ -320,7 +320,7 @@ var _ = Describe("Credential redaction (#2801)", func() {
 	// (5) quoted assignment values (token="secret") matched nothing: the
 	// value class stops at the quote.
 	It("UT-AF-2801-031: quoted assignment values are redacted with their quotes", func() {
-		err := errors.New(`auth failed: token="quotedSecret2801" and api_key='singleQuoted2801'`)
+		err := errors.New(`auth failed: token="quotedSecret2801" and api_key='singleQuoted2801'`) // #notsecret
 		result := security.RedactError(err)
 		Expect(result).NotTo(ContainSubstring("quotedSecret2801"))
 		Expect(result).NotTo(ContainSubstring("singleQuoted2801"))
