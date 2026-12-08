@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -396,7 +397,8 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 // when the owner label names the CURRENT WFE, the label alone authorizes
 // nothing — an UNVERIFIED collision (createErr carries
 // weexecutor.ErrUnverifiedCollision: the executor's verification read
-// returned NotFound) requeues without bound, because it is never terminal
+// could not be performed — NotFound, ServiceUnavailable, timeout,
+// Forbidden) requeues without bound, because it is never terminal
 // evidence and Unknown is reserved for a VERIFIED mismatch; a verified
 // mismatch requeues through the bounded OwnBackendCollisionObserved
 // protocol (the next reconcile's existence check performs the real identity
@@ -428,16 +430,29 @@ func (r *WorkflowExecutionReconciler) classifyJobCollision(
 	}
 	if originalWFE == wfe.Name {
 		if createErr != nil && errors.Is(createErr, weexecutor.ErrUnverifiedCollision) {
-			// #2796 (CodeRabbit 7A1GDJ round 5): the collision could not be
-			// verified — the executor's verification read returned NotFound
+			// #2796 (CodeRabbit 7A1GDJ rounds 5/6): the collision could not
+			// be verified — the executor's verification read could not be
+			// performed (NotFound, ServiceUnavailable, timeout, Forbidden)
 			// while the create proved the Job exists server-side. Never
 			// terminal evidence: requeue without bound until the read
-			// converges (a permanently lagging informer or gateway keeps
-			// the WFE Pending and observable; the EventCorrelator rate-limits
-			// this event). The repeated selection audit is idempotent
-			// server-side (DD-AUDIT-010 deterministic event_id).
+			// converges (a permanently failing read keeps the WFE Pending
+			// and observable; the EventCorrelator rate-limits this event,
+			// which carries the failure cause). The repeated selection
+			// audit is idempotent server-side (DD-AUDIT-010 deterministic
+			// event_id).
+			// The cause is flattened onto one line and clamped: Kubernetes
+			// event messages are capped (~1KB server-side), and a
+			// pathological multi-KB Forbidden text would otherwise get the
+			// event write rejected in exactly the permanent-class loop this
+			// event exists to make diagnosable (the executor's log carries
+			// the full cause independently).
+			cause := strings.ReplaceAll(createErr.Error(), "\n", "; ")
+			if len(cause) > 1024 {
+				cause = cause[:1024] + "…(truncated)"
+			}
 			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonCollisionUnverified,
-				fmt.Sprintf("Execution resource %s collided but could not be verified (verification read NotFound); requeueing", resourceName))
+				fmt.Sprintf("Execution resource %s collided but could not be verified; requeueing: %s",
+					resourceName, cause))
 			return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, true, nil
 		}
 		return r.requeueOrBoundOwnBackendCollision(ctx, wfe, resourceName)

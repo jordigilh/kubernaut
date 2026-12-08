@@ -121,9 +121,10 @@ const (
 
 	// EventReasonCollisionUnverified is emitted when a create-collision
 	// requeues because the colliding backend could not be VERIFIED (the
-	// verification read returned NotFound: informer lag or a deletion race)
-	// — an unverified collision is never terminal evidence, so the WFE
-	// requeues until the read converges or the identity check runs (#2796).
+	// verification read could not be performed: NotFound from informer lag
+	// or a deletion race, or a read error such as ServiceUnavailable) — an
+	// unverified collision is never terminal evidence, so the WFE requeues
+	// until the read converges or the identity check runs (#2796).
 	// The recorder's EventCorrelator rate-limits the repetition.
 	EventReasonCollisionUnverified = "CollisionUnverified"
 

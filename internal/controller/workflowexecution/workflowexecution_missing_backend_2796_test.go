@@ -1064,3 +1064,110 @@ func (s *servingJobClient2796) Create(_ context.Context, obj client.Object, _ ..
 func (s *servingJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
 	return nil
 }
+
+// UT-WE-2792-017m pins the transient verification-read-error contract
+// (#2796, CodeRabbit 7A1GDJ round 6): a Create AlreadyExists followed by a
+// ServiceUnavailable verification read is an UNVERIFIED collision — the WFE
+// stays Pending on a requeue, never the Unknown terminal mark.
+var _ = Describe("Transient verification read error after create collision (#2796)", func() {
+	It("UT-WE-2792-017m: AlreadyExists + ServiceUnavailable verification read requeues — never Unknown", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-017m-transient-read", Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web",
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
+						ExecutionEngine: "job",
+						ExecutionBundle: "ghcr.io/kubernaut/workflows/restart:v1.0.0",
+					},
+				},
+				RemediationRequestRef: corev1.ObjectReference{Name: "rr-wfe-017m", UID: types.UID("uid-wfe-017m")},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhasePending,
+			},
+		}
+		jobName, err := weexecutor.ResolveJobExecutionResourceName(wfe)
+		Expect(err).NotTo(HaveOccurred())
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+
+		// The executor's lane: Create reports AlreadyExists (server truth
+		// the Job exists); the verification Get fails with a REAL
+		// apierrors ServiceUnavailable class.
+		registry := weexecutor.NewRegistry()
+		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: &failingReadJobClient2796{}})
+		registry.Register(jobExecutor.Engine(), jobExecutor)
+
+		// The collision lane's reader is warm and finds the own-labeled Job.
+		warmJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
+			Name:      jobName,
+			Namespace: "kubernaut-system",
+			Labels: map[string]string{
+				"kubernaut.ai/workflow-execution": wfe.Name,
+				"kubernaut.ai/source-namespace":   "kubernaut-system",
+			},
+		}}
+		warmJob.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+		reconciler := &WorkflowExecutionReconciler{
+			Client:             c,
+			APIReader:          c,
+			Scheme:             scheme,
+			Recorder:           record.NewFakeRecorder(10),
+			StatusManager:      westatus.NewManager(c),
+			PhaseManager:       wephase.NewManager(),
+			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			ExecutionNamespace: "kubernaut-system",
+			ExecutorRegistry:   registry,
+			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(warmJob).Build()}},
+		}
+
+		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
+			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred(),
+			"the unverified collision is a requeue decision, not an error")
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay))
+
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"a verification read error on a backend the create proved exists is never terminal evidence")
+		Expect(meta.FindStatusCondition(got.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)).To(BeNil(),
+			"the bounded protocol is reserved for VERIFIED mismatches — its presence here would mean the unverified gate was bypassed")
+		Expect(persistRecorderEvents(reconciler)).To(ContainElement(ContainSubstring("ServiceUnavailable")),
+			"the CollisionUnverified event carries the failure cause for diagnosis")
+	})
+})
+
+// failingReadJobClient2796 models the transient verification-read-error
+// executor lane: Create reports the server-side AlreadyExists; the
+// verification Get fails with a real apierrors ServiceUnavailable. The
+// message text deliberately carries the "ServiceUnavailable:" token —
+// StatusError.Error() renders only the custom message, so without the
+// token the class is invisible to the event/cause assertions.
+type failingReadJobClient2796 struct{}
+
+func (failingReadJobClient2796) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewServiceUnavailable(fmt.Sprintf("ServiceUnavailable: apiserver unreachable reading %s", key.Name))
+}
+
+func (failingReadJobClient2796) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	return nil
+}
+
+func (failingReadJobClient2796) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
+	return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
+}
+
+func (failingReadJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
+	return nil
+}

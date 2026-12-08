@@ -555,12 +555,13 @@ func (j *JobExecutor) Create(ctx context.Context, wfe *workflowexecutionv1alpha1
 // image and provenance identity match. createErr is the original
 // AlreadyExists error, returned whenever the collision remains unresolved
 // as a collision so the controller's fail-closed collision lane classifies
-// it (#2796): UNVERIFIED outcomes (verification read NotFound — cache lag or a
-// deletion race) return createErr JOINED with ErrUnverifiedCollision so the
-// controller requeues without bound instead of terminal-marking a live
-// backend; VERIFIED mismatches (the Job was read and its identity does not
-// match) return the plain createErr for the collision lane's bounded
-// protocol.
+// it (#2796): UNVERIFIED outcomes (the verification read could not be
+// performed — NotFound from a lagging cache or a deletion race, or any
+// other read error such as ServiceUnavailable) return createErr JOINED
+// with ErrUnverifiedCollision so the controller requeues without bound
+// instead of terminal-marking a live backend; VERIFIED mismatches (the Job
+// was read and its identity does not match) return the plain createErr for
+// the collision lane's bounded protocol.
 func (j *JobExecutor) verifyExistingJob(
 	ctx context.Context,
 	c ExecutorClient,
@@ -586,7 +587,20 @@ func (j *JobExecutor) verifyExistingJob(
 				"namespace", namespace, "name", job.Name)
 			return nil, errors.Join(ErrUnverifiedCollision, createErr)
 		}
-		return nil, fmt.Errorf("verify existing Job %s/%s after create collision: %w", namespace, job.Name, getErr)
+		// #2796 (CodeRabbit 7A1GDJ round 6): any other read failure
+		// (ServiceUnavailable, timeout, Forbidden) is equally an UNVERIFIED
+		// collision — the create proved the Job exists server-side, and a
+		// failed read is absence of evidence, never grounds for the Unknown
+		// terminal mark. Join the marker and the original AlreadyExists so
+		// the collision lane requeues. The cause is embedded as TEXT (%v,
+		// deliberately not %w): a raw transient StatusError in the join
+		// tree would hijack apierrors' errors.As classification (which
+		// finds the FIRST APIStatus in the tree) and break
+		// IsAlreadyExists routing.
+		log.FromContext(ctx).Info("verification read of colliding Job failed; preserving unverified collision classification for the controller",
+			"namespace", namespace, "name", job.Name, "error", getErr.Error())
+		//nolint:errorlint // %v is deliberate: a raw transient StatusError in the join tree hijacks apierrors' errors.As classification (first APIStatus wins), breaking IsAlreadyExists routing — the cause is intentionally text-only.
+		return nil, errors.Join(ErrUnverifiedCollision, fmt.Errorf("verify existing Job %s/%s after create collision: %v", namespace, job.Name, getErr), createErr)
 	}
 	identityMatches := jobIdentityMatches(&existing, job)
 	if !identityMatches && wfe.Status.ExecutionRef != nil &&

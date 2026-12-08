@@ -279,9 +279,10 @@ existence check performs the real identity verification
 (`IsExpectedJob`/`verifyExistingJob`: immutable bundle image and provenance)
 before any adoption. The collision's VERIFICATION state partitions the
 outcome (#2796, CodeRabbit round 5): an UNVERIFIED collision (the
-executor's verification read returned NotFound — cache lag or a deletion
-race while the create proved the Job exists server-side) requeues without
-bound, because it is never terminal evidence and repeated lag is possible
+executor's verification read could not be performed — NotFound from cache
+lag or a deletion race, or any read error such as ServiceUnavailable,
+while the create proved the Job exists server-side) requeues without
+bound, because it is never terminal evidence and repeated failure is possible
 (a broken/disconnected watch on hub lanes; the MCP gateway's read
 consistency is not established from the controller) — the requeue emits a
 rate-limited Warning event, and the repeated selection audit is idempotent
@@ -295,7 +296,9 @@ adoption path exists for it (our creates always label). Tekton's
 label-based adoption (`pipelineRunOwnedByWFE`) is scoped out of #2796 as
 the pre-existing Issue #190 contract: PipelineRun names are per-target, so
 cross-WFE collision is the designed-for case and labels are the
-discriminator.
+discriminator. The Tekton collision lane's own transient-read-error branch
+(terminal `RaceConditionError` on a failed verification read) is tracked
+as issue #2806.
 
 **Pass request deadlines (#2796, CodeRabbit 7A1GB0).** Every API request the
 pass issues (List pages, backend probes, stamp reads and writes) runs under
