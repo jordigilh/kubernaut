@@ -17,8 +17,6 @@ import (
 )
 
 const (
-	// LocalClusterID is the explicit identity used for AF's hub cluster.
-	LocalClusterID = "local"
 	// PolicyScopeAPIVersion is the stable response version for Console policy reads.
 	PolicyScopeAPIVersion = "console.kubernaut.ai/v1"
 	// PolicyScopeKind is the stable response kind for Console policy reads.

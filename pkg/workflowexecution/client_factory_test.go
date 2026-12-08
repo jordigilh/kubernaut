@@ -78,8 +78,8 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 		})
 	})
 
-	Describe("UT-WE-2378-002: localClientFactory uses the local client for non-empty ClusterID", func() {
-		It("returns the local client when clusterID is non-empty", func() {
+	Describe("UT-WE-2378-002: localClientFactory fails closed for a non-hub ClusterID (#2792)", func() {
+		It("returns an error when clusterID is a non-hub fleet identity", func() {
 			scheme := runtime.NewScheme()
 			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
 			Expect(corev1.AddToScheme(scheme)).To(Succeed())
@@ -88,8 +88,23 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 			factory := executor.NewLocalClientFactory(localClient)
 
 			result, err := factory.ClientFor(ctx, "prod-east")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(result).To(BeIdenticalTo(localClient))
+			Expect(err).To(HaveOccurred(),
+				"a fleet-routed workflow must never execute against the hub cluster in standalone mode (#2792, DD-AF-022)")
+			Expect(result).To(BeNil())
+		})
+
+		It("fails closed for the legacy local sentinel — only the empty identity is the hub (DD-AF-022 v2)", func() {
+			scheme := runtime.NewScheme()
+			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+			Expect(corev1.AddToScheme(scheme)).To(Succeed())
+
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			factory := executor.NewLocalClientFactory(localClient)
+
+			result, err := factory.ClientFor(ctx, "local")
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract")
+			Expect(result).To(BeNil())
 		})
 	})
 

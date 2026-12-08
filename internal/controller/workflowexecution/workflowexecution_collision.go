@@ -22,6 +22,7 @@ package workflowexecution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -31,12 +32,14 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 	"github.com/jordigilh/kubernaut/pkg/shared/workflowidentity"
@@ -45,27 +48,36 @@ import (
 	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
 
-// getOriginalWFEFromJob fetches the existing Job by resource name and reads the
-// kubernaut.ai/workflow-execution label. Returns empty string if the Job cannot
-// be found or the label is absent. It is used only for collision classification;
-// labels are never used to authorize deletion or adoption (DD-WE-010).
-func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, clusterID, resourceName string) string {
-	executionClient, err := r.executionClientFor(ctx, clusterID)
-	if err != nil {
-		return ""
-	}
+// getOriginalWFEFromJob resolves the owning WFE and the observed Job UID
+// from a colliding Job. The full WFE name is read from the
+// kubernaut.ai/workflow-execution ANNOTATION first and the label only as a
+// fallback (#2796, CodeRabbit 7BAR67): for WFE names longer than the
+// 63-byte Kubernetes label limit the label value is sanitized to a
+// 54-byte prefix plus a deterministic sha256 fingerprint (never the full
+// name) while the annotation always carries the full name, so a label-only read would classify a long-named
+// WFE's own Job as a foreign occupant (Deduplicated against a truncated
+// name that resolves to nothing). The lookup runs through the caller's
+// execution client (an uncached probe path per identity) so no second
+// client acquisition is needed. An empty owner with a nil error means the
+// Job carries neither owner annotation nor label; any lookup failure —
+// including NotFound — is an error the caller must requeue on (#2796,
+// CodeRabbit): a Job that just produced an AlreadyExists and then reads
+// NotFound is cache lag or a deletion race, never evidence for a terminal
+// Unknown mark; the next reconcile's existence check decides afresh.
+func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, executionClient weexecutor.ExecutorClient, resourceName string) (string, types.UID, error) {
 	var job batchv1.Job
 	job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
 	if err := executionClient.Get(ctx, client.ObjectKey{
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, &job); err != nil {
-		return ""
+		return "", "", fmt.Errorf("get colliding Job %s/%s for owner classification: %w", r.ExecutionNamespace, resourceName, err)
 	}
-	if job.Labels == nil {
-		return ""
+	owner := job.Annotations["kubernaut.ai/workflow-execution"]
+	if owner == "" && job.Labels != nil {
+		owner = job.Labels["kubernaut.ai/workflow-execution"]
 	}
-	return job.Labels["kubernaut.ai/workflow-execution"]
+	return owner, job.UID, nil
 }
 
 // ========================================
@@ -79,6 +91,17 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
 		logger.Error(clientErr, "Failed to get execution client for existing PipelineRun", "clusterID", wfe.Spec.ClusterID)
+		// #2792 (DD-AF-022): an AlreadyExists collision means dispatch
+		// happened (ConditionExecutionCreationAttempted is written before
+		// exec.Create), so a backend definitively exists — the fleet-disabled
+		// class requeues at the bounded cadence instead of terminal-marking
+		// and orphaning the colliding resource. The recorder's EventCorrelator
+		// rate-limits the repeated warning.
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonFleetExecutionWait,
+				fmt.Sprintf("Execution resource exists but fleet execution is disabled; requeuing: %v", clientErr))
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, nil
+		}
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but execution client could not verify ownership: %v", clientErr))
 		return ctrl.Result{}, markErr
 	}
@@ -88,10 +111,46 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, existingPR); getErr != nil {
+		if apierrors.IsNotFound(getErr) {
+			return r.resolveCacheLagCollision(ctx, wfe, resourceName, getErr, logger)
+		}
 		logger.Error(getErr, "Failed to get existing PipelineRun", "name", resourceName)
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but failed to verify ownership: %v", getErr))
 		return ctrl.Result{}, markErr
 	}
+	return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, existingPR, logger)
+}
+
+// resolveCacheLagCollision handles a NotFound read of a PipelineRun that
+// just produced an AlreadyExists (#2796, CodeRabbit 7A1GDJ): informer-cache
+// lag or a deletion race — never evidence for a terminal
+// RaceConditionError. Hub identities get one authoritative re-read through
+// the uncached APIReader (cache lag resolves in-reconcile and the collision
+// is classified from the authoritative object); otherwise requeue and let
+// the next reconcile decide afresh.
+func (r *WorkflowExecutionReconciler) resolveCacheLagCollision(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, getErr error, logger logr.Logger) (ctrl.Result, error) {
+	if wfe.Spec.ClusterID == "" && r.APIReader != nil {
+		probe := &tektonv1.PipelineRun{}
+		probe.SetGroupVersionKind(tektonv1.SchemeGroupVersion.WithKind("PipelineRun"))
+		if authErr := r.APIReader.Get(ctx, client.ObjectKey{
+			Name:      resourceName,
+			Namespace: r.ExecutionNamespace,
+		}, probe); authErr == nil {
+			logger.Info("Collision PipelineRun NotFound was informer-cache lag; authoritative read found it",
+				"name", resourceName)
+			return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, probe, logger)
+		}
+	}
+	return ctrl.Result{}, fmt.Errorf("colliding PipelineRun %s/%s not found after AlreadyExists: %w", r.ExecutionNamespace, resourceName, getErr)
+}
+
+// resolveCollidingPipelineRun classifies a verified-existing colliding
+// PipelineRun: adoption when it belongs to this WFE, terminal-retained
+// replacement when retention is on, Deduplicated for a foreign owner, and
+// Unknown for an unlabeled collision. Extracted from HandleAlreadyExists
+// (#2796) so the authoritative cache-lag re-read reuses the same
+// classification.
+func (r *WorkflowExecutionReconciler) resolveCollidingPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, existingPR *tektonv1.PipelineRun, logger logr.Logger) (ctrl.Result, error) {
 
 	if pipelineRunOwnedByWFE(existingPR, wfe) {
 		return r.adoptExistingPipelineRun(ctx, wfe, resourceName, logger)
@@ -99,12 +158,14 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 
 	retainFailedExecutions, _ := r.FailedExecutionRetentionConfig()
 	if retainFailedExecutions {
-		result, replaced, replaceErr := r.replaceFailedPipelineRun(ctx, wfe, resourceName, existingPR, logger)
-		if replaceErr != nil {
-			return ctrl.Result{}, replaceErr
-		}
-		if replaced {
-			return result, nil
+		// handled=true means the collision is fully resolved here — either a
+		// replacement was created or the WFE was terminally marked — so the
+		// caller must return immediately and never fall through to the
+		// Deduplicated classification below (#2792: a terminal
+		// ConfigurationError must not be overwritten by MarkFailedAsDeduplicated).
+		result, handled, replaceErr := r.replaceFailedPipelineRun(ctx, wfe, resourceName, existingPR, logger)
+		if handled || replaceErr != nil {
+			return result, replaceErr
 		}
 	}
 
@@ -147,7 +208,11 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 		if err := r.PhaseManager.TransitionTo(wfe, wephase.Running); err != nil {
 			return fmt.Errorf("failed to transition to Running in HandleAlreadyExists: %w", err)
 		}
-		wfe.Status.StartTime = &now
+		// #2796 (CodeRabbit 7BAR7L): preserve the recorded start time
+		// across adoption retries for the same backend.
+		if wfe.Status.StartTime == nil {
+			wfe.Status.StartTime = &now
+		}
 		wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: resourceName}
 		weconditions.SetExecutionCreated(wfe, true, weconditions.ReasonExecutionCreated,
 			fmt.Sprintf("PipelineRun %s already exists (race condition)", resourceName))
@@ -164,6 +229,9 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 }
 
 func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, existingPR *tektonv1.PipelineRun, logger logr.Logger) (ctrl.Result, bool, error) {
+	// The bool is "handled": true means the collision is fully resolved here
+	// (replacement created or WFE terminally marked) and the caller must
+	// return immediately (#2792).
 	if !pipelineRunFailed(existingPR) {
 		return ctrl.Result{}, false, nil
 	}
@@ -181,8 +249,23 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 	}
 
 	logger.Info("Replacing terminal retained PipelineRun", "name", resourceName, "owner", ownerNamespace+"/"+ownerName)
+	return r.createReplacementPipelineRun(ctx, wfe, existingPR)
+}
+
+// createReplacementPipelineRun deletes the terminal retained PipelineRun and
+// creates its replacement for the WFE (extracted from
+// replaceFailedPipelineRun per the lint complexity threshold).
+func (r *WorkflowExecutionReconciler) createReplacementPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, existingPR *tektonv1.PipelineRun) (ctrl.Result, bool, error) {
 	executionClient, clientErr := r.executionClientFor(ctx, wfe.Spec.ClusterID)
 	if clientErr != nil {
+		// #2792 (DD-AF-022): the WFE carries dispatch evidence
+		// (ConditionExecutionCreationAttempted — this lane is only reached
+		// after a prior create), so the fleet-disabled class requeues at the
+		// bounded cadence; handled=true stops the caller before the
+		// Deduplicated classification so the terminal mark is never applied.
+		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, true, nil
+		}
 		return ctrl.Result{}, false, fmt.Errorf("get execution client for terminal PipelineRun replacement: %w", clientErr)
 	}
 	if deleteErr := executionClient.Delete(ctx, existingPR); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
@@ -203,9 +286,31 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 		if apierrors.IsAlreadyExists(createErr) {
 			return ctrl.Result{RequeueAfter: time.Second}, true, nil
 		}
+		// #2792 (DD-AF-022): dispatch evidence exists (this lane follows a
+		// prior create attempt), so the fleet-disabled class requeues like
+		// the sibling sites — on fleet restoration the existence probe
+		// resolves the collision and the WFE recovers.
+		if errors.Is(createErr, fleet.ErrFleetDisabled) {
+			return ctrl.Result{RequeueAfter: configWaitFleetRestored}, true, nil
+		}
 		return ctrl.Result{}, false, fmt.Errorf("create replacement PipelineRun: %w", createErr)
 	}
 	return ctrl.Result{RequeueAfter: 10 * time.Second}, true, nil
+}
+
+// markFleetDisabled terminally fails the WFE for the permanent
+// fleet-disabled mismatch class (fleet.ErrFleetDisabled, #2792/DD-AF-022).
+// handled=false means err is a different class the caller must handle;
+// handled=true with a non-nil error means the terminal marking itself
+// failed.
+func (r *WorkflowExecutionReconciler) markFleetDisabled(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, err error) (bool, error) {
+	if !errors.Is(err, fleet.ErrFleetDisabled) {
+		return false, nil
+	}
+	if markErr := r.MarkFailedWithReason(ctx, wfe, "ConfigurationError", err.Error()); markErr != nil {
+		return true, fmt.Errorf("mark WFE failed for fleet-disabled execution: %w", markErr)
+	}
+	return true, nil
 }
 
 func (r *WorkflowExecutionReconciler) replacementCreateOptions(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) (weexecutor.CreateOptions, error) {

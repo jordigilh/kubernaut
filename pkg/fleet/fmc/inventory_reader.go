@@ -131,6 +131,13 @@ func (r *InventoryReader) List(ctx context.Context, filters inventory.Filters) (
 	if err != nil {
 		return inventory.StateOnly(inventory.StateUnavailable), err
 	}
+	// The FMC projection serves fleet clusters only: the empty identity is
+	// the hub (DD-AF-022 v2) and is never a valid FMC query, so it stays a
+	// caller error here even though Filters.Normalize now accepts it for
+	// hub-local Console reads.
+	if normalized.ClusterID == "" {
+		return inventory.StateOnly(inventory.StateUnavailable), fmt.Errorf("%w: cluster_id is required", inventory.ErrInvalidFilter)
+	}
 	// DD-FLEET-017 D2.5b: a page is read under one proof, but its header and
 	// records are two calls. A commit landing between them supersedes the proof
 	// and the page fails closed. Re-resolve once, after a short pause, so an

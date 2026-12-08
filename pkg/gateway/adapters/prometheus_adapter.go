@@ -132,13 +132,19 @@ func (a *PrometheusAdapter) SetReaderFactory(rf readerFactory) {
 }
 
 // resolverForCluster returns the appropriate owner resolver for the given clusterID.
-// In local mode (no readerFactory), alert cluster attribution is ignored and
-// the local resolver is always used. In Fleet mode, an explicit registered
-// clusterID is required and every resolver is created through the MCP Gateway.
+// In local mode (no readerFactory), only the empty hub identity uses the
+// local resolver — an alert carrying any other cluster attribution
+// (including a fleet cluster named "local") fails closed rather than
+// fingerprinting hub-cluster objects for a fleet-cluster alert (#2792,
+// DD-AF-022 v2). In Fleet mode, an explicit registered clusterID is
+// required and every resolver is created through the MCP Gateway.
 // On error, it returns an error rather than selecting the local resolver.
 func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID string) (types.OwnerResolver, error) {
 	if a.readerFactory == nil {
-		return a.ownerResolver, nil
+		if clusterID == "" {
+			return a.ownerResolver, nil
+		}
+		return nil, fmt.Errorf("alert carries cluster attribution %q but fleet mode is disabled; refusing hub-cluster owner resolution for a fleet-cluster alert", clusterID)
 	}
 	if clusterID == "" {
 		return nil, errors.New("cluster ID required when fleet mode is enabled")
@@ -154,7 +160,9 @@ func (a *PrometheusAdapter) resolverForCluster(ctx context.Context, clusterID st
 
 // effectiveClusterID returns the cluster identity that may cross the Gateway
 // boundary. Local mode intentionally discards alert-provided attribution;
-// Fleet mode preserves the validated registered identity.
+// Fleet mode preserves the validated registered identity — including a
+// fleet cluster legitimately named "local", which is an ordinary fleet ID
+// under the empty-identity hub contract (#2792, DD-AF-022 v2).
 func (a *PrometheusAdapter) effectiveClusterID(clusterID string) string {
 	if a.readerFactory == nil {
 		return ""

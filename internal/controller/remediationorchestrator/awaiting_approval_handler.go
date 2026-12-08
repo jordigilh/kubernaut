@@ -33,6 +33,7 @@ import (
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	sharedclock "github.com/jordigilh/kubernaut/pkg/clock"
 	"github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
+	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/config"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/metrics"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/override"
@@ -242,7 +243,21 @@ func (h *AwaitingApprovalHandler) handleApproved(ctx context.Context, rr *remedi
 		}
 	}
 
-	preHash := h.capturePostApprovalHash(ctx, rr, ai, rar.Spec.TargetContext, logger)
+	preHash, hashErr := h.capturePostApprovalHash(ctx, rr, ai, rar.Spec.TargetContext, logger)
+	if hashErr != nil {
+		// #2792 (DD-AF-022): the permanent fleet-disabled mismatch must not
+		// be swallowed — an approved fleet-routed target on a fleet-disabled
+		// deployment fails the RR instead of executing without a
+		// pre-remediation hash (mirrors the direct analyzing path's terminal
+		// treatment of the same class).
+		logger.Error(hashErr, "Cannot capture pre-remediation hash for approved fleet-routed target")
+		h.callbacks.RecordEvent(rr, "Warning", "RemediationFailed", hashErr.Error())
+		result, err := h.callbacks.TransitionToFailed(ctx, rr, remediationv1.FailurePhaseApproval, hashErr)
+		if err != nil {
+			return phase.TransitionIntent{}, err
+		}
+		return resultToIntent(result, "fleet reader unavailable for approved target"), nil
+	}
 	return h.createApprovedWorkflowExecution(ctx, rr, rar, resolvedAI, preHash, logger)
 }
 
@@ -376,11 +391,14 @@ func (h *AwaitingApprovalHandler) failUnsafeApproval(ctx context.Context, rr *re
 }
 
 // capturePostApprovalHash captures the pre-remediation resource hash after
-// approval. All failure modes here are non-fatal (best-effort): a failed or
-// degraded capture is logged/recorded but does not block WFE creation.
+// approval. Failure modes here are non-fatal (best-effort): a failed or
+// degraded capture is logged/recorded but does not block WFE creation —
+// except the permanent fleet-disabled mismatch (#2792, DD-AF-022), which is
+// returned so the caller stops before WFE creation instead of executing an
+// approved fleet-routed target without a pre-remediation hash.
 // Extracted from handleApproved per GO-ANTIPATTERN-AUDIT-2026-07-01 Wave 2
 // (issue #1520).
-func (h *AwaitingApprovalHandler) capturePostApprovalHash(ctx context.Context, rr *remediationv1.RemediationRequest, ai *aianalysisv1.AIAnalysis, target *remediationv1.ApprovalTargetContext, logger logr.Logger) string {
+func (h *AwaitingApprovalHandler) capturePostApprovalHash(ctx context.Context, rr *remediationv1.RemediationRequest, ai *aianalysisv1.AIAnalysis, target *remediationv1.ApprovalTargetContext, logger logr.Logger) (string, error) {
 	targetRR := rr.DeepCopy()
 	targetRR.Spec.TargetResource = target.SignalTarget
 	targetRR.Spec.ClusterID = target.SignalClusterID
@@ -388,6 +406,9 @@ func (h *AwaitingApprovalHandler) capturePostApprovalHash(ctx context.Context, r
 	preHash, degradedReason, hashErr := h.callbacks.CapturePreRemediationHash(
 		ctx, remTarget.Kind, remTarget.Name, remTarget.Namespace, target.SignalClusterID)
 	if hashErr != nil {
+		if errors.Is(hashErr, fleet.ErrFleetDisabled) {
+			return "", hashErr
+		}
 		logger.Error(hashErr, "Failed to capture pre-remediation hash after approval (non-fatal)")
 	}
 	if degradedReason != "" {
@@ -402,7 +423,7 @@ func (h *AwaitingApprovalHandler) capturePostApprovalHash(ctx context.Context, r
 			logger.Error(err, "Failed to persist pre-remediation hash (non-fatal)")
 		}
 	}
-	return preHash
+	return preHash, nil
 }
 
 // checkApprovalTargetBusy checks whether the approval target resource is

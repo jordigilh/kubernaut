@@ -30,7 +30,7 @@ import (
 	metadatafake "k8s.io/client-go/metadata/fake"
 )
 
-var policyReadTestResourceID = inventory.CanonicalResourceID(scope.ResourceIdentity{ClusterID: "local", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "payments", Name: "checkout"})
+var policyReadTestResourceID = inventory.CanonicalResourceID(scope.ResourceIdentity{ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "payments", Name: "checkout"})
 
 type policyReadAuditRecorder struct {
 	events []*audit.Event
@@ -51,7 +51,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{LocalInventory: &inventoryStub{page: page}, Authorizer: allowAuthorizer{}})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.State).To(Equal(inventory.StateEmpty))
 		Expect(result.Items).To(BeEmpty())
@@ -61,7 +61,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{LocalInventory: &inventoryStub{page: page}, Authorizer: allowAuthorizer{}})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 		Expect(result.State).To(Equal(inventory.StateUnavailable))
@@ -188,7 +188,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		observedAt := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
 		resource := inventory.Resource{
 			ID:         policyReadTestResourceID,
-			ClusterID:  "local",
+			ClusterID:  "",
 			Group:      "apps",
 			Version:    "v1",
 			Kind:       "Deployment",
@@ -252,7 +252,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice", Groups: []string{"sre"}}, inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice", Groups: []string{"sre"}}, inventory.Filters{ClusterID: ""})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.State).To(Equal(inventory.StateSuccess))
 		Expect(result.Items).To(HaveLen(1))
@@ -278,7 +278,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		observedAt := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
 		resource := inventory.Resource{
 			ID:         policyReadTestResourceID,
-			ClusterID:  "local",
+			ClusterID:  "",
 			Group:      "apps",
 			Version:    "v1",
 			Kind:       "Deployment",
@@ -313,7 +313,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: ""})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.State).To(Equal(inventory.StateSuccess))
@@ -331,7 +331,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateStale))
 		Expect(result.State).To(Equal(inventory.StateStale))
@@ -343,7 +343,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{LocalInventory: reader, Authorizer: allowAuthorizer{}})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.ListInventory(context.Background(), identity, inventory.Filters{ClusterID: "local"})
+		_, err = svc.ListInventory(context.Background(), identity, inventory.Filters{ClusterID: ""})
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateForbidden))
 		Expect(reader.listCalls).To(Equal(0))
@@ -360,7 +360,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"}, resourceID)
+		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""}, resourceID)
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 	})
@@ -370,14 +370,14 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		authorizer := &targetAuthorizer{err: errors.New("subject access review unavailable")}
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{
 			LocalInventory: &inventoryStub{resource: inventory.Resource{
-				ID: resourceID, ClusterID: "local", Group: "apps", Version: "v1", Kind: "Deployment",
+				ID: resourceID, ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment",
 				Namespace: "payments", Name: "checkout", Scope: inventory.Scope{Included: true},
 			}},
 			Authorizer: authorizer,
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"}, resourceID)
+		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""}, resourceID)
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 		Expect(authorizer.target.Resource).To(Equal("deployments"))
@@ -387,14 +387,14 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		resourceID := policyReadTestResourceID
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{
 			LocalInventory: &inventoryStub{resource: inventory.Resource{
-				ID: resourceID, ClusterID: "local", Group: "apps", Version: "v1", Kind: "Deployment",
+				ID: resourceID, ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment",
 				Namespace: "payments", Name: "checkout", Scope: inventory.Scope{Included: true},
 			}},
 			Authorizer: &targetAuthorizer{},
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"}, resourceID)
+		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""}, resourceID)
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateNotFound))
 	})
@@ -404,14 +404,14 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		authorizer := &targetAuthorizer{allowed: true}
 		svc, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{
 			LocalInventory: &inventoryStub{resource: inventory.Resource{
-				ID: resourceID, ClusterID: "local", Version: "v1", Kind: "ConfigMap",
+				ID: resourceID, ClusterID: "", Version: "v1", Kind: "ConfigMap",
 				Namespace: "payments", Name: "checkout", Scope: inventory.Scope{Included: true},
 			}},
 			Authorizer: authorizer,
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"}, resourceID)
+		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""}, resourceID)
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 		Expect(authorizer.calls).To(BeZero())
@@ -420,7 +420,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 	It("IT-AF-2584-006 [BR-AI-085, FedRAMP SI-10]: returns a state-only failure when runtime policy metadata is unavailable", func() {
 		resource := inventory.Resource{
 			ID:        policyReadTestResourceID,
-			ClusterID: "local", Group: "apps", Version: "v1", Kind: "Deployment",
+			ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment",
 			Namespace: "payments", Name: "checkout",
 			Scope: inventory.Scope{Included: true},
 		}
@@ -436,7 +436,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 		Expect(result.State).To(Equal(inventory.StateUnavailable))
@@ -469,7 +469,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		filters := inventory.Filters{ClusterID: "local", Limit: 1}
+		filters := inventory.Filters{ClusterID: "", Limit: 1}
 		first, err := svc.ListPolicyScope(context.Background(), user("alice", false), filters)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(first.Items).To(HaveLen(1))
@@ -480,20 +480,20 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		Expect(repeated.Items).To(HaveLen(1))
 		Expect(repeated.Items[0].ID).To(Equal(first.Items[0].ID))
 
-		second, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local", Limit: 1, Cursor: first.NextCursor})
+		second, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "", Limit: 1, Cursor: first.NextCursor})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(second.Items).To(HaveLen(1))
 		Expect(second.Items[0].ID).NotTo(Equal(first.Items[0].ID))
 		Expect(second.NextCursor).To(BeEmpty())
 
 		Expect(first.Items[0].InventoryLink).To(Equal(
-			"/api/v1/console/inventory/managed-resources/" + first.Items[0].ID + "?cluster_id=local"))
+			"/api/v1/console/inventory/managed-resources/" + first.Items[0].ID + "?cluster_id="))
 	})
 
 	It("UT-AF-2584-009 [BR-SECURITY-016, FedRAMP SI-10]: the policy-scope projection exposes only allowlisted fields", func() {
 		observedAt := time.Date(2026, 11, 1, 20, 0, 0, 0, time.UTC)
 		resource := inventory.Resource{
-			ID: policyReadTestResourceID, ClusterID: "local", Group: "apps", Version: "v1",
+			ID: policyReadTestResourceID, ClusterID: "", Group: "apps", Version: "v1",
 			Kind: "Deployment", Namespace: "payments", Name: "checkout",
 			Scope: inventory.Scope{Included: true},
 		}
@@ -514,7 +514,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 		Expect(err).NotTo(HaveOccurred())
 
 		encoded, err := json.Marshal(result)
@@ -551,7 +551,7 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"}, resourceID)
+		_, err = svc.GetInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""}, resourceID)
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
 	})

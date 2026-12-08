@@ -762,9 +762,12 @@ func (r *RoutingEngine) CheckUnmanagedResource(
 ) *BlockingCondition {
 	logger := log.FromContext(ctx)
 
-	clusterCtx := "local"
-	if rr.Spec.ClusterID != "" {
-		clusterCtx = rr.Spec.ClusterID
+	// #2792: log the RR's actual cluster identity. An empty ClusterID is the
+	// CRD contract for the hub cluster; label it explicitly instead of
+	// fabricating the hub-local sentinel as if it were a fleet identity.
+	clusterCtx := rr.Spec.ClusterID
+	if clusterCtx == "" {
+		clusterCtx = "hub (empty cluster id)"
 	}
 
 	managed, err := r.checkScopeForResource(ctx, rr)

@@ -32,9 +32,15 @@ import (
 
 // E2E-FP-2390-005 proves that catalog-declared execution metadata survives the
 // full selection path, while standalone WorkflowExecution dispatch remains on
-// the local Kubernetes client.
+// the hub Kubernetes client. #2792 (DD-AF-022 v2): the catalog conversion
+// DROPS the declared empty clusterId, so the WorkflowExecution's hub identity
+// comes from the RemediationRequest's ClusterID fallback — the signal is
+// hub-local, so the fallback identity is empty; the hub is the target only
+// because the signal itself is hub-local. A catalog-declared *non-empty*
+// fleet cluster ID is preserved by the conversion and fails closed (terminal
+// ConfigurationError) instead of executing against the hub.
 var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
-	It("preserves the declared cluster ID and completes a local Job execution", func() {
+	It("inherits the hub identity through the RemediationRequest fallback and completes a local Job execution", func() {
 		Expect(workflowUUIDs).To(HaveKey("standalone-exec-cluster-id-v1:production"))
 		targetNamespace, ok := fpRemediateNS["standalone-exec-cluster-id"]
 		Expect(ok).To(BeTrue(), "standalone execution cluster test namespace must be provisioned")
@@ -72,12 +78,16 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 
 		// The WorkflowExecution is created only after AA has copied the
 		// catalog-selected execution cluster into the RO snapshot. Assert the
-		// persisted CRD fields rather than relying on controller logs.
+		// persisted CRD fields rather than relying on controller logs. The
+		// closure must only report success once the WFE exists: returning ""
+		// for "not created yet" would let BeEmpty() pass against the zero
+		// value and fail later on a zero-valued we (#2796, CodeRabbit).
 		var we workflowexecutionv1.WorkflowExecution
+		wfeFound := false
 		Eventually(func() string {
 			weList := &workflowexecutionv1.WorkflowExecutionList{}
 			if err := apiReader.List(ctx, weList, client.InNamespace(namespace)); err != nil {
-				return ""
+				return "\x00list-error"
 			}
 			for i := range weList.Items {
 				candidate := &weList.Items[i]
@@ -85,11 +95,14 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 					continue
 				}
 				we = *candidate
+				wfeFound = true
 				return candidate.Spec.ClusterID
 			}
-			return ""
-		}, timeout, interval).Should(Equal("standalone-declared-cluster"),
-			"WorkflowExecution must preserve the catalog-declared cluster ID")
+			return "\x00not-created-yet"
+		}, timeout, interval).Should(BeEmpty(),
+			"WorkflowExecution cluster ID must be empty: the catalog-declared empty clusterId is dropped and the hub-local signal's RemediationRequest fallback applies")
+		Expect(wfeFound).To(BeTrue(),
+			"the assertions below read the matched WorkflowExecution, not a zero value")
 
 		Expect(we.Spec.WorkflowRef.ExecutionEngine).To(Equal("job"))
 		Expect(we.Spec.WorkflowRef.WorkflowName).To(Equal("standalone-exec-cluster-id-v1"))

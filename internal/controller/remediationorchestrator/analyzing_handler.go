@@ -357,6 +357,12 @@ func (h *AnalyzingHandler) capturePreRemediationHashStep(ctx context.Context, rr
 	preHash, degradedReason, hashErr := h.callbacks.CapturePreRemediationHash(
 		ctx, remTarget.Kind, remTarget.Name, remTarget.Namespace, rr.Spec.ClusterID)
 	if hashErr != nil {
+		// Terminal by the pinned #214/#545 contract (UT-ANZ-H-015): after
+		// #545's soft-fail of reader.Get errors, remaining hard errors are
+		// treated as permanent. The #2792 fleet-disabled mismatch
+		// (fleet.ErrFleetDisabled) is the same terminal class; making
+		// transient factory errors retryable here is a deliberate contract
+		// change left to the RO owners (out of #2792 scope — see DD-AF-022).
 		logger.Error(hashErr, "Failed to capture pre-remediation hash (terminal)")
 		if updateErr := helpers.UpdateRemediationRequestStatus(ctx, h.k8sClient, rr, func(rr *remediationv1.RemediationRequest) error {
 			rr.Status.OverallPhase = remediationv1.PhaseFailed

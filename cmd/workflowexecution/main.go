@@ -256,10 +256,23 @@ func run() int {
 	// localClientFactory (pre-fleet behavior).
 	clientFactory, fleetResilientClient := buildClientFactory(ctx, cfg, mgr.GetClient(), setupLog)
 
+	// DD-AUDIT-002 + BR-FLEET-054: flush audit events and close the fleet
+	// MCP client on any exit path (including os.Exit via mgr.Start failure).
+	defer wireShutdownHooks(auditStore, fleetResilientClient, setupLog)()
+
 	// #1553 / ADR-068 / BR-FLEET-054: fail closed on Fleet dependency
 	// unreachability via readyz (pod-wide), instead of the previous
 	// fail-open behavior of only logging an error.
 	fleetGate := wireFleetReadinessGate(ctx, fleetResilientClient, setupLog)
+	// #1553: stop the Fleet readiness gate's probe loop on shutdown.
+	// wireFleetReadinessGate returns nil when no Fleet client exists
+	// (standalone deployments) — (*readiness.Gate).Stop reads g.stopOnce
+	// before any nil check, so guard the defer (#2792 CodeRabbit).
+	defer func() {
+		if fleetGate != nil {
+			fleetGate.Stop()
+		}
+	}()
 
 	// #1985 / BR-AUDIT-005: fail closed on DataStorage unreachability via
 	// /readyz (pod-wide), unconditionally.
@@ -313,14 +326,6 @@ func run() int {
 	// Issue #875: Log level hot-reload via FileWatcher
 	stopLogLevelWatcher := wireLogLevelHotReload(ctx, configPath, atomicLevel, setupLog)
 	defer stopLogLevelWatcher()
-
-	// DD-AUDIT-002 + BR-FLEET-054: flush audit events and close the fleet
-	// MCP client on any exit path (including os.Exit via mgr.Start failure).
-	defer wireShutdownHooks(auditStore, fleetResilientClient, setupLog)()
-	// #1553: stop the Fleet readiness gate's probe loop on shutdown.
-	if fleetGate != nil {
-		defer fleetGate.Stop()
-	}
 
 	setupLog.Info("starting manager")
 	if err := mgr.Start(ctx); err != nil {
@@ -473,6 +478,7 @@ func wireTLS(ctx context.Context, cfg *weconfig.Config, logger logr.Logger, audi
 // what allows /readyz to recover once Fleet comes back. Callers should
 // Close() a non-nil client on shutdown. localClient is pre-built by the
 // caller (independently testable with a fake).
+
 func buildClientFactory(ctx context.Context, cfg *weconfig.Config, localClient client.Client, logger logr.Logger) (weexecutor.ClientFactory, *fleetclient.ResilientClient) {
 	if cfg.Fleet.Endpoint == "" {
 		return weexecutor.NewLocalClientFactory(localClient), nil

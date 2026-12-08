@@ -32,7 +32,7 @@ var _ = Describe("BR-SCOPE-001: local inventory projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 10})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 10})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.State).To(Equal(inventory.StateSuccess))
 		Expect(page.ObservedAt).To(Equal(observedAt))
@@ -69,19 +69,19 @@ var _ = Describe("BR-SCOPE-001: local inventory projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page1, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 1})
+		page1, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 1})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page1.State).To(Equal(inventory.StateSuccess))
 		Expect(page1.Items).To(HaveLen(1))
 		Expect(page1.NextCursor).NotTo(BeEmpty())
 
-		page2, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 1, Cursor: page1.NextCursor})
+		page2, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 1, Cursor: page1.NextCursor})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page2.Items).To(HaveLen(1))
 		Expect(page2.Items[0].Name).NotTo(Equal(page1.Items[0].Name))
 		Expect(page2.NextCursor).To(BeEmpty())
 
-		resource, err := reader.Get(context.Background(), "local", page1.Items[0].ID)
+		resource, err := reader.Get(context.Background(), "", page1.Items[0].ID)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(resource.ID).To(Equal(page1.Items[0].ID))
 	})
@@ -110,7 +110,7 @@ var _ = Describe("BR-SCOPE-001: local inventory projection", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "local", Limit: 10})
+		page, err := reader.List(context.Background(), inventory.Filters{ClusterID: "", Limit: 10})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(page.Items).To(HaveLen(2))
 

@@ -56,9 +56,16 @@ func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.Effectiven
 
 // failAssessment transitions the EA to PhaseFailed for unrecoverable conditions (#573).
 // Unlike completeAssessment (which uses PhaseCompleted), this sets PhaseFailed and
-// reason "unrecoverable". The RO handles PhaseFailed in trackEffectivenessStatus.
-func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) (ctrl.Result, error) {
+// reason "unrecoverable". conditionReason names the failure class in the EA
+// condition (e.g. "ValidationFailed" for spec defects, "FleetReaderUnavailable"
+// for the #2792 fleet-disabled mismatch) so the condition does not mislabel
+// the actual failure class.
+func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason, conditionReason string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
+
+	if conditionReason == "" {
+		conditionReason = "ValidationFailed"
+	}
 
 	now := metav1.Now()
 	ea.Status.Phase = eav1.PhaseFailed
@@ -66,7 +73,17 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 	ea.Status.AssessmentReason = eav1.AssessmentReasonUnrecoverable
 	ea.Status.Message = fmt.Sprintf("Assessment failed: %s", reason)
 
-	conditions.SetCondition(ea, conditions.ConditionAssessmentComplete, metav1.ConditionFalse, "ValidationFailed", ea.Status.Message)
+	conditions.SetCondition(ea, conditions.ConditionAssessmentComplete, metav1.ConditionFalse, conditionReason, ea.Status.Message)
+
+	// BR-EM-012: If the EA was in active decay monitoring (AlertDecayRetries > 0),
+	// resolve the AlertDecayDetected condition on any terminal transition —
+	// including this failure transition (#2792 note): later reconciles stop at
+	// the terminal-state guard and can no longer clear it.
+	if ea.Status.Components.AlertDecayRetries > 0 {
+		conditions.SetCondition(ea, conditions.ConditionAlertDecayDetected,
+			metav1.ConditionFalse, conditions.ReasonDecayResolved,
+			"Alert decay monitoring ended: assessment failed")
+	}
 
 	if err := r.Status().Update(ctx, ea); err != nil {
 		logger.Error(err, "Failed to update EA to Failed",

@@ -213,6 +213,10 @@ func (t *SelectWorkflowTool) runEnrichment(ctx context.Context, input SelectWork
 	if err != nil {
 		return err
 	}
+	// #2792 (DD-AF-022 v2): only the empty identity is the hub — enrichment
+	// runs against the hub with no fleet overlay. Every non-empty clusterID
+	// (including a fleet cluster named "local") is a fleet identity that
+	// requires an overlay.
 	if clusterID != "" {
 		if t.fleetOverlayResolver == nil {
 			return fmt.Errorf("resolve fleet overlay for cluster %q: resolver unavailable", clusterID)

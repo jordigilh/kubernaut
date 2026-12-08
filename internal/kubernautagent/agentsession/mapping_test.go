@@ -166,6 +166,24 @@ var _ = Describe("MapSpecToSignal — BR-AA-KA-065.2", func() {
 
 			Expect(sc.ClusterID).To(Equal("remote-cluster"))
 		})
+
+		It("UT-KA-2792-003 [#2792, AC-4]: keeps the legacy local sentinel as an ordinary fleet name; only the default placeholder maps to empty", func() {
+			// DD-AF-022 v2: the hub is the empty identity; a ClusterName of
+			// "local" is an ordinary fleet cluster name and promotes into
+			// ClusterID unchanged (a fleet cluster named "local" is
+			// legitimate). Only the "default" display placeholder still maps
+			// to the empty hub identity.
+			spec := agentsessionv1.AgentSessionSpec{
+				SignalName:  "PodPending",
+				Severity:    "warning",
+				ClusterName: "local",
+			}
+
+			sc := agentsession.MapSpecToSignal(spec)
+
+			Expect(sc.ClusterID).To(Equal("local"),
+				"the legacy local sentinel is a fleet name, not the hub identity")
+		})
 	})
 })
 

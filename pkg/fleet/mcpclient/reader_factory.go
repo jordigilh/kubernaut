@@ -97,6 +97,11 @@ func ResolveSession(static *mcp.ClientSession, provider SessionProvider) (*mcp.C
 }
 
 func (f *mcpReaderFactory) ReaderFor(ctx context.Context, clusterID string) (client.Reader, error) {
+	// The empty identity is the hub cluster (issue #2792, DD-AF-022 v2):
+	// resolve it with the local client, never through the gateway — the
+	// gateway lane cannot reach the hub and an unprefixed tool call would be
+	// ambiguous. Every non-empty identity (including a fleet cluster named
+	// "local") routes through the gateway.
 	if clusterID == "" {
 		return f.localClient, nil
 	}

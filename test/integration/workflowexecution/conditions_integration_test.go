@@ -420,8 +420,11 @@ var _ = Describe("Conditions Integration", Label("integration", "conditions"), f
 			// 6. Verify all expected conditions are present
 			updated := &workflowexecutionv1alpha1.WorkflowExecution{}
 			Expect(k8sClient.Get(ctx, key, updated)).To(Succeed())
-			Expect(updated.Status.Conditions).To(HaveLen(5),
-				"Complete lifecycle should have 5 conditions: Created, Running, Complete, AuditRecorded, Ready")
+			// #2792: ExecutionCreationAttempted is persisted durably before
+			// executor Create (deletion-safeguard evidence), adding a sixth
+			// condition to the successful lifecycle.
+			Expect(updated.Status.Conditions).To(HaveLen(6),
+				"Complete lifecycle should have 6 conditions: CreationAttempted, Created, Running, Complete, AuditRecorded, Ready")
 
 			// Verify all conditions are True (success scenario)
 			Expect(weconditions.IsConditionTrue(updated, weconditions.ConditionExecutionCreated)).To(BeTrue())

@@ -62,17 +62,52 @@ var _ = Describe("UT-WE-054-CF: ClientFactory", func() {
 			Expect(client).ToNot(BeNil())
 		})
 
-		It("UT-WE-2378-001: should use local client for non-empty clusterID when fleet is not configured", func() {
+		It("UT-WE-2378-001: fails closed for a non-hub clusterID in standalone mode (#2792)", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewLocalClientFactory(localClient)
 
 			execClient, err := factory.ClientFor(ctx, "prod-east")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(execClient).To(BeIdenticalTo(localClient))
+			Expect(err).To(HaveOccurred(),
+				"a fleet-routed workflow must never execute against the hub cluster in standalone mode")
+			Expect(err.Error()).To(ContainSubstring("prod-east"))
+			Expect(execClient).To(BeNil())
+		})
+
+		It("UT-WE-2792-001 [#2792, AC-4]: fails closed for the legacy local sentinel in standalone mode — only the empty identity is the hub", func() {
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			factory := executor.NewLocalClientFactory(localClient)
+
+			execClient, err := factory.ClientFor(ctx, "local")
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
+			Expect(err.Error()).To(ContainSubstring("local"))
+			Expect(execClient).To(BeNil())
 		})
 	})
 
 	Context("MCPClientFactory", func() {
+		It("UT-WE-2792-002 [#2792, AC-4]: resolves only the empty identity with the local client; the legacy local sentinel takes the gateway lane", func() {
+			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
+			// No session and no provider: any gateway-lane resolution fails
+			// with "MCP session not available". Only the empty identity (the
+			// hub, DD-AF-022 v2) short-circuits to the local client; the
+			// legacy "local" sentinel is a fleet identity like any other.
+			factory := executor.NewMCPClientFactory(localClient, nil)
+
+			execClient, err := factory.ClientFor(ctx, "")
+			Expect(err).ToNot(HaveOccurred(),
+				"the empty hub identity must never consult the gateway lane")
+			Expect(execClient).To(BeIdenticalTo(localClient))
+
+			_, err = factory.ClientFor(ctx, "local")
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
+
+			_, err = factory.ClientFor(ctx, "prod-east")
+			Expect(err).To(HaveOccurred(),
+				"a fleet cluster identity still requires the gateway lane (control assertion)")
+		})
+
 		It("UT-WE-054-CF-003: should return local client for empty clusterID", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewMCPClientFactory(localClient, nil)

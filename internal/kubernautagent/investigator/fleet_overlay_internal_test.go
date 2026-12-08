@@ -223,6 +223,44 @@ var _ = Describe("UT-KA-FLEET-028 [AU-3, GA Readiness Dim. 12]: prescopeFleetOve
 				"this is the expected, unchanged zero-regression path, not a degraded one")
 	})
 
+	It("UT-KA-2792-001 [#2792, AC-4]: fails closed for the legacy local sentinel with a nil resolver — only the empty identity is the hub", func() {
+		store := &fleetOverlayRecordingAuditStore{}
+		inv := &Investigator{
+			logger:               logr.Discard(),
+			auditStore:           store,
+			fleetOverlayResolver: nil,
+		}
+
+		_, err := inv.prescopeFleetOverlay(context.Background(), "local", "corr-hub-sentinel-1")
+
+		Expect(err).To(HaveOccurred(),
+			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2): "+
+				"a fleet-targeted investigation fails closed when no overlay resolver is configured")
+		Expect(err.Error()).To(ContainSubstring("local"))
+		Expect(store.events).To(HaveLen(1),
+			"the fail-closed outcome must be auditable, not silent")
+	})
+
+	It("UT-KA-2792-002 [#2792, AC-4]: resolves a fleet overlay for the legacy local sentinel like any fleet identity", func() {
+		store := &fleetOverlayRecordingAuditStore{}
+		resolver := &fleetOverlayCountingResolver{}
+		inv := &Investigator{
+			logger:               logr.Discard(),
+			auditStore:           store,
+			fleetOverlayResolver: resolver,
+		}
+
+		got, err := inv.prescopeFleetOverlay(context.Background(), "local", "corr-hub-sentinel-2")
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(resolver.calls).To(Equal(1),
+			"a gateway registration named 'local' is an ordinary fleet cluster and its overlay must be resolved")
+		Expect(store.events).To(BeEmpty())
+		_, hasOverlay := FleetOverlayFromContext(got)
+		Expect(hasOverlay).To(BeTrue(),
+			"the returned context must carry the fleet overlay resolved for the fleet identity")
+	})
+
 	It("fails closed and emits the pre-existing EventTypeFleetOverlayFailed (not Unavailable) when a real resolver errors", func() {
 		store := &fleetOverlayRecordingAuditStore{}
 		inv := &Investigator{

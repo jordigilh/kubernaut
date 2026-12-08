@@ -54,7 +54,7 @@ var _ = Describe("BR-AI-085 / BR-SCOPE-001: declared P0 source-state evidence (#
 		}
 		done := make(chan outcome, 1)
 		go func() {
-			result, readErr := svc.ListPolicyScope(ctx, user("alice", false), inventory.Filters{ClusterID: "local"})
+			result, readErr := svc.ListPolicyScope(ctx, user("alice", false), inventory.Filters{ClusterID: ""})
 			done <- outcome{result: result, err: readErr}
 		}()
 
@@ -92,7 +92,7 @@ var _ = Describe("BR-AI-085 / BR-SCOPE-001: declared P0 source-state evidence (#
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
@@ -131,7 +131,7 @@ var _ = Describe("BR-AI-085 / BR-SCOPE-001: declared P0 source-state evidence (#
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		result, err := svc.ListPolicyScope(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))
@@ -159,7 +159,7 @@ func policyScopePage() inventory.Page {
 		Completeness: inventory.CompletenessComplete,
 		Items: []inventory.Resource{{
 			ID:        policyReadTestResourceID,
-			ClusterID: "local",
+			ClusterID: "",
 			Group:     "apps",
 			Version:   "v1",
 			Kind:      "Deployment",

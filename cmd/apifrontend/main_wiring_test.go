@@ -1973,7 +1973,7 @@ func TestBuildRouterConfig_ConsolePolicyReadHandler_Wired(t *testing.T) {
 		t.Fatal("IT-AF-2584-001: ConsolePolicyReadHandler must be wired")
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local", http.NoBody)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code == http.StatusNotFound {

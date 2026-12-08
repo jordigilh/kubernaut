@@ -65,6 +65,7 @@ import (
 	"github.com/jordigilh/kubernaut/internal/controller/signalprocessing"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	spaudit "github.com/jordigilh/kubernaut/pkg/signalprocessing/audit"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/classifier"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
@@ -72,6 +73,7 @@ import (
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
 	spstatus "github.com/jordigilh/kubernaut/pkg/signalprocessing/status"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
+	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
 	"github.com/jordigilh/kubernaut/test/shared/helpers"
 	"github.com/jordigilh/kubernaut/test/shared/integration"
 )
@@ -488,6 +490,25 @@ proactive_signal_mappings:
 		5*time.Minute, // Cache TTL for namespace lookups
 	)
 	sharedK8sEnricher = k8sEnricher // BR-FLEET-003 (#1511): exposed for IT-SP-1511-002
+	// #2792 (DD-AF-022): a fleet-cluster signal fails closed without a
+	// reader factory. The classification specs (IT-SP-1511-001a/002a/b)
+	// exercise the registry dimension of a fleet-configured deployment, so
+	// wire the PRODUCTION mcpclient reader factory against an in-process
+	// mock MCP gateway (CodeRabbit no-mocks policy: the routing component is
+	// real; the gateway is an endpoint double). "unregistered-cluster" is
+	// gateway-registered but absent from the specs' classification
+	// StubClusterQuerier — the production semantics of the SI-10 dimension
+	// (classification unknown, reads still routable).
+	spMockGateway := mockgw.NewMockGateway(
+		mockgw.WithMultiCluster("prod-east-1", "unregistered-cluster"),
+	)
+	spMCPClient, mcpErr := mcpclient.New(ctx, spMockGateway.URL())
+	Expect(mcpErr).ToNot(HaveOccurred())
+	DeferCleanup(func() {
+		_ = spMCPClient.Close()
+		spMockGateway.Close()
+	})
+	k8sEnricher.SetReaderFactory(mcpclient.NewMCPReaderFactory(k8sManager.GetClient(), spMCPClient.Session()))
 
 	// Initialize StatusManager (DD-PERF-001: Atomic Status Updates)
 	// SP-CACHE-001: Pass APIReader to bypass cache for fresh refetches

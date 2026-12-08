@@ -68,7 +68,7 @@ var _ = Describe("BR-API-001 / BR-SCOPE-001: production AF router local projecti
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local&limit=1", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=&limit=1", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -88,7 +88,7 @@ var _ = Describe("BR-API-001 / BR-SCOPE-001: production AF router local projecti
 			Completeness: inventory.CompletenessComplete,
 		}
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: page})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=local", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 

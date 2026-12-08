@@ -70,7 +70,7 @@ var _ = Describe("PrometheusAdapter — Fleet remote owner chain (P1)", func() {
 				"local signal must not have ClusterID")
 		})
 
-		It("UT-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse ignores common cluster attribution", func() {
+		It("UT-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse fails closed for a common cluster attribution — including the legacy local sentinel", func() {
 			localResolver := &stubOwnerResolver{
 				ownerKind: "Deployment",
 				ownerName: "local-nginx",
@@ -79,17 +79,18 @@ var _ = Describe("PrometheusAdapter — Fleet remote owner chain (P1)", func() {
 
 			localSignal, err := adapter.Parse(ctx, buildAlertPayload(""))
 			Expect(err).ToNot(HaveOccurred())
+			Expect(localSignal.ClusterID).To(BeEmpty(),
+				"a genuinely un-attributed signal keeps local semantics")
 
-			clusteredSignal, err := adapter.Parse(ctx, buildAlertPayload("local"))
-			Expect(err).ToNot(HaveOccurred(),
-				"local mode must not attempt remote resolution for a common cluster label")
-			Expect(clusteredSignal).ToNot(BeNil())
-			Expect(clusteredSignal.ClusterID).To(BeEmpty(),
-				"local mode must discard common cluster attribution")
-			Expect(clusteredSignal.Fingerprint).To(Equal(localSignal.Fingerprint),
-				"local cluster attribution must not change local deduplication identity")
-			Expect(clusteredSignal.Resource.Name).To(Equal("local-nginx"),
-				"local mode must resolve ownership with the local owner resolver")
+			// DD-AF-022 v2: the legacy "local" sentinel is an ordinary fleet
+			// identity — a local-mode deployment fails closed for it like any
+			// other cluster attribution, never silently fingerprinting hub
+			// objects for a fleet-cluster alert.
+			_, err = adapter.Parse(ctx, buildAlertPayload("local"))
+			Expect(err).To(HaveOccurred(),
+				"local mode must fail closed for a common cluster label, including the legacy local sentinel")
+			Expect(err.Error()).To(ContainSubstring("local"))
+			Expect(err.Error()).To(ContainSubstring("refusing hub-cluster owner resolution"))
 		})
 
 		It("UT-GW-2394-001 [AC-4, SI-10]: fleet Parse rejects signals without cluster attribution", func() {
@@ -265,17 +266,56 @@ var _ = Describe("PrometheusAdapter — Fleet remote owner chain (P1)", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(localSignals).To(HaveLen(1))
 
-			clusteredSignals, err := adapter.ParseBatch(ctx, buildAlertPayloadWithPerAlertCluster("", "local"))
-			Expect(err).ToNot(HaveOccurred(),
-				"local mode must not attempt remote resolution for a per-alert cluster label")
-			Expect(clusteredSignals).To(HaveLen(1))
-			Expect(clusteredSignals[0].ClusterID).To(BeEmpty(),
-				"local mode must discard per-alert cluster attribution")
-			Expect(clusteredSignals[0].Fingerprint).To(Equal(localSignals[0].Fingerprint),
-				"local cluster attribution must not change local batch deduplication identity")
-			Expect(clusteredSignals[0].Resource.Name).To(Equal("local-nginx"),
-				"local mode must resolve ownership with the local owner resolver")
+			// DD-AF-022 v2: the legacy "local" sentinel is an ordinary fleet
+			// identity — local mode fails closed for it like any other
+			// per-alert cluster attribution.
+			_, err = adapter.ParseBatch(ctx, buildAlertPayloadWithPerAlertCluster("", "local"))
+			Expect(err).To(HaveOccurred(),
+				"local mode must fail closed for a per-alert cluster label, including the legacy local sentinel")
+			Expect(err.Error()).To(ContainSubstring("local"))
+			Expect(err.Error()).To(ContainSubstring("refusing hub-cluster owner resolution"))
 		})
+	})
+
+	It("UT-GW-2792-001 [BR-INTEGRATION-065, AC-4, #2792]: local mode fails closed for a non-hub cluster attribution instead of fingerprinting hub objects", func() {
+		localResolver := &stubOwnerResolver{
+			ownerKind: "Deployment",
+			ownerName: "local-nginx",
+		}
+		adapter := adapters.NewPrometheusAdapter(localResolver, nil, logr.Discard())
+
+		_, err := adapter.Parse(ctx, buildAlertPayload("prod-east"))
+		Expect(err).To(HaveOccurred(),
+			"a fleet-cluster alert must not be owner-resolved against the hub cluster in local mode")
+		Expect(err.Error()).To(ContainSubstring("prod-east"))
+	})
+
+	It("UT-GW-2792-002 [BR-INTEGRATION-065, AC-4, #2792]: empty resolves local, the legacy local sentinel is fleet", func() {
+		localResolver := &stubOwnerResolver{
+			ownerKind: "Deployment",
+			ownerName: "local-nginx",
+		}
+
+		// Local mode (no reader factory): the empty identity is the hub and
+		// resolves with the local resolver (DD-AF-022 v2).
+		localAdapter := adapters.NewPrometheusAdapter(localResolver, nil, logr.Discard())
+		signal, err := localAdapter.Parse(ctx, buildAlertPayload(""))
+		Expect(err).ToNot(HaveOccurred(),
+			"the empty identity is the hub and resolves with the local resolver")
+		Expect(signal.Resource.Name).To(Equal("local-nginx"))
+		Expect(signal.ClusterID).To(BeEmpty())
+
+		// Fleet mode: the legacy "local" sentinel is an ordinary fleet
+		// identity — it routes through the reader factory and fails closed
+		// when no such cluster is registered, never falling back to the hub.
+		fleetAdapter := adapters.NewPrometheusAdapter(localResolver, registry, logr.Discard())
+		fleetAdapter.SetReaderFactory(&fleettest.StubReaderFactory{
+			Readers: map[string]client.Reader{}, // no fleet reader for any ID
+		})
+		_, err = fleetAdapter.Parse(ctx, buildAlertPayload("local"))
+		Expect(err).To(HaveOccurred(),
+			"the legacy local sentinel is a fleet identity in fleet mode and must not fall back to the hub resolver")
+		Expect(err.Error()).To(ContainSubstring("local"))
 	})
 
 	// Issue #2362: AlertManager groups by alertname by default, so `cluster`

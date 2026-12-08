@@ -20,7 +20,7 @@ var _ = Describe("BR-SECURITY-016: bounded local list authorization", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = service.ListInventory(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: "local"})
+		_, err = service.ListInventory(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: ""})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(authorizer.targets).NotTo(BeEmpty())

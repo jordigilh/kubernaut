@@ -18,9 +18,18 @@ package fleet
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
+
+// ErrFleetDisabled reports a permanent configuration mismatch: a fleet-routed
+// target/read on a deployment with no fleet reader factory configured
+// (#2792, DD-AF-022). It is terminal for the owning request; transient
+// factory errors (dead sessions, gateway blips) are a different class and
+// must stay retryable.
+var ErrFleetDisabled = errors.New("no fleet reader factory configured")
 
 // ReaderFactory abstracts how client.Reader instances are obtained based on
 // ClusterID. When ClusterID is empty, the local K8s client is returned.
@@ -47,12 +56,20 @@ type localReaderFactory struct {
 	localClient client.Reader
 }
 
-// NewLocalReaderFactory creates a ReaderFactory that always returns the local
-// client regardless of ClusterID. Used when MCP Gateway is not configured.
+// NewLocalReaderFactory creates a ReaderFactory for local-only deployments
+// (MCP Gateway not configured). It returns the local client only for the
+// empty ClusterID — the hub identity under the final model (DD-AF-022 v2);
+// any other cluster identity (including a fleet cluster named "local") fails
+// closed — a local-only deployment must never silently answer a fleet cluster
+// identity with the hub client (issue #2792, DD-AF-022).
 func NewLocalReaderFactory(localClient client.Reader) ReaderFactory {
 	return &localReaderFactory{localClient: localClient}
 }
 
-func (f *localReaderFactory) ReaderFor(_ context.Context, _ string) (client.Reader, error) {
-	return f.localClient, nil
+func (f *localReaderFactory) ReaderFor(_ context.Context, clusterID string) (client.Reader, error) {
+	if clusterID == "" {
+		return f.localClient, nil
+	}
+	return nil, fmt.Errorf("cluster %q is not available in local-only mode (no MCP Gateway configured); "+
+		"only the hub cluster (empty cluster id) is readable", clusterID)
 }

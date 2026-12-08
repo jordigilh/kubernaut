@@ -255,6 +255,9 @@ func (a *AnsibleExecutor) Create(
 	// independent, confirmed blockers -- see DD-FLEET-007 for the full
 	// evidence and rationale. Fail closed here, before any AWX/AAP
 	// interaction, rather than silently executing against the hub cluster.
+	// Only the empty identity is the hub (#2792, DD-AF-022 v2); every
+	// non-empty identity — including a fleet cluster named "local" — is a
+	// fleet identity and not executable here.
 	if wfe.Spec.ClusterID != "" {
 		return nil, fmt.Errorf(
 			"ansible engine does not support remote execution: cannot target cluster %q (see DD-FLEET-007)",

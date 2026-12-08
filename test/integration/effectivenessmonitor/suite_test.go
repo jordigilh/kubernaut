@@ -68,7 +68,9 @@ import (
 	emaudit "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/audit"
 	emclient "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/client"
 	emmetrics "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/metrics"
+	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
+	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
 
 	// Import audit infrastructure (ADR-032)
 	"github.com/jordigilh/kubernaut/pkg/audit"
@@ -371,6 +373,26 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 		return c
 	}())
 	reconciler.SetRESTMapper(k8sManager.GetRESTMapper())
+	// #2792 (DD-AF-022): a fleet-routed EA fails closed without a reader
+	// factory. The fleet-scoped specs (IT-EM-2274-*) exercise the Prom/AM
+	// query-scoping dimension of a fleet-configured deployment, so wire the
+	// PRODUCTION mcpclient reader factory against an in-process mock MCP
+	// gateway (CodeRabbit no-mocks policy: the routing component is real;
+	// the gateway is an endpoint double, the policy's sanctioned exception).
+	// WithEmptyResourcesList reproduces the real kube-mcp-server's zero-match
+	// List shape, matching the empty reads these specs ran with before
+	// #2792 — their assertions are about Prom/AM query scoping, not pod data.
+	emMockGateway := mockgw.NewMockGateway(
+		mockgw.WithMultiCluster("remote-cluster"),
+		mockgw.WithEmptyResourcesList(),
+	)
+	emMCPClient, mcpErr := mcpclient.New(ctx, emMockGateway.URL())
+	Expect(mcpErr).ToNot(HaveOccurred())
+	DeferCleanup(func() {
+		_ = emMCPClient.Close()
+		emMockGateway.Close()
+	})
+	reconciler.SetReaderFactory(mcpclient.NewMCPReaderFactory(k8sManager.GetClient(), emMCPClient.Session()))
 	err = reconciler.SetupWithManager(k8sManager)
 	Expect(err).ToNot(HaveOccurred())
 
