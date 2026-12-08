@@ -369,7 +369,7 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 | FedRAMP SI-10 | Input validation: the hub is the empty identity only; every non-empty identity is fleet-routed and fails closed when fleet access is unavailable (no silent fallback to a default identity) |
 | FedRAMP AU-2/AU-3 | A fleet cluster's reads can no longer be misattributed as hub-local audit traffic (empty identity = hub, unambiguously) |
 | SOC2 CC7.2 | Fail-closed outcomes are observable (requeue events, terminal marks with the true cause, audit events) |
-| OWASP ASVS 5.1/4.1 | Input validation: no default-identity aliasing; a stale sentinel emitter gets ordinary fleet routing and an explicit failure, never a silent hub fallback |
+| OWASP ASVS 5.1/4.1 | Input validation: no default-identity aliasing; a stale sentinel emitter gets ordinary fleet routing — succeeding only if an accessible fleet cluster named `local` exists, and failing explicitly when the identity is unroutable or fleet access is unavailable — never a silent hub fallback |
 
 ## Testing evidence
 
