@@ -3,8 +3,13 @@ kind: RemediationWorkflow
 metadata:
   name: standalone-exec-cluster-id-v1
 spec:
-  # E2E-FP-2378-001: standalone mode must ignore this catalog-declared ID
-  # while still preserving it in the WorkflowExecution spec.
+  # E2E-FP-2378-001: standalone mode must not execute against a
+  # catalog-declared fleet cluster. The catalog conversion DROPS this
+  # declared empty value, so the WorkflowExecution's cluster identity comes
+  # from the RemediationRequest's ClusterID fallback (empty for a
+  # hub-local signal). A declared NON-EMPTY fleet ID is preserved by the
+  # conversion and terminal-fails as ConfigurationError in standalone
+  # mode (#2796, CodeRabbit).
   version: "1.0.0"
   description:
     what: "Increases memory limits for a workload with a declared execution cluster"

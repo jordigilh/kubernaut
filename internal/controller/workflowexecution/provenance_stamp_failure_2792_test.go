@@ -41,6 +41,7 @@ import (
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
+	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 )
 
 // UT-WE-2792-013 pins the stamp-failure fail-startup contract of the
@@ -338,3 +339,128 @@ var _ = Describe("Provenance pass request deadlines and stamp identity (#2796)",
 		Expect(completed).To(BeFalse())
 	})
 })
+
+// UT-WE-2792-018 pins the probe-path deadline and conservative-stamp contract
+// of the startup provenance pass (#2796, CodeRabbit 7A1GB0): a client-
+// acquisition or backend-probe request deadline FAILS the pass (a stamp after
+// an unanswered request would let the pass succeed without proving the
+// backend absent), while non-deadline probe errors keep the conservative
+// ProbeFailedAtStartup stamp. Every variant runs instantly: the fakes return
+// DeadlineExceeded-wrapping errors, which callWithPassDeadline translates to
+// the sentinel without waiting out the 30s bound.
+var _ = Describe("Provenance pass probe deadlines and conservative stamps (#2796)", func() {
+	var (
+		ctx      context.Context
+		cancel   context.CancelFunc
+		schemeSR *runtime.Scheme
+	)
+
+	BeforeEach(func() {
+		ctx, cancel = context.WithCancel(context.Background())
+		DeferCleanup(cancel)
+		schemeSR = runtime.NewScheme()
+		Expect(clientgoscheme.AddToScheme(schemeSR)).To(Succeed())
+		Expect(workflowexecutionv1alpha1.AddToScheme(schemeSR)).To(Succeed())
+	})
+
+	newProbeWFE := func(name string) *workflowexecutionv1alpha1.WorkflowExecution {
+		return &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "kubernaut-system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/web-" + name,
+				ClusterID:      "prod-east",
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{
+					WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "tekton"},
+				},
+			},
+		}
+	}
+
+	// stubProbeExecutorClient is an ExecutorClient whose Get returns the
+	// configured error (the pass only ever Get:s through it).
+	stubProbeExecutorClient := func(getErr error) weexecutor.ExecutorClient {
+		return &stubExecutorClient{getErr: getErr}
+	}
+
+	classify := func(factory weexecutor.ClientFactory, wfe *workflowexecutionv1alpha1.WorkflowExecution) (provenanceOutcome, string, error) {
+		return provenanceOutcomeForWFE(ctx, nil, factory, "kubernaut-execution", wfe, logr.Discard())
+	}
+
+	It("UT-WE-2792-018a [#2792, BR-FLEET-054, AC-4]: a client-acquisition request deadline fails the classification, never a stamp", func() {
+		factory := &stubPassClientFactory{clientForErr: fmt.Errorf("gateway discovery hung: %w", context.DeadlineExceeded)}
+		outcome, _, err := classify(factory, newProbeWFE("wfe-018a"))
+		Expect(err).To(HaveOccurred(),
+			"fleet-mode ClientFor performs gateway discovery (ListTools): an unanswered request must fail the pass, not stamp conservatively")
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(err, &sentinel)).To(BeTrue())
+		Expect(sentinel.Op).To(ContainSubstring("acquire probe client"),
+			"the error must be attributed to client acquisition")
+		Expect(outcome).To(Equal(provenanceSkip))
+	})
+
+	It("UT-WE-2792-018b [#2792, BR-FLEET-054, AC-4]: a backend-probe request deadline fails the classification, never a stamp", func() {
+		factory := &stubPassClientFactory{client: stubProbeExecutorClient(fmt.Errorf("probe hung: %w", context.DeadlineExceeded))}
+		outcome, _, err := classify(factory, newProbeWFE("wfe-018b"))
+		Expect(err).To(HaveOccurred(),
+			"a probe the API server accepted but never answered must fail the pass: a successful stamp would let the pass succeed without proving the backend absent")
+		var sentinel *PassRequestDeadlineError
+		Expect(errors.As(err, &sentinel)).To(BeTrue())
+		Expect(sentinel.Op).To(ContainSubstring("probe backend"),
+			"the error must be attributed to the backend probe")
+		Expect(outcome).To(Equal(provenanceSkip))
+	})
+
+	It("UT-WE-2792-018c [#2792, BR-FLEET-054, AC-4]: a non-deadline probe error keeps the conservative ProbeFailedAtStartup stamp", func() {
+		factory := &stubPassClientFactory{client: stubProbeExecutorClient(errors.New("connection reset by peer"))}
+		outcome, reason, err := classify(factory, newProbeWFE("wfe-018c"))
+		Expect(err).NotTo(HaveOccurred(),
+			"a transient probe error is not a pass failure: the conservative stamp converts terminal-marking into a bounded requeue")
+		Expect(outcome).To(Equal(provenanceStamp))
+		Expect(reason).To(Equal("ProbeFailedAtStartup"))
+	})
+
+	It("UT-WE-2792-018d [#2792, BR-FLEET-054, AC-4]: a non-deadline client-acquisition error keeps the conservative ProbeFailedAtStartup stamp", func() {
+		factory := &stubPassClientFactory{clientForErr: errors.New("gateway session expired")}
+		outcome, reason, err := classify(factory, newProbeWFE("wfe-018d"))
+		Expect(err).NotTo(HaveOccurred(),
+			"a transient gateway/session error is not a pass failure: the conservative stamp resolves once the gateway returns")
+		Expect(outcome).To(Equal(provenanceStamp))
+		Expect(reason).To(Equal("ProbeFailedAtStartup"))
+	})
+})
+
+// stubPassClientFactory is a ClientFactory whose ClientFor returns the
+// configured client or error (UT-WE-2792-018 test seam).
+type stubPassClientFactory struct {
+	client       weexecutor.ExecutorClient
+	clientForErr error
+}
+
+func (f *stubPassClientFactory) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
+	if f.clientForErr != nil {
+		return nil, f.clientForErr
+	}
+	return f.client, nil
+}
+
+// stubExecutorClient is an ExecutorClient returning a configured error from
+// every call (UT-WE-2792-018 test seam; the pass only Get:s through it).
+type stubExecutorClient struct {
+	getErr error
+}
+
+func (c *stubExecutorClient) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return c.getErr
+}
+
+func (c *stubExecutorClient) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
+	return c.getErr
+}
+
+func (c *stubExecutorClient) Create(_ context.Context, _ client.Object, _ ...client.CreateOption) error {
+	return c.getErr
+}
+
+func (c *stubExecutorClient) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
+	return c.getErr
+}

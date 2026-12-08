@@ -32,12 +32,15 @@ import (
 
 // E2E-FP-2390-005 proves that catalog-declared execution metadata survives the
 // full selection path, while standalone WorkflowExecution dispatch remains on
-// the hub Kubernetes client. #2792 (DD-AF-022): the declared ID is the
-// reserved hub-local sentinel — a catalog-declared *fleet* cluster ID is
-// preserved the same way but fails closed (terminal ConfigurationError)
-// instead of executing against the hub.
+// the hub Kubernetes client. #2792 (DD-AF-022 v2): the catalog conversion
+// DROPS the declared empty clusterId, so the WorkflowExecution's hub identity
+// comes from the RemediationRequest's ClusterID fallback — the signal is
+// hub-local, so the fallback identity is empty; the hub is the target only
+// because the signal itself is hub-local. A catalog-declared *non-empty*
+// fleet cluster ID is preserved by the conversion and fails closed (terminal
+// ConfigurationError) instead of executing against the hub.
 var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
-	It("preserves the declared hub-local cluster ID and completes a local Job execution", func() {
+	It("inherits the hub identity through the RemediationRequest fallback and completes a local Job execution", func() {
 		Expect(workflowUUIDs).To(HaveKey("standalone-exec-cluster-id-v1:production"))
 		targetNamespace, ok := fpRemediateNS["standalone-exec-cluster-id"]
 		Expect(ok).To(BeTrue(), "standalone execution cluster test namespace must be provisioned")
@@ -97,7 +100,7 @@ var _ = Describe("Standalone catalog execution cluster [BR-FLEET-054]", func() {
 			}
 			return "\x00not-created-yet"
 		}, timeout, interval).Should(BeEmpty(),
-			"WorkflowExecution must preserve the catalog-declared empty (hub) cluster ID")
+			"WorkflowExecution cluster ID must be empty: the catalog-declared empty clusterId is dropped and the hub-local signal's RemediationRequest fallback applies")
 		Expect(wfeFound).To(BeTrue(),
 			"the assertions below read the matched WorkflowExecution, not a zero value")
 

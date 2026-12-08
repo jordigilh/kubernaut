@@ -39,8 +39,10 @@ registry/read path.
    is the empty identity, no CRD name can collide with it, so no wire-level
    reservation is needed; a fleet cluster legitimately named `local` is an
    ordinary fleet cluster. `registry.ReservedHubClusterID` survives only as
-   the internal canonical-ID hash salt (Decision 5) and for the legacy
-   GW/KA ingestion normalization of pre-convention emitters.
+   the internal canonical-ID hash salt (Decision 5); no GW/KA ingestion
+   normalization of the sentinel exists — KA preserves `local` as an
+   ordinary fleet name and the Gateway routes it as a fleet identity (see
+   the testing-evidence section).
 2. **Fail-closed reservation.** The wire-level reservation (registry
    extractor rejection of `local`-named registrations, clusterread 400s) is
    **removed** per Decision 1 — with the hub as the empty identity there is
@@ -301,17 +303,22 @@ discriminator. The Tekton collision lane's own transient-read-error branch
 as issue #2806.
 
 **Pass request deadlines (#2796, CodeRabbit 7A1GB0).** Every API request the
-pass issues (List pages, backend probes, stamp reads and writes) runs under
-a 30s per-request timeout. A child deadline that fires while the pass
+pass issues (List pages, client acquisition — fleet-mode `ClientFor`
+performs gateway discovery — backend probes, stamp reads and writes) runs
+under a 30s per-request timeout. A child deadline that fires while the pass
 context is alive becomes `PassRequestDeadlineError`, whose chain
 deliberately does NOT wrap `context.DeadlineExceeded`: main classifies it as
 a startup refusal (exit 1) and the elected re-pass as a failure (manager
 stop), never as shutdown — a misclassified one would leave the pending-lane
 gate closed with the manager running as leader and no error recorded.
 Parent-context shutdown keeps the raw ctx error (shutdown-interrupted
-classification). Probe deadlines degrade to the conservative
-`ProbeFailedAtStartup` stamp, matching the pass's existing transient-error
-treatment.
+classification). Probe and client-acquisition deadlines propagate as pass
+failures (CodeRabbit 7A1GB0 round 2): a stamp after an unanswered request
+would let the pass succeed without proving the backend absent, and an
+unbounded `ClientFor` discovery call (ListTools against a nonresponsive
+gateway) would block the pass. Non-deadline probe and acquisition errors
+keep the conservative `ProbeFailedAtStartup` stamp, matching the pass's
+existing transient-error treatment.
 
 **A fleet cluster named `local` (owner decision: no name reservations).**
 The wire contract has no reserved names (Decision 1). Internally, however,
@@ -341,12 +348,15 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 - **Reserve the name in CRD validation.** Rejected: the gateway CRDs are
   managed by the external MCP Gateway; kubernaut does not own their admission.
 - **Fail the whole registry sync when one colliding registration appears.**
-  Rejected at the extractor level: rejecting the single colliding entry
-  (error log, never registered) keeps the rest of the fleet readable while the
-  colliding cluster is never served. The clusterread list does fail closed on
-  a colliding snapshot as defense in depth, because a `RegistrySource` that
-  presents a colliding record indicates a broken/sealed source, matching its
-  existing all-or-nothing contract.
+  Superseded by the v2 identity model (Decisions 1–2): with the hub as the
+  empty identity there is nothing to collide with, so no reservation ships
+  and a cluster named `local` is served as an ordinary fleet cluster
+  (IT-AF-2792-001; UT-FLEET-2792-005, UT-FLEET-RF-005). The historical v1
+  design — the extractor rejecting the single colliding entry (error log,
+  never registered) while the rest of the fleet stayed readable, and the
+  clusterread list failing closed on a colliding snapshot as defense in
+  depth — was removed together with the reservation; neither rejection
+  path exists in the shipped contract.
 - **Migrate canonical resource IDs off the sentinel.** Rejected: see Decision
   5.
 
@@ -363,17 +373,22 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 
 ## Testing evidence
 
-- `UT-FLEET-2792-001..004` — registry extractor: no reservation, the
-  sentinel is an ordinary fleet name (v2 semantics; the historical
-  rejection assertions were inverted with the identity-model change).
+- No-reservation identity model (v2): a cluster named `local` is served as
+  an ordinary fleet cluster — `IT-AF-2792-001` (clusterread serves it
+  through the ordinary fleet lane), `UT-FLEET-2792-005` / `UT-FLEET-RF-005`
+  (reader factories fail closed for every non-empty identity rather than
+  rejecting the name). The registry extractor carries no sentinel
+  special-case by construction.
 - `UT-AF-2792-001/002` — clusterread exact-read and list behavior under the
   empty-identity hub contract.
 - `UT-AF-2792-003..005` — persisted history attribution contract (empty =
   hub, non-empty never coerced, canonical-ID join preserved).
 - `UT-FLEET-RF-002` / `UT-FLEET-RF-005` (inverted) — local reader factory
   fail-close for every non-empty identity, sentinel included.
-- `UT-EM-2792-001..004` — effectiveness monitor nil-factory fail-close and
-  reserved-sentinel hub reads.
+- `UT-EM-2792-001..004` — effectiveness monitor `ReaderFor`: the hub reader
+  only for the empty identity; fail-close for the legacy local sentinel (an
+  ordinary fleet identity) and for any fleet identity when no reader factory
+  is configured; delegation to the configured factory for fleet identities.
 - `UT-RO-2792-001..003` — remediation orchestrator hash-capture nil-factory
   fail-close.
 - `UT-SP-2792-001/002` — SP enricher fleet-signal fail-close; only the
@@ -385,9 +400,10 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 - `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
   MCP/local reader and WFE client factories: the gateway lane is required
   for every non-empty identity (sentinel included; UT-WE-2378-001/002 and
-  the IT counterpart assert the inverted fail-close contract). `UT-WE-2792-004` pins the ansible sentinel exemption
-  (DD-FLEET-007's remote-execution rejection applies to fleet identities
-  only), and `UT-WE-2792-005/006/007` pin the pending-lane terminal
+  the IT counterpart assert the inverted fail-close contract). `UT-WE-2792-004`
+  rejects the legacy local sentinel as a fleet identity — DD-FLEET-007's
+  remote-execution rejection applies to it like any fleet identity; only the
+  empty identity is hub-executable — and `UT-WE-2792-005/006/007` pin the pending-lane terminal
   ConfigurationError: the pending existence checks (Job and Tekton) and the
   collision-lane execution-client entry points classify
   `fleet.ErrFleetDisabled` via `markFleetDisabled`, and the terminal outcome
@@ -418,6 +434,11 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   parent-shutdown passthrough, prompt return instead of burning the stamp
   retry budget, the elected re-pass treats the sentinel as a failure) and
   stamp identity (a recreated same-name WFE receives no stamp).
+- `UT-WE-2792-018a-d` (#2796) — probe-path deadlines and conservative
+  stamps: a client-acquisition or backend-probe request deadline fails the
+  classification (never a stamp — the pass must not succeed while a request
+  went unanswered), while non-deadline probe and acquisition errors keep the
+  conservative `ProbeFailedAtStartup` stamp.
 - `UT-WE-2792-017a-d` (#2796) — the externally-deleted confirmation
   contract: hub informer-lag NotFound disproven by the authoritative read,
   confirmed hub absence terminal-marks after the started-audit retry, a
@@ -433,5 +454,9 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 - The EM and SP integration suites route remote reads through the
   production `mcpclient` factory against an in-process mock MCP gateway
   (CodeRabbit no-mocks policy: real routing component, endpoint double).
-- `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion normalization:
-  the sentinel maps to the empty hub identity before persistence.
+- `UT-KA-2792-003`, `UT-GW-2792-002` (extended) — ingestion carries no
+  sentinel normalization: KA keeps `local` as an ordinary fleet cluster name
+  (only the `default` display placeholder maps to the empty hub identity),
+  and the Gateway treats the sentinel as a fleet identity (empty resolves
+  local; the fleet-mode sentinel routes through the reader factory and
+  fails closed).

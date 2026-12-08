@@ -54,6 +54,10 @@ import (
 //     gateway/session error → stamp ConditionExecutionProvenanceUnknown
 //     (backend-may-exist: the WFE is never terminal-marked on the
 //     fleet-disabled class, and finalization keeps both safeguards).
+//   - a probe or client-acquisition request deadline (*PassRequestDeadlineError)
+//     → fails the pass (and startup): a stamp after an unanswered request
+//     would let the pass succeed without proving the backend absent
+//     (#2796, CodeRabbit 7A1GB0).
 //   - per-WFE resource-name resolution errors (e.g. legacy Job WFEs without
 //     a RemediationRequestRef UID) → skip and log: the reconcile lane
 //     surfaces the same error per WFE and must not brick startup.
@@ -108,6 +112,14 @@ func RunStartupProvenancePass(
 	if err != nil {
 		return fmt.Errorf("startup provenance pass client: %w", err)
 	}
+	pass := startupProvenancePass{
+		hubClient:          hubClient,
+		clientFactory:      clientFactory,
+		directClient:       directClient,
+		executionNamespace: executionNamespace,
+		sleep:              sleep,
+		logger:             logger,
+	}
 
 	// Unfiltered paginated List scoped to the controller namespace (matching
 	// the namespace-restricted WFE watch), filtered client-side: CRDs do not
@@ -126,25 +138,12 @@ func RunStartupProvenancePass(
 			return fmt.Errorf("startup provenance pass list: %w", err)
 		}
 		for i := range list.Items {
-			wfe := &list.Items[i]
-			outcome, reason := provenanceOutcomeForWFE(ctx, hubClient, clientFactory, executionNamespace, wfe, logger)
-			switch outcome {
-			case provenanceSkip:
-				skipped++
-			case provenanceNoStamp:
-				// Backend-less: nothing to do.
-			default:
-				// #2792 (CodeRabbit): a WFE that should be stamped but
-				// cannot be is exactly the upgrade window this pass closes —
-				// skipping it would silently re-open the window (the WFE
-				// could later be terminal-marked and its cleanup skipped).
-				// Fail the pass (and startup) instead; the UT-WE-2792-005
-				// hazard baseline documents why.
-				if stampErr := stampProvenanceUnknown(ctx, directClient, wfe, reason, sleep); stampErr != nil {
-					return fmt.Errorf("startup provenance pass stamp %s/%s: %w", wfe.Namespace, wfe.Name, stampErr)
-				}
-				stamped++
+			stampedDelta, skippedDelta, wfeErr := pass.processListedWFE(ctx, &list.Items[i])
+			if wfeErr != nil {
+				return wfeErr
 			}
+			stamped += stampedDelta
+			skipped += skippedDelta
 		}
 		continueToken = list.Continue
 		if continueToken == "" {
@@ -156,6 +155,54 @@ func RunStartupProvenancePass(
 	return nil
 }
 
+// startupProvenancePass carries the pass's per-replica dependencies so the
+// per-WFE step stays within the cognitive-complexity and argument-count
+// bounds (#2796).
+type startupProvenancePass struct {
+	hubClient          client.Client
+	clientFactory      weexecutor.ClientFactory
+	directClient       client.Client
+	executionNamespace string
+	sleep              func(ctx context.Context, d time.Duration) error
+	logger             logr.Logger
+}
+
+// processListedWFE runs the pass's per-WFE step: classify the WFE, then
+// stamp it when the classification demands. It reports 1/0 deltas for the
+// pass's stamped and skipped counters; a returned error fails the pass
+// (probe/client-acquisition deadline or stamp failure).
+func (p *startupProvenancePass) processListedWFE(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+) (stampedDelta, skippedDelta int, err error) {
+	outcome, reason, outcomeErr := provenanceOutcomeForWFE(ctx, p.hubClient, p.clientFactory, p.executionNamespace, wfe, p.logger)
+	if outcomeErr != nil {
+		// A probe or client-acquisition request deadline: fail the
+		// pass (and startup) — main and the elected re-pass classify
+		// the sentinel as a refusal, never as shutdown (#2796,
+		// CodeRabbit 7A1GB0).
+		return 0, 0, fmt.Errorf("startup provenance pass probe %s/%s: %w", wfe.Namespace, wfe.Name, outcomeErr)
+	}
+	switch outcome {
+	case provenanceSkip:
+		return 0, 1, nil
+	case provenanceNoStamp:
+		// Backend-less: nothing to do.
+		return 0, 0, nil
+	default:
+		// #2792 (CodeRabbit): a WFE that should be stamped but
+		// cannot be is exactly the upgrade window this pass closes —
+		// skipping it would silently re-open the window (the WFE
+		// could later be terminal-marked and its cleanup skipped).
+		// Fail the pass (and startup) instead; the UT-WE-2792-005
+		// hazard baseline documents why.
+		if stampErr := stampProvenanceUnknown(ctx, p.directClient, wfe, reason, p.sleep); stampErr != nil {
+			return 0, 0, fmt.Errorf("startup provenance pass stamp %s/%s: %w", wfe.Namespace, wfe.Name, stampErr)
+		}
+		return 1, 0, nil
+	}
+}
+
 type provenanceOutcome int
 
 const (
@@ -165,10 +212,11 @@ const (
 )
 
 // provenancePassRequestTimeout bounds each individual API request the pass
-// issues (List pages, backend probes, stamp reads and writes). Without it, a
-// request the API server accepts but never answers blocks the pass until
-// shutdown — before the manager starts, with no health checks registered
-// (CodeRabbit #2796).
+// issues (List pages, client acquisition — fleet-mode ClientFor performs
+// gateway discovery — backend probes, stamp reads and writes). Without it, a
+// request the API server or gateway accepts but never answers blocks the
+// pass until shutdown — before the manager starts, with no health checks
+// registered (CodeRabbit #2796).
 const provenancePassRequestTimeout = 30 * time.Second
 
 // PassRequestDeadlineError reports that a single pass request exceeded its
@@ -212,22 +260,40 @@ func callWithPassDeadline(ctx context.Context, timeout time.Duration, op string,
 
 // acquireProbeClient resolves the client to probe one WFE's backend with:
 // hub identities probe through the uncached hubClient; remote identities
-// through the ClientFactory. Returns (nil, outcome, reason) when the
-// classification is already decided (fleet-disabled or transient stamp).
+// through the ClientFactory — itself under the pass's per-request deadline,
+// because fleet-mode ClientFor performs gateway discovery (ListTools) that a
+// nonresponsive gateway can block indefinitely (#2796, CodeRabbit 7A1GB0).
+// Returns (nil, outcome, reason, nil) when the classification is already
+// decided (fleet-disabled or transient stamp), and a non-nil error only for
+// a request deadline, which fails the pass.
 func acquireProbeClient(
 	ctx context.Context,
 	hubClient client.Client,
 	clientFactory weexecutor.ClientFactory,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
 	logger logr.Logger,
-) (weexecutor.ExecutorClient, provenanceOutcome, string) {
+) (weexecutor.ExecutorClient, provenanceOutcome, string, error) {
 	if wfe.Spec.ClusterID == "" {
-		return hubClient, provenanceNoStamp, ""
+		return hubClient, provenanceNoStamp, "", nil
 	}
-	factoryClient, clientErr := clientFactory.ClientFor(ctx, wfe.Spec.ClusterID)
+	var factoryClient weexecutor.ExecutorClient
+	clientErr := callWithPassDeadline(ctx, provenancePassRequestTimeout, "acquire probe client for "+wfe.Spec.ClusterID, func(ctx context.Context) error {
+		var err error
+		factoryClient, err = clientFactory.ClientFor(ctx, wfe.Spec.ClusterID)
+		return err
+	})
 	if clientErr != nil {
+		var deadlineErr *PassRequestDeadlineError
+		if errors.As(clientErr, &deadlineErr) {
+			// Client acquisition is itself a pass request: its deadline
+			// fails the pass (and startup), never a conservative stamp —
+			// a successful stamp after an unanswered request would let
+			// the pass succeed without proving the backend absent
+			// (#2796, CodeRabbit 7A1GB0).
+			return nil, provenanceSkip, "", clientErr
+		}
 		if errors.Is(clientErr, fleet.ErrFleetDisabled) {
-			return nil, provenanceStamp, "FleetDisabledAtStartup"
+			return nil, provenanceStamp, "FleetDisabledAtStartup", nil
 		}
 		// Transient gateway/session error: stamping is conservative (it
 		// only converts terminal-marking into a bounded requeue and
@@ -235,16 +301,20 @@ func acquireProbeClient(
 		// itself must be observable.
 		logger.Error(clientErr, "Startup provenance pass: transient probe failure; stamping conservatively",
 			"wfe", wfe.Name, "namespace", wfe.Namespace, "clusterID", wfe.Spec.ClusterID)
-		return nil, provenanceStamp, "ProbeFailedAtStartup"
+		return nil, provenanceStamp, "ProbeFailedAtStartup", nil
 	}
-	return factoryClient, provenanceNoStamp, ""
+	return factoryClient, provenanceNoStamp, "", nil
 }
 
 // provenanceOutcomeForWFE classifies one WFE for the pass. It performs no
 // writes; the caller owns idempotent stamping. The returned reason names the
 // probe outcome in the stamped condition. Hub identities probe through the
 // uncached hubClient (the cached manager client reads empty informer stores
-// pre-Start); remote identities probe through the ClientFactory.
+// pre-Start); remote identities probe through the ClientFactory. A returned
+// error (a probe or client-acquisition request deadline) FAILS the pass:
+// degrading it to a conservative stamp could let the pass succeed while a
+// request the gateway/API server accepted went unanswered (#2796, CodeRabbit
+// 7A1GB0); non-deadline probe errors keep the conservative stamp.
 func provenanceOutcomeForWFE(
 	ctx context.Context,
 	hubClient client.Client,
@@ -252,24 +322,24 @@ func provenanceOutcomeForWFE(
 	executionNamespace string,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
 	logger logr.Logger,
-) (provenanceOutcome, string) {
+) (provenanceOutcome, string, error) {
 	// The reconcile lane treats an empty phase as Pending (a freshly created
 	// WFE carries no status); the pass must share that view or it would skip
 	// exactly the WFEs it exists to protect.
 	if wfe.Status.Phase != "" && wfe.Status.Phase != workflowexecutionv1alpha1.PhasePending {
-		return provenanceSkip, ""
+		return provenanceSkip, "", nil
 	}
 	if wfe.Status.ExecutionRef != nil ||
 		meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil ||
 		meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) != nil {
-		return provenanceSkip, ""
+		return provenanceSkip, "", nil
 	}
 	// Ansible has no K8s resource to probe: ExecutionRef is its only
 	// idempotency signal, already covered by the evidence check above. The
 	// AWX-launched-but-ref-write-failed window is recorded as accepted risk
 	// in DD-AF-022.
 	if wfe.Spec.WorkflowRef.ExecutionEngine == executionEngineAnsible {
-		return provenanceSkip, ""
+		return provenanceSkip, "", nil
 	}
 	resourceName, resolveErr := resolveExecutionResourceNameForPass(wfe)
 	if resolveErr != nil {
@@ -278,11 +348,17 @@ func provenanceOutcomeForWFE(
 		// brick startup over one malformed WFE.
 		logger.Info("Startup provenance pass: skipping WFE whose execution resource name cannot be resolved",
 			"wfe", wfe.Name, "namespace", wfe.Namespace, "reason", resolveErr.Error())
-		return provenanceSkip, ""
+		return provenanceSkip, "", nil
 	}
-	probeClient, clientOutcome, clientReason := acquireProbeClient(ctx, hubClient, clientFactory, wfe, logger)
+	probeClient, clientOutcome, clientReason, clientErr := acquireProbeClient(ctx, hubClient, clientFactory, wfe, logger)
+	if clientErr != nil {
+		// A client-acquisition request deadline: fail the pass (and
+		// startup) rather than stamping conservatively (#2796, CodeRabbit
+		// 7A1GB0).
+		return provenanceSkip, "", clientErr
+	}
 	if clientOutcome == provenanceStamp {
-		return clientOutcome, clientReason
+		return clientOutcome, clientReason, nil
 	}
 	var probe client.Object
 	switch wfe.Spec.WorkflowRef.ExecutionEngine {
@@ -295,18 +371,27 @@ func provenanceOutcomeForWFE(
 		job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
 		probe = job
 	default:
-		return provenanceSkip, ""
+		return provenanceSkip, "", nil
 	}
 	getErr := callWithPassDeadline(ctx, provenancePassRequestTimeout, "probe backend "+resourceName, func(ctx context.Context) error {
 		return probeClient.Get(ctx, client.ObjectKey{Name: resourceName, Namespace: executionNamespace}, probe)
 	})
 	if getErr != nil {
 		if apierrors.IsNotFound(getErr) {
-			return provenanceNoStamp, ""
+			return provenanceNoStamp, "", nil
 		}
-		return provenanceStamp, "ProbeFailedAtStartup"
+		var deadlineErr *PassRequestDeadlineError
+		if errors.As(getErr, &deadlineErr) {
+			// A backend-probe request deadline fails the pass (and
+			// startup): a successful stamp after an unanswered probe
+			// would let the pass succeed without proving the backend
+			// absent (#2796, CodeRabbit 7A1GB0). Non-deadline probe
+			// errors keep the conservative stamp below.
+			return provenanceSkip, "", getErr
+		}
+		return provenanceStamp, "ProbeFailedAtStartup", nil
 	}
-	return provenanceStamp, "BackendFoundAtStartup"
+	return provenanceStamp, "BackendFoundAtStartup", nil
 }
 
 // resolveExecutionResourceNameForPass mirrors the reconcile lane's name
