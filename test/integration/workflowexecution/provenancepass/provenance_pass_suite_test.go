@@ -25,6 +25,7 @@ package provenancepass_test
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -422,9 +423,10 @@ datastorage:
 		binary.Stdout = &stdout
 		binary.Stderr = &stderr
 		runErr := binary.Run()
-		Expect(runErr).NotTo(BeNil(), "the process must not exit 0: a failed pass refuses startup")
-		exitErr, ok := runErr.(*exec.ExitError)
-		Expect(ok).To(BeTrue(), "the process was signaled or failed to run: %v (stderr: %s)", runErr, stderr.String())
+		Expect(runErr).To(HaveOccurred(), "the process must not exit 0: a failed pass refuses startup")
+		var exitErr *exec.ExitError
+		Expect(errors.As(runErr, &exitErr)).To(BeTrue(),
+			"the process was signaled or failed to run: %v (stderr: %s)", runErr, stderr.String())
 		Expect(exitErr.ExitCode()).To(Equal(1),
 			"run() returns 1 when the provenance pass fails; stderr: %s", stderr.String())
 
