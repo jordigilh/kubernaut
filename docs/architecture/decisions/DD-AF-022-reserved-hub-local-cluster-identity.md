@@ -268,8 +268,11 @@ avoidance.
   (reader factories fail closed for every non-empty identity rather than
   rejecting the name). The registry extractor carries no sentinel
   special-case by construction.
-- `UT-AF-2792-003..005` — persisted history attribution contract (empty =
-  hub, non-empty never coerced, canonical-ID join preserved).
+- `UT-AF-2792-003..006` — persisted history attribution contract (empty =
+  hub, non-empty never coerced, canonical-ID join preserved) and the
+  hub-vs-`local` separation regression: a fleet cluster named `local`
+  produces distinct canonical IDs and distinct history buckets from the
+  hub's for identical resource coordinates.
 - `UT-FLEET-RF-002` / `UT-FLEET-RF-005` (inverted) — local reader factory
   fail-close for every non-empty identity, sentinel included.
 - `UT-EM-2792-001..004` — effectiveness monitor `ReaderFor`: the hub reader

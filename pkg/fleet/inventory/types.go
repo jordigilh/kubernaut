@@ -325,8 +325,7 @@ func ValidateResourceID(resourceID string) error {
 // public canonical ID. It prevents ambiguous tuple encodings and enforces the
 // Kubernetes naming rules needed by the inventory wire contract. An empty
 // ClusterID is the valid hub identity (DD-AF-022 v2) and is permitted; the
-// canonical-ID hashing salts it with the historical hub token so existing
-// hub-local resource IDs remain stable.
+// canonical-ID hashing treats it as the empty identity — no salt, no remap.
 func ValidateResourceIdentity(identity scope.ResourceIdentity) error {
 	if err := validateIdentityValue("cluster_id", identity.ClusterID, false); err != nil {
 		return err
