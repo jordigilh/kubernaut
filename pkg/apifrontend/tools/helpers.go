@@ -145,7 +145,7 @@ func buildForbiddenMsg(msg string) string {
 // creation — the takeover (rr_id-only) path has its own distinct source
 // (a fetched RemediationRequest, not a CreateRRResult) and is not a
 // candidate for this helper.
-func newlyCreatedRRContext(rrID, namespace, kind, name, alertName, clusterID string) *launcher.RRContext {
+func newlyCreatedRRContext(rrID, namespace, kind, name, alertName, clusterID, specSignalName string) *launcher.RRContext {
 	return &launcher.RRContext{
 		RRID:      rrID,
 		Namespace: namespace,
@@ -154,6 +154,9 @@ func newlyCreatedRRContext(rrID, namespace, kind, name, alertName, clusterID str
 		AlertName: alertName,
 		Phase:     "Investigating",
 		ClusterID: clusterID,
+		// #1414: spec.signalName as returned by HandleCreateRR -- the new
+		// RR's on create, the existing RR's on a dedup hit.
+		SignalName: specSignalName,
 	}
 }
 

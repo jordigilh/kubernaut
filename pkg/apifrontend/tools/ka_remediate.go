@@ -141,7 +141,7 @@ func HandleRemediate(ctx context.Context, d *ToolDeps, args *RemediateArgs, user
 		return RemediateResult(result), nil
 	}
 
-	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, result.SignalName, result.ClusterID))
+	launcher.SetRRContextSafe(ctx, newlyCreatedRRContext(result.RRID, args.Namespace, args.Kind, args.Name, result.SignalName, result.ClusterID, result.SignalName))
 
 	return RemediateResult(result), nil
 }

@@ -16,6 +16,10 @@
       "type": "string",
       "description": "Fleet cluster identifier for the RemediationRequest, when applicable (ADR-065)."
     },
+    "signal_name": {
+      "type": "string",
+      "description": "Alert/signal name from the RemediationRequest spec.signalName, server-owned and omitted when unknown (#1414, BR-API-023)."
+    },
     "summary": {
       "type": "string"
     },
