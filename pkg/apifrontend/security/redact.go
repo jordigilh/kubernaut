@@ -1,6 +1,8 @@
 package security
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"strings"
 )
@@ -10,6 +12,16 @@ var sensitiveKeys = []string{
 	"authorization", "bearer", "credential", "cookie",
 	"private_key", "privatekey", "access_key", "accesskey",
 }
+
+// credentialKeyAlternation is the shared credential-key vocabulary for the
+// assignment and header patterns below. Compound OAuth names (access_token,
+// client_secret, …) must precede their shorter prefixes because Go's regexp
+// uses leftmost-first alternation. The patterns deliberately omit a leading
+// \b: '_' is a word character, so \b never fires before the key suffix in
+// compound names like access_token= (review finding on the first #2801
+// pass) — keys suffixed onto larger identifiers (myapp_token=) are
+// over-redacted, which is the safe direction for a redactor.
+const credentialKeyAlternation = `access[-_]?token|refresh[-_]?token|session[-_]?token|api[-_]?token|id[-_]?token|auth[-_]?token|bearer[-_]?token|client[-_]?secret|token|api[-_]?key|apikey|secret|password|passwd|pwd|authorization|bearer|credentials|credential|cookie|private[-_]?key|privatekey|access[-_]?key|accesskey`
 
 var (
 	urlPattern  = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://[^\s"']+`)
@@ -22,19 +34,30 @@ var (
 	base64Secret  = regexp.MustCompile(`[A-Za-z0-9+/]{40,}={0,2}`)
 
 	// credentialAssignPattern matches key=value assignments whose key names
-	// a credential (issue #2801): token=…, api_key=…, client-secret=…, etc.
+	// a credential (issue #2801): token=…, api_key=…, client-secret=…, and
+	// the compound OAuth names (access_token=, client_secret=, …).
 	// Compound keys accept -, _ or no separator; matching is case-insensitive
 	// and the original key text is preserved for diagnostics. Bare "key=" is
 	// deliberately excluded: it false-positives on ordinary assignments
 	// (sort_key=…, key_name=…).
-	credentialAssignPattern = regexp.MustCompile(`(?i)\b(token|api[-_]?key|apikey|secret|password|passwd|pwd|authorization|bearer|credential|credentials|cookie|private[-_]?key|privatekey|access[-_]?key|accesskey)[ \t]*=[ \t]*[^\s,;&"'}\]]+`)
+	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\]]+`)
+
+	// credentialHeaderPattern matches header/colon-form credential text
+	// (issue #2801 review): an endpoint echoing a rejected auth header emits
+	// "X-Auth-Token: <value>", which neither the assignment pattern (=) nor
+	// bearerPattern (literal word "bearer") catches. The value must be at
+	// least 8 token characters to avoid firing on short prose after a colon.
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))[ \t]*:[ \t]*[A-Za-z0-9._~+/=-]{8,}`)
 
 	// basicCredentialPattern matches Basic-credential userinfo echoed
 	// without a URL scheme (user:pass@host). urlPattern only fires on
 	// scheme://…, so scheme-less user:pass@host shapes reached error
 	// surfaces unredacted (issue #2801). Plain user@host addresses have no
-	// colon and do not match.
-	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s:@]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b`)
+	// colon and do not match. The host accepts FQDN, bare IPv4, localhost,
+	// and bracketed IPv6 — ipv4Pattern used to run first and rewrite the
+	// host out from under this pattern, leaking the password (review
+	// finding), so redactCredentialShapes now runs before it.
+	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s:@]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\])`)
 )
 
 const redactedValue = "[REDACTED]"
@@ -58,20 +81,20 @@ func RedactMap(detail map[string]string) map[string]string {
 }
 
 // RedactError strips URLs, file paths, stack traces, and credential-shaped
-// text (token=value assignments, Basic-credential user:pass@host) from error
-// messages. Returns a safe summary suitable for client-facing responses and
-// audit logs.
+// text (token=value assignments, colon-form credential headers,
+// Basic-credential user:pass@host) from error messages. Returns a safe
+// summary suitable for client-facing responses and audit logs.
 func RedactError(err error) string {
 	if err == nil {
 		return ""
 	}
 	msg := err.Error()
 	msg = urlPattern.ReplaceAllString(msg, "[URL_REDACTED]")
-	msg = ipv4Pattern.ReplaceAllString(msg, "[HOST_REDACTED]")
-	msg = pathPattern.ReplaceAllString(msg, "[PATH_REDACTED]")
 	msg = jwtPattern.ReplaceAllString(msg, "[JWT_REDACTED]")
 	msg = bearerPattern.ReplaceAllString(msg, "[BEARER_REDACTED]")
 	msg = redactCredentialShapes(msg)
+	msg = ipv4Pattern.ReplaceAllString(msg, "[HOST_REDACTED]")
+	msg = pathPattern.ReplaceAllString(msg, "[PATH_REDACTED]")
 	if idx := strings.Index(msg, "\ngoroutine "); idx >= 0 {
 		msg = msg[:idx]
 	}
@@ -105,16 +128,54 @@ func redactValue(v string) string {
 }
 
 // redactCredentialShapes strips credential-shaped text from arbitrary text:
-// token=value-style assignments (keeping the key for diagnostics) and
-// scheme-less Basic-credential user:pass@host shapes (issue #2801). Shared
-// by RedactError and redactValue so error surfaces and value surfaces get
-// the same protection (OWASP ASVS V7.3.1 — no sensitive data in output;
-// FedRAMP SI-10/AU-3; SOC2 CC7.2 — failure reconstruction without leaking
-// credentials; BR-AUDIT-005).
+// token=value-style assignments (keeping the key for diagnostics),
+// header/colon-form credential text, and scheme-less Basic-credential
+// user:pass@host shapes (issue #2801). Shared by RedactError and redactValue
+// so error surfaces and value surfaces get the same protection
+// (OWASP ASVS V7.3.1 — no sensitive data in output; FedRAMP SI-10/AU-3;
+// SOC2 CC7.2 — failure reconstruction without leaking credentials;
+// BR-AUDIT-005).
 func redactCredentialShapes(v string) string {
 	v = credentialAssignPattern.ReplaceAllString(v, "$1=[REDACTED]")
+	v = credentialHeaderPattern.ReplaceAllString(v, "$1: [REDACTED]")
 	v = basicCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	return v
+}
+
+// redactedError carries a redacted message while preserving a context
+// sentinel (Canceled/DeadlineExceeded) for errors.Is callers (issue #2801:
+// a plain errors.New rewrite destroys wrap chains, which forced the
+// substring fallback in severity.rulesFailureClass, #2800).
+type redactedError struct {
+	msg      string
+	sentinel error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.sentinel }
+
+// RedactErrorPreserving returns err's message redacted through the same
+// passes as RedactError, as an error value that preserves the
+// context.Canceled/DeadlineExceeded sentinel for errors.Is callers.
+// Non-sentinel errors come back as plain redacted errors. Returns nil for
+// nil. Shared by the prom client's redactErr and the tools-layer error
+// relay so cancellation classification survives redaction end-to-end
+// (issue #2801; FedRAMP AU-3).
+func RedactErrorPreserving(err error) error {
+	if err == nil {
+		return nil
+	}
+	var sentinel error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		sentinel = context.DeadlineExceeded
+	case errors.Is(err, context.Canceled):
+		sentinel = context.Canceled
+	}
+	if sentinel == nil {
+		return errors.New(RedactError(err))
+	}
+	return &redactedError{msg: RedactError(err), sentinel: sentinel}
 }
 
 // looksLikeSecret heuristically checks if a value is entirely (or nearly) a

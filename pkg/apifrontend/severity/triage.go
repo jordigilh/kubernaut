@@ -413,11 +413,12 @@ func (d *triageDiagnostics) recordRulesFetch(err error) {
 //
 // errors.Is is checked first and works for canceled/deadline errors: since
 // #2801 the prom client's redactErr preserves the context sentinel through
-// the redaction rewrite. The substring fallback remains as defense for the
-// known, accepted imprecision that a 256+ character error whose trailing
-// "context canceled" is truncated by RedactError classifies as rules:failed
-// (still a transport-fault class, so the discriminator's
-// transport-vs-evidence purpose is unaffected).
+// the redaction rewrite. The substring fallback remains as defense for two
+// known, accepted imprecisions: a 256+ character error whose trailing
+// "context canceled" is truncated by RedactError classifies as rules:failed,
+// and a spurious "context canceled" inside an upstream envelope
+// misclassifies as rules:canceled — both are still transport-fault classes,
+// so the discriminator's transport-vs-evidence purpose is unaffected.
 func rulesFailureClass(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "context canceled"):

@@ -195,5 +195,6 @@ regexTarget = "secret"
 paths = [
   '''^pkg/apifrontend/security/redact_test\.go$''',
   '''^pkg/apifrontend/tools/af_alerts_test\.go$''',
+  '''^pkg/apifrontend/handler/mcp_bridge_test\.go$''',
 ]
 regexes = ['''^opaqueSecret2801$''']

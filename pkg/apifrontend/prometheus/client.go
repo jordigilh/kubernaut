@@ -3,7 +3,6 @@ package prometheus
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,30 +13,13 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 )
 
-// redactedError carries a redacted message while preserving a context
-// sentinel (Canceled/DeadlineExceeded) for errors.Is callers. Issue #2801:
-// the previous plain errors.New rewrite destroyed wrap chains, which forced
-// the substring fallback in severity.rulesFailureClass (#2800).
-type redactedError struct {
-	msg      string
-	sentinel error
-}
-
-func (e *redactedError) Error() string { return e.msg }
-func (e *redactedError) Unwrap() error { return e.sentinel }
-
+// redactErr rewrites an error through the security redaction passes while
+// preserving a context sentinel (Canceled/DeadlineExceeded) for errors.Is
+// callers. Issue #2801: the previous plain errors.New rewrite destroyed
+// wrap chains, which forced the substring fallback in
+// severity.rulesFailureClass (#2800).
 func redactErr(origErr error) error {
-	var sentinel error
-	switch {
-	case errors.Is(origErr, context.DeadlineExceeded):
-		sentinel = context.DeadlineExceeded
-	case errors.Is(origErr, context.Canceled):
-		sentinel = context.Canceled
-	}
-	if sentinel == nil {
-		return errors.New(security.RedactError(origErr))
-	}
-	return &redactedError{msg: security.RedactError(origErr), sentinel: sentinel}
+	return security.RedactErrorPreserving(origErr)
 }
 
 const maxResponseBodyBytes = 10 * 1024 * 1024 // 10 MB

@@ -141,6 +141,19 @@ var _ = Describe("Alert Tools (#1367)", func() {
 			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
 			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
 		})
+
+		// Review finding on the first #2801 pass: the tools layer rewrapped
+		// the (already-redacted) client error via errors.New, destroying the
+		// context sentinel the prom client had just preserved. The relay must
+		// keep errors.Is working end-to-end (FedRAMP AU-3).
+		It("UT-AF-2801-017: tool-layer error relay preserves the cancellation sentinel", func() {
+			client := &mockAlertPromClient{alertsErr: fmt.Errorf("querying alerts: %w", context.Canceled)}
+
+			_, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, context.Canceled)).To(BeTrue(),
+				"tools-layer redaction relay must preserve the context sentinel for errors.Is callers")
+		})
 	})
 
 	Describe("HandleGetAlertDetails", func() {

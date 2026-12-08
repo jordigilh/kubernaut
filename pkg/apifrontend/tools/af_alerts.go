@@ -166,7 +166,7 @@ func HandleListAlerts(ctx context.Context, client prom.Client, args ListAlertsAr
 
 	alerts, err := client.GetAlerts(ctx)
 	if err != nil {
-		return ListAlertsResult{}, errors.New(security.RedactError(err))
+		return ListAlertsResult{}, security.RedactErrorPreserving(err)
 	}
 
 	result := filterAndRedactAlerts(alerts, args)
@@ -306,7 +306,7 @@ func HandleGetAlertDetails(ctx context.Context, client prom.Client, args GetAler
 
 	alerts, err := client.GetAlerts(ctx)
 	if err != nil {
-		return GetAlertDetailsResult{}, errors.New(security.RedactError(err))
+		return GetAlertDetailsResult{}, security.RedactErrorPreserving(err)
 	}
 
 	result := make([]AlertSummary, 0)

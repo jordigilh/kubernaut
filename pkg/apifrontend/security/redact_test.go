@@ -1,7 +1,9 @@
 package security_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -129,6 +131,68 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		result := security.RedactMap(input)
 		Expect(result["debug_info"]).NotTo(ContainSubstring("opaqueSecret2801"))
 		Expect(result["debug_info"]).NotTo(ContainSubstring("basicpass2801"))
+	})
+
+	// Review finding on the first #2801 pass: '_' is a word character, so
+	// a leading \b never fires before the key suffix in compound names
+	// like access_token=/client_secret= — the most common OAuth parameter
+	// names in echoed auth-failure text passed through unredacted.
+	It("UT-AF-2801-010: RedactError strips underscore-compound OAuth credential keys", func() {
+		err := errors.New("auth failed: access_token=ghp_ae178B4a16C7e42 and client_secret=superSecretValue99, refresh_token=rt_abc123xyz")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("ghp_ae178B4a16C7e42"))
+		Expect(result).NotTo(ContainSubstring("superSecretValue99"))
+		Expect(result).NotTo(ContainSubstring("rt_abc123xyz"))
+		Expect(result).To(ContainSubstring("access_token=[REDACTED]"))
+		Expect(result).To(ContainSubstring("client_secret=[REDACTED]"))
+		Expect(result).To(ContainSubstring("refresh_token=[REDACTED]"))
+	})
+
+	It("UT-AF-2801-011: RedactError strips Basic credentials with an IPv4 host", func() {
+		err := errors.New("auth failed for basicuser:secretpass@10.20.30.40 upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("secretpass"))
+	})
+
+	It("UT-AF-2801-012: RedactError strips Basic credentials with localhost and IPv6 hosts", func() {
+		err := errors.New("auth failed for basicuser:secretpass@localhost and other:passw0rd@[::1] upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("secretpass"))
+		Expect(result).NotTo(ContainSubstring("passw0rd"))
+	})
+
+	// Header/colon form: an endpoint echoing a rejected auth header emits
+	// "X-Auth-Token: <value>", which neither the assignment pattern (=)
+	// nor bearerPattern (needs the literal word "bearer") catches.
+	It("UT-AF-2801-013: RedactError strips colon-form credential headers", func() {
+		err := errors.New("rejecting request: X-Auth-Token: abc123def456ghi789 and api_key: fe0187a2d4c9b6e3")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("abc123def456ghi789"))
+		Expect(result).NotTo(ContainSubstring("fe0187a2d4c9b6e3"))
+	})
+
+	It("UT-AF-2801-014: RedactText strips credential assignments and Basic credentials", func() {
+		result := security.RedactText("upstream said token=opaqueSecret2801 to basicuser:basicpass2801@example.com")
+		Expect(result).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(result).NotTo(ContainSubstring("basicpass2801"))
+	})
+
+	// The prom client and the tools layer rewrite errors through redaction;
+	// the rewrite must preserve context cancellation sentinels so
+	// errors.Is keeps working for callers (FedRAMP AU-3).
+	It("UT-AF-2801-015: RedactErrorPreserving keeps context.Canceled for errors.Is callers", func() {
+		wrapped := fmt.Errorf("querying rules: %w", context.Canceled)
+		redacted := security.RedactErrorPreserving(wrapped)
+		Expect(errors.Is(redacted, context.Canceled)).To(BeTrue())
+		Expect(errors.Is(redacted, context.DeadlineExceeded)).To(BeFalse())
+	})
+
+	It("UT-AF-2801-016: RedactErrorPreserving returns a plain redacted error without a sentinel", func() {
+		plain := errors.New("alerts API error: authentication failed: token=opaqueSecret2801")
+		redacted := security.RedactErrorPreserving(plain)
+		Expect(errors.Is(redacted, context.Canceled)).To(BeFalse())
+		Expect(errors.Is(redacted, context.DeadlineExceeded)).To(BeFalse())
+		Expect(redacted.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
 	})
 })
 
