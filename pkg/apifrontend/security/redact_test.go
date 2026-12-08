@@ -336,6 +336,28 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).To(ContainSubstring("sort_key=alpha"))
 		Expect(result).To(ContainSubstring("key_name=beta"))
 	})
+
+	// CodeRabbit thread PRRT_...BC1G2: with the assignment/header passes
+	// running before the userinfo pass, an assignment embedded inside
+	// userinfo text partially destroyed the shape — the full credential
+	// was no longer redacted as one unit.
+	It("UT-AF-2801-033: userinfo with an embedded assignment redacts as one unit", func() {
+		err := errors.New("upstream auth failed for user:prefix-key=opaqueValue@db.example.com")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("opaqueValue"))
+		Expect(result).NotTo(ContainSubstring("prefix-key"))
+		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
+
+	// CodeRabbit thread PRRT_...BC1G2: a header-shaped label before
+	// userinfo ("password: operator:Hunter2@host") let the header pass
+	// consume the label and first word, exposing the password.
+	It("UT-AF-2801-034: header-shaped label before userinfo does not leak the password", func() {
+		err := errors.New("password: operator:Hunter2@db.example.com rejected")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("Hunter2"))
+		Expect(result).To(ContainSubstring("[CREDENTIAL_REDACTED]"))
+	})
 })
 
 var _ = Describe("RedactError", func() {

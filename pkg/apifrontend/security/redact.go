@@ -170,11 +170,17 @@ func redactCredentialShapes(v string) string {
 	// The key-independent scheme pattern runs first so a scheme-bearing
 	// assignment value (Authorization=Basic <b64>) is consumed whole before
 	// the assignment pattern can split it at the space (CodeRabbit PR
-	// #2807 finding).
+	// #2807 finding). Complete userinfo (user:pass@host) runs next, before
+	// the header and assignment passes: those passes can partially consume
+	// userinfo-bearing text (an embedded key= value, or a header-shaped
+	// label like "password: operator:") and destroy the user:pass@host
+	// shape the userinfo pass needs, leaking the password (CodeRabbit
+	// thread PRRT_...BC1G2). Standalone assignments are unaffected — the
+	// userinfo pass only fires on user:pass@host shapes.
 	v = authSchemeCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
+	v = basicCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	v = credentialHeaderPattern.ReplaceAllString(v, "$1: [REDACTED]")
 	v = credentialAssignPattern.ReplaceAllString(v, "$1=[REDACTED]")
-	v = basicCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	return v
 }
 
