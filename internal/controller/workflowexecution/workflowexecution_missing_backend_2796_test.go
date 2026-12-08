@@ -684,6 +684,14 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 				Phase: workflowexecutionv1alpha1.PhasePending,
 			},
 		}
+		// The executor lane resolves its own per-WFE Job identity
+		// (ResolveJobExecutionResourceName), so the fixture must expect the
+		// RESOLVED name — the key-asserting interceptors expose a mismatch
+		// between the controller's bookkeeping name and the executor's
+		// resolved name instead of silently passing (#2796, CodeRabbit
+		// 7BAR6t).
+		jobName, err := weexecutor.ResolveJobExecutionResourceName(wfe)
+		Expect(err).NotTo(HaveOccurred())
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
@@ -692,7 +700,7 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 		// The Job executor's client: Create reports AlreadyExists (the Job
 		// exists server-side) but the verification Get reads a stale cache
 		// and returns NotFound.
-		laggingExecutorClient := laggingJobClient2796(scheme)
+		laggingExecutorClient := laggingJobClient2796(scheme, client.ObjectKey{Name: jobName, Namespace: "kubernaut-system"})
 		executorFactory := staticClientFactory2796{c: laggingExecutorClient}
 		jobExecutor := weexecutor.NewJobExecutorWithFactory(executorFactory)
 		registry := weexecutor.NewRegistry()
@@ -714,7 +722,7 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 		}
 
 		_, _, createErr, shouldReturn := reconciler.createPendingExecutionResource(
-			ctx, wfe, "wfe-017i-job-collision-job", weexecutor.CreateOptions{}, logr.Discard())
+			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(createErr).To(HaveOccurred(),
 			"the unresolvable collision requeues through the owner-lookup error, never terminal-marks")
@@ -746,13 +754,27 @@ func fakeJobExecutorClient2796(scheme *runtime.Scheme, seededJobs []*batchv1.Job
 // jobCollisionInjections is the interceptor set shared by every
 // create-collision fixture: Create reports the server-side AlreadyExists;
 // the verification Get differentiates the scenarios via getErr (nil serves
-// the seeded Job through the real tracker).
-func jobCollisionInjections(getErr func(key client.ObjectKey) error) interceptor.Funcs {
+// the seeded Job through the real tracker). BOTH interceptors assert the
+// expected key (#2796, CodeRabbit 7BAR6t): a request for any other name or
+// namespace returns a distinctive error, so a wrongly-keyed executor call
+// fails the test instead of silently satisfying the scenario.
+func jobCollisionInjections(expectedKey client.ObjectKey, getErr func(key client.ObjectKey) error) interceptor.Funcs {
+	unexpectedKey := func(actual client.ObjectKey) error {
+		return fmt.Errorf("unexpected executor-lane request for %s/%s, want %s/%s (#2796, CodeRabbit 7BAR6t key assertion)",
+			actual.Namespace, actual.Name, expectedKey.Namespace, expectedKey.Name)
+	}
 	return interceptor.Funcs{
 		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			key := client.ObjectKeyFromObject(obj)
+			if key != expectedKey {
+				return unexpectedKey(key)
+			}
 			return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
 		},
 		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if key != expectedKey {
+				return unexpectedKey(key)
+			}
 			if getErr != nil {
 				if err := getErr(key); err != nil {
 					return err
@@ -765,9 +787,9 @@ func jobCollisionInjections(getErr func(key client.ObjectKey) error) interceptor
 
 // laggingJobClient2796 models a stale cache lane for the Job executor:
 // Create reports the server-side AlreadyExists, the verification Get reads
-// a lagging cache and returns a real NotFound for every key.
-func laggingJobClient2796(scheme *runtime.Scheme) weexecutor.ExecutorClient {
-	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(func(client.ObjectKey) error {
+// a lagging cache and returns a real NotFound — both only for expectedKey.
+func laggingJobClient2796(scheme *runtime.Scheme, expectedKey client.ObjectKey) weexecutor.ExecutorClient {
+	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(expectedKey, func(client.ObjectKey) error {
 		return apierrors.NewNotFound(batchv1.Resource("jobs"), "lagging")
 	}))
 }
@@ -959,7 +981,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			}}},
 		}
 		job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
-		return fakeJobExecutorClient2796(scheme, []*batchv1.Job{job}, jobCollisionInjections(nil))
+		return fakeJobExecutorClient2796(scheme, []*batchv1.Job{job}, jobCollisionInjections(client.ObjectKey{Name: name, Namespace: "kubernaut-system"}, nil))
 	}
 
 	buildReconciler := func(c client.Client, executorClient weexecutor.ExecutorClient, factoryReader client.Client, scheme *runtime.Scheme) *WorkflowExecutionReconciler {
@@ -992,7 +1014,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
+		reconciler := buildReconciler(c, laggingJobClient2796(scheme, client.ObjectKey{Name: jobName, Namespace: "kubernaut-system"}), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
 
 		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
 			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
@@ -1016,7 +1038,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		foreignName, err := weexecutor.ResolveJobExecutionResourceName(foreignWFE)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Create(ctx, foreignWFE)).To(Succeed())
-		foreignReconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, "some-other-wfe", foreignName), scheme)
+		foreignReconciler := buildReconciler(c, laggingJobClient2796(scheme, client.ObjectKey{Name: foreignName, Namespace: "kubernaut-system"}), warmedCollisionLane(scheme, "some-other-wfe", foreignName), scheme)
 		_, _, foreignErr, foreignReturn := foreignReconciler.createPendingExecutionResource(
 			ctx, foreignWFE, foreignName, weexecutor.CreateOptions{}, logr.Discard())
 		Expect(foreignReturn).To(BeTrue())
@@ -1033,7 +1055,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		Expect(c.Create(ctx, unlabeledWFE)).To(Succeed())
 		unlabeledJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: unlabeledName, Namespace: "kubernaut-system"}}
 		unlabeledJob.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
-		unlabeledReconciler := buildReconciler(c, laggingJobClient2796(scheme), fake.NewClientBuilder().WithScheme(scheme).WithObjects(unlabeledJob).Build(), scheme)
+		unlabeledReconciler := buildReconciler(c, laggingJobClient2796(scheme, client.ObjectKey{Name: unlabeledName, Namespace: "kubernaut-system"}), fake.NewClientBuilder().WithScheme(scheme).WithObjects(unlabeledJob).Build(), scheme)
 		_, _, unlabeledErr, unlabeledReturn := unlabeledReconciler.createPendingExecutionResource(
 			ctx, unlabeledWFE, unlabeledName, weexecutor.CreateOptions{}, logr.Discard())
 		Expect(unlabeledReturn).To(BeTrue())
@@ -1056,7 +1078,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
+		reconciler := buildReconciler(c, laggingJobClient2796(scheme, client.ObjectKey{Name: jobName, Namespace: "kubernaut-system"}), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
 
 		By("first cycle through the real create path: unverified requeue")
 		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
@@ -1301,7 +1323,7 @@ var _ = Describe("Transient verification read error after create collision (#279
 		// the Job exists); the verification Get fails with a REAL
 		// apierrors ServiceUnavailable class.
 		registry := weexecutor.NewRegistry()
-		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: failingReadJobClient2796(scheme)})
+		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: failingReadJobClient2796(scheme, client.ObjectKey{Name: jobName, Namespace: "kubernaut-system"})})
 		registry.Register(jobExecutor.Engine(), jobExecutor)
 
 		// The collision lane's reader is warm and finds the own-labeled Job.
@@ -1353,8 +1375,8 @@ var _ = Describe("Transient verification read error after create collision (#279
 // "ServiceUnavailable:" token — StatusError.Error() renders only the custom
 // message, so without the token the class is invisible to the event/cause
 // assertions.
-func failingReadJobClient2796(scheme *runtime.Scheme) weexecutor.ExecutorClient {
-	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(func(client.ObjectKey) error {
+func failingReadJobClient2796(scheme *runtime.Scheme, expectedKey client.ObjectKey) weexecutor.ExecutorClient {
+	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(expectedKey, func(client.ObjectKey) error {
 		return apierrors.NewServiceUnavailable("ServiceUnavailable: apiserver unreachable reading colliding Job")
 	}))
 }
