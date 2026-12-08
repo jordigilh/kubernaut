@@ -42,7 +42,9 @@ var (
 	// (sort_key=…, key_name=…). The value class excludes [ and ] so an
 	// already-redacted marker ([REDACTED]) cannot re-match — redaction is
 	// idempotent across the up-to-three passes production relays an error
-	// through (prom client -> tools -> mcp bridge).
+	// through (prom client -> tools -> mcp bridge). Trade-off: a secret
+	// containing ']' leaks its tail beyond the first ']' (accepted; real
+	// credentials rarely contain ']' — base64 uses +, /, =).
 	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\[\]]+`)
 
 	// credentialHeaderPattern matches header/colon-form credential text
@@ -50,9 +52,21 @@ var (
 	// "X-Auth-Token: <value>" or "Authorization: Basic <base64>", which
 	// neither the assignment pattern (=) nor bearerPattern (literal word
 	// "bearer") catches. The scheme alternative covers the two-word
-	// Basic/Bearer/Digest/NTLM values; the bare value must be at least 6
-	// token characters to avoid firing on short prose after a colon.
-	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))[ \t]*:[ \t]*(?:(?:basic|bearer|digest|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{6,})`)
+	// Basic/Bearer/Digest/NTLM values — Digest's value class additionally
+	// allows commas, quotes, and spaces because a digest challenge is a
+	// comma-separated parameter list whose response param is derived from
+	// the password. Optional quotes on either side of the colon cover JSON
+	// echoes ('{"authorization": "Basic …"}') and quoted header echoes. The
+	// bare value must be at least 6 token characters to avoid firing on
+	// short prose after a colon.
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))["']?[ \t]*:[ \t]*["']?(?:(?:basic|bearer|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|digest[ \t]+[A-Za-z0-9._~+/=," ]{8,}|[A-Za-z0-9._~+/=-]{6,})["']?`)
+
+	// authSchemeCredentialPattern is key-independent: a Basic/NTLM scheme
+	// followed by a long token-shaped value is distinctive credential
+	// material regardless of the header name it was echoed under
+	// ("X-Custom-Auth: Basic …", round-3 review finding). The 16+ char
+	// threshold keeps English prose ("basic operations") from firing.
+	authSchemeCredentialPattern = regexp.MustCompile(`(?i)\b(?:basic|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{16,}`)
 
 	// basicCredentialPattern matches Basic-credential userinfo echoed
 	// without a URL scheme (user:pass@host). urlPattern only fires on
@@ -143,6 +157,7 @@ func redactValue(v string) string {
 func redactCredentialShapes(v string) string {
 	v = credentialAssignPattern.ReplaceAllString(v, "$1=[REDACTED]")
 	v = credentialHeaderPattern.ReplaceAllString(v, "$1: [REDACTED]")
+	v = authSchemeCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	v = basicCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	return v
 }

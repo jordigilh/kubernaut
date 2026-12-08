@@ -236,6 +236,35 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).NotTo(ContainSubstring("abc123def456ghi789"))
 		Expect(result).NotTo(ContainSubstring("basicpass2801"))
 	})
+
+	// Round-3 review finding: a quote between key and colon (JSON form) or
+	// after the colon (quoted echo) broke the header pattern — an endpoint
+	// embedding the rejected header in a JSON envelope unmarshals to
+	// exactly this shape.
+	It("UT-AF-2801-022: quoted and JSON-form header values are redacted", func() {
+		err := errors.New(`rejecting: Authorization: "Basic dXNlcjpwYXNzd29yZA==" and {"authorization": "Basic YWxhZGRpbjpvcGVuc2VzYW1l"}`)
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("dXNlcjpwYXNzd29yZA"))
+		Expect(result).NotTo(ContainSubstring("YWxhZGRpbjpvcGVuc2VzYW1l"))
+	})
+
+	// Round-3 review finding: scheme-bearing headers whose key is outside
+	// the credential vocabulary leaked; the Basic <base64> shape is
+	// distinctive regardless of the header name.
+	It("UT-AF-2801-023: scheme credentials are redacted regardless of header name", func() {
+		err := errors.New("rejecting: X-Custom-Auth: Basic abcdefghijklmnop1234567890== upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("abcdefghijklmnop1234567890"))
+	})
+
+	// Round-3 review finding: digest comma-separated params partially
+	// survived (the response param is derived from the password).
+	It("UT-AF-2801-024: digest challenge parameters are fully redacted", func() {
+		err := errors.New(`Authorization: Digest username="admin", realm="api", nonce="abc123def45678", response="a1b2c3d4e5f6a7b8"`)
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("a1b2c3d4e5f6a7b8"))
+		Expect(result).NotTo(ContainSubstring("abc123def45678"))
+	})
 })
 
 var _ = Describe("RedactError", func() {
