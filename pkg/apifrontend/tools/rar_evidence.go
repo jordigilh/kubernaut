@@ -54,14 +54,16 @@ type ListApprovalRequestEvidenceArgs struct {
 	Cursor string `json:"cursor,omitempty"`
 }
 
-// AuditFields implements AuditableInput (AU-3/CC7.2): the read trail records
-// which RAR's evidence was requested. The correlation fingerprint follows the
-// #2749 non-echo rule — a sha256 over the requested RAR identity, never a raw
-// correlation id (AuditFields runs pre-resolution, on the raw args).
-func (a ListApprovalRequestEvidenceArgs) AuditFields() map[string]string {
-	resourceName := a.RARID
+// RAREvidenceAuditFields returns the audit identity fields for the
+// evidence-read tool from its addressing arguments (AU-3/CC7.2). Shared by
+// the typed AuditableInput (MCP path) and the A2A callback's untyped input
+// map, so both paths record the same read subject. The fingerprint follows
+// the #2749 non-echo rule — a sha256 over the requested RAR identity, never
+// a raw correlation id.
+func RAREvidenceAuditFields(rarID, name string) map[string]string {
+	resourceName := rarID
 	if resourceName == "" {
-		resourceName = a.Name
+		resourceName = name
 	}
 	fields := map[string]string{}
 	if resourceName != "" {
@@ -70,6 +72,14 @@ func (a ListApprovalRequestEvidenceArgs) AuditFields() map[string]string {
 		fields["correlation_fingerprint"] = "sha256:" + hex.EncodeToString(sum[:])
 	}
 	return fields
+}
+
+// AuditFields implements AuditableInput (AU-3/CC7.2): the read trail records
+// which RAR's evidence was requested. AuditFields runs pre-resolution (the
+// bridge lifts it from the raw args), so the fingerprint covers the requested
+// RAR identity — see RAREvidenceAuditFields.
+func (a ListApprovalRequestEvidenceArgs) AuditFields() map[string]string {
+	return RAREvidenceAuditFields(a.RARID, a.Name)
 }
 
 // RAREvidencePaging carries the honest paging signals (CONTRACT §4):

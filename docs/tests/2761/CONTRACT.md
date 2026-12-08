@@ -33,9 +33,13 @@ RAR fetched by name in controller NS → correlation ID = `Spec.RemediationReque
 `MaxCaseScanPages` case-uniqueness scan, `PaginationKnown` honesty, projection).
 
 **Live-stream cursor semantics (for clients):** pagination is best-effort
-point-in-time, not a snapshot. Events arriving mid-pagination appear on later pages —
-**dedupe by `event.id`**. Keep `limit` constant across pages (changing it
-skips/duplicates). `paging.total` is point-in-time per page. An RAR deleted/recreated
+point-in-time, not a snapshot. Ordering is newest-first and the cursor pages
+**toward older events**: continuation retrieves the events that existed when
+pagination began, minus any already served — it does **not** discover events
+arriving after pagination started; to see newer events, restart from offset 0
+and **dedupe by `event.id`** against what is already loaded. Keep `limit`
+constant across pages (changing it skips/duplicates). `paging.total` is
+point-in-time per page. An RAR deleted/recreated
 with a different `RemediationRequestRef` mid-pagination changes the correlation: later
 pages return `not_found` or a different event set — never a blend. A page that serves
 zero events while `has_more=true` yields `next_cursor` equal to the current offset

@@ -284,8 +284,10 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 			if len(result.Events) == 0 {
 				// The only event-less page allowed is the past-the-end page.
 				Expect(result.State).To(Equal(string(inventory.StateEmpty)))
-			} else if result.Paging.NextCursor != "" && pages > 0 {
-				// A trimmed page is explicitly partial and truncated.
+			} else if result.Paging.NextCursor != "" {
+				// Any page that still carries a cursor and was trimmed is
+				// explicitly partial and truncated — including the FIRST page
+				// (30 oversized events always trim).
 				Expect(result.Truncated).To(BeTrue())
 				Expect(result.State).To(Equal(string(inventory.StatePartial)))
 				Expect(result.Completeness).To(Equal(string(inventory.CompletenessPartial)))

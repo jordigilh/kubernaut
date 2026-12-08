@@ -171,6 +171,33 @@ var _ = Describe("Root Agent", func() {
 			Expect(tools).To(HaveLen(24))
 		})
 
+		It("UT-AF-2761-001: A2A audit detail records the evidence read's subject (AU-3, #2761)", func() {
+			// The A2A callback sees the untyped input map; the evidence tool's
+			// addressing arguments must still reach the trail via the shared
+			// helper (CodeRabbit #2809 finding 1).
+			cfg := agentpkg.DefaultTestConfig()
+			_, toolList, err := agentpkg.NewRootAgent(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			var evidenceTool tool.Tool
+			for _, t := range toolList {
+				if t.Name() == "kubernaut_list_approval_request_evidence" {
+					evidenceTool = t
+					break
+				}
+			}
+			Expect(evidenceTool).NotTo(BeNil())
+
+			detail := agentpkg.BuildToolAuditDetailForTest(newMockToolContext("call-2761"), evidenceTool, map[string]any{
+				"rar_id": "rar-2761", "name": "ignored-when-rar-id-present", "limit": 25,
+			}, nil)
+			Expect(detail["resource_name"]).To(Equal("rar-2761"))
+			Expect(detail["correlation_fingerprint"]).To(HavePrefix("sha256:"))
+			Expect(detail).NotTo(HaveKeyWithValue("correlation_fingerprint", ContainSubstring("rr-")))
+			for _, value := range detail {
+				Expect(value).NotTo(ContainSubstring("rr-2761"), "the raw correlation is never echoed")
+			}
+		})
+
 		It("UT-AF-100-003: with nil model config returns error", func() {
 			cfg := agentpkg.AgentConfig{}
 			_, _, err := agentpkg.NewRootAgent(cfg)
