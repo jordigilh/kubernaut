@@ -121,6 +121,39 @@ var _ = Describe("Alert Tools (#1367)", func() {
 				}
 			}
 		})
+
+		// Issue #2801: tool results are returned to the agent and console;
+		// a misbehaving Prometheus endpoint echoing credential material in
+		// its error envelope must never reach those surfaces
+		// (OWASP ASVS V7.3.1, FedRAMP SI-10/AU-3, SOC2 CC7.2, BR-AUDIT-005).
+		It("UT-AF-2801-008: relayed prom errors never reach the agent with credentials", func() {
+			credErr := fmt.Errorf("alerts API error: authentication failed: token=opaqueSecret2801 for basicuser:basicpass2801@example.com")
+			client := &mockAlertPromClient{alertsErr: credErr}
+
+			_, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
+			Expect(err.Error()).To(ContainSubstring("alerts API error"))
+
+			_, err = tools.HandleGetAlertDetails(context.Background(), client, tools.GetAlertDetailsArgs{AlertName: "HighCPU"})
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+			Expect(err.Error()).NotTo(ContainSubstring("basicpass2801"))
+		})
+
+		// Review finding on the first #2801 pass: the tools layer rewrapped
+		// the (already-redacted) client error via errors.New, destroying the
+		// context sentinel the prom client had just preserved. The relay must
+		// keep errors.Is working end-to-end (FedRAMP AU-3).
+		It("UT-AF-2801-017: tool-layer error relay preserves the cancellation sentinel", func() {
+			client := &mockAlertPromClient{alertsErr: fmt.Errorf("querying alerts: %w", context.Canceled)}
+
+			_, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, context.Canceled)).To(BeTrue(),
+				"tools-layer redaction relay must preserve the context sentinel for errors.Is callers")
+		})
 	})
 
 	Describe("HandleGetAlertDetails", func() {
@@ -228,6 +261,25 @@ var _ = Describe("Alert Tools (#1367)", func() {
 				"IP in custom label should be redacted")
 			Expect(result.Alerts[0].Labels["endpoint"]).NotTo(ContainSubstring("internal.svc"),
 				"internal URL in endpoint label should be redacted")
+		})
+
+		// CodeRabbit re-review finding (PR #2807, outside diff): annotation
+		// processing replaced the IPv4 host BEFORE security.RedactText ran,
+		// breaking the userinfo match and leaking the password
+		// (basicuser:secretpass@10.20.30.40 -> basicuser:secretpass@[HOST_REDACTED]).
+		It("UT-AF-2801-026: annotation userinfo with an IPv4 host never leaks the password", func() {
+			alerts := []prom.Alert{
+				{
+					Labels:      map[string]string{"alertname": "TestAlert"},
+					Annotations: map[string]string{"summary": "upstream auth failed for basicuser:secretpass@10.20.30.40"},
+					State:       "firing",
+					ActiveAt:    time.Now(),
+				},
+			}
+			client := &mockAlertPromClient{alerts: alerts}
+			result, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Alerts[0].Annotations["summary"]).NotTo(ContainSubstring("secretpass"))
 		})
 
 		It("UT-AF-1367-F6: HandleGetAlertDetails rejects invalid namespace with ErrInvalidInput", func() {
