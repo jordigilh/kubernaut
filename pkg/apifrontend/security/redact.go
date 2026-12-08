@@ -39,15 +39,20 @@ var (
 	// Compound keys accept -, _ or no separator; matching is case-insensitive
 	// and the original key text is preserved for diagnostics. Bare "key=" is
 	// deliberately excluded: it false-positives on ordinary assignments
-	// (sort_key=…, key_name=…).
-	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\]]+`)
+	// (sort_key=…, key_name=…). The value class excludes [ and ] so an
+	// already-redacted marker ([REDACTED]) cannot re-match — redaction is
+	// idempotent across the up-to-three passes production relays an error
+	// through (prom client -> tools -> mcp bridge).
+	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\[\]]+`)
 
 	// credentialHeaderPattern matches header/colon-form credential text
 	// (issue #2801 review): an endpoint echoing a rejected auth header emits
-	// "X-Auth-Token: <value>", which neither the assignment pattern (=) nor
-	// bearerPattern (literal word "bearer") catches. The value must be at
-	// least 8 token characters to avoid firing on short prose after a colon.
-	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))[ \t]*:[ \t]*[A-Za-z0-9._~+/=-]{8,}`)
+	// "X-Auth-Token: <value>" or "Authorization: Basic <base64>", which
+	// neither the assignment pattern (=) nor bearerPattern (literal word
+	// "bearer") catches. The scheme alternative covers the two-word
+	// Basic/Bearer/Digest/NTLM values; the bare value must be at least 6
+	// token characters to avoid firing on short prose after a colon.
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))[ \t]*:[ \t]*(?:(?:basic|bearer|digest|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|[A-Za-z0-9._~+/=-]{6,})`)
 
 	// basicCredentialPattern matches Basic-credential userinfo echoed
 	// without a URL scheme (user:pass@host). urlPattern only fires on

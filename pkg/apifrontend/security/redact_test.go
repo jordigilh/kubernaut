@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -193,6 +194,47 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(errors.Is(redacted, context.Canceled)).To(BeFalse())
 		Expect(errors.Is(redacted, context.DeadlineExceeded)).To(BeFalse())
 		Expect(redacted.Error()).NotTo(ContainSubstring("opaqueSecret2801"))
+	})
+
+	// Round-2 review finding: "Authorization: Basic <base64>" — the
+	// canonical shape of an endpoint echoing a rejected auth header —
+	// passed every pattern (two-word scheme value, <40-char base64).
+	It("UT-AF-2801-018: RedactError strips Authorization/Proxy-Authorization Basic headers", func() {
+		err := errors.New("rejecting: Authorization: Basic dXNlcjpwYXNzd29yZA== and Proxy-Authorization: Basic YWxhZGRpbjpvcGVuc2VzYW1l")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("dXNlcjpwYXNzd29yZA"))
+		Expect(result).NotTo(ContainSubstring("YWxhZGRpbjpvcGVuc2VzYW1l"))
+	})
+
+	// Round-2 review finding: redaction must be idempotent — production
+	// relays the same error through up to three redaction passes
+	// (prom client -> tools -> mcp bridge), and the marker must not grow.
+	It("UT-AF-2801-019: RedactError is idempotent across repeated passes", func() {
+		err := errors.New("rules API error: token=opaqueSecret2801 and X-Auth-Token: abc123def456ghi789 at basicuser:basicpass2801@example.com")
+		once := security.RedactError(err)
+		twice := security.RedactError(errors.New(once))
+		Expect(twice).To(Equal(once))
+	})
+
+	// Round-2 review finding (regression guard): a credential landing past
+	// the 256-char truncation boundary is cut away with its value never
+	// emitted — redaction runs before truncation, so nothing survives.
+	It("UT-AF-2801-020: credential beyond the truncation boundary never appears", func() {
+		padding := strings.Repeat("x", 260)
+		err := errors.New("rules API error: " + padding + " token=verylongsecretvalue1234567890abcd")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("verylongsecretvalue1234567890abcd"))
+		Expect(len(result)).To(BeNumerically("<=", 260))
+	})
+
+	// Round-2 review finding (regression guard): all three credential
+	// shapes on one line must each be stripped.
+	It("UT-AF-2801-021: mixed credential shapes on one line are all redacted", func() {
+		err := errors.New("auth failed: token=opaqueSecret2801 with X-Auth-Token: abc123def456ghi789 for basicuser:basicpass2801@example.com")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("opaqueSecret2801"))
+		Expect(result).NotTo(ContainSubstring("abc123def456ghi789"))
+		Expect(result).NotTo(ContainSubstring("basicpass2801"))
 	})
 })
 
