@@ -153,8 +153,8 @@ var _ = Describe("MCP bridge: kubernaut_list_approval_request_evidence (#2761)",
 				NextCursor string `json:"next_cursor"`
 			} `json:"paging"`
 			Events []struct {
-				ID     string `json:"id"`
-				Actor  struct {
+				ID    string `json:"id"`
+				Actor struct {
 					Kind string `json:"kind"`
 					Name string `json:"name"`
 				} `json:"actor"`

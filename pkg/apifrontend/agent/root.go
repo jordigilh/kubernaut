@@ -148,7 +148,9 @@ func coreToolConstructors(cfg AgentConfig) []toolConstructor {
 		// #2761 (DD-AF-020): RAR-scoped review-evidence read. Stateless; the
 		// MCP RBAC guard enforces the narrow remediation-approver per-tool SAR
 		// before the handler runs. Fails closed to unavailable without DS.
-		{"list_approval_request_evidence", func() (tool.Tool, error) { return tools.NewListApprovalRequestEvidenceTool(cfg.TypedClient, dsC, cfg.Namespace) }},
+		{"list_approval_request_evidence", func() (tool.Tool, error) {
+			return tools.NewListApprovalRequestEvidenceTool(cfg.TypedClient, dsC, cfg.Namespace)
+		}},
 		{"cancel_remediation", func() (tool.Tool, error) { return tools.NewCancelRemediationTool(cfg.TypedClient, cfg.Namespace) }},
 		{"watch", func() (tool.Tool, error) { return tools.NewWatchTool(cfg.TypedClient, cfg.Namespace, cfg.Pool) }},
 		{"investigate", func() (tool.Tool, error) {
