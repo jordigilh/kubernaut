@@ -94,6 +94,21 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	}
 }
 
+// scopeCheckIdentityInvalid gates malformed scope-check inputs (extracted
+// from handleScopeCheck). #2592 (SI-10): a missing or partial GVK is a
+// permanent input defect and must be a 400, never a retryable 503 or a
+// final managed=false. Group is optional (core API); version is mandatory.
+func scopeCheckIdentityInvalid(resource scope.ResourceIdentity) bool {
+	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
+		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
+		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
+		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
+		return true
+	}
+	_, err := scope.GVKForIdentity(resource)
+	return err != nil
+}
+
 // handleScopeCheck checks whether a resource on a remote cluster is managed.
 //
 //	GET /api/v1/scope/check?cluster={clusterID}&group={g}&version={v}&kind={k}&namespace={ns}&name={n}
@@ -115,17 +130,7 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		Name:      q.Get("name"),
 	}
 
-	if resource.ClusterID == "" || resource.Kind == "" || resource.Name == "" ||
-		len(validation.IsDNS1123Subdomain(resource.ClusterID)) != 0 ||
-		len(validation.IsDNS1123Subdomain(resource.Name)) != 0 ||
-		(resource.Namespace != "" && len(validation.IsDNS1123Label(resource.Namespace)) != 0) {
-		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
-		return
-	}
-	// #2592 (SI-10): a missing or partial GVK is a permanent input defect and
-	// must be a 400, never a retryable 503 or a final managed=false. Group is
-	// optional (core API); version is mandatory.
-	if _, err := scope.GVKForIdentity(resource); err != nil {
+	if scopeCheckIdentityInvalid(resource) {
 		h.writeScope(w, http.StatusBadRequest, scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable})
 		return
 	}
@@ -172,7 +177,16 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		// silently, permanently treating a transient blip as a final
 		// unmanaged determination. If retries are exhausted there,
 		// HTTPClient still fails safe to managed=false (SC-7 unchanged).
-		h.writeScope(w, http.StatusServiceUnavailable, scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable})
+		//
+		// #2787: preserve the checker's typed Reason (e.g.
+		// registration_unavailable, partition_unavailable) from the result
+		// it returned alongside the error — the scopecache client returns
+		// both — instead of discarding it into an empty unavailable.
+		fallback := scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}
+		if result.State == scope.ScopeUnavailable && result.Reason != "" {
+			fallback.Reason = result.Reason
+		}
+		h.writeScope(w, http.StatusServiceUnavailable, fallback)
 		return
 	}
 
@@ -196,9 +210,32 @@ func scopeStatus(state scope.ScopeState) int {
 func (h *Handler) writeScope(w http.ResponseWriter, status int, result scope.ScopeResult) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	if err := json.NewEncoder(w).Encode(result); err != nil {
+	if err := json.NewEncoder(w).Encode(scopeWireResponse{
+		State: result.State, Provenance: result.Provenance, Reason: scopeWireReason(result),
+	}); err != nil {
 		h.logger.Error(err, "write scope response")
 	}
+}
+
+// scopeWireResponse is the FMC scope-check wire body. scope.ScopeResult's
+// Reason is json:"-" (internal), so the reason is carried explicitly here.
+type scopeWireResponse struct {
+	State      scope.ScopeState  `json:"state"`
+	Provenance scope.ScopeSource `json:"provenance"`
+	Reason     string            `json:"reason,omitempty"`
+}
+
+// scopeWireReason gates the reason to the unavailable lane: pre-#2787
+// strict decoders reject unknown members, and an old client that
+// decode-fails a PERMANENT 4xx would map it to a retryable protocol
+// error, retrying a defect (#2592's never-retry-a-defect mandate).
+// Remote permanent outcomes that lose their reason here are
+// re-classified client-side by FederatedScopeChecker.remotePermanentReason.
+func scopeWireReason(result scope.ScopeResult) string {
+	if result.State == scope.ScopeUnavailable {
+		return result.Reason
+	}
+	return ""
 }
 
 // ClusterListResponse is the JSON response for cluster listing.
