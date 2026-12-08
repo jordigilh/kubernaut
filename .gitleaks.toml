@@ -197,4 +197,4 @@ paths = [
   '''^pkg/apifrontend/tools/af_alerts_test\.go$''',
   '''^pkg/apifrontend/handler/mcp_bridge_test\.go$''',
 ]
-regexes = ['''^opaqueSecret2801$''', '''^abc123def456ghi789$''', '''^fe0187a2d4c9b6e3$''']
+regexes = ['''^opaqueSecret2801$''', '''^abc123def456ghi789$''', '''^fe0187a2d4c9b6e3$''', '''^quotedSecret2801$''', '''^bareKeyVal2801$''']
