@@ -263,6 +263,25 @@ var _ = Describe("Alert Tools (#1367)", func() {
 				"internal URL in endpoint label should be redacted")
 		})
 
+		// CodeRabbit re-review finding (PR #2807, outside diff): annotation
+		// processing replaced the IPv4 host BEFORE security.RedactText ran,
+		// breaking the userinfo match and leaking the password
+		// (basicuser:secretpass@10.20.30.40 -> basicuser:secretpass@[HOST_REDACTED]).
+		It("UT-AF-2801-026: annotation userinfo with an IPv4 host never leaks the password", func() {
+			alerts := []prom.Alert{
+				{
+					Labels:      map[string]string{"alertname": "TestAlert"},
+					Annotations: map[string]string{"summary": "upstream auth failed for basicuser:secretpass@10.20.30.40"},
+					State:       "firing",
+					ActiveAt:    time.Now(),
+				},
+			}
+			client := &mockAlertPromClient{alerts: alerts}
+			result, err := tools.HandleListAlerts(context.Background(), client, tools.ListAlertsArgs{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Alerts[0].Annotations["summary"]).NotTo(ContainSubstring("secretpass"))
+		})
+
 		It("UT-AF-1367-F6: HandleGetAlertDetails rejects invalid namespace with ErrInvalidInput", func() {
 			client := &mockAlertPromClient{alerts: testAlerts}
 			_, err := tools.HandleGetAlertDetails(context.Background(), client, tools.GetAlertDetailsArgs{AlertName: "HighCPU", Namespace: "INVALID--NS!"})

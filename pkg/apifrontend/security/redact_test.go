@@ -281,6 +281,61 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		Expect(result).NotTo(ContainSubstring(`username="a"`))
 		Expect(result).To(ContainSubstring("failed for tenant prod"))
 	})
+
+	// CodeRabbit re-review findings on PR #2807:
+	// (1) basicCredentialPattern's password class stopped at '@', so a
+	// password containing '@' leaked its tail.
+	It("UT-AF-2801-027: Basic credentials with '@' in the password are fully redacted", func() {
+		err := errors.New("auth failed for user:p@ssw0rd@10.20.30.40 upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("ssw0rd"))
+	})
+
+	// (2) single-label hosts (user:pass@prometheus) did not match the host
+	// alternation.
+	It("UT-AF-2801-028: Basic credentials with single-label hosts are redacted", func() {
+		err := errors.New("auth failed for basicuser:secretpass@prometheus upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("secretpass"))
+	})
+
+	// (3) unquoted Digest challenge parameters survived the bounded
+	// parameter-chain match.
+	It("UT-AF-2801-029: unquoted digest challenge parameters are redacted", func() {
+		err := errors.New("Authorization: Digest username=admin, realm=api, response=a1b2c3d4e5f6a7b8c9")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("a1b2c3d4e5f6a7b8c9"))
+		Expect(result).NotTo(ContainSubstring("username=admin"))
+	})
+
+	// (4) a scheme-bearing assignment value (Authorization=Basic <b64>)
+	// was split by the assignment pattern before the scheme pattern could
+	// fire, leaving the base64 exposed.
+	It("UT-AF-2801-030: scheme-bearing assignment values are fully redacted", func() {
+		err := errors.New("rejected: Authorization=Basic dXNlcjpwYXNzd29yZA== upstream")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("dXNlcjpwYXNzd29yZA"))
+	})
+
+	// (5) quoted assignment values (token="secret") matched nothing: the
+	// value class stops at the quote.
+	It("UT-AF-2801-031: quoted assignment values are redacted with their quotes", func() {
+		err := errors.New(`auth failed: token="quotedSecret2801" and api_key='singleQuoted2801'`)
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("quotedSecret2801"))
+		Expect(result).NotTo(ContainSubstring("singleQuoted2801"))
+	})
+
+	// (6) bare key= assignments passed through (the vocabulary excludes
+	// 'key' to avoid sort_key=/key_name= false positives). A word-boundary
+	// alternative redacts bare key= while preserving those compounds.
+	It("UT-AF-2801-032: bare key= assignments redact, compound key names survive", func() {
+		err := errors.New("request key=bareKeyVal2801 with sort_key=alpha and key_name=beta")
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring("bareKeyVal2801"))
+		Expect(result).To(ContainSubstring("sort_key=alpha"))
+		Expect(result).To(ContainSubstring("key_name=beta"))
+	})
 })
 
 var _ = Describe("RedactError", func() {

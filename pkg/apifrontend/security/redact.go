@@ -37,15 +37,18 @@ var (
 	// a credential (issue #2801): token=…, api_key=…, client-secret=…, and
 	// the compound OAuth names (access_token=, client_secret=, …).
 	// Compound keys accept -, _ or no separator; matching is case-insensitive
-	// and the original key text is preserved for diagnostics. Bare "key=" is
-	// deliberately excluded: it false-positives on ordinary assignments
-	// (sort_key=…, key_name=…). The value class excludes [ and ] so an
-	// already-redacted marker ([REDACTED]) cannot re-match — redaction is
-	// idempotent across the up-to-three passes production relays an error
-	// through (prom client -> tools -> mcp bridge). Trade-off: a secret
-	// containing ']' leaks its tail beyond the first ']' (accepted; real
-	// credentials rarely contain ']' — base64 uses +, /, =).
-	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\[\]]+`)
+	// and the original key text is preserved for diagnostics. A separate
+	// \bkey alternative covers bare key= assignments (issue #2801 names
+	// key=… explicitly) while sort_key=/key_name= survive: '_' is a word
+	// character, so \b never fires inside those compounds. Quoted values
+	// (token="secret") are consumed with their quotes. The unquoted value
+	// class excludes [ and ] so an already-redacted marker ([REDACTED])
+	// cannot re-match — redaction is idempotent across the up-to-three
+	// passes production relays an error through (prom client -> tools ->
+	// mcp bridge). Trade-off: a secret containing ']' leaks its tail beyond
+	// the first ']' (accepted; real credentials rarely contain ']' — base64
+	// uses +, /, =).
+	credentialAssignPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `)|\bkey)[ \t]*=[ \t]*(?:"[^"]+"|'[^']+'|[^\s,;&"'}\[\]]+)`)
 
 	// credentialHeaderPattern matches header/colon-form credential text:
 	// an endpoint echoing a rejected auth header emits "X-Auth-Token:
@@ -55,10 +58,11 @@ var (
 	// cover JSON echoes ('{"authorization": "Basic …"}') and quoted header
 	// echoes. The bare value must be at least 6 token characters to avoid
 	// firing on short prose after a colon. Digest's value is bounded to
-	// parameter syntax (key="value" chains) so a digest challenge is fully
-	// redacted without swallowing trailing diagnostic prose (round-4 review
-	// finding).
-	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))["']?[ \t]*:[ \t]*["']?(?:(?:basic|bearer|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|digest[ \t]+[A-Za-z0-9._~+/=-]+="[^"]*"(?:[ \t]*,[ \t]*[A-Za-z0-9._~+/=-]+="[^"]*")*|[A-Za-z0-9._~+/=-]{6,})["']?`)
+	// parameter syntax (key="value" or key=value chains, quoted or
+	// unquoted — CodeRabbit PR #2807 finding) so a digest challenge is
+	// fully redacted without swallowing trailing diagnostic prose (round-4
+	// review finding).
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))["']?[ \t]*:[ \t]*["']?(?:(?:basic|bearer|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|digest[ \t]+[A-Za-z0-9._~+/=-]+=(?:"[^"]*"|[^\s,"]+)(?:(?:[ \t]*,[ \t]*|[ \t]+)[A-Za-z0-9._~+/=-]+=(?:"[^"]*"|[^\s,"]+))*|[A-Za-z0-9._~+/=-]{6,})["']?`)
 
 	// Round-3 review finding: scheme-bearing headers with keys outside the
 	// vocabulary leaked; the Basic <base64> shape is distinctive regardless
@@ -75,11 +79,16 @@ var (
 	// without a URL scheme (user:pass@host). urlPattern only fires on
 	// scheme://…, so scheme-less user:pass@host shapes reached error
 	// surfaces unredacted (issue #2801). Plain user@host addresses have no
-	// colon and do not match. The host accepts FQDN, bare IPv4, localhost,
-	// and bracketed IPv6 — ipv4Pattern used to run first and rewrite the
-	// host out from under this pattern, leaking the password (review
-	// finding), so redactCredentialShapes now runs before it.
-	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s:@]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\])`)
+	// colon and do not match. The password class is greedy and excludes
+	// '/', '?' and '#' but permits '@' and ':' — backtracking then binds
+	// the LAST '@' before the host, so passwords containing '@' are fully
+	// consumed (CodeRabbit PR #2807 finding) and URL paths are not crossed.
+	// The host accepts FQDN, bare IPv4, localhost, bracketed IPv6, and
+	// single-label names (user:pass@prometheus) — ipv4Pattern used to run
+	// first and rewrite the host out from under this pattern, leaking the
+	// password (review finding), so redactCredentialShapes now runs before
+	// it.
+	basicCredentialPattern = regexp.MustCompile(`\b[a-zA-Z0-9._%+-]+:[^\s/?#]+@(?:[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}|\d{1,3}(?:\.\d{1,3}){3}|localhost|\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9-]+)`)
 )
 
 const redactedValue = "[REDACTED]"
@@ -158,9 +167,13 @@ func redactValue(v string) string {
 // SOC2 CC7.2 — failure reconstruction without leaking credentials;
 // BR-AUDIT-005).
 func redactCredentialShapes(v string) string {
-	v = credentialAssignPattern.ReplaceAllString(v, "$1=[REDACTED]")
-	v = credentialHeaderPattern.ReplaceAllString(v, "$1: [REDACTED]")
+	// The key-independent scheme pattern runs first so a scheme-bearing
+	// assignment value (Authorization=Basic <b64>) is consumed whole before
+	// the assignment pattern can split it at the space (CodeRabbit PR
+	// #2807 finding).
 	v = authSchemeCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
+	v = credentialHeaderPattern.ReplaceAllString(v, "$1: [REDACTED]")
+	v = credentialAssignPattern.ReplaceAllString(v, "$1=[REDACTED]")
 	v = basicCredentialPattern.ReplaceAllString(v, "[CREDENTIAL_REDACTED]")
 	return v
 }

@@ -333,12 +333,16 @@ func HandleGetAlertDetails(ctx context.Context, client prom.Client, args GetAler
 }
 
 // redactAlertValue applies URL, IP, and secret redaction to a single value.
-// Combines infrastructure-level patterns (URLs, IPs) with security.RedactText
-// (JWTs, bearer tokens, base64 secrets) for defense-in-depth (FedRAMP SI-10).
+// Combines security.RedactText (credentials, JWTs, bearer tokens, base64
+// secrets) with infrastructure-level patterns (URLs, IPs) for
+// defense-in-depth (FedRAMP SI-10). RedactText runs FIRST: replacing the
+// IPv4 host before the credential pass would break the userinfo match and
+// leak the password (CodeRabbit PR #2807 finding).
 func redactAlertValue(v string) string {
+	v = security.RedactText(v)
 	v = alertURLPattern.ReplaceAllString(v, "[URL_REDACTED]")
 	v = alertIPPattern.ReplaceAllString(v, "[HOST_REDACTED]")
-	return security.RedactText(v)
+	return v
 }
 
 // redactAlertLabels returns a copy of labels with sensitive keys removed and
