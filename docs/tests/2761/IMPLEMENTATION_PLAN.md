@@ -58,7 +58,7 @@ State-table coverage: 13/13 rows proven (rows 1–13 above).
 | ID | Scenario |
 |---|---|
 | IT-AF-2761-001 | MCP bridge registers the tool; RBAC guard allows `remediation-approver`, denies viewer/l3-audit (AC-6 fail-closed) |
-| IT-AF-2761-002 | registration surfaces complete — the full 12-site count-pin enumeration below, plus mcptools catalog, prompt.txt + prompt_test pin, manifest registeredTools, LoadPersonaTools, FocusAreaCatalog + regenerated ROLES_AND_CAPABILITIES.md |
+| IT-AF-2761-002 | registration surfaces complete — the full 17-site count-pin enumeration below, plus mcptools catalog, prompt.txt + prompt_test pin, manifest registeredTools, LoadPersonaTools, FocusAreaCatalog + regenerated ROLES_AND_CAPABILITIES.md |
 | IT-AF-2761-003 | production dispatch path: bridge call with fake DS + fake K8s client returns typed result envelope (state/paging/events) |
 | IT-AF-2761-004 | read trail: `tool_executed` audit event carries RAR name + correlation fingerprint via AuditableInput enrichment (AU-3/CC7.2) |
 
@@ -144,6 +144,6 @@ RED ~3h · GREEN ~4h · REFACTOR + docs ~1.5h · review loops ~2h. Total ~1 work
 
 **94%** — contract frozen, committed, and independently reviewed; seam
 (`ds.Client.QueryCorrelationAuditEvents`), grant mechanics, and every registration
-surface (incl. the 12 count-pin sites and the rbacdocs gate) verified in source;
+surface (incl. the 17 count-pin sites and the rbacdocs gate) verified in source;
 remaining risk concentrated in the extraction refactor (pinned by existing suites,
 including the error-path audit emission) and count-pin breadth (pinned by IT-002).
