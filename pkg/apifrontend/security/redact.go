@@ -47,25 +47,28 @@ var (
 	// credentials rarely contain ']' — base64 uses +, /, =).
 	credentialAssignPattern = regexp.MustCompile(`(?i)(` + credentialKeyAlternation + `)[ \t]*=[ \t]*[^\s,;&"'}\[\]]+`)
 
-	// credentialHeaderPattern matches header/colon-form credential text
-	// (issue #2801 review): an endpoint echoing a rejected auth header emits
-	// "X-Auth-Token: <value>" or "Authorization: Basic <base64>", which
-	// neither the assignment pattern (=) nor bearerPattern (literal word
-	// "bearer") catches. The scheme alternative covers the two-word
-	// Basic/Bearer/Digest/NTLM values — Digest's value class additionally
-	// allows commas, quotes, and spaces because a digest challenge is a
-	// comma-separated parameter list whose response param is derived from
-	// the password. Optional quotes on either side of the colon cover JSON
-	// echoes ('{"authorization": "Basic …"}') and quoted header echoes. The
-	// bare value must be at least 6 token characters to avoid firing on
-	// short prose after a colon.
-	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))["']?[ \t]*:[ \t]*["']?(?:(?:basic|bearer|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|digest[ \t]+[A-Za-z0-9._~+/=," ]{8,}|[A-Za-z0-9._~+/=-]{6,})["']?`)
+	// credentialHeaderPattern matches header/colon-form credential text:
+	// an endpoint echoing a rejected auth header emits "X-Auth-Token:
+	// <value>" or "Authorization: Basic <base64>" (issue #2801 review),
+	// and a JSON envelope embedding the header unmarshals to a quoted form
+	// (round-3 review finding). Optional quotes on either side of the colon
+	// cover JSON echoes ('{"authorization": "Basic …"}') and quoted header
+	// echoes. The bare value must be at least 6 token characters to avoid
+	// firing on short prose after a colon. Digest's value is bounded to
+	// parameter syntax (key="value" chains) so a digest challenge is fully
+	// redacted without swallowing trailing diagnostic prose (round-4 review
+	// finding).
+	credentialHeaderPattern = regexp.MustCompile(`(?i)((?:x-)?(?:` + credentialKeyAlternation + `))["']?[ \t]*:[ \t]*["']?(?:(?:basic|bearer|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{8,}|digest[ \t]+[A-Za-z0-9._~+/=-]+="[^"]*"(?:[ \t]*,[ \t]*[A-Za-z0-9._~+/=-]+="[^"]*")*|[A-Za-z0-9._~+/=-]{6,})["']?`)
 
-	// authSchemeCredentialPattern is key-independent: a Basic/NTLM scheme
-	// followed by a long token-shaped value is distinctive credential
-	// material regardless of the header name it was echoed under
-	// ("X-Custom-Auth: Basic …", round-3 review finding). The 16+ char
-	// threshold keeps English prose ("basic operations") from firing.
+	// Round-3 review finding: scheme-bearing headers with keys outside the
+	// vocabulary leaked; the Basic <base64> shape is distinctive regardless
+	// of the header name it was echoed under ("X-Custom-Auth: Basic …",
+	// round-3 review finding). The 16+ char threshold is an accepted-risk
+	// trade-off: common error prose places 10-14 char words after "basic"
+	// ("basic authentication failed" — 14 chars), which a lower threshold
+	// would over-redact; custom-key scheme values of 8-15 chars are
+	// accepted-risk (real Basic base64 of a minimal user:pass is 12+ chars
+	// and typically much longer). UT-AF-2801-023 pins this boundary.
 	authSchemeCredentialPattern = regexp.MustCompile(`(?i)\b(?:basic|ntlm)[ \t]+[A-Za-z0-9._~+/=-]{16,}`)
 
 	// basicCredentialPattern matches Basic-credential userinfo echoed

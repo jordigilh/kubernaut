@@ -250,11 +250,17 @@ var _ = Describe("Credential redaction (#2801)", func() {
 
 	// Round-3 review finding: scheme-bearing headers whose key is outside
 	// the credential vocabulary leaked; the Basic <base64> shape is
-	// distinctive regardless of the header name.
+	// distinctive regardless of the header name. The second assertion pins
+	// the accepted-risk threshold: 16+ char values redact, while common
+	// error prose after "basic" ("basic authentication failed" — 14 chars)
+	// must survive, so the threshold cannot be lowered casually.
 	It("UT-AF-2801-023: scheme credentials are redacted regardless of header name", func() {
 		err := errors.New("rejecting: X-Custom-Auth: Basic abcdefghijklmnop1234567890== upstream")
 		result := security.RedactError(err)
 		Expect(result).NotTo(ContainSubstring("abcdefghijklmnop1234567890"))
+
+		prose := errors.New("rules API error: basic authentication failed for tenant prod")
+		Expect(security.RedactError(prose)).To(ContainSubstring("basic authentication failed"))
 	})
 
 	// Round-3 review finding: digest comma-separated params partially
@@ -264,6 +270,16 @@ var _ = Describe("Credential redaction (#2801)", func() {
 		result := security.RedactError(err)
 		Expect(result).NotTo(ContainSubstring("a1b2c3d4e5f6a7b8"))
 		Expect(result).NotTo(ContainSubstring("abc123def45678"))
+	})
+
+	// Round-4 review finding: the digest value class swallowed trailing
+	// diagnostic prose; it is now bounded to parameter syntax, so the
+	// post-challenge diagnostic text must survive.
+	It("UT-AF-2801-025: digest redaction preserves trailing diagnostic prose", func() {
+		err := errors.New(`Authorization: Digest username="a" failed for tenant prod`)
+		result := security.RedactError(err)
+		Expect(result).NotTo(ContainSubstring(`username="a"`))
+		Expect(result).To(ContainSubstring("failed for tenant prod"))
 	})
 })
 
