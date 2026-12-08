@@ -160,6 +160,7 @@ var _ = Describe("RBAC tool name alignment", func() {
 		"kubernaut_approve":                 true,
 		"kubernaut_list_approval_requests":  true,
 		"kubernaut_get_approval_request":    true,
+		"kubernaut_list_approval_request_evidence": true,
 		"kubernaut_cancel_remediation":      true,
 		"kubernaut_watch":                   true,
 		"kubernaut_investigate":             true,

@@ -98,63 +98,85 @@ type ListApprovalRequestEvidenceResult struct {
 	Events        []auditlifecycle.Event `json:"events"`
 }
 
-// HandleListApprovalRequestEvidence implements the tool logic. Read-state
-// branches (CONTRACT §5) return the typed envelope with their state; invalid
-// arguments return ErrInvalidInput (client-error channel, consistent with
-// sibling tools).
-func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Client, dsClient ds.Client, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {
-	if client == nil {
-		return rarEvidenceUnavailable(args, ""), nil
+// rarEvidenceQuery is the validated, resolved form of the tool arguments.
+type rarEvidenceQuery struct {
+	Namespace string
+	Name      string
+	Limit     int
+	Offset    int
+}
+
+// validateRAREvidenceArgs applies the SI-10 contract (CONTRACT §2): RAR
+// addressing via ParseRARID (rar_id wins), namespace/resource-name
+// validation, limit 1-50 default 25, and the shared opaque-cursor validator.
+func validateRAREvidenceArgs(args ListApprovalRequestEvidenceArgs) (rarEvidenceQuery, error) {
+	if args.Namespace == "" {
+		return rarEvidenceQuery{}, fmt.Errorf("%w: namespace is required", ErrInvalidInput)
 	}
 	ns, name, err := ParseRARID(args.RARID, args.Namespace, args.Name)
 	if err != nil {
-		return ListApprovalRequestEvidenceResult{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		return rarEvidenceQuery{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if err := validate.Namespace(ns); err != nil {
-		return ListApprovalRequestEvidenceResult{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		return rarEvidenceQuery{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	if err := validate.ResourceName(name); err != nil {
-		return ListApprovalRequestEvidenceResult{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		return rarEvidenceQuery{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
 	limit := args.Limit
 	if limit == 0 {
 		limit = rarEvidenceDefaultPageLimit
 	}
 	if limit < 1 || limit > rarEvidenceMaxPageLimit {
-		return ListApprovalRequestEvidenceResult{}, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, rarEvidenceMaxPageLimit)
+		return rarEvidenceQuery{}, fmt.Errorf("%w: limit must be between 1 and %d", ErrInvalidInput, rarEvidenceMaxPageLimit)
 	}
 	offset := 0
 	if args.Cursor != "" {
 		offset, err = auditlifecycle.ValidateCursor(args.Cursor)
 		if err != nil {
-			return ListApprovalRequestEvidenceResult{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
+			return rarEvidenceQuery{}, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		}
 	}
+	return rarEvidenceQuery{Namespace: ns, Name: name, Limit: limit, Offset: offset}, nil
+}
+
+// HandleListApprovalRequestEvidence implements the tool logic. Read-state
+// branches (CONTRACT §5) return the typed envelope with their state; invalid
+// arguments return ErrInvalidInput (client-error channel, consistent with
+// sibling tools).
+func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Client, dsClient ds.Client, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {
+	if client == nil {
+		return rarEvidenceUnavailable(""), nil
+	}
+	query, err := validateRAREvidenceArgs(args)
+	if err != nil {
+		return ListApprovalRequestEvidenceResult{}, err
+	}
 	if dsClient == nil {
-		return rarEvidenceUnavailable(args, name), nil
+		return rarEvidenceUnavailable(query.Name), nil
 	}
 
 	rar := &remediationv1.RemediationApprovalRequest{}
-	if err := client.Get(ctx, crclient.ObjectKey{Namespace: ns, Name: name}, rar); err != nil {
+	if err := client.Get(ctx, crclient.ObjectKey{Namespace: query.Namespace, Name: query.Name}, rar); err != nil {
 		if apierrors.IsNotFound(err) {
-			return rarEvidenceState(args, name, "", inventory.StateNotFound), nil
+			return rarEvidenceState(query.Name, "", inventory.StateNotFound), nil
 		}
-		return rarEvidenceUnavailable(args, name), nil
+		return rarEvidenceUnavailable(query.Name), nil
 	}
 	correlation := rar.Spec.RemediationRequestRef.Name
 	if correlation == "" {
-		return rarEvidenceState(args, name, "", inventory.StateNotFound), nil
+		return rarEvidenceState(query.Name, "", inventory.StateNotFound), nil
 	}
 
-	page, err := auditlifecycle.ReadPage(ctx, dsClient, correlation, offset, limit)
+	page, err := auditlifecycle.ReadPage(ctx, dsClient, correlation, query.Offset, query.Limit)
 	if err != nil {
-		result := rarEvidenceState(args, name, correlation, auditlifecycle.StateOf(err))
-		result.Paging = RAREvidencePaging{Total: page.Paging.Total, Limit: limit, Offset: offset}
+		result := rarEvidenceState(query.Name, correlation, auditlifecycle.StateOf(err))
+		result.Paging = RAREvidencePaging{Total: page.Paging.Total, Limit: query.Limit, Offset: query.Offset}
 		return result, nil
 	}
 
 	result := ListApprovalRequestEvidenceResult{
-		RARName:       name,
+		RARName:       query.Name,
 		CorrelationID: correlation,
 		CaseID:        page.CaseID,
 		State:         string(page.State),
@@ -165,8 +187,8 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 		Truncated: false,
 		Paging: RAREvidencePaging{
 			Total:   page.Paging.Total,
-			Limit:   limit,
-			Offset:  offset,
+			Limit:   query.Limit,
+			Offset:  query.Offset,
 			HasMore: page.Paging.HasMore,
 		},
 		Events: page.Events,
@@ -183,13 +205,13 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 	// Uniform cursor rule: offset + len(served) whenever more exists — a
 	// byte-trimmed or short page therefore never skips events.
 	if result.Paging.HasMore || result.Truncated {
-		result.Paging.NextCursor = strconv.Itoa(offset + len(result.Events))
+		result.Paging.NextCursor = strconv.Itoa(query.Offset + len(result.Events))
 	}
 	return result, nil
 }
 
 // rarEvidenceState builds an event-less envelope for a terminal read state.
-func rarEvidenceState(args ListApprovalRequestEvidenceArgs, rarName, correlation string, state inventory.State) ListApprovalRequestEvidenceResult {
+func rarEvidenceState(rarName, correlation string, state inventory.State) ListApprovalRequestEvidenceResult {
 	return ListApprovalRequestEvidenceResult{
 		RARName:       rarName,
 		CorrelationID: correlation,
@@ -201,8 +223,8 @@ func rarEvidenceState(args ListApprovalRequestEvidenceArgs, rarName, correlation
 
 // rarEvidenceUnavailable is the fail-closed DS-unavailable envelope (state
 // row 9 of CONTRACT §5).
-func rarEvidenceUnavailable(args ListApprovalRequestEvidenceArgs, rarName string) ListApprovalRequestEvidenceResult {
-	return rarEvidenceState(args, rarName, "", inventory.StateUnavailable)
+func rarEvidenceUnavailable(rarName string) ListApprovalRequestEvidenceResult {
+	return rarEvidenceState(rarName, "", inventory.StateUnavailable)
 }
 
 // rarEvidenceFit trims events from the tail (oldest, newest-first ordering)

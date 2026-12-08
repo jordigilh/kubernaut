@@ -257,6 +257,7 @@ rules:
       - "kubernaut_approve"
       - "kubernaut_list_approval_requests"
       - "kubernaut_get_approval_request"
+      - "kubernaut_list_approval_request_evidence"
       - "kubernaut_list_remediations"
       - "kubernaut_get_remediation"
       - "kubernaut_watch"

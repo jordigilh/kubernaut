@@ -164,11 +164,11 @@ var _ = Describe("Root Agent", func() {
 			Expect(tools).NotTo(BeEmpty())
 		})
 
-		It("UT-AF-100-002: registers all 23 tools (#1415: kubernaut_approve removed from A2A toolset)", func() {
+		It("UT-AF-100-002: registers all 24 tools (#1415: kubernaut_approve removed from A2A toolset)", func() {
 			cfg := agentpkg.DefaultTestConfig()
 			_, tools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(tools).To(HaveLen(23))
+			Expect(tools).To(HaveLen(24))
 		})
 
 		It("UT-AF-100-003: with nil model config returns error", func() {
@@ -222,7 +222,7 @@ var _ = Describe("Root Agent", func() {
 			cfg := agentpkg.DefaultTestConfig()
 			_, tools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(tools).To(HaveLen(23))
+			Expect(tools).To(HaveLen(24))
 		})
 
 		It("UT-AF-100-008: kubernaut_present_decision is marked IsLongRunning", func() {
@@ -263,7 +263,7 @@ var _ = Describe("Root Agent", func() {
 			cfg := agentpkg.DefaultTestConfig()
 			_, tools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(tools).To(HaveLen(23), "AC 7: all 23 tools must be returned unfiltered (#1415: kubernaut_approve removed from A2A)")
+			Expect(tools).To(HaveLen(24), "AC 7: all 24 tools must be returned unfiltered (#1415: kubernaut_approve removed from A2A)")
 		})
 
 		It("IT-AF-1234-W08: buildToolList includes 5 interactive investigation tools (#1332)", func() {
@@ -1218,7 +1218,7 @@ var _ = Describe("Conditional tool registration — interactive mode (#1366)", f
 		cfg.InteractiveEnabled = false
 		_, tools, err := agentpkg.NewRootAgent(cfg)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tools).To(HaveLen(14), "only 14 stateless tools when interactive disabled (#1415: kubernaut_approve removed)")
+		Expect(tools).To(HaveLen(15), "only 15 stateless tools when interactive disabled (#1415: kubernaut_approve removed)")
 
 		for _, t := range tools {
 			Expect(toolspkg.SessionDependentTools).NotTo(HaveKey(t.Name()),
@@ -1226,19 +1226,19 @@ var _ = Describe("Conditional tool registration — interactive mode (#1366)", f
 		}
 	})
 
-	It("UT-AF-1366-011: InteractiveEnabled=true registers all 24 tools", func() {
+	It("UT-AF-1366-011: InteractiveEnabled=true registers all 25 tools", func() {
 		cfg := agentpkg.DefaultTestConfig()
 		cfg.InteractiveEnabled = true
 		_, tools, err := agentpkg.NewRootAgent(cfg)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tools).To(HaveLen(23), "all 23 tools when interactive enabled")
+		Expect(tools).To(HaveLen(24), "all 24 tools when interactive enabled")
 	})
 
-	It("UT-AF-1366-012: default config (InteractiveEnabled zero-value) registers all 24 tools", func() {
+	It("UT-AF-1366-012: default config (InteractiveEnabled zero-value) registers all 25 tools", func() {
 		cfg := agentpkg.DefaultTestConfig()
 		_, tools, err := agentpkg.NewRootAgent(cfg)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(tools).To(HaveLen(23), "backward compat: zero-value InteractiveEnabled means all tools")
+		Expect(tools).To(HaveLen(24), "backward compat: zero-value InteractiveEnabled means all 24 tools")
 	})
 })
 
