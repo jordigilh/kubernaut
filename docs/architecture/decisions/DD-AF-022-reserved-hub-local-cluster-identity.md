@@ -170,8 +170,13 @@ NotFound writes the `BackendNotFoundObserved` condition
 SecondNotFoundObservation (short requeue), and only a still-later NotFound
 observing that persisted second state confirms — every state transition is
 written before it is relied upon, so a stale condition left behind by a
-failed clear can never let a single fresh NotFound confirm (the clear
-itself propagates failures and retries). Before the terminal mark
+failed clear cannot let a single fresh NotFound confirm off a stale FIRST
+observation (the clear itself propagates failures and retries). Accepted
+residual (CodeRabbit 7BAR6w, owner decision): a FAILED clear of a
+persisted SecondNotFoundObservation leaves a state in which one subsequent
+stale NotFound confirms — the window is self-limiting (the clear failure
+requeues and retries while the backend is observed, and the confirming
+terminal write shares the apiserver status-write path that just failed). Before the terminal mark
 the lane retries the mandatory `execution.workflow.started` audit with the
 recorded reference (at-least-once: a WFE whose audit already succeeded may
 emit a duplicate); an audit failure keeps the WFE Pending with a requeue. A
@@ -182,8 +187,11 @@ AlreadyExists and then reads NotFound (cache lag or deletion race) requeues
 — for hub PipelineRuns one authoritative APIReader re-read resolves the
 lag in-reconcile and classifies the collision from the authoritative
 object — never a terminal RaceConditionError/Unknown. An own-labeled Job
-collision (the Job carries the CURRENT WFE's owner label) requeues too:
-the owner label alone authorizes nothing, and the next reconcile's
+collision (the Job carries the CURRENT WFE's owner metadata — the owner is
+read from the `kubernaut.ai/workflow-execution` ANNOTATION first, label
+fallback, so a >63-byte WFE name whose label is sanitized to a
+prefix+fingerprint still classifies as its own) requeues too:
+the owner metadata alone authorizes nothing, and the next reconcile's
 existence check performs the real identity verification
 (`IsExpectedJob`/`verifyExistingJob`: immutable bundle image and provenance)
 before any adoption. The collision's VERIFICATION state partitions the
@@ -198,7 +206,9 @@ rate-limited Warning event, and the repeated selection audit is idempotent
 server-side (DD-AUDIT-010's deterministic `event_id` registry). Unknown is
 reserved for a VERIFIED mismatch, which runs the bounded
 OwnBackendCollisionObserved protocol: only a second spaced observation of
-the same verified mismatch falls back to the fail-closed Unknown mark,
+the same verified mismatch — of the SAME Job, bound by its recorded UID;
+a replaced occupant (same deterministic name, different UID) restarts the
+observation from scratch — falls back to the fail-closed Unknown mark,
 bounding the loop for a permanently mismatched occupant. An unlabeled occupant of
 the deterministic per-WFE Job name terminal-marks immediately — no
 adoption path exists for it (our creates always label). Tekton's

@@ -33,6 +33,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -406,10 +407,17 @@ func (r *WorkflowExecutionReconciler) classifyJobCollision(
 		}
 		return ctrl.Result{}, true, fmt.Errorf("get execution client for Job collision classification: %w", clientErr)
 	}
-	originalWFE, lookupErr := r.getOriginalWFEFromJob(ctx, executionClient, resourceName)
+	originalWFE, jobUID, lookupErr := r.getOriginalWFEFromJob(ctx, executionClient, resourceName)
 	if lookupErr != nil {
 		// Transient owner-lookup failure: requeue rather than guessing
-		// Unknown or Deduplicated.
+		// Unknown or Deduplicated. When the create error already carries
+		// the unverified-collision class, the warning is still emitted
+		// (#2796, CodeRabbit 7BAR63): operators must see the diagnosable
+		// loop exactly as in the verified-read lane below; no ownership is
+		// inferred from the failed read.
+		if createErr != nil && errors.Is(createErr, weexecutor.ErrUnverifiedCollision) {
+			r.emitCollisionUnverifiedWarning(wfe, resourceName, createErr)
+		}
 		return ctrl.Result{}, true, lookupErr
 	}
 	if originalWFE != "" && originalWFE != wfe.Name {
@@ -419,62 +427,83 @@ func (r *WorkflowExecutionReconciler) classifyJobCollision(
 	}
 	if originalWFE == wfe.Name {
 		if createErr != nil && errors.Is(createErr, weexecutor.ErrUnverifiedCollision) {
-			// #2796 (CodeRabbit 7A1GDJ rounds 5/6): the collision could not
-			// be verified — the executor's verification read could not be
-			// performed (NotFound, ServiceUnavailable, timeout, Forbidden)
-			// while the create proved the Job exists server-side. Never
-			// terminal evidence: requeue without bound until the read
-			// converges (a permanently failing read keeps the WFE Pending
-			// and observable; the EventCorrelator rate-limits this event,
-			// which carries the failure cause). The repeated selection
-			// audit is idempotent server-side (DD-AUDIT-010 deterministic
-			// event_id).
-			// The cause is flattened onto one line and clamped: Kubernetes
-			// event messages are capped (~1KB server-side), and a
-			// pathological multi-KB Forbidden text would otherwise get the
-			// event write rejected in exactly the permanent-class loop this
-			// event exists to make diagnosable (the executor's log carries
-			// the full cause independently).
-			cause := strings.ReplaceAll(createErr.Error(), "\n", "; ")
-			if len(cause) > 1024 {
-				cause = cause[:1024] + "…(truncated)"
-			}
-			r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonCollisionUnverified,
-				fmt.Sprintf("Execution resource %s collided but could not be verified; requeueing: %s",
-					resourceName, cause))
+			r.emitCollisionUnverifiedWarning(wfe, resourceName, createErr)
 			return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, true, nil
 		}
-		return r.requeueOrBoundOwnBackendCollision(ctx, wfe, resourceName)
+		return r.requeueOrBoundOwnBackendCollision(ctx, wfe, resourceName, jobUID)
 	}
 	return ctrl.Result{}, false, nil
 }
 
+// emitCollisionUnverifiedWarning emits the rate-limited CollisionUnverified
+// warning for an unverified create-collision (#2796, CodeRabbit 7A1GDJ
+// rounds 5/6, 7BAR63): the collision could not be verified — the executor's
+// verification read could not be performed (NotFound, ServiceUnavailable,
+// timeout, Forbidden) while the create proved the resource exists
+// server-side. Never terminal evidence: the caller requeues without bound
+// until the read converges (a permanently failing read keeps the WFE
+// Pending and observable; the EventCorrelator rate-limits this event, which
+// carries the failure cause). The repeated selection audit is idempotent
+// server-side (DD-AUDIT-010 deterministic event_id). The cause is flattened
+// onto one line and clamped: Kubernetes event messages are capped (~1KB
+// server-side), and a pathological multi-KB Forbidden text would otherwise
+// get the event write rejected in exactly the permanent-class loop this
+// event exists to make diagnosable (the executor's log carries the full
+// cause independently).
+func (r *WorkflowExecutionReconciler) emitCollisionUnverifiedWarning(wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, createErr error) {
+	cause := strings.ReplaceAll(createErr.Error(), "\n", "; ")
+	if len(cause) > 1024 {
+		cause = cause[:1024] + "…(truncated)"
+	}
+	r.Recorder.Event(wfe, corev1.EventTypeWarning, events.EventReasonCollisionUnverified,
+		fmt.Sprintf("Execution resource %s collided but could not be verified; requeueing: %s",
+			resourceName, cause))
+}
+
 // requeueOrBoundOwnBackendCollision handles a VERIFIED own-backend
 // collision — a create-collision whose Job carries the CURRENT WFE's owner
-// label and whose identity check ran (#2796, CodeRabbit 7A1GDJ round 4;
+// metadata and whose identity check ran (#2796, CodeRabbit 7A1GDJ round 4;
 // unverified collisions are requeued earlier in classifyJobCollision and
-// never reach this). The owner label alone must not authorize adoption: the
-// first observation persists the OwnBackendCollisionObserved condition and
-// requeues (the next reconcile's existence check performs the real identity
+// never reach this). The owner metadata alone must not authorize adoption:
+// the first observation persists the OwnBackendCollisionObserved condition
+// (bound to the observed Job's UID, #2796 CodeRabbit 7BAR7C) and requeues
+// (the next reconcile's existence check performs the real identity
 // verification — IsExpectedJob on the warmed cache, then verifyExistingJob
-// on the create path — and adopts on a match). Only a SECOND observation at
-// least backendNotFoundConfirmDelay after the first falls back to the
-// generic Unknown mark, bounding the requeue loop for a permanently
-// mismatched occupant (label forgery, external mutation, cross-version
-// template drift). The condition is inert outside this lane: adoption
+// on the create path — and adopts on a match). Only a SECOND observation,
+// at least backendNotFoundConfirmDelay after the first and of the SAME Job
+// (same UID), falls back to the generic Unknown mark, bounding the requeue
+// loop for a permanently mismatched occupant (label forgery, external
+// mutation, cross-version template drift). A Job REPLACEMENT (same
+// deterministic name, different UID) restarts the observation from scratch:
+// each mismatched Job gets its own spaced pair of observations before any
+// terminal mark. The condition is inert outside this lane: adoption
 // transitions the WFE past Pending, where it is never read again.
 func (r *WorkflowExecutionReconciler) requeueOrBoundOwnBackendCollision(
 	ctx context.Context,
 	wfe *workflowexecutionv1alpha1.WorkflowExecution,
 	resourceName string,
+	jobUID types.UID,
 ) (ctrl.Result, bool, error) {
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+	if cond != nil && cond.Status == metav1.ConditionTrue &&
+		cond.Message != "" && jobUID != "" && observedCollisionJobUID(cond.Message) != "" &&
+		observedCollisionJobUID(cond.Message) != string(jobUID) {
+		// The occupying Job was replaced (same name, different UID): the
+		// recorded observation belongs to the deleted object. Remove and
+		// re-set the condition so LastTransitionTime resets — a plain
+		// SetStatusCondition would keep the aged timestamp (Status stays
+		// True) and the next observation could terminal-mark the
+		// replacement without its own spaced pair (#2796, CodeRabbit
+		// 7BAR7C).
+		meta.RemoveStatusCondition(&wfe.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		cond = nil
+	}
 	if cond == nil || cond.Status != metav1.ConditionTrue {
 		meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
 			Type:               weconditions.ConditionOwnBackendCollisionObserved,
 			Status:             metav1.ConditionTrue,
 			Reason:             "OwnLabelCollisionObserved",
-			Message:            fmt.Sprintf("Execution Job %s collided carrying this WFE's owner label; requeueing for identity verification (#2796)", resourceName),
+			Message:            fmt.Sprintf("job-uid=%s; execution Job %s collided carrying this WFE's owner metadata; requeueing for identity verification (#2796)", jobUID, resourceName),
 			ObservedGeneration: wfe.Generation,
 		})
 		if err := r.updateStatus(ctx, wfe, "record own-backend collision observation"); err != nil {
@@ -482,13 +511,29 @@ func (r *WorkflowExecutionReconciler) requeueOrBoundOwnBackendCollision(
 		}
 		return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay}, true, nil
 	}
-	if time.Since(cond.LastTransitionTime.Time) < backendNotFoundConfirmDelay {
-		return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - time.Since(cond.LastTransitionTime.Time)}, true, nil
+	elapsed := time.Since(cond.LastTransitionTime.Time)
+	if elapsed < backendNotFoundConfirmDelay {
+		return ctrl.Result{RequeueAfter: backendNotFoundConfirmDelay - elapsed}, true, nil
 	}
 	// Second spaced observation of the same own-labeled collision: the
 	// identity verification had its chance and did not adopt. Fall back to
 	// the generic fail-closed Unknown classification via decided=false.
 	return ctrl.Result{}, false, nil
+}
+
+// observedCollisionJobUID extracts the Job UID recorded in an
+// OwnBackendCollisionObserved condition message ("job-uid=<uid>; …").
+// Empty when the condition predates the UID binding.
+func observedCollisionJobUID(message string) string {
+	const prefix = "job-uid="
+	if !strings.HasPrefix(message, prefix) {
+		return ""
+	}
+	rest := message[len(prefix):]
+	if idx := strings.Index(rest, ";"); idx >= 0 {
+		return rest[:idx]
+	}
+	return rest
 }
 
 // checkPendingPipelineRunExistence runs the Tekton pending-lane existence
@@ -584,8 +629,9 @@ const shortObservationRequeue = time.Second
 // observation first promotes FirstNotFoundObserved →
 // SecondNotFoundObserved (each write persisted before it is relied upon),
 // and only a later reconcile observing Second confirms external deletion.
-// A stale first observation left behind by a failed clear can therefore
-// never confirm a deletion off its old timestamp.
+// A stale FIRST observation left behind by a failed clear can therefore
+// never confirm a deletion off its old timestamp (the SECOND-reason
+// residual is documented on clearBackendNotFoundObserved).
 const (
 	reasonFirstNotFoundObservation  = "FirstNotFoundObservation"
 	reasonSecondNotFoundObservation = "SecondNotFoundObservation"
@@ -620,7 +666,10 @@ const (
 // SecondNotFoundObservation (short requeue), and only a still-later
 // NotFound observing that persisted second state confirms — so every state
 // transition is written before it is relied upon and a stale condition left
-// behind by a failed clear can never let a single fresh NotFound confirm.
+// behind by a failed clear cannot let a single fresh NotFound confirm off a
+// stale FIRST observation (the SECOND-reason exception — a failed clear of
+// a persisted Second observation — is an accepted residual documented on
+// clearBackendNotFoundObserved).
 // newProbe builds the engine's backend object for the authoritative hub
 // re-read.
 func (r *WorkflowExecutionReconciler) classifyMissingBackend(
@@ -649,8 +698,9 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 	// Remote: the gateway-side read cannot be verified uncached from the
 	// controller, so confirm across reconciles with a PERSISTED two-step
 	// protocol (#2796, CodeRabbit 7A1GDJ): every state transition is
-	// written before it is relied upon, so a failed clear (or any stale
-	// condition) can never let a single fresh NotFound confirm.
+	// written before it is relied upon, so a failed clear cannot let a
+	// single fresh NotFound confirm off a stale FIRST observation (the
+	// SECOND-reason residual is documented on clearBackendNotFoundObserved).
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
 	if cond == nil || cond.Status != metav1.ConditionTrue {
 		// First observation (a cleared/non-True condition counts as none:
@@ -703,14 +753,17 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 // NotFound could confirm off its stale timestamp — so the caller requeues
 // and retries the clear instead of continuing.
 //
-// Accepted invariant (#2796 adversarial review): a failed clear of a
-// SECOND-reason condition leaves a persisted SecondNotFoundObservation that
-// the next NotFound confirms immediately (no additional delay). That is
-// sound: the Second was written by a genuine 30s-spaced pair of NotFound
-// reconciles, and the confirming NotFound is itself a fresh third
-// observation, so a deletion still requires three NotFound observations in
-// total. Only the stale-FIRST hazard (a single fresh NotFound confirming)
-// is possible without the persisted protocol, and that is closed.
+// Accepted residual (#2796 adversarial review, CodeRabbit 7BAR6w; owner
+// decision): a failed clear of a SECOND-reason condition leaves a persisted
+// SecondNotFoundObservation that the next NotFound confirms immediately
+// (no additional delay). After a successful backend read whose clear write
+// failed, that confirming NotFound can be a single stale relay read, so the
+// WFE can terminal-mark while the backend exists. Accepted because the
+// window is self-limiting: the clear failure propagates and the reconcile
+// requeues and retries the clear while the backend is observed, and the
+// confirming terminal write shares the same apiserver status-write path
+// that just failed. The stale-FIRST hazard (a single fresh NotFound
+// confirming off a first observation) is closed by the persisted protocol.
 func (r *WorkflowExecutionReconciler) clearBackendNotFoundObserved(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) error {
 	cond := meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionBackendNotFoundObserved)
 	if cond == nil || cond.Status != metav1.ConditionTrue {
@@ -1031,7 +1084,13 @@ func (r *WorkflowExecutionReconciler) finalizePendingToRunning(ctx context.Conte
 	// instead of terminal-failing and orphaning the running resource.
 	// ========================================
 	now := metav1.Now()
-	wfe.Status.StartTime = &now
+	// #2796 (CodeRabbit 7BAR7L): preserve the recorded start time across
+	// adoption retries — a retry after a failed started-audit write must
+	// not move the persisted start time forward (completion computes the
+	// duration from it).
+	if wfe.Status.StartTime == nil {
+		wfe.Status.StartTime = &now
+	}
 	wfe.Status.ExecutionRef = &corev1.LocalObjectReference{
 		Name: createdName,
 	}

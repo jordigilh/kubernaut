@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"knative.dev/pkg/apis"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,32 +48,36 @@ import (
 	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
 
-// getOriginalWFEFromJob fetches the existing Job by resource name and reads the
-// kubernaut.ai/workflow-execution label. Returns empty string if the Job cannot
-// be found or the label is absent. It is used only for collision classification;
-// labels are never used to authorize deletion or adoption (DD-WE-010).
-// getOriginalWFEFromJob resolves the owning WFE recorded on a colliding
-// Job's kubernaut.ai/workflow-execution label. The lookup runs through the
-// caller's execution client (an uncached probe path per identity) so no
-// second client acquisition is needed. An empty owner with a nil error
-// means the Job carries no owner label; any lookup failure — including
-// NotFound — is an error the caller must requeue on (#2796, CodeRabbit): a
-// Job that just produced an AlreadyExists and then reads NotFound is cache
-// lag or a deletion race, never evidence for a terminal Unknown mark; the
-// next reconcile's existence check decides afresh.
-func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, executionClient weexecutor.ExecutorClient, resourceName string) (string, error) {
+// getOriginalWFEFromJob resolves the owning WFE and the observed Job UID
+// from a colliding Job. The full WFE name is read from the
+// kubernaut.ai/workflow-execution ANNOTATION first and the label only as a
+// fallback (#2796, CodeRabbit 7BAR67): for WFE names longer than the
+// 63-byte Kubernetes label limit the label value is sanitized to a
+// 54-byte prefix plus a deterministic sha256 fingerprint (never the full
+// name) while the annotation always carries the full name, so a label-only read would classify a long-named
+// WFE's own Job as a foreign occupant (Deduplicated against a truncated
+// name that resolves to nothing). The lookup runs through the caller's
+// execution client (an uncached probe path per identity) so no second
+// client acquisition is needed. An empty owner with a nil error means the
+// Job carries neither owner annotation nor label; any lookup failure —
+// including NotFound — is an error the caller must requeue on (#2796,
+// CodeRabbit): a Job that just produced an AlreadyExists and then reads
+// NotFound is cache lag or a deletion race, never evidence for a terminal
+// Unknown mark; the next reconcile's existence check decides afresh.
+func (r *WorkflowExecutionReconciler) getOriginalWFEFromJob(ctx context.Context, executionClient weexecutor.ExecutorClient, resourceName string) (string, types.UID, error) {
 	var job batchv1.Job
 	job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
 	if err := executionClient.Get(ctx, client.ObjectKey{
 		Name:      resourceName,
 		Namespace: r.ExecutionNamespace,
 	}, &job); err != nil {
-		return "", fmt.Errorf("get colliding Job %s/%s for owner classification: %w", r.ExecutionNamespace, resourceName, err)
+		return "", "", fmt.Errorf("get colliding Job %s/%s for owner classification: %w", r.ExecutionNamespace, resourceName, err)
 	}
-	if job.Labels == nil {
-		return "", nil
+	owner := job.Annotations["kubernaut.ai/workflow-execution"]
+	if owner == "" && job.Labels != nil {
+		owner = job.Labels["kubernaut.ai/workflow-execution"]
 	}
-	return job.Labels["kubernaut.ai/workflow-execution"], nil
+	return owner, job.UID, nil
 }
 
 // ========================================
@@ -203,7 +208,11 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 		if err := r.PhaseManager.TransitionTo(wfe, wephase.Running); err != nil {
 			return fmt.Errorf("failed to transition to Running in HandleAlreadyExists: %w", err)
 		}
-		wfe.Status.StartTime = &now
+		// #2796 (CodeRabbit 7BAR7L): preserve the recorded start time
+		// across adoption retries for the same backend.
+		if wfe.Status.StartTime == nil {
+			wfe.Status.StartTime = &now
+		}
 		wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: resourceName}
 		weconditions.SetExecutionCreated(wfe, true, weconditions.ReasonExecutionCreated,
 			fmt.Sprintf("PipelineRun %s already exists (race condition)", resourceName))

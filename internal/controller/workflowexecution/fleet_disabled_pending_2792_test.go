@@ -28,6 +28,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,6 +70,39 @@ func (e *fleetDisabledCreateExecutor2792) Cleanup(_ context.Context, _ *workflow
 }
 
 func (e *fleetDisabledCreateExecutor2792) Engine() string { return "tekton" }
+
+// conditionAssertingCreateExecutor2792 is the create-path Executor double
+// that proves the dispatch evidence ordering (#2796, CodeRabbit 7BAR6Y):
+// ConditionExecutionCreationAttempted must be durably persisted BEFORE
+// executor Create is invoked — a controller that stopped persisting it
+// would let the next fleet-disabled probe terminal-mark a WFE with no
+// ExecutionRef. Create re-reads the WFE from the fake store (not the
+// in-memory argument) so the assertion reflects persisted state.
+type conditionAssertingCreateExecutor2792 struct {
+	store client.Client
+}
+
+func (e *conditionAssertingCreateExecutor2792) Create(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, _ string, _ weexecutor.CreateOptions) (*weexecutor.CreateResult, error) {
+	fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
+	if err := e.store.Get(ctx, client.ObjectKeyFromObject(wfe), fresh); err != nil {
+		return nil, fmt.Errorf("condition-asserting executor: read WFE from store: %w", err)
+	}
+	cond := meta.FindStatusCondition(fresh.Status.Conditions, weconditions.ConditionExecutionCreationAttempted)
+	Expect(cond).NotTo(BeNil(),
+		"dispatch evidence (ExecutionCreationAttempted) must be persisted before executor Create (#2796, CodeRabbit 7BAR6Y)")
+	Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+	return nil, fmt.Errorf("create execution resource: %w", fleet.ErrFleetDisabled)
+}
+
+func (e *conditionAssertingCreateExecutor2792) GetStatus(_ context.Context, _ *workflowexecutionv1alpha1.WorkflowExecution, _ string) (*weexecutor.ExecutionResult, error) {
+	return nil, nil
+}
+
+func (e *conditionAssertingCreateExecutor2792) Cleanup(_ context.Context, _ *workflowexecutionv1alpha1.WorkflowExecution, _ string) error {
+	return nil
+}
+
+func (e *conditionAssertingCreateExecutor2792) Engine() string { return "tekton" }
 
 // workingClientFactory2792 returns a delegating ExecutorClient so a flow's
 // client check passes and the executor's Create failure is what gets
@@ -112,13 +146,31 @@ func (plainErrorClientFactory2792) ClientFor(_ context.Context, _ string) (weexe
 
 
 // recordingAuditStore2792 is a minimal in-memory pkg/audit.AuditStore so the
-// mandatory workflow.failed event (ADR-032) can be recorded in-process.
+// mandatory workflow.failed event (ADR-032) can be recorded in-process. It
+// records the event types in write order, and — when an observer client is
+// wired — the WFE's phase at each write, so tests can prove audit/phase
+// ordering (#2796, CodeRabbit 7BAR6f/7BAR6j).
 type recordingAuditStore2792 struct {
-	events int
+	events     int
+	eventTypes []string
+	// phasesAtWrite records the observed WFE phase per write when observer
+	// and wfeKey are set ("" when unset or unreadable).
+	phasesAtWrite []string
+	observer      client.Client
+	wfeKey        client.ObjectKey
 }
 
-func (s *recordingAuditStore2792) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
+func (s *recordingAuditStore2792) StoreAudit(ctx context.Context, req *ogenclient.AuditEventRequest) error {
 	s.events++
+	s.eventTypes = append(s.eventTypes, req.EventType)
+	phase := ""
+	if s.observer != nil {
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{}
+		if err := s.observer.Get(ctx, s.wfeKey, wfe); err == nil {
+			phase = wfe.Status.Phase
+		}
+	}
+	s.phasesAtWrite = append(s.phasesAtWrite, phase)
 	return nil
 }
 
@@ -289,13 +341,13 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 
 		By("pending create-path site: requeue instead of the Unknown terminal mark")
 		createWFE := newWFE("wfe-2792-011-create")
-		createWFE.Status.Conditions = []metav1.Condition{{
-			Type: weconditions.ConditionExecutionCreationAttempted, Status: metav1.ConditionTrue,
-		}}
+		// No pre-seeded condition: the double below proves the controller
+		// persists the dispatch evidence BEFORE executor Create (#2796,
+		// CodeRabbit 7BAR6Y) — a pre-seeded condition would hide its removal.
 		createReconciler, createClient := build(createWFE)
-		registry := weexecutor.NewRegistry()
-		registry.Register("tekton", &fleetDisabledCreateExecutor2792{})
-		createReconciler.ExecutorRegistry = registry
+		createRegistry := weexecutor.NewRegistry()
+		createRegistry.Register("tekton", &conditionAssertingCreateExecutor2792{store: createClient})
+		createReconciler.ExecutorRegistry = createRegistry
 		_, createRes, createPathErr, shouldReturn := createReconciler.createPendingExecutionResource(
 			ctx, createWFE, "wfe-2792-011-create-pr", weexecutor.CreateOptions{}, logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
@@ -330,8 +382,14 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		replaceCreateReconciler, replaceCreateClient := build(replaceCreateWFE)
 		// The client check must PASS (a working execution client), so the
 		// flow reaches exec.Create, which fails with the fleet-disabled class.
+		// This lane (createReplacementPipelineRun) never persists the
+		// creation-attempt condition, so it keeps the plain fleet-disabled
+		// double — separate registry from the create-path site above
+		// (#2796, CodeRabbit 7BAR6Y).
 		replaceCreateReconciler.ClientFactory = workingClientFactory2792{delegate: replaceCreateClient}
-		replaceCreateReconciler.ExecutorRegistry = registry
+		replaceRegistry := weexecutor.NewRegistry()
+		replaceRegistry.Register("tekton", &fleetDisabledCreateExecutor2792{})
+		replaceCreateReconciler.ExecutorRegistry = replaceRegistry
 		foreignFailedPR := &tektonv1.PipelineRun{
 			ObjectMeta: metav1.ObjectMeta{Name: "foreign-failed-pr", Namespace: "kubernaut-system"},
 		}

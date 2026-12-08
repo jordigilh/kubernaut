@@ -18,8 +18,11 @@ package workflowexecution
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -53,12 +56,21 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/audit"
 )
 
-// failingAuditStore2796 rejects every write so the started-audit retry path
-// is observable (#2796, CodeRabbit 7A1GDQ).
-type failingAuditStore2796 struct{}
+// failingAuditStore2796 rejects only the given event type so the
+// started-audit retry path is observable while every other event still
+// succeeds (#2796, CodeRabbit 7A1GDQ/7BAR6f): the rejected list proves
+// WHICH event the controller attempted.
+type failingAuditStore2796 struct {
+	rejectEventType string
+	rejected        []string
+}
 
-func (s *failingAuditStore2796) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
-	return errors.New("datastorage unavailable")
+func (s *failingAuditStore2796) StoreAudit(_ context.Context, req *ogenclient.AuditEventRequest) error {
+	if req.EventType == s.rejectEventType {
+		s.rejected = append(s.rejected, req.EventType)
+		return errors.New("datastorage unavailable")
+	}
+	return nil
 }
 
 func (s *failingAuditStore2796) Flush(_ context.Context) error { return nil }
@@ -123,7 +135,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 	// buildReconciler wires a reconciler whose execution client reads
 	// through factoryReader (what the existence check sees) while APIReader
 	// reads through authoritativeReader (what the hub confirmation sees).
-	buildReconciler := func(wfe *workflowexecutionv1alpha1.WorkflowExecution, factoryReader, authoritativeReader client.Client, auditFail bool) *WorkflowExecutionReconciler {
+	buildReconciler := func(wfe *workflowexecutionv1alpha1.WorkflowExecution, factoryReader, authoritativeReader client.Client, store audit.AuditStore) *WorkflowExecutionReconciler {
 		scheme := runtime.NewScheme()
 		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
 		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
@@ -134,9 +146,8 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 				WithStatusSubresource(wfe).
 				Build()
 		}
-		store := audit.AuditStore(&recordingAuditStore2792{})
-		if auditFail {
-			store = &failingAuditStore2796{}
+		if store == nil {
+			store = &recordingAuditStore2792{}
 		}
 		return &WorkflowExecutionReconciler{
 			Client:             c,
@@ -166,7 +177,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 			WithObjects(wfe, job).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, nil)
 
 		exists, result, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-hub-lag-job", logr.Discard())
 		Expect(err).NotTo(HaveOccurred())
@@ -191,12 +202,28 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+		// The recording store observes the WFE phase at each audit write,
+		// proving the started audit is recorded BEFORE the Failed
+		// transition (#2796, CodeRabbit 7BAR6f).
+		bStore := &recordingAuditStore2792{observer: authoritative, wfeKey: client.ObjectKeyFromObject(wfe)}
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, bStore)
 
 		_, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-hub-gone-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(err).NotTo(HaveOccurred(),
 			"the terminal mark is a decision, not an error")
+
+		Expect(bStore.eventTypes).To(ContainElement(weaudit.EventTypeExecutionStarted),
+			"the mandatory started audit is attempted before the terminal mark")
+		startedIdx := 0
+		for i, t := range bStore.eventTypes {
+			if t == weaudit.EventTypeExecutionStarted {
+				startedIdx = i
+				break
+			}
+		}
+		Expect(bStore.phasesAtWrite[startedIdx]).To(Equal(string(workflowexecutionv1alpha1.PhasePending)),
+			"the started audit is recorded while the WFE is still Pending — before the Failed transition")
 
 		var got workflowexecutionv1alpha1.WorkflowExecution
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
@@ -214,12 +241,18 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, true)
+		// The rejecting store fails ONLY the started event: the rejected
+		// list then proves which event the controller attempted (#2796,
+		// CodeRabbit 7BAR6f) — a store rejecting every write cannot.
+		fStore := &failingAuditStore2796{rejectEventType: weaudit.EventTypeExecutionStarted}
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, fStore)
 
 		_, _, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-audit-fail-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(err).To(HaveOccurred(),
 			"the audit retry failure is a requeue error, not a terminal decision")
+		Expect(fStore.rejected).To(ConsistOf(weaudit.EventTypeExecutionStarted),
+			"the controller attempted the mandatory started audit (and nothing else was rejected)")
 
 		var got workflowexecutionv1alpha1.WorkflowExecution
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
@@ -237,7 +270,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, false)
+		reconciler := buildReconciler(wfe, factoryWithoutJob(scheme), authoritative, nil)
 
 		By("first observation: record the condition and requeue")
 		_, result, err, shouldReturn := reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
@@ -395,6 +428,10 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 			WithStatusSubresource(wfe).
 			Build()
 		staleFactoryReader := fake.NewClientBuilder().WithScheme(scheme).Build()
+		// The type-recording store proves the disproven NotFound skipped
+		// the selection audit — the production signal that the existence
+		// check resolved exists=true (#2796, CodeRabbit 7BAR6j).
+		fStore := &recordingAuditStore2792{}
 		reconciler := &WorkflowExecutionReconciler{
 			Client:             authoritative,
 			APIReader:          authoritative,
@@ -402,7 +439,7 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 			Recorder:           record.NewFakeRecorder(10),
 			StatusManager:      westatus.NewManager(authoritative),
 			PhaseManager:       wephase.NewManager(),
-			AuditManager:       weaudit.NewManager(&recordingAuditStore2792{}, logr.Discard()),
+			AuditManager:       weaudit.NewManager(fStore, logr.Discard()),
 			ExecutionNamespace: "kubernaut-system",
 			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: staleFactoryReader}},
 		}
@@ -411,6 +448,8 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 		Expect(err).NotTo(HaveOccurred())
 		Expect(shouldReturn).To(BeFalse(),
 			"a disproven NotFound continues the pending flow, it does not terminal-mark or error")
+		Expect(fStore.eventTypes).NotTo(ContainElement(weaudit.EventTypeSelectionCompleted),
+			"the authoritative read found the PipelineRun (exists=true): no duplicate selection audit is written")
 
 		got := &workflowexecutionv1alpha1.WorkflowExecution{}
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
@@ -506,7 +545,7 @@ var _ = Describe("Full pending-reconcile cache-lag sequence (#2796)", func() {
 			ClientFactory:      staticClientFactory2796{c: staticClient2796{reader: staleReader}},
 		}
 
-		_, reconcileErr := reconciler.reconcilePending(ctx, wfe)
+		result, reconcileErr := reconciler.reconcilePending(ctx, wfe)
 		Expect(reconcileErr).NotTo(HaveOccurred(),
 			"the cache-lag sequence resolves through authoritative reads, never an error")
 
@@ -520,10 +559,21 @@ var _ = Describe("Full pending-reconcile cache-lag sequence (#2796)", func() {
 			Expect(persisted.Status.FailureDetails.Reason).NotTo(BeElementOf("RaceConditionError", "Unknown", "ConfigurationError"),
 				"the collision lane must classify from the authoritative read, not the stale one")
 		}
-		// Either the backend was adopted (progress, with the normal
-		// status-poll requeue) or the reconcile requeued — both are correct
-		// non-terminal outcomes.
-		Expect(persisted.Status.ExecutionRef).NotTo(BeNil())
+		// The reconcile must do one of the two observable things for this
+		// stable fixture (#2796, CodeRabbit 7BAR6o): adopt the existing
+		// PipelineRun (Running, the ACTUAL resource name persisted — the
+		// fixture pre-seeded ref must be replaced by the adopted name), or
+		// schedule a retry (a positive requeue). A silent no-op with no
+		// scheduled retry passes nothing.
+		if persisted.Status.Phase == workflowexecutionv1alpha1.PhaseRunning {
+			Expect(persisted.Status.ExecutionRef).NotTo(BeNil())
+			Expect(persisted.Status.ExecutionRef.Name).To(Equal(pr.Name),
+				"adoption persists the actual PipelineRun name")
+		} else {
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0),
+				"a non-adopted outcome must carry a scheduled retry, not a silent no-op")
+			Expect(persisted.Status.ExecutionRef).NotTo(BeNil())
+		}
 	})
 })
 
@@ -642,7 +692,7 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 		// The Job executor's client: Create reports AlreadyExists (the Job
 		// exists server-side) but the verification Get reads a stale cache
 		// and returns NotFound.
-		laggingExecutorClient := &laggingJobClient2796{}
+		laggingExecutorClient := laggingJobClient2796(scheme)
 		executorFactory := staticClientFactory2796{c: laggingExecutorClient}
 		jobExecutor := weexecutor.NewJobExecutorWithFactory(executorFactory)
 		registry := weexecutor.NewRegistry()
@@ -678,25 +728,48 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 	})
 })
 
+// fakeJobExecutorClient2796 builds a controller-runtime fake client seeded
+// with real Job objects, with per-method failures injected through
+// interceptor.Funcs, adapted to the executor lane (#2796, CodeRabbit
+// 7BAR6t). Custom Kubernetes fakes are forbidden by the coding guidelines:
+// reads go through the real tracker (key-specific — a wrong name or
+// namespace reads NotFound), and the server-side collision is a real
+// apierrors.AlreadyExists.
+func fakeJobExecutorClient2796(scheme *runtime.Scheme, seededJobs []*batchv1.Job, inject interceptor.Funcs) weexecutor.ExecutorClient {
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(inject)
+	for _, job := range seededJobs {
+		builder = builder.WithObjects(job)
+	}
+	return staticClient2796{reader: builder.Build()}
+}
+
+// jobCollisionInjections is the interceptor set shared by every
+// create-collision fixture: Create reports the server-side AlreadyExists;
+// the verification Get differentiates the scenarios via getErr (nil serves
+// the seeded Job through the real tracker).
+func jobCollisionInjections(getErr func(key client.ObjectKey) error) interceptor.Funcs {
+	return interceptor.Funcs{
+		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
+			return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if getErr != nil {
+				if err := getErr(key); err != nil {
+					return err
+				}
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}
+}
+
 // laggingJobClient2796 models a stale cache lane for the Job executor:
 // Create reports the server-side AlreadyExists, the verification Get reads
-// a lagging cache and returns NotFound.
-type laggingJobClient2796 struct{}
-
-func (laggingJobClient2796) Get(_ context.Context, _ client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-	return apierrors.NewNotFound(batchv1.Resource("jobs"), "lagging")
-}
-
-func (laggingJobClient2796) List(_ context.Context, list client.ObjectList, _ ...client.ListOption) error {
-	return nil
-}
-
-func (laggingJobClient2796) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
-	return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
-}
-
-func (laggingJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-	return nil
+// a lagging cache and returns a real NotFound for every key.
+func laggingJobClient2796(scheme *runtime.Scheme) weexecutor.ExecutorClient {
+	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(func(client.ObjectKey) error {
+		return apierrors.NewNotFound(batchv1.Resource("jobs"), "lagging")
+	}))
 }
 
 // UT-WE-2792-017j drives the ACTUAL failed-clear sequence (#2796,
@@ -833,32 +906,46 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		}
 	}
 
-// warmedCollisionLane returns a factory client whose Get finds a Job
-// with the given owner label — the informer warmed between the
-// executor's lagging verification read and this lookup.
-	warmedCollisionLane := func(scheme *runtime.Scheme, ownerLabel, name string) client.Client {
+	// warmedCollisionLaneWithUID returns a factory client whose Get finds
+	// a Job with the given owner label and (optionally) a pinned UID — the
+	// informer warmed between the executor's lagging verification read and
+	// this lookup. The pinned UID drives the OwnBackendCollisionObserved
+	// UID binding (#2796, CodeRabbit 7BAR7C); an empty UID keeps the
+	// pre-binding behavior.
+	warmedCollisionLaneWithUID := func(scheme *runtime.Scheme, ownerLabel, name, uid string) client.Client {
 		job := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: "kubernaut-system",
-			// The lookup reads only the workflow-execution label today; the
-			// fixture carries both owner labels so it cannot silently pass if
-			// the lookup grows a second label requirement (#2796
-			// fixture-fidelity rule).
+			// The lookup reads the workflow-execution annotation (label
+			// fallback); the fixture carries both owner labels so it cannot
+			// silently pass if the lookup grows a second label requirement
+			// (#2796 fixture-fidelity rule).
 			Labels: map[string]string{
 				"kubernaut.ai/workflow-execution": ownerLabel,
 				"kubernaut.ai/source-namespace":   "kubernaut-system",
 			},
 		}}
+		if uid != "" {
+			job.UID = types.UID(uid)
+		}
 		job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
 		return fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
 	}
 
+	// warmedCollisionLane returns a factory client whose Get finds a Job
+	// with the given owner label — the informer warmed between the
+	// executor's lagging verification read and this lookup.
+	warmedCollisionLane := func(scheme *runtime.Scheme, ownerLabel, name string) client.Client {
+		return warmedCollisionLaneWithUID(scheme, ownerLabel, name, "")
+	}
+
 	// mismatchedJobClient2796 models the VERIFIED-mismatch executor lane:
-	// Create reports AlreadyExists and the verification Get SUCCEEDS, but
+	// Create reports AlreadyExists and the verification Get SUCCEEDS (the
+	// seeded Job is served through the real tracker, key-specifically), but
 	// the served Job's image differs from the WFE's declared bundle — a
-	// genuine identity mismatch, not lag.
-	mismatchedJobClient2796 := func(name, ownerLabel string) weexecutor.ExecutorClient {
-		return &servingJobClient2796{job: &batchv1.Job{
+	// genuine identity mismatch, not lag (#2796, CodeRabbit 7BAR6t).
+	mismatchedJobClient2796 := func(scheme *runtime.Scheme, name, ownerLabel string) weexecutor.ExecutorClient {
+		job := &batchv1.Job{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      name,
 				Namespace: "kubernaut-system",
@@ -870,7 +957,9 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			Spec: batchv1.JobSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
 				Containers: []corev1.Container{{Name: "executor", Image: "ghcr.io/other/mismatched:v9"}},
 			}}},
-		}}
+		}
+		job.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
+		return fakeJobExecutorClient2796(scheme, []*batchv1.Job{job}, jobCollisionInjections(nil))
 	}
 
 	buildReconciler := func(c client.Client, executorClient weexecutor.ExecutorClient, factoryReader client.Client, scheme *runtime.Scheme) *WorkflowExecutionReconciler {
@@ -903,7 +992,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(c, laggingJobClient2796{}, warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
+		reconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
 
 		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
 			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
@@ -927,7 +1016,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		foreignName, err := weexecutor.ResolveJobExecutionResourceName(foreignWFE)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Create(ctx, foreignWFE)).To(Succeed())
-		foreignReconciler := buildReconciler(c, laggingJobClient2796{}, warmedCollisionLane(scheme, "some-other-wfe", foreignName), scheme)
+		foreignReconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, "some-other-wfe", foreignName), scheme)
 		_, _, foreignErr, foreignReturn := foreignReconciler.createPendingExecutionResource(
 			ctx, foreignWFE, foreignName, weexecutor.CreateOptions{}, logr.Discard())
 		Expect(foreignReturn).To(BeTrue())
@@ -944,7 +1033,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		Expect(c.Create(ctx, unlabeledWFE)).To(Succeed())
 		unlabeledJob := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: unlabeledName, Namespace: "kubernaut-system"}}
 		unlabeledJob.SetGroupVersionKind(batchv1.SchemeGroupVersion.WithKind("Job"))
-		unlabeledReconciler := buildReconciler(c, laggingJobClient2796{}, fake.NewClientBuilder().WithScheme(scheme).WithObjects(unlabeledJob).Build(), scheme)
+		unlabeledReconciler := buildReconciler(c, laggingJobClient2796(scheme), fake.NewClientBuilder().WithScheme(scheme).WithObjects(unlabeledJob).Build(), scheme)
 		_, _, unlabeledErr, unlabeledReturn := unlabeledReconciler.createPendingExecutionResource(
 			ctx, unlabeledWFE, unlabeledName, weexecutor.CreateOptions{}, logr.Discard())
 		Expect(unlabeledReturn).To(BeTrue())
@@ -967,7 +1056,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			WithObjects(wfe).
 			WithStatusSubresource(wfe).
 			Build()
-		reconciler := buildReconciler(c, laggingJobClient2796{}, warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
+		reconciler := buildReconciler(c, laggingJobClient2796(scheme), warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
 
 		By("first cycle through the real create path: unverified requeue")
 		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
@@ -1007,7 +1096,7 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 		// owner lookup see the SAME mismatched own-labeled Job — the
 		// identity check runs and fails (image differs from the WFE's
 		// declared bundle).
-		mismatched := mismatchedJobClient2796(jobName, wfe.Name)
+		mismatched := mismatchedJobClient2796(scheme, jobName, wfe.Name)
 		reconciler := buildReconciler(c, mismatched, warmedCollisionLane(scheme, wfe.Name, jobName), scheme)
 
 		By("first observation: the bounded protocol requeues")
@@ -1040,30 +1129,138 @@ var _ = Describe("Own-backend Job collision (#2796)", func() {
 			"a permanently mismatched own-labeled occupant eventually terminal-marks")
 		Expect(got.Status.FailureReason).To(Equal("Unknown"))
 	})
+
+	It("UT-WE-2792-017l-b: a REPLACED occupying Job (same name, different UID) restarts the bounded protocol — never terminal-marks off the old observation", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		wfe := buildCollisionWFE("wfe-017l-job-replacement")
+		jobName, err := weexecutor.ResolveJobExecutionResourceName(wfe)
+		Expect(err).NotTo(HaveOccurred())
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		mismatched := mismatchedJobClient2796(scheme, jobName, wfe.Name)
+
+		By("first observation against occupant uid-a: the bounded protocol requeues and records the Job UID")
+		reconcilerA := buildReconciler(c, mismatched, warmedCollisionLaneWithUID(scheme, wfe.Name, jobName, "uid-occupant-a"), scheme)
+		_, result, createErr, shouldReturn := reconcilerA.createPendingExecutionResource(
+			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay))
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		firstCond := meta.FindStatusCondition(got.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		Expect(firstCond).NotTo(BeNil())
+		Expect(firstCond.Message).To(ContainSubstring("job-uid=uid-occupant-a"),
+			"the observation records the Job UID it observed")
+
+		By("the first observation ages past the delay, but the occupying Job was REPLACED (uid-b)")
+		aged := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), aged)).To(Succeed())
+		agedCond := meta.FindStatusCondition(aged.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		agedCond.LastTransitionTime = metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute))
+		Expect(c.Status().Update(ctx, aged)).To(Succeed())
+
+		By("the aged observation of a DIFFERENT Job restarts the protocol instead of terminal-marking")
+		reconcilerB := buildReconciler(c, mismatched, warmedCollisionLaneWithUID(scheme, wfe.Name, jobName, "uid-occupant-b"), scheme)
+		fresh := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), fresh)).To(Succeed())
+		_, result, createErr, shouldReturn = reconcilerB.createPendingExecutionResource(
+			ctx, fresh, jobName, weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay),
+			"a replacement Job gets its own spaced observation — the aged observation of the deleted Job does not terminal-mark it")
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"the replacement is never terminal-marked off the previous occupant's observation")
+		restartCond := meta.FindStatusCondition(got.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		Expect(restartCond).NotTo(BeNil())
+		Expect(restartCond.Message).To(ContainSubstring("job-uid=uid-occupant-b"),
+			"the restarted observation is bound to the replacement")
+		Expect(restartCond.LastTransitionTime.After(agedCond.LastTransitionTime.Time)).To(BeTrue(),
+			"the restart resets LastTransitionTime (remove + re-set, not a Status-True update)")
+
+		By("the replacement's own observation, once spaced, still bounds the loop")
+		spaced := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), spaced)).To(Succeed())
+		spacedCond := meta.FindStatusCondition(spaced.Status.Conditions, weconditions.ConditionOwnBackendCollisionObserved)
+		spacedCond.LastTransitionTime = metav1.NewTime(time.Now().Add(-backendNotFoundConfirmDelay - time.Minute))
+		Expect(c.Status().Update(ctx, spaced)).To(Succeed())
+		final := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), final)).To(Succeed())
+		_, _, createErr, shouldReturn = reconcilerB.createPendingExecutionResource(
+			ctx, final, jobName, weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseFailed),
+			"a permanently mismatched replacement eventually terminal-marks — the loop is still bounded")
+		Expect(got.Status.FailureReason).To(Equal("Unknown"))
+	})
+
+	It("UT-WE-2792-017n: a >63-byte WFE name classifies its own Job via the owner ANNOTATION — never Deduplicated against the truncated label", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		Expect(batchv1.AddToScheme(scheme)).To(Succeed())
+		// A WFE name longer than the 63-byte Kubernetes label limit: the
+		// Job's owner LABEL is sanitized (prefix + fingerprint) while the
+		// ANNOTATION carries the full name (#2796, CodeRabbit 7BAR67).
+		longName := "wfe-017n-" + strings.Repeat("l", 60)
+		Expect(len(longName)).To(BeNumerically(">", 63))
+		wfe := buildCollisionWFE(longName)
+		jobName, err := weexecutor.ResolveJobExecutionResourceName(wfe)
+		Expect(err).NotTo(HaveOccurred())
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(wfe).
+			WithStatusSubresource(wfe).
+			Build()
+		mismatched := mismatchedJobClient2796(scheme, jobName, wfe.Name)
+		// The collision lane serves the occupant exactly as production
+		// builds it: the owner annotation with the FULL WFE name, and the
+		// label in sanitizeLabelValue's wire shape for a >63-byte value —
+		// a 54-byte prefix plus the deterministic 8-hex sha256 fingerprint
+		// (fixture ground truth: mirror the production builder, not an
+		// arbitrary non-matching string).
+		sum := sha256.Sum256([]byte(longName))
+		sanitizedLabel := longName[:54] + "-" + hex.EncodeToString(sum[:])[:8]
+		Expect(sanitizedLabel).To(HaveLen(63))
+		occupiedLane := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      jobName,
+				Namespace: "kubernaut-system",
+				UID:       types.UID("uid-017n-own"),
+				Annotations: map[string]string{
+					"kubernaut.ai/workflow-execution": longName,
+				},
+				Labels: map[string]string{
+					"kubernaut.ai/workflow-execution": sanitizedLabel,
+					"kubernaut.ai/source-namespace":   "kubernaut-system",
+				},
+			},
+		}).Build()
+		reconciler := buildReconciler(c, mismatched, occupiedLane, scheme)
+
+		_, result, createErr, shouldReturn := reconciler.createPendingExecutionResource(
+			ctx, wfe, jobName, weexecutor.CreateOptions{}, logr.Discard())
+		Expect(shouldReturn).To(BeTrue())
+		Expect(createErr).NotTo(HaveOccurred())
+		// The own-branch: the bounded own-backend protocol (or the unverified
+		// requeue), NEVER MarkFailedAsDeduplicated with the sanitized label.
+		Expect(result.RequeueAfter).To(Equal(backendNotFoundConfirmDelay),
+			"the annotation-first owner read classifies the WFE's own Job as its own")
+		got := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, client.ObjectKeyFromObject(wfe), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhasePending),
+			"a long-named WFE is never terminal-marked Deduplicated against its own Job")
+		Expect(got.Status.FailureReason).NotTo(Equal("Deduplicated"))
+	})
 })
-
-// servingJobClient2796 serves a fixed Job for every Get and AlreadyExists
-// for every Create — the VERIFIED-mismatch executor lane.
-type servingJobClient2796 struct {
-	job *batchv1.Job
-}
-
-func (s *servingJobClient2796) Get(_ context.Context, _ client.ObjectKey, obj client.Object, _ ...client.GetOption) error {
-	*obj.(*batchv1.Job) = *s.job
-	return nil
-}
-
-func (s *servingJobClient2796) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
-	return nil
-}
-
-func (s *servingJobClient2796) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
-	return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
-}
-
-func (s *servingJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-	return nil
-}
 
 // UT-WE-2792-017m pins the transient verification-read-error contract
 // (#2796, CodeRabbit 7A1GDJ round 6): a Create AlreadyExists followed by a
@@ -1104,7 +1301,7 @@ var _ = Describe("Transient verification read error after create collision (#279
 		// the Job exists); the verification Get fails with a REAL
 		// apierrors ServiceUnavailable class.
 		registry := weexecutor.NewRegistry()
-		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: &failingReadJobClient2796{}})
+		jobExecutor := weexecutor.NewJobExecutorWithFactory(staticClientFactory2796{c: failingReadJobClient2796(scheme)})
 		registry.Register(jobExecutor.Engine(), jobExecutor)
 
 		// The collision lane's reader is warm and finds the own-labeled Job.
@@ -1150,24 +1347,14 @@ var _ = Describe("Transient verification read error after create collision (#279
 
 // failingReadJobClient2796 models the transient verification-read-error
 // executor lane: Create reports the server-side AlreadyExists; the
-// verification Get fails with a real apierrors ServiceUnavailable. The
-// message text deliberately carries the "ServiceUnavailable:" token —
-// StatusError.Error() renders only the custom message, so without the
-// token the class is invisible to the event/cause assertions.
-type failingReadJobClient2796 struct{}
-
-func (failingReadJobClient2796) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-	return apierrors.NewServiceUnavailable(fmt.Sprintf("ServiceUnavailable: apiserver unreachable reading %s", key.Name))
-}
-
-func (failingReadJobClient2796) List(_ context.Context, _ client.ObjectList, _ ...client.ListOption) error {
-	return nil
-}
-
-func (failingReadJobClient2796) Create(_ context.Context, obj client.Object, _ ...client.CreateOption) error {
-	return apierrors.NewAlreadyExists(batchv1.Resource("jobs"), obj.GetName())
-}
-
-func (failingReadJobClient2796) Delete(_ context.Context, _ client.Object, _ ...client.DeleteOption) error {
-	return nil
+// verification Get fails with a real apierrors ServiceUnavailable for every
+// key (#2796, CodeRabbit 7BAR6t — fake tracker + interceptor, not a custom
+// Kubernetes mock). The message text deliberately carries the
+// "ServiceUnavailable:" token — StatusError.Error() renders only the custom
+// message, so without the token the class is invisible to the event/cause
+// assertions.
+func failingReadJobClient2796(scheme *runtime.Scheme) weexecutor.ExecutorClient {
+	return fakeJobExecutorClient2796(scheme, nil, jobCollisionInjections(func(client.ObjectKey) error {
+		return apierrors.NewServiceUnavailable("ServiceUnavailable: apiserver unreachable reading colliding Job")
+	}))
 }
