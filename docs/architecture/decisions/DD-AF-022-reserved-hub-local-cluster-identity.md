@@ -379,7 +379,9 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 - `UT-SP-2792-001/002` — SP enricher fleet-signal fail-close; only the
   empty identity enriches from the hub.
 - `UT-GW-2792-001/002` — Gateway local-mode fail-close for every non-hub
-  cluster attribution, the legacy sentinel included.
+  cluster attribution, the legacy sentinel included; their integration
+  twins IT-GW-2555-001/002 pin the same fail-closed contract through the
+  real adapter (flipped from the pre-v2 ignore-and-discard contract).
 - `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
   MCP/local reader and WFE client factories: the gateway lane is required
   for every non-empty identity (sentinel included; UT-WE-2378-001/002 and
