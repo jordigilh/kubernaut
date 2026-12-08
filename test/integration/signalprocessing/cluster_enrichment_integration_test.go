@@ -30,9 +30,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
+	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
 )
 
 // IT-SP-1511-001: ClusterRegistry wired at SP startup and reachable through
@@ -97,6 +99,19 @@ var _ = Describe("IT-SP-1511-001: ClusterRegistry wiring reachable through K8sEn
 		sharedMetrics := spmetrics.NewMetricsWithRegistry(prometheus.NewRegistry())
 		e := enricher.NewK8sEnricher(k8sClient, k8sClient, logger, sharedMetrics, 5*time.Second, 30*time.Second)
 		e.SetClusterRegistry(clusterRegistry)
+		// #2792 (DD-AF-022): a fleet-cluster signal fails closed without a
+		// reader factory; this spec exercises the registry classification
+		// dimension of a fleet-configured deployment, so route the remote
+		// read through the PRODUCTION mcpclient factory against an in-process
+		// mock MCP gateway (CodeRabbit no-mocks policy: endpoint double).
+		specGateway := mockgw.NewMockGateway(mockgw.WithMultiCluster("prod-east-1"))
+		specMCPClient, mcpErr := mcpclient.New(ctx, specGateway.URL())
+		Expect(mcpErr).ToNot(HaveOccurred())
+		DeferCleanup(func() {
+			_ = specMCPClient.Close()
+			specGateway.Close()
+		})
+		e.SetReaderFactory(mcpclient.NewMCPReaderFactory(k8sClient, specMCPClient.Session()))
 
 		signal := &signalprocessingv1.SignalData{
 			ClusterID: "prod-east-1",

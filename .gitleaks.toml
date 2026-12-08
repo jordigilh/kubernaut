@@ -181,3 +181,20 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^pkg/apifrontend/severity/triage_discriminator_2787_test\.go$''']
 regexes = ['''^opaqueSecret123$''']
+
+# #2801: the credential-redaction regression fixtures deliberately carry
+# the fake token value opaqueSecret2801 (UT-AF-2801-001..008) to prove
+# RedactError's shared credential pass strips token=value assignments and
+# Basic-credential shapes before text reaches agent-visible surfaces.
+# Known-fake value, test-only, scoped to these exact files.
+[[allowlists]]
+description = "Credential redaction regression fixtures; known-fake token (issue #2801)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = [
+  '''^pkg/apifrontend/security/redact_test\.go$''',
+  '''^pkg/apifrontend/tools/af_alerts_test\.go$''',
+  '''^pkg/apifrontend/handler/mcp_bridge_test\.go$''',
+]
+regexes = ['''^opaqueSecret2801$''', '''^abc123def456ghi789$''', '''^fe0187a2d4c9b6e3$''', '''^quotedSecret2801$''', '''^bareKeyVal2801$''']

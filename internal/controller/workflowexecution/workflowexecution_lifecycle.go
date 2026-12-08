@@ -523,6 +523,14 @@ func (r *WorkflowExecutionReconciler) reconcileDeleteExecutionStop(
 	if wfe.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, false, nil
 	}
+	// #2792 (CodeRabbit CR-D): a WFE with durable evidence that it failed
+	// before any execution backend was created has nothing to stop — skip
+	// stop verification so deletion does not retry the (fleet-disabled)
+	// execution client forever and retain the finalizer.
+	if executionNeverCreatedBackend(wfe) {
+		logger.Info("Skipping backend stop verification: WFE failed before any execution backend was created")
+		return ctrl.Result{}, false, nil
+	}
 	if wfe.Status.CancellationRetryCount >= workflowExecutionCancellationMaxRetries && !cancellation.IsAcknowledged(wfe.Status.Conditions) {
 		return r.finalizeCancellationRetryExhaustion(ctx, wfe, logger)
 	}
@@ -583,10 +591,33 @@ func (r *WorkflowExecutionReconciler) persistDeletionCancellationRetry(
 // from ReconcileDelete (Wave 6 6e-ii GREEN: funlen/nestif remediation) —
 // pure code motion, no behavior change.
 func (r *WorkflowExecutionReconciler) cleanupExecutionResourceForDelete(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, logger logr.Logger) error {
+	// #2792 (CodeRabbit CR-D): nothing to clean when the WFE durably records
+	// that it failed before any execution backend was created.
+	if executionNeverCreatedBackend(wfe) {
+		logger.Info("Skipping executor cleanup: WFE failed before any execution backend was created")
+		return nil
+	}
 	if r.ExecutorRegistry == nil {
 		return r.cleanupExecutionResourceForDeleteFallback(ctx, wfe, logger)
 	}
 	return r.cleanupExecutionResourceForDeleteViaExecutor(ctx, wfe, logger)
+}
+
+// executionNeverCreatedBackend reports durable status evidence that the WFE
+// failed before any execution backend was created (#2792, CodeRabbit): a
+// terminal pre-execution failure (FailureDetails.WasExecutionFailure=false)
+// with neither an ExecutionRef nor creation-attempt evidence (the
+// ExecutionCreationAttempted condition is set durably before executor
+// Create, so a backend that was created but whose ExecutionRef write failed
+// keeps both deletion safeguards in force). Stop verification and executor
+// cleanup are unnecessary for such WFEs — and would retry a fleet-disabled
+// execution client forever, retaining the finalizer.
+func executionNeverCreatedBackend(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
+	if executionBackendMayExist(wfe) {
+		return false
+	}
+	return wfe.Status.FailureDetails != nil &&
+		!wfe.Status.FailureDetails.WasExecutionFailure
 }
 
 // cleanupExecutionResourceForDeleteViaExecutor dispatches finalization

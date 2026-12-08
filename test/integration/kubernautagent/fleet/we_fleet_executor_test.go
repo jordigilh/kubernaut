@@ -194,20 +194,23 @@ var _ = Describe("WE Fleet Executor Integration (BR-FLEET-054)", func() {
 		})
 	})
 
-	Describe("IT-WE-2378-001: localClientFactory ignores catalog ClusterID", func() {
-		It("returns the local client without routing through MCP", func() {
+	Describe("IT-WE-2378-001: localClientFactory fails closed for fleet cluster identities (#2792)", func() {
+		It("errors for a non-hub cluster identity instead of executing on the hub", func() {
 			gw = mockgw.NewMockGateway(mockgw.WithMultiCluster("remote-cluster"))
 
-			scheme := runtime.NewScheme()
-			Expect(batchv1.AddToScheme(scheme)).To(Succeed())
-			Expect(corev1.AddToScheme(scheme)).To(Succeed())
-			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
-
-			factory := weexecutor.NewLocalClientFactory(localClient)
+			// The routing contract (sentinel/empty resolve to the local
+			// client; non-hub IDs fail closed) is pinned in the unit tier
+			// (UT-WE-2792-001/002, UT-WE-2378-001/002). This integration
+			// spec proves only the wiring-level guarantee that standalone
+			// dispatch never reaches the gateway; the error path never
+			// touches a K8s client, so none is constructed (ADR-004).
+			factory := weexecutor.NewLocalClientFactory(nil)
 
 			execClient, err := factory.ClientFor(ctx, "remote-cluster")
-			Expect(err).ToNot(HaveOccurred())
-			Expect(execClient).To(BeIdenticalTo(localClient))
+			Expect(err).To(HaveOccurred(),
+				"a fleet-routed workflow must never execute against the hub cluster in standalone mode (#2792, DD-AF-022)")
+			Expect(err.Error()).To(ContainSubstring("remote-cluster"))
+			Expect(execClient).To(BeNil())
 			Expect(gw.CallLog()).To(BeEmpty(),
 				"standalone local execution must not generate MCP tool calls")
 		})

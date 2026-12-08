@@ -123,6 +123,11 @@ func (inv *Investigator) prescopeFleetOverlay(ctx context.Context, clusterID, co
 	if clusterID == "" {
 		return ctx, nil
 	}
+	// #2792 (DD-AF-022 v2): only the empty identity is the hub. Every
+	// non-empty clusterID — including a fleet cluster named "local" — is a
+	// fleet identity that must resolve a fleet overlay (failing closed when
+	// no resolver is configured); a hub-targeted investigation never reaches
+	// this arm.
 	if scopedClusterID, ok := audit.ClusterIDFromContext(ctx); ok && scopedClusterID == clusterID {
 		if _, hasOverlay := FleetOverlayFromContext(ctx); hasOverlay {
 			return ctx, nil

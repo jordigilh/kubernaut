@@ -161,7 +161,7 @@ var _ = Describe("IT-AF-2772: Console policy-context read", func() {
 		router := newPolicyContextRouter(&policyContextHTTPAuthorizer{allowed: true}, &policyContextHTTPSource{configs: policyContextHTTPConfigs()}, &consoleAuditRecorder{}, &auth.UserIdentity{Username: "alice"})
 
 		for _, target := range []string{
-			consolePolicyContextPath + "?cluster_id=local",
+			consolePolicyContextPath + "?cluster_id=",
 			consolePolicyContextPath + "?x=1&x=2",
 			consolePolicyContextPath + "?%zz",
 		} {

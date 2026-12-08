@@ -1067,7 +1067,7 @@ jobs:
         run: |
           make test-integration-${{ matrix.service }} 2>&1 | tee integration-${{ matrix.service }}.log
           exit ${PIPESTATUS[0]}
-      
+
       - name: Upload integration test log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

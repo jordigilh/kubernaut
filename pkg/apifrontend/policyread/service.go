@@ -161,7 +161,7 @@ func (s *Service) ListPolicyScope(ctx context.Context, user *auth.UserIdentity, 
 		state = StateOf(err)
 		return stateOnlyPolicyPage(state), err
 	}
-	if normalized.ClusterID != LocalClusterID {
+	if normalized.ClusterID != "" {
 		err = stateError(inventory.StateUnavailable, errors.New("remote policy-scope list unavailable"))
 		state = StateOf(err)
 		return stateOnlyPolicyPage(state), err
@@ -230,7 +230,7 @@ func (s *Service) readInventoryPage(ctx context.Context, filters inventory.Filte
 		state := stateForInventoryError(err, inventory.StateUnavailable)
 		return inventory.StateOnly(state), stateError(state, err)
 	}
-	if filters.ClusterID == LocalClusterID && (page.State == inventory.StatePartial ||
+	if filters.ClusterID == "" && (page.State == inventory.StatePartial ||
 		(page.State == inventory.StateSuccess && page.Completeness != inventory.CompletenessComplete)) {
 		incompleteErr := fmt.Errorf("%w: local inventory page is incomplete", inventory.ErrUnavailable)
 		return inventory.StateOnly(inventory.StatePartial), stateError(inventory.StatePartial, incompleteErr)
@@ -254,7 +254,7 @@ func (s *Service) readInventoryPage(ctx context.Context, filters inventory.Filte
 }
 
 func (s *Service) readerFor(clusterID string) (InventoryReader, error) {
-	if clusterID == LocalClusterID {
+	if clusterID == "" {
 		if s.dependencies.LocalInventory == nil {
 			return nil, errors.New("local inventory unavailable")
 		}
@@ -293,7 +293,7 @@ func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capabi
 		return err
 	}
 
-	if filters.ClusterID == LocalClusterID {
+	if filters.ClusterID == "" {
 		if exact {
 			// Exact target authorization is performed after the opaque ID is
 			// resolved, because the ID intentionally cannot be decoded locally.
@@ -370,7 +370,7 @@ func (s *Service) authorizeTarget(ctx context.Context, user *auth.UserIdentity, 
 }
 
 func (s *Service) authorizeInventoryTarget(ctx context.Context, user *auth.UserIdentity, resource inventory.Resource, clusterID string) error {
-	if clusterID == LocalClusterID {
+	if clusterID == "" {
 		return s.authorizeTarget(ctx, user, resource, true)
 	}
 	if s.dependencies.ScopeChecker == nil {
@@ -566,11 +566,10 @@ func identityFromAI(record aianalysisv1.AIAnalysis, target aianalysisv1.TargetRe
 	if err != nil {
 		return scope.ResourceIdentity{}, err
 	}
-	clusterID := record.Spec.ClusterID
-	if clusterID == "" {
-		clusterID = LocalClusterID
-	}
-	identity := scope.ResourceIdentity{ClusterID: clusterID, Group: group, Version: version, Kind: target.Kind, Namespace: target.Namespace, Name: target.Name}
+	// An empty persisted ClusterID is the CRD contract for "this record
+	// targets the hub cluster" (DD-AF-022 v2): it is kept verbatim — the hub
+	// is the empty identity on every surface, the history join included.
+	identity := scope.ResourceIdentity{ClusterID: record.Spec.ClusterID, Group: group, Version: version, Kind: target.Kind, Namespace: target.Namespace, Name: target.Name}
 	_, err = scope.GVKForIdentity(identity)
 	return identity, err
 }
@@ -595,9 +594,6 @@ func historyForResource(records historyIndex, resource inventory.Resource, limit
 }
 
 func historyKey(identity scope.ResourceIdentity) string {
-	if identity.ClusterID == "" {
-		identity.ClusterID = LocalClusterID
-	}
 	return inventory.CanonicalResourceID(identity)
 }
 

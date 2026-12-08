@@ -335,7 +335,8 @@ paths:
         configured policy identity/revision metadata, the operator-supplied
         AIAnalysis approval threshold, and bounded historical evaluations.
         Policy source, secrets, arbitrary labels, and full Kubernetes objects are
-        never returned. `cluster_id=local` is the only supported list target for
+        never returned. The hub cluster (an absent or empty `cluster_id`) is
+        the only supported list target for
         this release; non-local policy-scope listing remains unsupported
         (state-only `unavailable`), while a denied non-local namespace-list SAR
         returns `403 forbidden` before the read. The endpoint is same-origin compatible and
@@ -868,7 +869,9 @@ paths:
         - name: clusterID
           in: path
           required: true
-          description: Exact registry cluster ID (no name, partial or latest resolution)
+          description: Exact registry cluster ID (no name, partial or latest
+            resolution). The hub cluster is not addressable here — it has no
+            fleet identity; an empty-value reference is invalid
           schema:
             type: string
             minLength: 1
@@ -1437,16 +1440,19 @@ components:
     ConsoleClusterID:
       name: cluster_id
       in: query
-      required: true
-      description: Explicit cluster identity; `local` is supported for list and
-        policy-scope reads, while non-local identities are served for exact
-        reads and — with a granted non-local namespace-list SAR — for
-        managed-resource lists dispatched to FMC
+      required: false
+      description: Cluster identity, optional — when absent (or empty) the
+        read targets the hub cluster — the hub has no name and no token.
+        Every non-empty value must be a gateway-MCP-CRD-derived fleet
+        cluster name, served for exact reads and — with a granted non-local
+        namespace-list SAR — for managed-resource lists dispatched to FMC.
+        A non-empty identity that cannot be routed fails closed (never a
+        hub fallback)
       schema:
         type: string
-        minLength: 1
+        minLength: 0
         maxLength: 253
-        pattern: "^[A-Za-z0-9._:/-]+$"
+        pattern: "^[A-Za-z0-9._:/-]*$"
     ConsoleNamespace:
       name: namespace
       in: query

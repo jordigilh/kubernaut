@@ -54,6 +54,34 @@ const (
 	// Set after successful creation of the execution resource
 	ConditionExecutionCreated = "ExecutionCreated"
 
+	// ConditionExecutionCreationAttempted indicates the controller has
+	// begun dispatching the execution backend (#2792): set durably BEFORE
+	// executor Create, so finalization can distinguish a WFE that failed
+	// before any backend could exist from one whose ExecutionRef write may
+	// have failed after a backend was created.
+	ConditionExecutionCreationAttempted = "ExecutionCreationAttempted"
+
+	// ConditionBackendNotFoundObserved records the first NotFound
+	// observation of a referenced execution backend on a remote cluster
+	// (#2796, CodeRabbit 7A1GDJ): a single NotFound through the (possibly
+	// cached or gateway-relayed) execution client is not authoritative, so
+	// the externally-deleted classification is confirmed only by a second
+	// observation after backendNotFoundConfirmDelay. LastTransitionTime
+	// carries the first observation's time. Cleared as soon as the backend
+	// is observed again.
+	ConditionBackendNotFoundObserved = "BackendNotFoundObserved"
+
+	// ConditionOwnBackendCollisionObserved records the first observation of
+	// a create-collision whose Job carries the CURRENT WFE's owner label
+	// (#2796, CodeRabbit 7A1GDJ round 4): the owner label alone authorizes
+	// nothing, so the collision lane requeues (the next reconcile's
+	// existence check performs the real identity verification and adopts on
+	// a match) and only a SECOND observation after
+	// backendNotFoundConfirmDelay falls back to the fail-closed Unknown
+	// mark — bounding the loop for a permanently mismatched occupant
+	// (label forgery, external mutation, cross-version template drift).
+	ConditionOwnBackendCollisionObserved = "OwnBackendCollisionObserved"
+
 	// ConditionExecutionRunning indicates the execution resource (PipelineRun or Job) is executing
 	// Phase Alignment: PhaseRunning
 	// Set when execution resource reports active/running status

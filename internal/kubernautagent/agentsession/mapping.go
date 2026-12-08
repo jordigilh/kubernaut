@@ -160,11 +160,12 @@ func MapSpecToSignal(spec agentsessionv1.AgentSessionSpec) katypes.SignalContext
 	return sc
 }
 
-// clusterIDFleetTarget returns clusterName unchanged, except for
-// katypes.DefaultClusterNameSentinel ("default"), which is never a real
-// fleet cluster identifier -- see the ClusterID mapping comment above
-// (Issue #2314) for why that placeholder must not reach
-// SignalContext.ClusterID.
+// clusterIDFleetTarget returns clusterName unchanged, except for the
+// placeholder identity that is never a real fleet cluster identifier:
+// katypes.DefaultClusterNameSentinel ("default") must not reach
+// SignalContext.ClusterID (Issue #2314). Every other value — including a
+// fleet cluster named "local" — is an ordinary fleet identity under the
+// empty-identity hub contract (#2792, DD-AF-022 v2).
 func clusterIDFleetTarget(clusterName string) string {
 	if clusterName == katypes.DefaultClusterNameSentinel {
 		return ""

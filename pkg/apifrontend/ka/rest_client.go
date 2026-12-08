@@ -153,7 +153,7 @@ func (c *Client) Analyze(ctx context.Context, req AnalyzeRequest) (string, error
 		Priority:          "P2",
 		RiskTolerance:     "medium",
 		BusinessCategory:  "infrastructure",
-		ClusterName:       "local",
+		ClusterName:       "",
 	}
 	resp, err := c.doJSON(ctx, http.MethodPost, "/api/v1/incident/analyze", body)
 	if err != nil {

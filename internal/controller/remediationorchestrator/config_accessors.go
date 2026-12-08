@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -66,11 +67,20 @@ func (r *Reconciler) SetReaderFactory(rf fleet.ReaderFactory) {
 }
 
 // readerForHash returns the appropriate client.Reader for pre-remediation
-// hash capture. Uses apiReader (uncached, direct API) for local clusters,
-// and the fleet reader for remote clusters (BR-FLEET-054).
+// hash capture. Uses apiReader (uncached, direct API) for the hub identity
+// (empty), and the fleet reader for remote clusters (BR-FLEET-054). A
+// non-hub clusterID fails closed with
+// fleet.ErrFleetDisabled when no factory is configured (permanent, terminal
+// for the RR) — the hash must never be captured against the hub cluster for
+// a fleet-routed target (#2792, DD-AF-022). Factory-delegated errors stay
+// transient (dead session, gateway blip) for the caller to classify.
 func (r *Reconciler) readerForHash(ctx context.Context, clusterID string) (client.Reader, error) {
-	if clusterID == "" || r.readerFactory == nil {
+	if clusterID == "" {
 		return r.apiReader, nil
+	}
+	if r.readerFactory == nil {
+		return nil, fmt.Errorf("cluster %q is not readable: %w (fleet federation disabled); refusing to hash the hub cluster for a fleet-routed target",
+			clusterID, fleet.ErrFleetDisabled)
 	}
 	return r.readerFactory.ReaderFor(ctx, clusterID)
 }

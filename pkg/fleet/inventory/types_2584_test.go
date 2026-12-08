@@ -18,11 +18,11 @@ func TestInventoryContract(t *testing.T) {
 
 var _ = Describe("BR-SCOPE-001: canonical inventory contract", func() {
 	It("UT-AF-2584-005 [BR-SCOPE-001, FedRAMP SI-10]: applies a bounded default limit and rejects a widening exact filter", func() {
-		normalized, err := (inventory.Filters{ClusterID: "local"}).Normalize()
+		normalized, err := (inventory.Filters{ClusterID: ""}).Normalize()
 		Expect(err).NotTo(HaveOccurred())
 		Expect(normalized.Limit).To(Equal(inventory.DefaultLimit))
 
-		_, err = (inventory.Filters{ClusterID: "local", ResourceID: "r-opaque", Namespace: "payments"}).Normalize()
+		_, err = (inventory.Filters{ClusterID: "", ResourceID: "r-opaque", Namespace: "payments"}).Normalize()
 		Expect(err).To(MatchError(ContainSubstring("resource_id cannot be combined")))
 	})
 
@@ -31,11 +31,12 @@ var _ = Describe("BR-SCOPE-001: canonical inventory contract", func() {
 		Expect(err).To(HaveOccurred())
 		Expect(err).To(MatchError(ContainSubstring("invalid inventory filter")))
 	},
-		Entry("missing cluster", inventory.Filters{}),
-		Entry("limit above maximum", inventory.Filters{ClusterID: "local", Limit: inventory.MaxLimit + 1}),
-		Entry("invalid namespace", inventory.Filters{ClusterID: "local", Namespace: "payments?all"}),
-		Entry("invalid cursor", inventory.Filters{ClusterID: "local", Cursor: "../page"}),
-		Entry("legacy resource ID", inventory.Filters{ClusterID: "local", ResourceID: "opaque-id"}),
+		// DD-AF-022 v2: an empty ClusterID is the valid hub identity, so
+		// "missing cluster" is no longer a rejection case.
+		Entry("limit above maximum", inventory.Filters{ClusterID: "", Limit: inventory.MaxLimit + 1}),
+		Entry("invalid namespace", inventory.Filters{ClusterID: "", Namespace: "payments?all"}),
+		Entry("invalid cursor", inventory.Filters{ClusterID: "", Cursor: "../page"}),
+		Entry("legacy resource ID", inventory.Filters{ClusterID: "", ResourceID: "opaque-id"}),
 	)
 
 	It("UT-AF-2584-005 [FedRAMP SI-10]: rejects legacy and malformed resource IDs", func() {

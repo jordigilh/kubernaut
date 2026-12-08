@@ -79,7 +79,7 @@ var _ = Describe("BR-API-001 / BR-SCOPE-001: #2584/#2592/#2593 interim inventory
 			NextCursor:   "r-next",
 			Items: []inventory.Resource{{
 				ID:        "r-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-				ClusterID: "local",
+				ClusterID: "",
 				Version:   "v1",
 				Kind:      "Deployment",
 				Name:      "checkout",
@@ -92,7 +92,7 @@ var _ = Describe("BR-API-001 / BR-SCOPE-001: #2584/#2592/#2593 interim inventory
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		page, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StatePartial))
@@ -111,7 +111,7 @@ var _ = Describe("BR-API-001 / BR-SCOPE-001: #2584/#2592/#2593 interim inventory
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: "local"})
+		page, err := svc.ListInventory(context.Background(), user("alice", false), inventory.Filters{ClusterID: ""})
 
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))

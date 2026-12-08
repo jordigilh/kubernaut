@@ -67,7 +67,7 @@ var _ = Describe("IT-AF-2584-011: Console read OpenAPI contract", func() {
 	It("IT-AF-2584-011 [BR-API-001, FedRAMP SI-10]: the served inventory page satisfies the versioned schema and rejects undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: successfulPage()})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -98,7 +98,7 @@ var _ = Describe("IT-AF-2584-011: Console read OpenAPI contract", func() {
 		readHandler := requestid.Middleware(handler.NewConsolePolicyReadHandler(service, logr.Discard()))
 
 		scopeRecorder := httptest.NewRecorder()
-		scopeReq := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=local", http.NoBody)
+		scopeReq := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=", http.NoBody)
 		scopeReq = scopeReq.WithContext(auth.WithUserIdentity(scopeReq.Context(), &auth.UserIdentity{Username: "alice"}))
 		readHandler.ServeHTTP(scopeRecorder, scopeReq)
 		Expect(scopeRecorder.Code).To(Equal(http.StatusOK))
@@ -112,7 +112,7 @@ var _ = Describe("IT-AF-2584-011: Console read OpenAPI contract", func() {
 		// schema now declares its required members and rejects unknown ones, so
 		// this asserts both the concrete values and the strict shape.
 		problemRecorder := httptest.NewRecorder()
-		problemReq := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=local&cluster_id=other", http.NoBody)
+		problemReq := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=&cluster_id=other", http.NoBody)
 		problemReq.Header.Set("X-Request-ID", "req-2584-openapi")
 		problemReq = problemReq.WithContext(auth.WithUserIdentity(problemReq.Context(), &auth.UserIdentity{Username: "alice"}))
 		readHandler.ServeHTTP(problemRecorder, problemReq)

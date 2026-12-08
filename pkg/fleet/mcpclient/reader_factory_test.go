@@ -24,8 +24,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -48,6 +50,33 @@ import (
 // stream: exceeded 5 retries without progress" after the underlying session
 // died mid-lifetime, even though the MCP Gateway and kube-mcp-server both
 // stayed healthy throughout.
+var _ = Describe("mcpReaderFactory.ReaderFor empty hub identity (#2792)", func() {
+	It("UT-FLEET-2792-005 [BR-INTEGRATION-054, AC-4]: resolves only the empty identity with the local client; the legacy local sentinel is an ordinary fleet identity", func() {
+		// No session and no session provider: any gateway-lane resolution
+		// would fail with "MCP session not available". Only the empty
+		// identity (the hub, DD-AF-022 v2) short-circuits to the local
+		// client; the legacy "local" sentinel is a fleet identity like any
+		// other and must take the gateway lane.
+		scheme := runtime.NewScheme()
+		localReader := fake.NewClientBuilder().WithScheme(scheme).Build()
+		factory := mcpclient.NewMCPReaderFactory(localReader, nil)
+
+		reader, err := factory.ReaderFor(context.Background(), "")
+		Expect(err).ToNot(HaveOccurred(),
+			"the empty identity is the hub and must never consult the gateway lane")
+		Expect(reader).To(BeIdenticalTo(localReader),
+			"the empty hub identity resolves with the local client")
+
+		_, err = factory.ReaderFor(context.Background(), "local")
+		Expect(err).To(HaveOccurred(),
+			"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
+
+		_, err = factory.ReaderFor(context.Background(), "prod-east")
+		Expect(err).To(HaveOccurred(),
+			"a fleet cluster identity still requires the gateway lane (control assertion)")
+	})
+})
+
 var _ = Describe("mcpReaderFactory.ReaderFor reconnect-on-failure (issue #2317 gap)", func() {
 	var ctx context.Context
 

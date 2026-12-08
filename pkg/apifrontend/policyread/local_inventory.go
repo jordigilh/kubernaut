@@ -310,11 +310,12 @@ func (r *LocalInventoryReader) projectMetadata(ctx context.Context, kind LocalRe
 	if !resolution.Included {
 		return inventory.Resource{}, false, nil
 	}
-	canonicalIdentity := scopeIdentity
-	canonicalIdentity.ClusterID = LocalClusterID
+	// The hub is the empty wire identity (DD-AF-022 v2): both the resource's
+	// cluster_id and the opaque canonical ID hash the empty identity — no
+	// salt, no remap.
 	resource := inventory.Resource{
-		ID:         inventory.CanonicalResourceID(canonicalIdentity),
-		ClusterID:  LocalClusterID,
+		ID: inventory.CanonicalResourceID(scopeIdentity),
+		ClusterID:  "",
 		Group:      kind.Group,
 		Version:    kind.Version,
 		Kind:       kind.Kind,
@@ -384,7 +385,7 @@ func (r *LocalInventoryReader) Get(ctx context.Context, clusterID, resourceID st
 }
 
 func validateLocalFilters(filters inventory.Filters) error {
-	if filters.ClusterID != LocalClusterID {
+	if filters.ClusterID != "" {
 		return fmt.Errorf("%w: local reader cannot serve cluster %q", inventory.ErrUnavailable, filters.ClusterID)
 	}
 	if filters.Kind != "" && scope.IsClusterScopedKind(filters.Kind) && filters.Namespace != "" {

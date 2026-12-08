@@ -18,7 +18,7 @@ var _ = Describe("BR-SAFETY-001: bounded policy history", func() {
 		history := &streamingHistoryStub{}
 		resource := inventory.Resource{
 			ID:        policyReadTestResourceID,
-			ClusterID: "local",
+			ClusterID: "",
 			Group:     "apps",
 			Version:   "v1",
 			Kind:      "Deployment",
@@ -39,7 +39,7 @@ var _ = Describe("BR-SAFETY-001: bounded policy history", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		result, err := service.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: "local"})
+		result, err := service.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: ""})
 
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Items).To(HaveLen(1))
@@ -50,7 +50,7 @@ var _ = Describe("BR-SAFETY-001: bounded policy history", func() {
 	It("UT-AF-2584-HISTORY-002: propagates a streaming history failure without returning policy rows", func() {
 		history := &streamingHistoryStub{streamErr: errors.New("history page unavailable")}
 		service, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{
-			LocalInventory: &inventoryStub{page: inventory.Page{State: inventory.StateSuccess, Completeness: inventory.CompletenessComplete, Items: []inventory.Resource{{ID: policyReadTestResourceID, ClusterID: "local", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "payments", Name: "checkout", Scope: inventory.Scope{Included: true}}}}},
+			LocalInventory: &inventoryStub{page: inventory.Page{State: inventory.StateSuccess, Completeness: inventory.CompletenessComplete, Items: []inventory.Resource{{ID: policyReadTestResourceID, ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "payments", Name: "checkout", Scope: inventory.Scope{Included: true}}}}},
 			CurrentPolicies: &currentPolicyStub{policies: []policyread.PolicyMetadata{
 				{Type: "aiAnalysis", ConfigMapName: "aianalysis-policy", ConfigMapKey: "approval.rego", Revision: "sha256:ai"},
 			}},
@@ -59,7 +59,7 @@ var _ = Describe("BR-SAFETY-001: bounded policy history", func() {
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = service.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: "local"})
+		_, err = service.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{ClusterID: ""})
 
 		Expect(err).To(HaveOccurred())
 		Expect(policyread.StateOf(err)).To(Equal(inventory.StateUnavailable))

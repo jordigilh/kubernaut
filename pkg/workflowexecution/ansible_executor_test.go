@@ -453,6 +453,28 @@ var _ = Describe("AnsibleExecutor (BR-WE-015)", func() {
 			Expect(err).ToNot(HaveOccurred())
 			Expect(result.ResourceName).To(ContainSubstring("awx-job-"))
 		})
+
+		It("UT-WE-2792-004 [#2792, AC-4]: should reject the legacy local sentinel as a fleet identity — only the empty identity is hub-executable", func() {
+			awxClient.findTemplateByNameFn = func(_ context.Context, _ string) (int, error) {
+				return 99, nil
+			}
+			awxClient.launchFunc = func(_ context.Context, _ int, _ map[string]interface{}) (int, error) {
+				return 42, nil
+			}
+
+			engineConfig, _ := json.Marshal(map[string]interface{}{
+				"playbookPath":    "playbooks/restart.yml",
+				"jobTemplateName": "restart-pod",
+			})
+			wfe := newAnsibleWFE("sentinel-wfe", "default", engineConfig, nil)
+			wfe.Spec.ClusterID = "local"
+
+			_, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
+			Expect(err).To(HaveOccurred(),
+				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2); "+
+					"DD-FLEET-007's remote-execution rejection applies to it like any fleet identity")
+			Expect(err.Error()).To(ContainSubstring("does not support remote execution"))
+		})
 	})
 
 	Context("GetStatus", func() {

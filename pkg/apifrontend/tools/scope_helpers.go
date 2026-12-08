@@ -142,9 +142,12 @@ func scopeRejectedReason(result scope.ScopeResult, err error) string {
 }
 
 func checkRRScope(ctx context.Context, checker scope.ScopeChecker, auditor audit.Emitter, username string, target scope.ResourceIdentity, lister ClusterLister) error {
-	clusterCtx := "local"
-	if target.ClusterID != "" {
-		clusterCtx = target.ClusterID
+	// #2792: log the target's actual cluster identity. An empty ClusterID is
+	// the CRD contract for the hub cluster; label it explicitly instead of
+	// fabricating the hub-local sentinel as if it were a fleet identity.
+	clusterCtx := target.ClusterID
+	if clusterCtx == "" {
+		clusterCtx = "hub (empty cluster id)"
 	}
 
 	if checker == nil {

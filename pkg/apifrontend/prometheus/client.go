@@ -3,7 +3,6 @@ package prometheus
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,8 +13,13 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 )
 
+// redactErr rewrites an error through the security redaction passes while
+// preserving a context sentinel (Canceled/DeadlineExceeded) for errors.Is
+// callers. Issue #2801: the previous plain errors.New rewrite destroyed
+// wrap chains, which forced the substring fallback in
+// severity.rulesFailureClass (#2800).
 func redactErr(origErr error) error {
-	return errors.New(security.RedactError(origErr))
+	return security.RedactErrorPreserving(origErr)
 }
 
 const maxResponseBodyBytes = 10 * 1024 * 1024 // 10 MB

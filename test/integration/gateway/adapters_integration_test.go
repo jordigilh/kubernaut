@@ -81,34 +81,38 @@ var _ = Describe("Gateway Adapter Logic", Label("integration", "adapters"), func
 				signal.SignalName, signal.Namespace, signal.Severity)
 		})
 
-		It("IT-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse ignores common cluster attribution", func() {
+		It("IT-GW-2555-001 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse fails closed for common cluster attribution, including the legacy local sentinel", func() {
+			// DD-AF-022 v2 (#2792): the hub is the empty identity and the
+			// legacy "local" sentinel is an ordinary fleet cluster name —
+			// local mode must fail closed for any non-empty attribution
+			// instead of silently discarding it (the pre-v2 contract this
+			// spec pinned: ignore + fingerprint parity).
 			adapter := adapters.NewPrometheusAdapter(nil, adapters.NewTestAPIResourceRegistry())
 
-			localSignal, err := adapter.Parse(ctx, createPrometheusAlert(testNamespace, "LocalCommonCluster", "warning", ""))
-			Expect(err).ToNot(HaveOccurred())
+			_, err := adapter.Parse(ctx, createPrometheusAlertWithCluster(testNamespace, "LocalCommonCluster", "warning", "local", false))
+			Expect(err).To(HaveOccurred(),
+				"local mode must fail closed for a common cluster label — the legacy local sentinel is an ordinary fleet identity, never a hub fallback")
+			Expect(err.Error()).To(ContainSubstring("refusing hub-cluster owner resolution"))
 
-			clusteredSignal, err := adapter.Parse(ctx, createPrometheusAlertWithCluster(testNamespace, "LocalCommonCluster", "warning", "local", false))
+			// The empty identity still parses as the hub (local resolver).
+			_, err = adapter.Parse(ctx, createPrometheusAlert(testNamespace, "LocalCommonCluster", "warning", ""))
 			Expect(err).ToNot(HaveOccurred(),
-				"local mode must not attempt remote resolution for common cluster attribution")
-			Expect(clusteredSignal.ClusterID).To(BeEmpty(),
-				"local mode must discard common cluster attribution")
-			Expect(clusteredSignal.Fingerprint).To(Equal(localSignal.Fingerprint),
-				"local cluster attribution must not change deduplication identity")
+				"the empty identity is the hub and resolves locally in local mode")
 		})
 
-		It("IT-GW-2555-002 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse ignores per-alert cluster attribution", func() {
+		It("IT-GW-2555-002 [BR-INTEGRATION-065, AC-4, AC-6, ASVS V4.1.1]: local Parse fails closed for per-alert cluster attribution, including the legacy local sentinel", func() {
+			// DD-AF-022 v2 (#2792): as IT-GW-2555-001, for the per-alert
+			// cluster label.
 			adapter := adapters.NewPrometheusAdapter(nil, adapters.NewTestAPIResourceRegistry())
 
-			localSignal, err := adapter.Parse(ctx, createPrometheusAlert(testNamespace, "LocalPerAlertCluster", "warning", ""))
-			Expect(err).ToNot(HaveOccurred())
+			_, err := adapter.Parse(ctx, createPrometheusAlertWithCluster(testNamespace, "LocalPerAlertCluster", "warning", "local", true))
+			Expect(err).To(HaveOccurred(),
+				"local mode must fail closed for a per-alert cluster label — the legacy local sentinel is an ordinary fleet identity, never a hub fallback")
+			Expect(err.Error()).To(ContainSubstring("refusing hub-cluster owner resolution"))
 
-			clusteredSignal, err := adapter.Parse(ctx, createPrometheusAlertWithCluster(testNamespace, "LocalPerAlertCluster", "warning", "local", true))
+			_, err = adapter.Parse(ctx, createPrometheusAlert(testNamespace, "LocalPerAlertCluster", "warning", ""))
 			Expect(err).ToNot(HaveOccurred(),
-				"local mode must not attempt remote resolution for per-alert cluster attribution")
-			Expect(clusteredSignal.ClusterID).To(BeEmpty(),
-				"local mode must discard per-alert cluster attribution")
-			Expect(clusteredSignal.Fingerprint).To(Equal(localSignal.Fingerprint),
-				"local cluster attribution must not change deduplication identity")
+				"the empty identity is the hub and resolves locally in local mode")
 		})
 
 		It("[GW-INT-ADP-002] should extract alertname from labels correctly", func() {
