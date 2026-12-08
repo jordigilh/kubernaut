@@ -267,7 +267,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 		_, result, err, shouldReturn = reconciler.checkPendingJobResource(ctx, wfe, "wfe-017-remote-job", logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(Equal(electedPassRequeue),
+		Expect(result.RequeueAfter).To(Equal(shortObservationRequeue),
 			"the promotion requeues short for the confirming observation")
 		Expect(authoritative.Get(ctx, client.ObjectKeyFromObject(wfe), &got)).To(Succeed())
 		promoted := condOf(&got)
@@ -592,7 +592,7 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 		_, result, err, shouldReturn := reconciler.recordPendingSelectionAudit(ctx, wfe, logr.Discard())
 		Expect(shouldReturn).To(BeTrue())
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.RequeueAfter).To(Equal(electedPassRequeue),
+		Expect(result.RequeueAfter).To(Equal(shortObservationRequeue),
 			"the stale observation promotes to a persisted second observation — the deletion is NOT confirmed yet")
 
 		got := &workflowexecutionv1alpha1.WorkflowExecution{}

@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
 )
@@ -68,7 +67,7 @@ var _ = Describe("mcpReaderFactory.ReaderFor empty hub identity (#2792)", func()
 		Expect(reader).To(BeIdenticalTo(localReader),
 			"the empty hub identity resolves with the local client")
 
-		_, err = factory.ReaderFor(context.Background(), fleet.ReservedHubClusterID)
+		_, err = factory.ReaderFor(context.Background(), "local")
 		Expect(err).To(HaveOccurred(),
 			"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
 

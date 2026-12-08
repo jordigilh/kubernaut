@@ -1068,15 +1068,6 @@ jobs:
           make test-integration-${{ matrix.service }} 2>&1 | tee integration-${{ matrix.service }}.log
           exit ${PIPESTATUS[0]}
 
-      # #2792: the WFE startup provenance pass has its own Podman-free
-      # envtest suite (fast, no DataStorage dependency) — run it alongside
-      # the workflowexecution integration lane so IT-WE-2792-004a/b/c is
-      # wired into CI (CHECKPOINT W).
-      - name: Run workflowexecution provenance-pass envtest (#2792)
-        if: matrix.service == 'workflowexecution'
-        run: |
-          make test-integration-workflowexecution-provenance 2>&1 | tee integration-workflowexecution-provenance.log
-          exit ${PIPESTATUS[0]}
       - name: Upload integration test log on failure
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

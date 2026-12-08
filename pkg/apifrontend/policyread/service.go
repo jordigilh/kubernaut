@@ -566,11 +566,10 @@ func identityFromAI(record aianalysisv1.AIAnalysis, target aianalysisv1.TargetRe
 	if err != nil {
 		return scope.ResourceIdentity{}, err
 	}
-	clusterID := record.Spec.ClusterID
-	if clusterID == "" {
-		clusterID = LocalClusterID
-	}
-	identity := scope.ResourceIdentity{ClusterID: clusterID, Group: group, Version: version, Kind: target.Kind, Namespace: target.Namespace, Name: target.Name}
+	// An empty persisted ClusterID is the CRD contract for "this record
+	// targets the hub cluster" (DD-AF-022 v2): it is kept verbatim — the hub
+	// is the empty identity on every surface, the history join included.
+	identity := scope.ResourceIdentity{ClusterID: record.Spec.ClusterID, Group: group, Version: version, Kind: target.Kind, Namespace: target.Namespace, Name: target.Name}
 	_, err = scope.GVKForIdentity(identity)
 	return identity, err
 }
@@ -595,9 +594,6 @@ func historyForResource(records historyIndex, resource inventory.Resource, limit
 }
 
 func historyKey(identity scope.ResourceIdentity) string {
-	if identity.ClusterID == "" {
-		identity.ClusterID = LocalClusterID
-	}
 	return inventory.CanonicalResourceID(identity)
 }
 

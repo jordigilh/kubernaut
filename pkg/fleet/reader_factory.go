@@ -22,16 +22,7 @@ import (
 	"fmt"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
-
-// ReservedHubClusterID mirrors registry.ReservedHubClusterID: the internal
-// canonical-ID hash salt for the hub cluster (issue #2792, DD-AF-022 v2).
-// Alias so fleet consumers share one constant without every caller importing
-// the registry package. It is not a wire identity: the hub is the empty
-// identity on every read path.
-const ReservedHubClusterID = registry.ReservedHubClusterID
 
 // ErrFleetDisabled reports a permanent configuration mismatch: a fleet-routed
 // target/read on a deployment with no fleet reader factory configured

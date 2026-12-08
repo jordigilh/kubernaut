@@ -13,18 +13,10 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
-	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
 const (
-	// LocalClusterID is the internal canonical-ID hash salt for AF's hub
-	// cluster (issue #2792, DD-AF-022 v2). Under the final identity model the
-	// hub is the EMPTY wire identity — local-mode reads carry no cluster_id —
-	// so this constant is never a wire token: it survives only as the opaque
-	// canonical-ID hash salt used by identityFromAI/historyKey and the local
-	// inventory reader, keeping persisted hub-local resource IDs stable.
-	LocalClusterID = registry.ReservedHubClusterID
 	// PolicyScopeAPIVersion is the stable response version for Console policy reads.
 	PolicyScopeAPIVersion = "console.kubernaut.ai/v1"
 	// PolicyScopeKind is the stable response kind for Console policy reads.

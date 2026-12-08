@@ -26,7 +26,6 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/audit"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/kubernautagent/tools"
 )
 
@@ -232,12 +231,12 @@ var _ = Describe("UT-KA-FLEET-028 [AU-3, GA Readiness Dim. 12]: prescopeFleetOve
 			fleetOverlayResolver: nil,
 		}
 
-		_, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-1")
+		_, err := inv.prescopeFleetOverlay(context.Background(), "local", "corr-hub-sentinel-1")
 
 		Expect(err).To(HaveOccurred(),
 			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2): "+
 				"a fleet-targeted investigation fails closed when no overlay resolver is configured")
-		Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+		Expect(err.Error()).To(ContainSubstring("local"))
 		Expect(store.events).To(HaveLen(1),
 			"the fail-closed outcome must be auditable, not silent")
 	})
@@ -251,7 +250,7 @@ var _ = Describe("UT-KA-FLEET-028 [AU-3, GA Readiness Dim. 12]: prescopeFleetOve
 			fleetOverlayResolver: resolver,
 		}
 
-		got, err := inv.prescopeFleetOverlay(context.Background(), fleet.ReservedHubClusterID, "corr-hub-sentinel-2")
+		got, err := inv.prescopeFleetOverlay(context.Background(), "local", "corr-hub-sentinel-2")
 
 		Expect(err).ToNot(HaveOccurred())
 		Expect(resolver.calls).To(Equal(1),

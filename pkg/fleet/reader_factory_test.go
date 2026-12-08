@@ -68,10 +68,10 @@ var _ = Describe("ReaderFactory (BR-INTEGRATION-054)", func() {
 
 		It("UT-FLEET-RF-005 [BR-INTEGRATION-054, #2792]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
 			factory := fleet.NewLocalReaderFactory(localClient)
-			reader, err := factory.ReaderFor(ctx, fleet.ReservedHubClusterID)
+			reader, err := factory.ReaderFor(ctx, "local")
 			Expect(err).To(HaveOccurred(),
 				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
-			Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+			Expect(err.Error()).To(ContainSubstring("local"))
 			Expect(reader).To(BeNil())
 		})
 	})

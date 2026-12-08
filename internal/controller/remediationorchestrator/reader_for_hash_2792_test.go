@@ -26,8 +26,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
-
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 )
 
 // Issue #2792 (DD-AF-022): the pre-remediation hash must never be captured
@@ -55,10 +53,10 @@ var _ = Describe("readerForHash hub/fleet identity resolution (#2792)", func() {
 	})
 
 	It("UT-RO-2792-002 [BR-FLEET-054, AC-4]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
-		reader, err := r.readerForHash(ctx, fleet.ReservedHubClusterID)
+		reader, err := r.readerForHash(ctx, "local")
 		Expect(err).To(HaveOccurred(),
 			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
-		Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+		Expect(err.Error()).To(ContainSubstring("local"))
 		Expect(reader).To(BeNil())
 	})
 

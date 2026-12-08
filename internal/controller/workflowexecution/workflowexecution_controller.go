@@ -45,7 +45,6 @@ import (
 	"context"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
@@ -189,17 +188,6 @@ type WorkflowExecutionReconciler struct {
 	// ClientFactory routes controller-side execution-resource reads to the same
 	// local/remote cluster as the selected executor (BR-FLEET-054).
 	ClientFactory weexecutor.ClientFactory
-
-	// pendingLaneGateArmed defers terminal marking of no-evidence Pending
-	// WFEs and backend-safeguard skips in finalization while the elected
-	// provenance re-pass is running (#2792 rolling-upgrade dispatch race,
-	// DD-AF-022). Armed by startManagerWithElectedRepass immediately before
-	// mgr.Start (the only production wiring that runs the re-pass), cleared
-	// once by the re-pass goroutine on success — written before any
-	// reconcile can run and read by reconcile/finalize workers. A
-	// default-constructed reconciler runs in the steady state (window
-	// never armed), so no constructor outside the wiring can defer forever.
-	pendingLaneGateArmed atomic.Bool
 }
 
 // ReconcilerOptions groups the business-specific dependencies for the

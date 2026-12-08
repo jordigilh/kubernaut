@@ -27,20 +27,20 @@ import (
 
 // Issue #2792 / DD-AF-022: the empty ClusterID on a persisted AIAnalysis
 // record is the CRD contract for "this record targets the hub cluster" — an
-// explicit record attribution, not a request-path default. These tests pin
-// that contract and prove non-empty identities are never coerced toward the
-// hub-local sentinel.
+// explicit record attribution, not a request-path default. The hub is the
+// EMPTY identity on every surface (canonical IDs included — no salt, no
+// sentinel), and non-empty identities are never coerced toward the hub.
 var _ = Describe("persisted history cluster attribution (#2792)", func() {
-	It("UT-AF-2792-003 [#2792]: attributes an empty persisted ClusterID to the hub-local sentinel explicitly", func() {
+	It("UT-AF-2792-003 [#2792]: keeps an empty persisted ClusterID verbatim as the hub identity", func() {
 		identity, err := identityFromAI(aianalysisv1.AIAnalysis{}, aianalysisv1.TargetResource{
 			APIVersion: "apps/v1", Kind: "Deployment", Namespace: "payments", Name: "checkout",
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(identity.ClusterID).To(Equal(LocalClusterID),
-			"empty persisted ClusterID is the CRD contract for the hub cluster (DD-AF-022)")
+		Expect(identity.ClusterID).To(Equal(""),
+			"empty persisted ClusterID is the CRD contract for the hub cluster; the hub is the empty identity (DD-AF-022)")
 	})
 
-	It("UT-AF-2792-004 [#2792]: never coerces a non-empty persisted ClusterID toward the hub-local sentinel", func() {
+	It("UT-AF-2792-004 [#2792]: never coerces a non-empty persisted ClusterID toward the hub identity", func() {
 		identity, err := identityFromAI(aianalysisv1.AIAnalysis{Spec: aianalysisv1.AIAnalysisSpec{ClusterID: "prod-east"}}, aianalysisv1.TargetResource{
 			APIVersion: "apps/v1", Kind: "Deployment", Namespace: "payments", Name: "checkout",
 		})
@@ -50,9 +50,7 @@ var _ = Describe("persisted history cluster attribution (#2792)", func() {
 
 	It("UT-AF-2792-005 [#2792]: history keys for hub records match the canonical IDs the local reader mints", func() {
 		hubIdentity := scope.ResourceIdentity{ClusterID: "", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "payments", Name: "checkout"}
-		localReaderIdentity := hubIdentity
-		localReaderIdentity.ClusterID = LocalClusterID
-		Expect(historyKey(hubIdentity)).To(Equal(inventory.CanonicalResourceID(localReaderIdentity)),
-			"legacy hub records (empty ClusterID) must keep joining local-reader canonical IDs — no migration (DD-AF-022)")
+		Expect(historyKey(hubIdentity)).To(Equal(inventory.CanonicalResourceID(hubIdentity)),
+			"hub records (empty ClusterID) join local-reader canonical IDs — both hash the empty identity, no salt (DD-AF-022)")
 	})
 })

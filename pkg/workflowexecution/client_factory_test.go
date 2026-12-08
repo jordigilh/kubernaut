@@ -29,7 +29,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -102,7 +101,7 @@ var _ = Describe("ClientFactory (BR-FLEET-054)", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewLocalClientFactory(localClient)
 
-			result, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			result, err := factory.ClientFor(ctx, "local")
 			Expect(err).To(HaveOccurred(),
 				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract")
 			Expect(result).To(BeNil())

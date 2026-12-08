@@ -18,12 +18,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"net/http"
 	"os"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -260,17 +258,7 @@ func run() int {
 
 	// DD-AUDIT-002 + BR-FLEET-054: flush audit events and close the fleet
 	// MCP client on any exit path (including os.Exit via mgr.Start failure).
-	// Wired before the provenance pass below so the pass's early return also
-	// flushes (#2792 implementation review).
 	defer wireShutdownHooks(auditStore, fleetResilientClient, setupLog)()
-
-	// #2792 (DD-AF-022) upgrade path: before the manager starts, stamp every
-	// evidence-less Pending WFE whose backend cannot be proven absent, so a
-	// fleet-disabled reconcile after the upgrade never terminal-marks or
-	// skips cleanup for a WFE whose backend may still be running.
-	if !runStartupProvenancePassOrFail(ctx, mgr, clientFactory, cfg.Execution.Namespace, controllerNS) {
-		return 1
-	}
 
 	// #1553 / ADR-068 / BR-FLEET-054: fail closed on Fleet dependency
 	// unreachability via readyz (pod-wide), instead of the previous
@@ -339,7 +327,12 @@ func run() int {
 	stopLogLevelWatcher := wireLogLevelHotReload(ctx, configPath, atomicLevel, setupLog)
 	defer stopLogLevelWatcher()
 
-	return startManagerWithElectedRepass(ctx, mgr, cfg, clientFactory, controllerNS, reconciler)
+	setupLog.Info("starting manager")
+	if err := mgr.Start(ctx); err != nil {
+		setupLog.Error(err, "problem running manager")
+		return 1
+	}
+	return 0
 }
 
 func readSecretKeyDirect(clientset kubernetes.Interface, namespace, name, key string) (string, error) {
@@ -485,130 +478,6 @@ func wireTLS(ctx context.Context, cfg *weconfig.Config, logger logr.Logger, audi
 // what allows /readyz to recover once Fleet comes back. Callers should
 // Close() a non-nil client on shutdown. localClient is pre-built by the
 // caller (independently testable with a fake).
-// runStartupProvenancePass wires and runs the #2792 (DD-AF-022) upgrade-path
-// pass. The pass gets its own UNCACHED hub probe client — the manager's
-// cached client reads empty informer stores before mgr.Start, which would
-// silently answer NotFound for existing hub backends. Pass-level
-// infrastructure errors and stamp write failures fail startup (a WFE that
-// should be stamped but cannot be is exactly the upgrade window the pass
-// closes); only per-WFE resolution defects (e.g. legacy Job WFEs without a
-// RemediationRequestRef UID) are skipped and logged by the pass itself.
-func runStartupProvenancePass(ctx context.Context, mgr ctrl.Manager, clientFactory weexecutor.ClientFactory, executionNamespace, controllerNS string) error {
-	provenanceScheme := runtime.NewScheme()
-	if err := clientgoscheme.AddToScheme(provenanceScheme); err != nil {
-		return fmt.Errorf("startup provenance pass scheme: %w", err)
-	}
-	if err := tektonv1.AddToScheme(provenanceScheme); err != nil {
-		return fmt.Errorf("startup provenance pass tekton scheme: %w", err)
-	}
-	hubClient, err := client.New(mgr.GetConfig(), client.Options{Scheme: provenanceScheme})
-	if err != nil {
-		return fmt.Errorf("startup provenance pass client: %w", err)
-	}
-	return workflowexecution.RunStartupProvenancePass(ctx, mgr.GetConfig(), hubClient, clientFactory, executionNamespace, controllerNS, setupLog)
-}
-
-// runStartupProvenancePassOrFail runs the #2792 pre-start provenance pass
-// and reports whether startup may proceed. Both pass failure classes return
-// false (exit 1): a stamp that should exist but cannot be written is exactly
-// the upgrade window the pass closes, and a shutdown-interrupted pass did
-// not complete — the replacement replica re-runs it (the deferred
-// audit-flush hooks run on the caller's return path either way).
-func runStartupProvenancePassOrFail(ctx context.Context, mgr ctrl.Manager, clientFactory weexecutor.ClientFactory, executionNamespace, controllerNS string) bool {
-	err := runStartupProvenancePass(ctx, mgr, clientFactory, executionNamespace, controllerNS)
-	if err == nil {
-		return true
-	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		setupLog.Info("Startup provenance pass interrupted by shutdown")
-		return false
-	}
-	setupLog.Error(err, "Startup provenance pass failed; refusing to start with the #2792 upgrade window open")
-	return false
-}
-
-// electedRepassOptions groups the dependencies of the #2792 elected
-// provenance re-pass goroutine (see runElectedProvenanceRepass).
-type electedRepassOptions struct {
-	// Elected is mgr.Elected().
-	Elected <-chan struct{}
-	// Manager supplies the re-pass's API-server config.
-	Manager ctrl.Manager
-	// ClientFactory routes the re-pass's backend probes.
-	ClientFactory weexecutor.ClientFactory
-	// ExecutionNamespace and ControllerNS scope the re-pass.
-	ExecutionNamespace string
-	ControllerNS       string
-	// Reconciler receives the gate-open callback on success.
-	Reconciler *workflowexecution.WorkflowExecutionReconciler
-	// RepassErr receives the failure atomically: the goroutine may still be
-	// inside the pass when Start returns nil on an EXTERNAL shutdown
-	// (SIGTERM on the parent ctx), so a plain write would race the caller's
-	// read. Load()ed by the caller after mgr.Start returns.
-	RepassErr *atomic.Pointer[error]
-}
-
-// runElectedProvenanceRepass starts the #2792 (DD-AF-022) elected provenance
-// re-pass goroutine. See workflowexecution.RunElectedProvenanceRepass for the
-// sequence contract (wait for election, re-run the pass, open the
-// pending-lane gate on success). The pass runs under ctx — a cancellable
-// child of the signal context that mgr.Start also runs under — so cancel
-// aborts an in-flight pass. On a non-ctx pass failure it records the error
-// through opts.RepassErr and calls cancel, stopping the manager.
-func runElectedProvenanceRepass(ctx context.Context, cancel context.CancelFunc, opts electedRepassOptions) {
-	go workflowexecution.RunElectedProvenanceRepass(
-		ctx,
-		opts.Elected,
-		func(ctx context.Context) error {
-			return runStartupProvenancePass(ctx, opts.Manager, opts.ClientFactory, opts.ExecutionNamespace, opts.ControllerNS)
-		},
-		opts.Reconciler.MarkElectedProvenanceRepassComplete,
-		func(err error) {
-			opts.RepassErr.Store(&err)
-			cancel()
-		},
-		setupLog,
-	)
-}
-
-// startManagerWithElectedRepass starts the manager with the #2792 (DD-AF-022)
-// elected provenance re-pass armed: once THIS manager is elected (the old
-// controller of a rolling upgrade has stopped dispatching), the pre-start
-// pass's probe conclusions are re-made and the pending-lane gate opens on
-// success. A non-ctx re-pass failure cancels the manager context — mgr.Start
-// returns nil on graceful ctx cancel, so the captured error is checked after
-// Start returns and translated into exit code 1 (a failed re-pass re-opens
-// the upgrade window; the replica must not continue as leader).
-func startManagerWithElectedRepass(ctx context.Context, mgr ctrl.Manager, cfg *weconfig.Config, clientFactory weexecutor.ClientFactory, controllerNS string, reconciler *workflowexecution.WorkflowExecutionReconciler) int {
-	ctx2, cancelRepass := context.WithCancel(ctx)
-	defer cancelRepass()
-	// Arm the pending-lane gate for exactly the re-pass window: no-evidence
-	// WFE decisions are deferred until the re-pass completes (or the manager
-	// stops). Arming lives here, next to the re-pass itself, so no
-	// production path can run the manager without the gate.
-	reconciler.ArmPendingLaneGate()
-	var repassErr atomic.Pointer[error]
-	runElectedProvenanceRepass(ctx2, cancelRepass, electedRepassOptions{
-		Elected:            mgr.Elected(),
-		Manager:            mgr,
-		ClientFactory:      clientFactory,
-		ExecutionNamespace: cfg.Execution.Namespace,
-		ControllerNS:       controllerNS,
-		Reconciler:         reconciler,
-		RepassErr:          &repassErr,
-	})
-
-	setupLog.Info("starting manager")
-	if err := mgr.Start(ctx2); err != nil {
-		setupLog.Error(err, "problem running manager")
-		return 1
-	}
-	if err := repassErr.Load(); err != nil {
-		setupLog.Error(*err, "elected provenance re-pass failed; refusing to continue")
-		return 1
-	}
-	return 0
-}
 
 func buildClientFactory(ctx context.Context, cfg *weconfig.Config, localClient client.Client, logger logr.Logger) (weexecutor.ClientFactory, *fleetclient.ResilientClient) {
 	if cfg.Fleet.Endpoint == "" {

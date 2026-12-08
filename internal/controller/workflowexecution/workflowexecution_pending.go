@@ -122,17 +122,6 @@ func (r *WorkflowExecutionReconciler) reconcilePending(ctx context.Context, wfe 
 		return result, err
 	}
 
-	// #2792 (DD-AF-022) rolling-upgrade dispatch race: until the elected
-	// provenance re-pass completes, a no-evidence WFE may be one the OLD
-	// controller dispatched right after this replica's pre-start probe
-	// (backend running, ExecutionRef not yet written). Defer the entire
-	// pre-creation lane — validation events and terminal marks alike — for
-	// such WFEs. The deferral is bounded by the re-pass duration.
-	if r.deferPreCreationDecision(wfe) {
-		logger.Info("Deferring pre-creation decision until elected provenance re-pass completes", "wfe", wfe.Name)
-		return ctrl.Result{RequeueAfter: electedPassRequeue}, nil
-	}
-
 	// V1.0: No routing logic - RO makes ALL routing decisions before creating WFE
 	// If WFE exists, execute it. RO already checked routing.
 
@@ -585,6 +574,12 @@ func (r *WorkflowExecutionReconciler) classifyPendingPipelineRunMissing(
 // (#2796, CodeRabbit 7A1GDJ).
 const backendNotFoundConfirmDelay = 30 * time.Second
 
+// shortObservationRequeue is the bounded cadence at which the persisted
+// two-step NotFound confirmation requeues between persisted observations
+// (the promotion to a persisted second observation is short-lived: the next
+// reconcile performs the confirming observation).
+const shortObservationRequeue = time.Second
+
 // The persisted two-step confirmation protocol's condition reasons: a NotFound
 // observation first promotes FirstNotFoundObserved →
 // SecondNotFoundObserved (each write persisted before it is relied upon),
@@ -695,7 +690,7 @@ func (r *WorkflowExecutionReconciler) classifyMissingBackend(
 		}
 		logger.Info("Recorded second backend NotFound observation; requeueing for the confirming observation",
 			"resource", resourceName, "clusterID", wfe.Spec.ClusterID)
-		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: electedPassRequeue}, nil
+		return backendMissingUnconfirmed, ctrl.Result{RequeueAfter: shortObservationRequeue}, nil
 	}
 	return backendMissingConfirmed, ctrl.Result{}, nil
 }
@@ -765,16 +760,6 @@ func (r *WorkflowExecutionReconciler) retryStartedAuditBeforeTerminal(ctx contex
 // error is a wrapped requeue error.
 func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, clientErr error, what string) (ctrl.Result, error) {
 	if !executionBackendMayExist(wfe) {
-		if r.pendingLaneGateArmed.Load() {
-			// #2792 (DD-AF-022): the elected provenance re-pass window is
-			// armed — this WFE may be one the old controller dispatched
-			// after the pre-start probe. Requeue at a bounded cadence instead
-			// of terminal-marking; the re-pass will either find and stamp its
-			// backend or prove it absent.
-			log.FromContext(ctx).Info("Fleet-disabled terminal decision deferred until elected provenance re-pass completes",
-				"wfe", wfe.Name, "clusterID", wfe.Spec.ClusterID)
-			return ctrl.Result{RequeueAfter: electedPassRequeue}, nil
-		}
 		if handled, markErr := r.markFleetDisabled(ctx, wfe, clientErr); handled {
 			return ctrl.Result{}, markErr
 		}
@@ -787,40 +772,15 @@ func (r *WorkflowExecutionReconciler) pendingExecutionClientError(ctx context.Co
 }
 
 // executionBackendMayExist reports whether durable status evidence says an
-// execution backend may have been created for the WFE: an ExecutionRef, the
-// ExecutionCreationAttempted condition set durably before executor
+// execution backend may have been created for the WFE: an ExecutionRef, or
+// the ExecutionCreationAttempted condition set durably before executor
 // Create (#2792) — the latter covers a backend whose ExecutionRef write
-// failed after creation — or the startup-pass ProvenanceUnknown stamp
-// (#2792 upgrade path: the WFE predates the evidence scheme and could not
-// be proven backend-less).
+// failed after creation.
 func executionBackendMayExist(wfe *workflowexecutionv1alpha1.WorkflowExecution) bool {
 	if wfe.Status.ExecutionRef != nil {
 		return true
 	}
-	if meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil {
-		return true
-	}
-	return meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) != nil
-}
-
-// clearExecutionProvenanceUnknown drops the startup-pass provenance stamp
-// once positive evidence replaces it (an ExecutionRef write or a terminal
-// transition), so healthy WFEs do not carry a stale condition. Callers must
-// invoke it inside the atomic status-write closure that establishes the
-// positive evidence, so a refetch inside the closure cannot discard it.
-func clearExecutionProvenanceUnknown(wfe *workflowexecutionv1alpha1.WorkflowExecution) {
-	if meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown) == nil {
-		return
-	}
-	// Set to False with a terminal reason rather than removing, preserving
-	// the observation history (#2792).
-	meta.SetStatusCondition(&wfe.Status.Conditions, metav1.Condition{
-		Type:               weconditions.ConditionExecutionProvenanceUnknown,
-		Status:             metav1.ConditionFalse,
-		Reason:             "ProvenanceResolved",
-		Message:            "Execution provenance resolved by positive evidence",
-		ObservedGeneration: wfe.Generation,
-	})
+	return meta.FindStatusCondition(wfe.Status.Conditions, weconditions.ConditionExecutionCreationAttempted) != nil
 }
 
 func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (bool, ctrl.Result, error, bool) {
@@ -1075,9 +1035,6 @@ func (r *WorkflowExecutionReconciler) finalizePendingToRunning(ctx context.Conte
 	wfe.Status.ExecutionRef = &corev1.LocalObjectReference{
 		Name: createdName,
 	}
-	// #2792: positive evidence replaces the startup provenance stamp before
-	// this status commit.
-	clearExecutionProvenanceUnknown(wfe)
 	if err := r.updateStatus(ctx, wfe, "Pending with execution reference"); err != nil {
 		return ctrl.Result{}, err
 	}

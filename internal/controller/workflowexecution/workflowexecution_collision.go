@@ -205,9 +205,6 @@ func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Conte
 		}
 		wfe.Status.StartTime = &now
 		wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: resourceName}
-		// #2792: positive evidence replaces the startup provenance stamp —
-		// inside the closure so the refetch cannot discard it.
-		clearExecutionProvenanceUnknown(wfe)
 		weconditions.SetExecutionCreated(wfe, true, weconditions.ReasonExecutionCreated,
 			fmt.Sprintf("PipelineRun %s already exists (race condition)", resourceName))
 		weconditions.SetAuditRecorded(wfe, true, weconditions.ReasonAuditSucceeded,

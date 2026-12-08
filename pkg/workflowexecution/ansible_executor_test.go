@@ -36,7 +36,6 @@ import (
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	ctrl "sigs.k8s.io/controller-runtime"
 )
@@ -468,7 +467,7 @@ var _ = Describe("AnsibleExecutor (BR-WE-015)", func() {
 				"jobTemplateName": "restart-pod",
 			})
 			wfe := newAnsibleWFE("sentinel-wfe", "default", engineConfig, nil)
-			wfe.Spec.ClusterID = fleet.ReservedHubClusterID
+			wfe.Spec.ClusterID = "local"
 
 			_, err := ansibleExec.Create(ctx, wfe, "default", executor.CreateOptions{})
 			Expect(err).To(HaveOccurred(),

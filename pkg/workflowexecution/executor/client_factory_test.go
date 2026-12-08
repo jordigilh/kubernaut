@@ -32,7 +32,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
@@ -78,10 +77,10 @@ var _ = Describe("UT-WE-054-CF: ClientFactory", func() {
 			localClient := fake.NewClientBuilder().WithScheme(scheme).Build()
 			factory := executor.NewLocalClientFactory(localClient)
 
-			execClient, err := factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			execClient, err := factory.ClientFor(ctx, "local")
 			Expect(err).To(HaveOccurred(),
 				"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
-			Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+			Expect(err.Error()).To(ContainSubstring("local"))
 			Expect(execClient).To(BeNil())
 		})
 	})
@@ -100,7 +99,7 @@ var _ = Describe("UT-WE-054-CF: ClientFactory", func() {
 				"the empty hub identity must never consult the gateway lane")
 			Expect(execClient).To(BeIdenticalTo(localClient))
 
-			_, err = factory.ClientFor(ctx, fleet.ReservedHubClusterID)
+			_, err = factory.ClientFor(ctx, "local")
 			Expect(err).To(HaveOccurred(),
 				"the legacy local sentinel is an ordinary fleet identity and requires the gateway lane")
 

@@ -29,7 +29,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -501,17 +500,12 @@ func CanonicalResourceID(identity scope.ResourceIdentity) string {
 
 // CanonicalResourceIDChecked validates the complete six-field public identity
 // before hashing it. Registration incarnation data is intentionally excluded.
-// An empty ClusterID (the hub identity, DD-AF-022 v2) is salted with the
-// historical hub token before hashing so hub-local canonical resource IDs
-// remain stable across the identity-model change (DD-AF-022 Decision 5: no
-// migration, no rehash). The salt is internal to the opaque hash and never
-// appears on the wire.
+// The empty ClusterID is the hub identity (DD-AF-022 v2) and hashes as the
+// empty identity: no salt, no remap (no previous installation is supported,
+// so no persisted-ID stability is promised).
 func CanonicalResourceIDChecked(identity scope.ResourceIdentity) (string, error) {
 	if err := ValidateResourceIdentity(identity); err != nil {
 		return "", err
-	}
-	if identity.ClusterID == "" {
-		identity.ClusterID = registry.ReservedHubClusterID
 	}
 	canonical := strings.Join([]string{
 		identity.ClusterID,

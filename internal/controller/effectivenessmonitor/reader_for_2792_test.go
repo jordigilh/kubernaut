@@ -56,10 +56,10 @@ var _ = Describe("Reconciler.ReaderFor hub/fleet identity resolution (#2792)", f
 	})
 
 	It("UT-EM-2792-002 [BR-FLEET-054, AC-4]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
-		reader, err := r.ReaderFor(ctx, fleet.ReservedHubClusterID)
+		reader, err := r.ReaderFor(ctx, "local")
 		Expect(err).To(HaveOccurred(),
 			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
-		Expect(err.Error()).To(ContainSubstring(fleet.ReservedHubClusterID))
+		Expect(err.Error()).To(ContainSubstring("local"))
 		Expect(reader).To(BeNil())
 	})
 

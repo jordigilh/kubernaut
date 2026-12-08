@@ -28,7 +28,6 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/agentsession"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -177,12 +176,12 @@ var _ = Describe("MapSpecToSignal — BR-AA-KA-065.2", func() {
 			spec := agentsessionv1.AgentSessionSpec{
 				SignalName:  "PodPending",
 				Severity:    "warning",
-				ClusterName: fleet.ReservedHubClusterID,
+				ClusterName: "local",
 			}
 
 			sc := agentsession.MapSpecToSignal(spec)
 
-			Expect(sc.ClusterID).To(Equal(fleet.ReservedHubClusterID),
+			Expect(sc.ClusterID).To(Equal("local"),
 				"the legacy local sentinel is a fleet name, not the hub identity")
 		})
 	})

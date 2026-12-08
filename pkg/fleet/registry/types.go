@@ -54,15 +54,6 @@ type ClusterInfo struct {
 // matching message text.
 var ErrRegistrationChanged = errors.New("cluster registration changed")
 
-// ReservedHubClusterID is the internal canonical-ID hash salt for Kubernaut's
-// hub cluster (DD-AF-022 v2, policyread.LocalClusterID). Under the final
-// identity model the hub is the EMPTY wire identity — local-mode reads carry
-// no cluster_id — so no wire-level reservation exists and a fleet cluster
-// legitimately named "local" is an ordinary fleet cluster. The constant
-// survives only as the opaque canonical-ID hash salt (Decision 5: hub-local
-// resource IDs embed it and must remain stable) and never appears on the wire.
-const ReservedHubClusterID = "local"
-
 // RegistrationSnapshot is an immutable view of one current registry entry and
 // its per-registration revision (DD-FLEET-013).
 type RegistrationSnapshot struct {

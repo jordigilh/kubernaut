@@ -26,7 +26,6 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -431,37 +430,5 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 		}
 		Expect(executionNeverCreatedBackend(attempted)).To(BeFalse(),
 			"creation-attempt evidence means a backend may exist: stop verification and cleanup must not be skipped")
-	})
-
-	It("UT-WE-2792-012 [#2792, AC-4]: the startup provenance stamp is backend-may-exist evidence and is cleared by positive evidence", func() {
-		// The ProvenanceUnknown stamp (upgrade path) is treated as
-		// backend-may-exist by every consumer of the evidence model.
-		stamped := &workflowexecutionv1alpha1.WorkflowExecution{
-			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase: workflowexecutionv1alpha1.PhasePending,
-				Conditions: []metav1.Condition{{
-					Type:   weconditions.ConditionExecutionProvenanceUnknown,
-					Status: metav1.ConditionTrue,
-				}},
-			},
-		}
-		Expect(executionBackendMayExist(stamped)).To(BeTrue(),
-			"the upgrade-path stamp means a backend may exist: no terminal mark, deletion safeguards retained")
-		Expect(executionNeverCreatedBackend(stamped)).To(BeFalse(),
-			"the upgrade-path stamp must never skip backend cleanup")
-
-		// Clearing: positive evidence (ExecutionRef / terminal transition)
-		// resolves the stamp so healthy WFEs carry no stale condition.
-		clearExecutionProvenanceUnknown(stamped)
-		cleared := meta.FindStatusCondition(stamped.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown)
-		Expect(cleared).NotTo(BeNil())
-		Expect(cleared.Status).To(Equal(metav1.ConditionFalse),
-			"cleared to False with a terminal reason, preserving observation history")
-		Expect(cleared.Reason).To(Equal("ProvenanceResolved"))
-
-		// Idempotent: clearing an unstamped WFE is a no-op.
-		plain := &workflowexecutionv1alpha1.WorkflowExecution{}
-		clearExecutionProvenanceUnknown(plain)
-		Expect(meta.FindStatusCondition(plain.Status.Conditions, weconditions.ConditionExecutionProvenanceUnknown)).To(BeNil())
 	})
 })

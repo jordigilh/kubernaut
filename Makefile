@@ -374,10 +374,6 @@ test-integration-remediationorchestrator-approvalsafety: ## Run Podman-free appr
 test-integration-apifrontend-reviewbinding: setup-envtest ## Run Podman-free RAR reviewed-content binding envtest (#2760)
 	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/apifrontend/reviewbinding -count=1
 
-.PHONY: test-integration-workflowexecution-provenance
-test-integration-workflowexecution-provenance: setup-envtest ## Run Podman-free WFE startup provenance pass envtest (#2792)
-	KUBEBUILDER_ASSETS="$(shell $(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" go test ./test/integration/workflowexecution/provenancepass -count=1
-
 .PHONY: test-integration-%
 test-integration-%: generate ginkgo setup-envtest ensure-coverage-dirs ## Run integration tests for specified service (e.g., make test-integration-gateway)
 	@echo "════════════════════════════════════════════════════════════════════════"

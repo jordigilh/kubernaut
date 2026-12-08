@@ -33,7 +33,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/fleet"
 	spmetrics "github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
 
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
@@ -91,7 +90,7 @@ var _ = Describe("K8sEnricher cluster identity fail-close (#2792)", func() {
 
 	It("UT-SP-2792-002 [BR-INTEGRATION-054, AC-4]: fails closed for the legacy local sentinel — only the empty identity is the hub", func() {
 		e := newEnricher() // no SetReaderFactory: local-only deployment
-		_, err := e.Enrich(ctx, deploySignal(fleet.ReservedHubClusterID))
+		_, err := e.Enrich(ctx, deploySignal("local"))
 		Expect(err).To(HaveOccurred(),
 			"the legacy local sentinel is an ordinary fleet identity under the empty-identity hub contract (DD-AF-022 v2)")
 		Expect(err.Error()).To(ContainSubstring("refusing hub-cluster enrichment"))

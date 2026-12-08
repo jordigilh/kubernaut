@@ -10,7 +10,7 @@
 
 Real `cluster_id` values in Kubernaut are derived from gateway MCP server CRD
 names (`MCPServerRegistration` for Kuadrant, `Backend` for Envoy AI Gateway).
-AF's Console read projection instead uses the internally defined sentinel
+AF's Console read projection instead used the internally defined sentinel
 `LocalClusterID = "local"` for the hub cluster. Two consequences were reported
 in #2792:
 
@@ -38,11 +38,12 @@ registry/read path.
    if no such cluster exists — never a silent hub fallback. Because the hub
    is the empty identity, no CRD name can collide with it, so no wire-level
    reservation is needed; a fleet cluster legitimately named `local` is an
-   ordinary fleet cluster. `registry.ReservedHubClusterID` survives only as
-   the internal canonical-ID hash salt (Decision 5); no GW/KA ingestion
-   normalization of the sentinel exists — KA preserves `local` as an
-   ordinary fleet name and the Gateway routes it as a fleet identity (see
-   the testing-evidence section).
+   ordinary fleet cluster. No internal reservation exists either: the hub
+   hashes as the empty identity in every canonical ID (Decision 5), so a
+   fleet cluster named `local` cannot collide with the hub on any join
+   surface. No GW/KA ingestion normalization of the sentinel exists — KA
+   preserves `local` as an ordinary fleet name and the Gateway routes it as
+   a fleet identity (see the testing-evidence section).
 2. **Fail-closed reservation.** The wire-level reservation (registry
    extractor rejection of `local`-named registrations, clusterread 400s) is
    **removed** per Decision 1 — with the hub as the empty identity there is
@@ -95,11 +96,10 @@ registry/read path.
 4. **Persisted-record attribution (kept, made explicit).** An empty
    `AIAnalysis.Spec.ClusterID` is the CRD contract for "this record targets
    the hub cluster". `policyread.identityFromAI` and `historyKey` therefore
-    attribute such records to the internal canonical-ID hash salt
-    (`registry.ReservedHubClusterID`, historically `"local"`). This is
-    explicit persisted-record attribution, not request-path defaulting, and
-    is pinned by UT-AF-2792-003/004/005. The salt is internal to the opaque
-    canonical-ID hash and never appears on the wire. KA's local-mode REST
+    keep such records' empty identity verbatim — the hub is the empty
+    identity on every surface, the canonical-ID history join included. This
+    is explicit persisted-record attribution, not request-path defaulting,
+    and is pinned by UT-AF-2792-003/004/005. KA's local-mode REST
     client sends an EMPTY `ClusterName` for hub investigations (the former
     `"local"` literal removed), so the "empty = hub" contract holds at every
     ingestion boundary.
@@ -117,8 +117,7 @@ revisiting either is an RO owner decision.
 **WFE lifecycle refinements (CodeRabbit review).** The pending-lane terminal
 `ConfigurationError` fires only when no execution backend can exist —
 neither an `ExecutionRef` nor the `ExecutionCreationAttempted` condition
-(set durably *before* executor Create) nor the startup-pass
-`ExecutionProvenanceUnknown` stamp is present; any such evidence keeps the
+(set durably *before* executor Create) is present; any such evidence keeps the
 WFE nonterminal at an explicit one-minute requeue cadence (no error, so
 controller-runtime honors it) and the backend is adopted or cleaned up once
 fleet returns. **Every post-evidence fleet-disabled site requeues the same
@@ -139,116 +138,24 @@ this change: the fleet-disabled terminal transition is a *new* terminal path
 through `failAssessment`, and BR-EM-012 requires every terminal transition
 to resolve an active `AlertDecayDetected` condition.
 
-**Upgrade provenance pass (CodeRabbit round 4).** A startup pass
-(`RunStartupProvenancePass`, `cmd/workflowexecution`, before the manager
-starts, once per replica, idempotent) closes the upgrade residual window
-for the tekton and job engines: every Pending WFE in the controller
-namespace without `ExecutionRef` or `ExecutionCreationAttempted` evidence
-is probed by resource name through the production `ClientFactory` —
-NotFound proves backend-less (no stamp; normal behavior preserved, so
-routine restarts of a fleet-enabled deployment are unaffected); found,
-fleet-disabled, or a transient gateway error stamps
-`ExecutionProvenanceUnknown` (backend-may-exist). The pass uses its own
-direct (non-cached) client — the cached client deadlocks pre-informer-sync
-— with a namespace-scoped paginated List, re-get + evidence re-check before
-each status-subresource write, and conflict retry. **A stamp failure fails
-the pass and startup** (CodeRabbit: skipping would silently re-open the
-window): NotFound on either side of the write is success (concurrent
-deletion), a blind-with-bound transient retry (3 whole-sequence attempts)
-absorbs apiserver and authwebhook-webhook cold-start blips — the residual
-crash-loop for an unreachable webhook (failurePolicy: Fail intercepts
-status UPDATEs only) or a List-time apiserver blip is fail-closed
-visibility — clearly-permanent classes (Invalid/Forbidden) fail fast, and
-conflict exhaustion retries with backoff, bounded at 3×6 attempts. All
-sleeps are ctx-aware (SIGTERM returns promptly; main distinguishes the
-shutdown-interrupted case from a genuine refusal). Per-WFE resolution
-defects (legacy Job WFEs without a `RemediationRequestRef` UID) are
-skipped and logged; stamp failures and pass-level infrastructure errors
-fail startup. Ansible is skipped (no
-K8s resource to probe — `ExecutionRef` is its only idempotency signal);
-that residual window is accepted risk. Post-stamp reconciliation is
-triggered by the execution-resource watches' initial-sync Create events and
-the RemediationRequest watch — status-only stamps are filtered by the
-generation predicate by design. The stamp is cleared (reason
-`ProvenanceResolved`) when positive evidence replaces it: the
-`ExecutionRef` writers and the shared terminal-mark funnel. In a
-fleet-disabled standalone deployment the stamp converts would-be-terminal
-misconfigurations into bounded one-minute requeues — conservative by
-design, and observable via the requeue events.
-
-**Elected provenance re-pass + pending-lane gate (CodeRabbit 7Am4Da).** The
-pre-start pass probes can interleave with an OLD controller still running
-during a rolling upgrade: the pass probes a WFE's backend NotFound, the old
-controller (which writes `ExecutionRef` only after its started audit)
-dispatches it right after the probe, and this replica's conclusions are
-stale. Once THIS manager is elected the old controller has stopped
-dispatching, so a re-pass makes the conclusions final.
-`RunElectedProvenanceRepass` (goroutine on `mgr.Elected()`, under a
-cancellable child of the signal context) re-runs the pass after election; a
-non-ctx failure records the error and cancels the manager context —
-`mgr.Start` returns nil on graceful cancel, so `main` checks the captured
-error after Start returns and exits 1 (a failed re-pass re-opens the window;
-the replica must not continue as leader). The pending-lane gate
-(`pendingLaneGateArmed` on the reconciler, ARMED by the wiring immediately
-before mgr.Start and closed by the re-pass's success callback — armed by
-wiring, not by default, so a reconciler constructed outside this path runs
-in the steady state and nothing can defer forever) defers every no-evidence
-WFE's pre-creation lane while armed — validation events and terminal marks
-alike — with a one-second bounded requeue (the window is bounded by the
-re-pass duration), including the fleet-disabled terminal decision and the
-deletion backend-safeguard skip (which then takes the conservative path —
-its retry budget finalizes regardless, so it cannot hang). Evidence-carrying
-WFEs (including startup-pass `ProvenanceUnknown` stamps) are never deferred;
-brand-new no-evidence WFEs created during the window are also deferred
-(~1s requeues, dispatch included) — strictly conservative and bounded by
-the re-pass duration. With the shipped default `leaderElection: false` (`weconfig`), `Elected()`
-closes at manager start, so the gate window is just the re-pass duration.
-
-**`leaderElection: false` residual risk (documented, accepted).** The shipped
-WFE default disables leader election: with the supported single-replica /
-Recreate upgrade shape, the pre-start pass is authoritative and the elected
-re-pass degenerates to an immediate post-start re-verification. Multi-replica
-rolling upgrades under `leaderElection: false` can run two dispatching
-controllers simultaneously — the re-pass narrows but cannot fully close that
-window (it fires on `Elected()`, which closes immediately for every replica
-when leader election is off). Operators running multi-replica WFE must enable
-leader election; single-replica deployments need no change.
-
-**Residual windows (documented, accepted).** Two narrow interleavings can
-still leave a backend running without its WFE tracking it: (1) the
+**Residual window (documented, accepted).** One narrow interleaving can
+still leave a backend running without its WFE tracking it: the
 creation-attempt status write itself fails after a backend was created —
 the evidence is exactly what failed to persist; the controller requeues and
 recovers as soon as any status write succeeds, and the pre-existing class
 (a Pending WFE with an unrecorded backend) behaves identically on `main`.
-(2) A controller upgrade to this version while fleet is disabled, with
-pre-upgrade Pending WFEs whose backends were created by the older controller
-(no `ExecutionCreationAttempted` evidence): the startup pass STAMPS every
-such WFE whose backend cannot be proven absent (`ExecutionProvenanceUnknown`
-→ bounded requeue, adopted or cleaned up once fleet is restored) — only the
-pass's skipped classes terminal-fail observably (`ConfigurationError`:
-unresolvable legacy Job names, Ansible). Operators upgrading a
-fleet-disabled deployment with in-flight executions should restore fleet
-first. Both are documented here rather than engineered around; the
-alternative (never terminal-marking an evidence-less Pending WFE)
-reintroduces the endless-requeue failure mode this change removes.
+This is documented here rather than engineered around; the alternative
+(never terminal-marking an evidence-less Pending WFE) reintroduces the
+endless-requeue failure mode this change removes.
 
-**No backwards compatibility for pre-#2792 versions (owner decision,
-#2796).** The upgrade path supports the *Pending* population only. Two
-legacy states are explicitly out of scope and require the operator to drain
-in-flight executions before upgrading from a pre-#2792 release (release
-notes repeat this): (a) a WFE an old-version controller dispatched and then
-terminal-marked pre-execution (`Failed`, `WasExecutionFailure=false`, no
-evidence) — same-version controllers cannot produce this state because
-`createPendingExecutionResource` persists `ExecutionCreationAttempted`
-before executor Create and returns without dispatching when that write
-fails, and the replacement-create lane is only reachable after a prior
-create attempt (the Ansible AWX-ambiguity window is the one documented
-same-version residual and is evidence-protected for the same reason); and
-(b) hub-routed legacy executions — the pre-change standalone factory
-ignored a non-empty execution cluster ID and ran the Job on the hub; after
-upgrade the pass stamps these and the reconciler can neither read nor clean
-the hub Job (restoring fleet does not help: the probe then targets the
-catalog cluster). New dispatches fail closed in both cases.
+**No previous installation is supported (owner decision, pre-GA
+convention, kubernaut-operator#682).** Kubernaut supports fresh installs
+only: no backwards compatibility of any kind is provided for states created
+by pre-#2792 (or any earlier) versions, and no persisted-ID stability is
+promised across versions. Machinery whose sole justification was the
+stability or safety of pre-#2792 states (the startup provenance pass, the
+elected provenance re-pass, the pending-lane gate, and the canonical-ID
+hash salt) has been removed outright rather than deprecated.
 
 **Externally-deleted backend confirmation (#2796, CodeRabbit 7A1GDJ/
 7A1GDQ).** A single NotFound existence-check result for a WFE with an
@@ -302,40 +209,19 @@ discriminator. The Tekton collision lane's own transient-read-error branch
 (terminal `RaceConditionError` on a failed verification read) is tracked
 as issue #2806.
 
-**Pass request deadlines (#2796, CodeRabbit 7A1GB0).** Every API request the
-pass issues (List pages, client acquisition — fleet-mode `ClientFor`
-performs gateway discovery — backend probes, stamp reads and writes) runs
-under a 30s per-request timeout. A child deadline that fires while the pass
-context is alive becomes `PassRequestDeadlineError`, whose chain
-deliberately does NOT wrap `context.DeadlineExceeded`: main classifies it as
-a startup refusal (exit 1) and the elected re-pass as a failure (manager
-stop), never as shutdown — a misclassified one would leave the pending-lane
-gate closed with the manager running as leader and no error recorded.
-Parent-context shutdown keeps the raw ctx error (shutdown-interrupted
-classification). Probe and client-acquisition deadlines propagate as pass
-failures (CodeRabbit 7A1GB0 round 2): a stamp after an unanswered request
-would let the pass succeed without proving the backend absent, and an
-unbounded `ClientFor` discovery call (ListTools against a nonresponsive
-gateway) would block the pass. Non-deadline probe and acquisition errors
-keep the conservative `ProbeFailedAtStartup` stamp, matching the pass's
-existing transient-error treatment.
+**A fleet cluster named `local` — FIXED.** The wire contract has no
+reserved names (Decision 1), and with the hash salt removed (Decision 5)
+the hub hashes as the empty identity on every join surface, so a fleet
+cluster actually named `local` produces canonical IDs and history keys
+distinct from the hub's for the same resource coordinates. The #2792
+collision no longer exists on any surface; the name needs no special
+avoidance.
 
-**A fleet cluster named `local` (owner decision: no name reservations).**
-The wire contract has no reserved names (Decision 1). Internally, however,
-the hub's canonical resource IDs use `registry.ReservedHubClusterID`
-(`"local"`) as the opaque hash salt (Decision 5, no rehash), and the console
-policyread `historyKey` join reduces the hub identity through the same
-constant — so a fleet cluster actually named `local` produces canonical IDs
-and history keys identical to the hub's for the same resource coordinates,
-on both join surfaces. The system does not special-case the name (owner
-decision); operators should simply avoid naming a fleet cluster `local`.
-
-5. **CanonicalResourceID migration: none.** Hub-local canonical resource IDs
-   embed the sentinel inside an opaque sha256 (`inventory.CanonicalResourceID`).
-   They remain stable: no migration, no rehash. Changing the hash input would
-   orphan every hub-local resource ID, every persisted `inventoryLink`, and
-   every history join, with no security gain — the sentinel is never exposed
-   as a decodable component of the ID.
+5. **CanonicalResourceID: no salt.** The hub hashes as the empty identity
+   inside the opaque sha256 (`inventory.CanonicalResourceID`). No
+   persisted-ID stability is promised (no previous installation is
+   supported), so no salt and no migration machinery exist: the empty
+   identity is the identity on every surface, wire and canonical ID alike.
 
 ## Alternatives considered
 
@@ -357,8 +243,11 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   clusterread list failing closed on a colliding snapshot as defense in
   depth — was removed together with the reservation; neither rejection
   path exists in the shipped contract.
-- **Migrate canonical resource IDs off the sentinel.** Rejected: see Decision
-  5.
+- **Keep the canonical-ID hash salt for persisted-ID stability.** Rejected:
+  no previous installation is supported (owner decision), so there is no
+  persisted-ID population to keep stable — and the salt was the sole
+  remaining collision surface for a fleet cluster named `local` (removed,
+  Decision 5).
 
 ## Compliance mapping
 
@@ -379,8 +268,6 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   (reader factories fail closed for every non-empty identity rather than
   rejecting the name). The registry extractor carries no sentinel
   special-case by construction.
-- `UT-AF-2792-001/002` — clusterread exact-read and list behavior under the
-  empty-identity hub contract.
 - `UT-AF-2792-003..005` — persisted history attribution contract (empty =
   hub, non-empty never coerced, canonical-ID join preserved).
 - `UT-FLEET-RF-002` / `UT-FLEET-RF-005` (inverted) — local reader factory
@@ -397,13 +284,13 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   cluster attribution, the legacy sentinel included; their integration
   twins IT-GW-2555-001/002 pin the same fail-closed contract through the
   real adapter (flipped from the pre-v2 ignore-and-discard contract).
-- `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001/IT-WE-2792-003` —
+- `UT-FLEET-2792-005`, `UT-WE-2792-001/002`, `IT-WE-2378-001` —
   MCP/local reader and WFE client factories: the gateway lane is required
   for every non-empty identity (sentinel included; UT-WE-2378-001/002 and
   the IT counterpart assert the inverted fail-close contract). `UT-WE-2792-004`
   rejects the legacy local sentinel as a fleet identity — DD-FLEET-007's
   remote-execution rejection applies to it like any fleet identity; only the
-  empty identity is hub-executable — and `UT-WE-2792-005/006/007` pin the pending-lane terminal
+  empty identity is hub-executable — and `UT-WE-2792-005/006` pin the pending-lane terminal
   ConfigurationError: the pending existence checks (Job and Tekton) and the
   collision-lane execution-client entry points classify
   `fleet.ErrFleetDisabled` via `markFleetDisabled`, and the terminal outcome
@@ -414,31 +301,7 @@ decision); operators should simply avoid naming a fleet cluster `local`.
 - `UT-WE-2792-011` — every post-evidence fleet-disabled site (collision
   entry, both replacement sites, the pending create path, the job collision
   branch) requeues at the bounded cadence with `handled=true` escaping the
-  Deduplicated classification; `UT-WE-2792-012` — the
-  `ExecutionProvenanceUnknown` stamp is backend-may-exist evidence and is
-  cleared by positive evidence; `UT-WE-2792-013` — the stamp-failure
-  fail-startup contract (persistent write failure, conflict exhaustion,
-  NotFound-as-success on either side, transient-retry recovery with the
-  sequence re-run, evidence arriving mid-retry, cancelled ctx during
-  backoff); `IT-WE-2792-004a/b/c` — the startup provenance pass against a
-  pre-Start manager (stamp/no-stamp/skips, fleet-enabled probe, concurrent
-  replicas); `UT-WE-2792-014` — the elected re-pass sequence (election gate,
-  pass-under-cancellable-ctx, non-ctx failure callback, ctx-class
-  shutdown silence, never-elected silence); `UT-WE-2792-015` — the
-  pending-lane gate (closed-gate deferral without events or terminal marks,
-  open-gate steady state, evidence-carrying WFEs never deferred,
-  fleet-disabled terminal deferral, deletion-safeguard skip requires the
-  gate, including the reconciler-level conservative path).
-- `UT-WE-2792-016a-f` (#2796) — the pass's per-request deadline contract
-  (the sentinel is not ctx-classified, child-deadline translation,
-  parent-shutdown passthrough, prompt return instead of burning the stamp
-  retry budget, the elected re-pass treats the sentinel as a failure) and
-  stamp identity (a recreated same-name WFE receives no stamp).
-- `UT-WE-2792-018a-d` (#2796) — probe-path deadlines and conservative
-  stamps: a client-acquisition or backend-probe request deadline fails the
-  classification (never a stamp — the pass must not succeed while a request
-  went unanswered), while non-deadline probe and acquisition errors keep the
-  conservative `ProbeFailedAtStartup` stamp.
+  Deduplicated classification.
 - `UT-WE-2792-017a-d` (#2796) — the externally-deleted confirmation
   contract: hub informer-lag NotFound disproven by the authoritative read,
   confirmed hub absence terminal-marks after the started-audit retry, a
@@ -447,10 +310,6 @@ decision); operators should simply avoid naming a fleet cluster `local`.
   sequence restarts the confirmation, and the full pending reconcile
   through a stale cache at both the existence check and the collision
   verification never terminal-marks (UT-017g).
-- `IT-WE-2792-006` (#2796) — the production `cmd/workflowexecution` binary,
-  run as a subprocess against envtest with RBAC-denied stamps, exits 1 with
-  the refusal log and no manager-start log: the fail-startup wiring proven
-  at the process boundary.
 - The EM and SP integration suites route remote reads through the
   production `mcpclient` factory against an in-process mock MCP gateway
   (CodeRabbit no-mocks policy: real routing component, endpoint double).

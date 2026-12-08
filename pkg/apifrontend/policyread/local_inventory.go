@@ -310,13 +310,11 @@ func (r *LocalInventoryReader) projectMetadata(ctx context.Context, kind LocalRe
 	if !resolution.Included {
 		return inventory.Resource{}, false, nil
 	}
-	canonicalIdentity := scopeIdentity
-	canonicalIdentity.ClusterID = LocalClusterID
+	// The hub is the empty wire identity (DD-AF-022 v2): both the resource's
+	// cluster_id and the opaque canonical ID hash the empty identity — no
+	// salt, no remap.
 	resource := inventory.Resource{
-		ID: inventory.CanonicalResourceID(canonicalIdentity),
-		// The hub is the empty wire identity (DD-AF-022 v2): the resource's
-		// cluster_id is empty on the wire, while the opaque canonical ID
-		// keeps the internal hub salt above so existing IDs stay stable.
+		ID: inventory.CanonicalResourceID(scopeIdentity),
 		ClusterID:  "",
 		Group:      kind.Group,
 		Version:    kind.Version,
