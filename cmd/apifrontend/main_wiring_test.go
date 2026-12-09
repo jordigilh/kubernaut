@@ -839,6 +839,19 @@ func TestBuildA2AHandler_ThreadsKAClient(t *testing.T) {
 	if h == nil {
 		t.Fatal("TC-WIRING-02: handler must not be nil when KAClient is provided")
 	}
+
+	// IT-AF-2817-009 (#2817 review round-2 blocker): prove the A2A-path
+	// kubernaut_investigate tool actually receives the KA REST reader — the
+	// handler being non-nil proves nothing about threading. This is the
+	// path the kubernaut-console client drives, so the session-join replay
+	// must be wired here, not only in the MCP bridge (IT-AF-2817-004).
+	agentCfg := buildRootAgentConfig(d, nil, nil)
+	if agentCfg.KAResultReader == nil {
+		t.Fatal("IT-AF-2817-009: buildRootAgentConfig must thread Backends.KAClient into AgentConfig.KAResultReader")
+	}
+	if _, ok := agentCfg.KAResultReader.(*ka.Client); !ok {
+		t.Fatalf("IT-AF-2817-009: KAResultReader must be the production *ka.Client REST reader, got %T", agentCfg.KAResultReader)
+	}
 }
 
 // TC-WIRING-03: A2A handler threads DSClient into AgentConfig

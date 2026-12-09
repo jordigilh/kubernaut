@@ -164,6 +164,11 @@ func buildRootAgentConfig(d *handlerDeps, llmModel model.LLM, sessionSvcForAgent
 		FleetReaderFactory:    d.Backends.FleetReaderFactory,
 		ClusterRegistry:       d.Backends.FleetClusterRegistry,
 		ScopeChecker:          d.Backends.ScopeChecker,
+		// #2817: the A2A-path kubernaut_investigate tool gets the same KA
+		// REST reader the MCP bridge does (buildMCPHandler), so a joining
+		// conversation on the /a2a stream also receives the session-join
+		// replay — this is the path the kubernaut-console client drives.
+		KAResultReader: d.Backends.KAClient,
 	}
 }
 

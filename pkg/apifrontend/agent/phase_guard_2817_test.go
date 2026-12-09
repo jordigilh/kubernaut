@@ -116,6 +116,26 @@ var _ = Describe("Grounding gate x session_replay — #2817 (AU-3, CC7.2)", func
 			"this conversation's own live discovery is groundable; its options must pass through")
 	})
 
+	It("UT-AF-2817-009: a replayed join is NOT recorded as a driver entry (no KA lease, no driverActive)", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
+			"rr_id":   "rr-2817-driv",
+			"status":  "session_replay",
+			"replay":  true,
+			"summary": "Stored KA finding.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// driverActive must remain unset/false: a joiner re-presents, it does
+		// not drive (no KA lease). Unset state is the success shape here —
+		// the key is only written by recordDriverEntryState.
+		driverActive, getErr := state.Get(stateKeyDriverActive)
+		if getErr == nil {
+			active, _ := driverActive.(bool)
+			Expect(active).To(BeFalse(),
+				"#2817: a joining conversation holds no lease; it must not be marked driverActive")
+		}
+	})
+
 	It("UT-AF-2817-008: a non-replay grounded conversation keeps model options when no discovery is recorded (pre-existing #2047 posture unchanged)", func() {
 		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
 			"rr_id": "rr-2817-live", "session_id": "sess-live", "status": "completed",

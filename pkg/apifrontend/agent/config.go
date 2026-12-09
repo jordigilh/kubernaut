@@ -116,6 +116,13 @@ type AgentConfig struct {
 	// RR/InvestigationSession (#2025, main-tracking clone of #2022). When nil,
 	// those tools fail closed rather than creating an RR without scope proof.
 	ScopeChecker scope.ScopeChecker
+	// KAResultReader is the #2817 session-join replay seam over the KA REST
+	// client: a joining conversation on an active session re-presents KA's
+	// stored findings instead of an empty-content fallback. The production
+	// wiring (cmd/apifrontend) passes backendDeps.KAClient. When nil, the
+	// A2A-path kubernaut_investigate keeps the legacy session_active
+	// guidance on joins (#2817 review round-2 blocker).
+	KAResultReader tools.KAResultReader
 }
 
 // Option applies a configuration override to AgentConfig.

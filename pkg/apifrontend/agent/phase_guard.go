@@ -338,7 +338,14 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 	}
 
 	if isEntry {
-		recordDriverEntryState(ctx, toolName, inputArgs, resp)
+		// #2817 review round-2 minor: a session-join REPLAY is not a driver
+		// entry — the joining conversation holds no KA lease and must not be
+		// marked driverActive (subsequent MCP-dependent tools would pass the
+		// harness gate and fail at KA with not_driving, instead of the clean
+		// errNoActiveDriver here).
+		if replay, _ := resp["replay"].(bool); !replay {
+			recordDriverEntryState(ctx, toolName, inputArgs, resp)
+		}
 	}
 	if isTerminal {
 		clearDriverSessionState(ctx)
@@ -787,6 +794,11 @@ func clearDriverSessionState(ctx agent.Context) {
 	if err := state.Set(stateKeyActiveSession, ""); err != nil {
 		logger.Error(err, "phase-guard failed to clear active session state")
 	}
+	// #2817: clear the replay marker symmetrically, so a later session in
+	// the same chat cannot inherit stale replay blanking behavior.
+	if err := state.Set(session.StateKeyGroundedReplay, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear grounded replay state")
+	}
 }
 
 // syncActiveContextRegistry sets or clears the per-user ActiveContextRegistry
@@ -1106,22 +1118,7 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 		// payload before ADK's schema validation runs -- see
 		// repairPresentDecisionOptions' own doc comment.
 		repairPresentDecisionOptions(ctx, args)
-		// #2817 review M1: when the groundable content is a session-join
-		// REPLAY and this conversation never ran kubernaut_discover_workflows
-		// (no discovery result in state), any options the model lists are
-		// invented — the stored workflow discovery happened in the FIRST
-		// conversation, whose options are not in this conversation's
-		// context. The AU-3 artifact still emits (summary is replay-grounded
-		// and honest); only fabricated options are blanked. When this
-		// conversation did discover live, its own options pass through
-		// unchanged.
-		if replayGrounded(state) {
-			if _, err := state.Get(session.StateKeyDiscoveryResult); errors.Is(err, adksession.ErrStateKeyNotExist) {
-				logr.FromContextOrDiscard(ctx).Info("grounding-guard blanking replayed present_decision options: no live workflow discovery in this conversation",
-					"reason", "session_replay_without_discovery")
-				args["options"] = []any{}
-			}
-		}
+		blankReplayedOptionsWithoutDiscovery(ctx, state, args)
 		return
 	}
 
@@ -1148,6 +1145,33 @@ func replayGrounded(state adksession.State) bool {
 		return b
 	}
 	return false
+}
+
+// blankReplayedOptionsWithoutDiscovery implements the #2817 review M1 rule:
+// when the groundable content is a session-join REPLAY and this conversation
+// never ran kubernaut_discover_workflows (no discovery result in state), any
+// options the model lists are invented — the stored workflow discovery
+// happened in the FIRST conversation, whose options are not in this
+// conversation's context. The AU-3 artifact still emits (summary is
+// replay-grounded and honest); only fabricated options are blanked. When
+// this conversation did discover live, its own options pass through
+// unchanged. Fails CLOSED on state-backend errors (#2817 review round-2
+// minor): fabricated options passing this guard is precisely the failure
+// mode it exists to stop.
+func blankReplayedOptionsWithoutDiscovery(ctx agent.Context, state adksession.State, args map[string]any) {
+	if !replayGrounded(state) {
+		return
+	}
+	discovered, err := state.Get(session.StateKeyDiscoveryResult)
+	if err != nil && !errors.Is(err, adksession.ErrStateKeyNotExist) {
+		logr.FromContextOrDiscard(ctx).Error(err,
+			"grounding-guard could not read discovery state; blanking replayed options fail-closed")
+	}
+	if err != nil || discovered == nil {
+		logr.FromContextOrDiscard(ctx).Info("grounding-guard blanking replayed present_decision options: no live workflow discovery in this conversation",
+			"reason", "session_replay_without_discovery")
+		args["options"] = []any{}
+	}
 }
 
 // NewPhaseGuardForTest exports the phase guard without registry for unit testing.

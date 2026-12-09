@@ -174,16 +174,35 @@ func waitFleetAFCurrentStart(ctx context.Context, binding fleetAFInvocation, upd
 func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocation) error {
 	found := false
 	var secondTaskID string
+	// #2817: a second caller whose RR already has a stored KA result takes
+	// the session-join REPLAY journey — an honest re-presentation of the
+	// stored findings — instead of guidance-only. The replay status text
+	// carries the same sentinel phrases, and the grounded decision artifacts
+	// that follow it are legitimate (content-checked server-side by the
+	// #2047 guard), not synthetic findings. Only content that appears
+	// WITHOUT the replay marker stays rejected.
+	replaySeen := false
 	for _, event := range events {
+		for _, part := range fleetAFStatusParts(event) {
+			if strings.Contains(part.Text, "Re-presenting the existing investigation findings") {
+				replaySeen = true
+			}
+		}
 		for _, metadata := range []map[string]any{event.Metadata, fleetAFArtifactMetadata(event)} {
 			if metadata["schema"] == fleetAFEarlyRCASchema || metadata["schema"] == investigationSummarySchema || metadata["type"] == "decision" {
-				return fmt.Errorf("lease rejection emitted synthetic investigation findings")
+				if !replaySeen {
+					return fmt.Errorf("lease rejection emitted synthetic investigation findings")
+				}
+				continue
 			}
 		}
 		if event.Artifact != nil {
 			for _, part := range event.Artifact.Parts {
 				if err := fleetAFRejectFindingData(part); err != nil {
-					return err
+					if !replaySeen {
+						return err
+					}
+					continue
 				}
 			}
 		}
@@ -208,7 +227,10 @@ func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocatio
 		}
 		for _, part := range event.Status.Message.Parts {
 			if err := fleetAFRejectFindingData(part); err != nil {
-				return err
+				if !replaySeen {
+					return err
+				}
+				continue
 			}
 			if strings.Contains(part.Text, "already in progress") && strings.Contains(part.Text, "Do not retry kubernaut_investigate") &&
 				strings.Contains(part.Text, "rr_id "+binding.RRID+" to check its status") && event.Metadata["rr_id"] == binding.RRID {
@@ -218,6 +240,19 @@ func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocatio
 	}
 	if !found {
 		return fmt.Errorf("current existing-RR caller did not receive session_active status guidance")
+	}
+	return nil
+}
+
+// fleetAFStatusParts returns the text parts of a status-update-style event
+// (either a status event or an artifact's parts), so callers can scan all
+// streamed text for marker phrases regardless of event shape.
+func fleetAFStatusParts(event a2aSSEEvent) []a2aSSEPart {
+	if event.Status != nil && event.Status.Message != nil {
+		return event.Status.Message.Parts
+	}
+	if event.Artifact != nil {
+		return event.Artifact.Parts
 	}
 	return nil
 }
