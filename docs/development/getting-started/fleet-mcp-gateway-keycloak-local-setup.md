@@ -382,7 +382,8 @@ kubectl rollout status deployment/kube-mcp-server -n mcp-system --timeout=120s
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.1/standard-install.yaml
 # Istio retired istio-release.storage.googleapis.com (decommissioned 2026-12-16);
 # charts now live at blob.istio.io — same repository the E2E harness uses.
-helm repo add istio https://blob.istio.io/istio-release/charts && helm repo update
+# --force-update replaces an existing istio entry that still points at the old URL.
+helm repo add istio https://blob.istio.io/istio-release/charts --force-update && helm repo update
 kubectl create namespace istio-system
 helm template istio-base istio/base -n istio-system --version 1.30.2 | kubectl apply -f -
 helm template istiod istio/istiod -n istio-system --version 1.30.2 \
