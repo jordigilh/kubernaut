@@ -66,6 +66,7 @@ Decide remediation plans awaiting human approval. Granted together: an approver 
 | Approve a remediation awaiting approval | `kubernaut_approve` | |
 | List approval requests waiting on you | `kubernaut_list_approval_requests` | |
 | Read one approval request in full | `kubernaut_get_approval_request` | |
+| Read the typed, redacted audit evidence behind an approval request (paged) | `kubernaut_list_approval_request_evidence` | |
 
 Grant this area:
 
@@ -74,6 +75,7 @@ resourceNames:
   - "kubernaut_approve"
   - "kubernaut_list_approval_requests"
   - "kubernaut_get_approval_request"
+  - "kubernaut_list_approval_request_evidence"
 ```
 
 ### Agent-driven investigation

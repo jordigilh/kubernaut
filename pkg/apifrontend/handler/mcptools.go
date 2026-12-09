@@ -23,6 +23,7 @@ var mcpToolRegistry = []MCPToolDef{
 	{Name: "kubernaut_reconnect", Description: "Reconnect to a disconnected investigation session"},
 	{Name: "kubernaut_list_approval_requests", Description: "List remediation approval requests"},
 	{Name: "kubernaut_get_approval_request", Description: "Get details of a specific approval request"},
+	{Name: "kubernaut_list_approval_request_evidence", Description: "List the typed, redacted audit evidence for an approval request's owning remediation (paged)"},
 	{Name: "kubernaut_await_session", Description: "Wait for KA investigation session to become ready"},
 	{Name: "kubernaut_list_alerts", Description: "List currently firing or pending Prometheus/Thanos alerts"},
 	{Name: "kubernaut_complete_no_action", Description: "Complete an investigation without selecting a workflow — dismiss or escalate to a human team"},

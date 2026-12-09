@@ -591,6 +591,7 @@ kubernaut proxy tools (forwarded to KA REST/MCP or DataStorage, exposed via MCP)
 | `kubernaut_reconnect` | Reconnect to a disconnected investigation session | KA MCP |
 | `kubernaut_list_approval_requests` | List remediation approval requests | KA REST |
 | `kubernaut_get_approval_request` | Get details of a specific approval request | KA REST |
+| `kubernaut_list_approval_request_evidence` | Typed, paged, redacted RAR-scoped review evidence for the approval reviewer (#2761, DD-AF-020; read-only, remediation-approver grant) | KA REST + DS |
 | `kubernaut_await_session` | Wait for KA investigation session to become ready | KA REST |
 | `kubernaut_list_alerts` | List currently firing or pending Prometheus/Thanos alerts | KA REST (PromClient) |
 | `kubernaut_complete_no_action` | Complete an investigation without selecting a workflow — dismiss or escalate to a human team (Console-only via MCP, not available to A2A agent — see DD-AF-007) | KA MCP |
