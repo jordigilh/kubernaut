@@ -1013,7 +1013,7 @@ func LoadPersonaTools() (map[string][]string, error) {
 		"cicd":                 {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
 		"observability":        {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session", "kubernaut_get_effectiveness", "kubernaut_list_workflows"},
 		"l3-audit":             {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_list_workflows", "kubernaut_get_remediation_history", "kubernaut_get_effectiveness", "kubernaut_get_audit_trail"},
-		"remediation-approver": {"kubernaut_approve", "kubernaut_list_approval_requests", "kubernaut_get_approval_request", "kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
+		"remediation-approver": {"kubernaut_approve", "kubernaut_list_approval_requests", "kubernaut_get_approval_request", "kubernaut_list_approval_request_evidence", "kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
 	}
 	clonedTools := make(map[string][]string, len(tools))
 	for persona, personaTools := range tools {

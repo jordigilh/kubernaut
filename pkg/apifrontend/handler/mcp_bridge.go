@@ -210,6 +210,17 @@ func registerCRDTools(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semaphore.Weig
 			return tools.HandleGetApprovalRequest(ctx, cfg.TypedClient, args)
 		})
 
+	// #2761 (DD-AF-020): typed, paged, redacted RAR-scoped review evidence for
+	// the approval reviewer. Read-only; review_token remains the only
+	// reviewed-content binding. Stateless: registered regardless of
+	// interactive mode; the handler fails closed to the unavailable state when
+	// DS is not configured.
+	registerTool(srv, cfg, sem, "kubernaut_list_approval_request_evidence", "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
+		func(ctx context.Context, args tools.ListApprovalRequestEvidenceArgs) (any, error) {
+			args.Namespace = cfg.Namespace
+			return tools.HandleListApprovalRequestEvidence(ctx, cfg.TypedClient, cfg.DSClient, args)
+		})
+
 	registerApprovalTool(srv, cfg, sem)
 
 	registerTool(srv, cfg, sem, "kubernaut_cancel_remediation", "Cancel an active remediation",

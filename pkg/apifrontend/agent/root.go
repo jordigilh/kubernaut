@@ -145,6 +145,12 @@ func coreToolConstructors(cfg AgentConfig) []toolConstructor {
 		{"get_remediation", func() (tool.Tool, error) { return tools.NewGetRemediationTool(cfg.TypedClient, cfg.Namespace) }},
 		{"list_approval_requests", func() (tool.Tool, error) { return tools.NewListApprovalRequestsTool(cfg.TypedClient, cfg.Namespace) }},
 		{"get_approval_request", func() (tool.Tool, error) { return tools.NewGetApprovalRequestTool(cfg.TypedClient, cfg.Namespace) }},
+		// #2761 (DD-AF-020): RAR-scoped review-evidence read. Stateless; the
+		// MCP RBAC guard enforces the narrow remediation-approver per-tool SAR
+		// before the handler runs. Fails closed to unavailable without DS.
+		{"list_approval_request_evidence", func() (tool.Tool, error) {
+			return tools.NewListApprovalRequestEvidenceTool(cfg.TypedClient, dsC, cfg.Namespace)
+		}},
 		{"cancel_remediation", func() (tool.Tool, error) { return tools.NewCancelRemediationTool(cfg.TypedClient, cfg.Namespace) }},
 		{"watch", func() (tool.Tool, error) { return tools.NewWatchTool(cfg.TypedClient, cfg.Namespace, cfg.Pool) }},
 		{"investigate", func() (tool.Tool, error) {
@@ -667,6 +673,12 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 	}
 }
 
+// BuildToolAuditDetailForTest exposes buildToolAuditDetail for unit testing
+// (A2A audit enrichment contracts), mirroring NewRBACGuardForTest.
+func BuildToolAuditDetailForTest(ctx agent.Context, t tool.Tool, input map[string]any, toolErr error) map[string]string {
+	return buildToolAuditDetail(ctx, t, input, toolErr)
+}
+
 // buildToolAuditDetail constructs the base audit-event detail map for a tool
 // call: outcome, error (redacted), and namespace (when present in input).
 // Logs the error at the call site (not in the audit event itself) for
@@ -687,6 +699,18 @@ func buildToolAuditDetail(ctx agent.Context, t tool.Tool, input map[string]any, 
 	}
 	if ns, ok := input["namespace"].(string); ok && ns != "" {
 		detail["namespace"] = ns
+	}
+	// #2761 (AU-3): the evidence read's subject must reach the audit trail on
+	// the A2A path too. The callback sees the untyped input map, so the
+	// addressing arguments are lifted here and run through the same shared
+	// helper the MCP path's AuditableInput uses (tools.RAREvidenceAuditFields)
+	// — never the raw correlation id.
+	if t.Name() == "kubernaut_list_approval_request_evidence" {
+		rarID, _ := input["rar_id"].(string)
+		name, _ := input["name"].(string)
+		for key, value := range tools.RAREvidenceAuditFields(rarID, name) {
+			detail[key] = value
+		}
 	}
 	return detail
 }

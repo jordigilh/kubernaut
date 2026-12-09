@@ -12377,6 +12377,11 @@ type ApifrontendToolExecutedPayload struct {
 	TargetNamespace OptString `json:"target_namespace"`
 	// Kubernetes resource kind (e.g., Pod, Deployment) the tool operated on.
 	TargetKind OptString `json:"target_kind"`
+	// Named resource the tool addressed, from AuditableInput (#2761 — e.g. the RAR whose evidence was
+	// read).
+	ResourceName OptString `json:"resource_name"`
+	// Sha256 fingerprint of the addressed resource identity (non-echo per the.
+	CorrelationFingerprint OptString `json:"correlation_fingerprint"`
 	// Reviewed workflow identifier for an approval decision.
 	WorkflowID OptString `json:"workflow_id"`
 	// Name of the reviewed RemediationApprovalRequest.
@@ -12438,6 +12443,16 @@ func (s *ApifrontendToolExecutedPayload) GetTargetNamespace() OptString {
 // GetTargetKind returns the value of TargetKind.
 func (s *ApifrontendToolExecutedPayload) GetTargetKind() OptString {
 	return s.TargetKind
+}
+
+// GetResourceName returns the value of ResourceName.
+func (s *ApifrontendToolExecutedPayload) GetResourceName() OptString {
+	return s.ResourceName
+}
+
+// GetCorrelationFingerprint returns the value of CorrelationFingerprint.
+func (s *ApifrontendToolExecutedPayload) GetCorrelationFingerprint() OptString {
+	return s.CorrelationFingerprint
 }
 
 // GetWorkflowID returns the value of WorkflowID.
@@ -12523,6 +12538,16 @@ func (s *ApifrontendToolExecutedPayload) SetTargetNamespace(val OptString) {
 // SetTargetKind sets the value of TargetKind.
 func (s *ApifrontendToolExecutedPayload) SetTargetKind(val OptString) {
 	s.TargetKind = val
+}
+
+// SetResourceName sets the value of ResourceName.
+func (s *ApifrontendToolExecutedPayload) SetResourceName(val OptString) {
+	s.ResourceName = val
+}
+
+// SetCorrelationFingerprint sets the value of CorrelationFingerprint.
+func (s *ApifrontendToolExecutedPayload) SetCorrelationFingerprint(val OptString) {
+	s.CorrelationFingerprint = val
 }
 
 // SetWorkflowID sets the value of WorkflowID.

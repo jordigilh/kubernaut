@@ -161,6 +161,7 @@ var _ = Describe("System Prompt", func() {
 			result := agentpkg.BuildInstruction("ns", true)
 			Expect(result).To(ContainSubstring("kubernaut_approve"))
 			Expect(result).To(ContainSubstring("kubernaut_list_approval_requests"))
+			Expect(result).To(ContainSubstring("kubernaut_list_approval_request_evidence"))
 		})
 
 		It("UT-AF-1275-018: intent group 'audit' contains history tools", func() {
