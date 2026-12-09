@@ -52,6 +52,7 @@ func buildMCPHandler(d *handlerDeps) (http.Handler, func() bool, error) {
 		RESTMapper:            d.Backends.Mapper,
 		ScopeChecker:          d.Backends.ScopeChecker,
 		ClusterLister:         d.Backends.FleetClusterRegistry,
+		KAResultReader:        d.Backends.KAClient,
 	}
 
 	h, err := handler.NewMCPHandler(handler.MCPConfig{
