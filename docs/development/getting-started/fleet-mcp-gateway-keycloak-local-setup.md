@@ -380,10 +380,13 @@ kubectl rollout status deployment/kube-mcp-server -n mcp-system --timeout=120s
 ```bash
 # Gateway API + Istio (data plane) — see fleet_e2e.go Phase 1 for full detail
 kubectl apply -f https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.4.1/standard-install.yaml
-helm repo add istio https://istio-release.storage.googleapis.com/charts && helm repo update
+# Istio retired istio-release.storage.googleapis.com (decommissioned 2026-12-16);
+# charts now live at blob.istio.io — same repository the E2E harness uses.
+helm repo add istio https://blob.istio.io/istio-release/charts && helm repo update
 kubectl create namespace istio-system
 helm template istio-base istio/base -n istio-system --version 1.30.2 | kubectl apply -f -
 helm template istiod istio/istiod -n istio-system --version 1.30.2 \
+  --set global.hub=docker.io/istio \
   --set global.proxy.autoInject=disabled \
   --set sidecarInjectorWebhook.enableNamespacesByDefault=false | kubectl apply -f -
 kubectl rollout status deployment/istiod -n istio-system --timeout=180s
