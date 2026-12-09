@@ -151,6 +151,14 @@ LLM call in the handler.
   correlation is never present in the args and therefore never echoed. The read trail
   records whose evidence was requested; the business correlation stream is untouched
   either way.
+- Clarification (v1.0.2, #2808): the `tool_executed` read trail additionally carries
+  `resolved_correlation_fingerprint` — a sha256 fingerprint (the #2749 non-echo
+  `audit-lifecycle:` domain) of the **server-resolved correlation** the read targeted,
+  lifted post-resolution from the tool result on both the MCP and A2A seams (AU-12/CC7.2:
+  a retargeted RAR's reads stay attributable to the correlation whose evidence stream
+  was read). This is audit-internal enrichment: the raw correlation is never stored, the
+  args and response wire shapes above are unchanged, and read events still never join
+  the business correlation stream.
 - No read event ever joins the business correlation's stream (#2749 CodeRabbit finding).
 
 ## 9. Registration surface checklist

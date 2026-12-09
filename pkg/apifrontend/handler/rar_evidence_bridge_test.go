@@ -18,7 +18,10 @@ package handler_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -26,6 +29,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
@@ -172,6 +176,124 @@ var _ = Describe("MCP bridge: kubernaut_list_approval_request_evidence (#2761)",
 		Expect(envelope.Events[0].ID).To(Equal("e-2761-1"))
 		Expect(envelope.Events[0].Actor.Kind).To(Equal("human"))
 		Expect(envelope.Events[0].Resource).To(Equal("Deployment/payments-api"))
+	})
+
+	// readEventFinder returns the tool_executed audit event for the evidence
+	// read from the captured events (#2808 harness; nil when absent).
+	var readEventFinder = func(auditor *fakeAuditor) *audit.Event {
+		for _, event := range auditor.Events() {
+			if event.Type == audit.EventToolExecuted && event.Detail["tool_name"] == rarEvidenceTool {
+				return event
+			}
+		}
+		return nil
+	}
+
+	It("IT-AF-2808-001: read trail fingerprints the RESOLVED correlation, not only the requested RAR identity (AU-12/CC7.2)", func() {
+		h, auditor := newHandler(personaRBAC())
+		sessionID := mcpInitialize(h, reviewer)
+		auditor.Reset()
+
+		_, result := mcpCallTool(h, sessionID, rarEvidenceTool, map[string]any{"name": "rar-2761"}, reviewer)
+		Expect(isErrorResult(result)).To(BeFalse())
+
+		readEvent := readEventFinder(auditor)
+		Expect(readEvent).NotTo(BeNil(), "the evidence read must be audited")
+		// Requested identity stays intact: the RAR the reviewer addressed (the
+		// pre-resolution fingerprint domain is pinned by its preimage).
+		Expect(readEvent.Detail["resource_name"]).To(Equal("rar-2761"))
+		requestedSum := sha256.Sum256([]byte("rar-evidence:rar-2761"))
+		Expect(readEvent.Detail["correlation_fingerprint"]).To(Equal("sha256:" + hex.EncodeToString(requestedSum[:])))
+		// Post-resolution enrichment (#2808): the correlation the read
+		// targeted (resolved server-side from the RAR's
+		// RemediationRequestRef, even when the DS serves no events) —
+		// the audit-lifecycle (non-echo) domain, so the tool_executed read
+		// trail joins the #2749 console read trail for the same correlation.
+		Expect(readEvent.Detail).To(HaveKey("resolved_correlation_fingerprint"))
+		Expect(readEvent.Detail["resolved_correlation_fingerprint"]).To(Equal(auditlifecycle.CorrelationFingerprint("rr-2761")))
+		for _, value := range readEvent.Detail {
+			Expect(value).NotTo(ContainSubstring("rr-2761"), "the raw correlation is never echoed in the read trail")
+		}
+		// Read events never join the business correlation stream: the event's
+		// own correlation id must not be the remediation correlation.
+		Expect(readEvent.CorrelationID).NotTo(Equal("rr-2761"))
+	})
+
+	It("IT-AF-2808-003: a DS-failing read keeps the resolved fingerprint — the read targeted the correlation (CONTRACT §5 partial row, AU-12)", func() {
+		// ReadPage fails after the RAR (and its RemediationRequestRef) was
+		// fetched: the envelope carries the resolved correlation with a
+		// degraded state and NO events. The trail must still attribute the
+		// read to that correlation — losing attribution exactly when the DS
+		// is degraded would blind CC7.2 reconstruction of what was attempted.
+		failingDS := &ds.MockClient{QueryCorrelationAuditEventsFn: func(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
+			Expect(opts.CorrelationID).To(Equal("rr-2761"))
+			return ds.CorrelationAuditPage{}, fmt.Errorf("datastore degraded")
+		}}
+		rar := reviewBoundRAR("rar-2761", "uid-2761", "reviewed change")
+		rar.Spec.RemediationRequestRef.Name = "rr-2761"
+		auditor := &fakeAuditor{}
+		cfg := handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "test",
+			Enabled:       true,
+			Bridge: &handler.MCPBridgeConfig{
+				K8sClient:          newFakeDynamicClient(),
+				TypedClient:        newBridgeTypedClient(rar),
+				DSClient:           failingDS,
+				Namespace:          "default",
+				Authorizer:         personaRBAC(),
+				Auditor:            auditor,
+				ToolTimeout:        5 * time.Second,
+				MaxConcurrentTools: 5,
+			},
+		}
+		h, err := handler.NewMCPHandler(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		sessionID := mcpInitialize(h, reviewer)
+
+		_, result := mcpCallTool(h, sessionID, rarEvidenceTool, map[string]any{"name": "rar-2761"}, reviewer)
+		Expect(isErrorResult(result)).To(BeFalse(), "a DS failure is a typed envelope state, never an error result")
+
+		readEvent := readEventFinder(auditor)
+		Expect(readEvent).NotTo(BeNil())
+		Expect(readEvent.Detail).To(HaveKeyWithValue("resolved_correlation_fingerprint", auditlifecycle.CorrelationFingerprint("rr-2761")))
+		for _, value := range readEvent.Detail {
+			Expect(value).NotTo(ContainSubstring("rr-2761"), "the raw correlation is never echoed in the read trail")
+		}
+	})
+
+	It("IT-AF-2808-002: unresolvable correlation leaves the resolved fingerprint absent (AU-12 fail-closed)", func() {
+		// A RAR whose RemediationRequestRef is empty resolves no correlation;
+		// the trail must not fabricate a resolved fingerprint (a fingerprint of
+		// the empty string would falsely join every unresolvable read).
+		noRef := reviewBoundRAR("rar-2761", "uid-2761", "reviewed change")
+		noRef.Spec.RemediationRequestRef.Name = ""
+		auditor := &fakeAuditor{}
+		cfg := handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "test",
+			Enabled:       true,
+			Bridge: &handler.MCPBridgeConfig{
+				K8sClient:          newFakeDynamicClient(),
+				TypedClient:        newBridgeTypedClient(noRef),
+				DSClient:           rarEvidenceDS(),
+				Namespace:          "default",
+				Authorizer:         personaRBAC(),
+				Auditor:            auditor,
+				ToolTimeout:        5 * time.Second,
+				MaxConcurrentTools: 5,
+			},
+		}
+		h, err := handler.NewMCPHandler(cfg)
+		Expect(err).NotTo(HaveOccurred())
+		sessionID := mcpInitialize(h, reviewer)
+
+		_, result := mcpCallTool(h, sessionID, rarEvidenceTool, map[string]any{"name": "rar-2761"}, reviewer)
+		Expect(isErrorResult(result)).To(BeFalse())
+
+		readEvent := readEventFinder(auditor)
+		Expect(readEvent).NotTo(BeNil())
+		Expect(readEvent.Detail).NotTo(HaveKey("resolved_correlation_fingerprint"))
 	})
 
 	It("IT-AF-2761-004: read trail carries RAR name + correlation fingerprint (AU-3/CC7.2)", func() {
