@@ -25,6 +25,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 )
 
 // ResourceReader abstracts GVR-based Kubernetes read access for kubectl tools.
@@ -113,6 +115,27 @@ func (c *ClientResourceReader) ListResources(ctx context.Context, _ schema.Group
 // ResourceReaderFactory creates ResourceReader instances for a given cluster.
 // BR-FLEET-054: Empty clusterID returns the local-cluster reader.
 type ResourceReaderFactory func(ctx context.Context, clusterID string) (ResourceReader, error)
+
+// resolveReader picks the ResourceReader for one kubectl_get/kubectl_list
+// call. The fleet reader is used only when readerFactory is set and clusterID
+// is non-empty; otherwise the local dynamic client from factory is used.
+// A local client error is reported as ErrK8sUnavailable without the
+// underlying error. Issue #1688 (dupl): this block was duplicated in
+// NewKubectlGetTool and NewKubectlListTool.
+func resolveReader(ctx context.Context, readerFactory ResourceReaderFactory, clusterID string, factory auth.DynamicClientFactory) (ResourceReader, error) {
+	if readerFactory != nil && clusterID != "" {
+		r, err := readerFactory(ctx, clusterID)
+		if err != nil {
+			return nil, fmt.Errorf("fleet reader for cluster %q: %w", clusterID, err)
+		}
+		return r, nil
+	}
+	dynClient, err := factory(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w", ErrK8sUnavailable)
+	}
+	return &DynamicResourceReader{Client: dynClient}, nil
+}
 
 var _ ResourceReader = (*DynamicResourceReader)(nil)
 var _ ResourceReader = (*ClientResourceReader)(nil)
