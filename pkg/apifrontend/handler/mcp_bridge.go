@@ -216,7 +216,7 @@ func registerCRDTools(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semaphore.Weig
 	// reviewed-content binding. Stateless: registered regardless of
 	// interactive mode; the handler fails closed to the unavailable state when
 	// DS is not configured.
-	registerTool(srv, cfg, sem, tools.RAREvidenceToolName, "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
+	registerTool(srv, cfg, sem, "kubernaut_list_approval_request_evidence", "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
 		func(ctx context.Context, args tools.ListApprovalRequestEvidenceArgs) (any, error) {
 			args.Namespace = cfg.Namespace
 			return tools.HandleListApprovalRequestEvidence(ctx, cfg.TypedClient, cfg.DSClient, args)

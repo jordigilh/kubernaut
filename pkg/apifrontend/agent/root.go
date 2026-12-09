@@ -664,7 +664,7 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 		// with the #2749 non-echo helper — the raw correlation is never
 		// echoed, and the read event never joins the business correlation
 		// stream (the event's CorrelationID is never set to it).
-		if t.Name() == tools.RAREvidenceToolName && toolErr == nil {
+		if t.Name() == "kubernaut_list_approval_request_evidence" && toolErr == nil {
 			if resolved, _ := output["correlation_id"].(string); resolved != "" {
 				detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
 			}
@@ -717,7 +717,7 @@ func buildToolAuditDetail(ctx agent.Context, t tool.Tool, input map[string]any, 
 	// addressing arguments are lifted here and run through the same shared
 	// helper the MCP path's AuditableInput uses (tools.RAREvidenceAuditFields)
 	// — never the raw correlation id.
-	if t.Name() == tools.RAREvidenceToolName {
+	if t.Name() == "kubernaut_list_approval_request_evidence" {
 		rarID, _ := input["rar_id"].(string)
 		name, _ := input["name"].(string)
 		for key, value := range tools.RAREvidenceAuditFields(rarID, name) {

@@ -34,10 +34,6 @@ import (
 // ────────────────────────────────────────────────────────────────────────────
 
 const (
-	// RAREvidenceToolName is the registered name of the evidence-read tool,
-	// shared by the registration sites and the audit seams (MCP bridge and
-	// A2A callback) that key post-resolution enrichment off it (#2808).
-	RAREvidenceToolName = "kubernaut_list_approval_request_evidence"
 	// rarEvidenceDefaultPageLimit is the default event page size (CONTRACT §2:
 	// the 16 KB tool-output cap governs; console-confirmed 2026-12-07).
 	rarEvidenceDefaultPageLimit = 25
@@ -300,7 +296,12 @@ func rarEvidenceFinalize(result *ListApprovalRequestEvidenceResult, offset int) 
 // kubernaut_list_approval_request_evidence tool.
 func NewListApprovalRequestEvidenceTool(client crclient.Client, dsClient ds.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
-		Name:        RAREvidenceToolName,
+		// The tool name is a string literal (not a shared const) on purpose:
+		// the RBAC roles-matrix scanner (test/infrastructure/rbacdocs/
+		// roles_registry.go) collects production tool names by AST-scanning
+		// for literal `Name:` values; an Ident here would silently drop the
+		// tool from the authorizable registry (UT-INFRA-RBAC-003).
+		Name:        "kubernaut_list_approval_request_evidence",
 		Description: "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
 	}, func(ctx agent.Context, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {
 		args.Namespace = controllerNS
