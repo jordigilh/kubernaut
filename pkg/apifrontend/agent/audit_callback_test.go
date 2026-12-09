@@ -20,6 +20,7 @@ import (
 
 	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
@@ -108,6 +109,86 @@ var _ = Describe("newAuditToolCallback (#1189)", func() {
 	BeforeEach(func() {
 		auditor = &capturingAuditor{}
 		callback = newAuditToolCallback(auditor, nil, "kubernaut-system")
+	})
+
+	// ── UT-AF-2808-002: resolved-correlation fingerprint on the A2A read trail ─
+	It("UT-AF-2808-002a: evidence read records the RESOLVED correlation fingerprint (AU-12, #2808)", func() {
+		ctx := context.Background()
+		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "reviewer-2808"})
+
+		tc := fakeToolContext{Context: ctx}
+		_, err := callback(tc, fakeTool{name: "kubernaut_list_approval_request_evidence"},
+			map[string]any{"rar_id": "rar-2761"},
+			map[string]any{"rar_name": "rar-2761", "correlation_id": "rr-2808-a2a", "state": "success"},
+			nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(auditor.events).To(HaveLen(1))
+		detail := auditor.events[0].Detail
+		Expect(detail).To(HaveKey("resolved_correlation_fingerprint"))
+		// The audit-lifecycle (non-echo) domain: the same fingerprint the
+		// #2749 console read trail carries for this correlation.
+		Expect(detail["resolved_correlation_fingerprint"]).To(Equal(auditlifecycle.CorrelationFingerprint("rr-2808-a2a")))
+		for key, value := range detail {
+			Expect(key).NotTo(ContainSubstring("rr-2808-a2a"), "the raw correlation is never echoed in the read trail")
+			Expect(value).NotTo(ContainSubstring("rr-2808-a2a"), "the raw correlation is never echoed in the read trail")
+		}
+		// Read events never join the business correlation stream.
+		Expect(auditor.events[0].CorrelationID).NotTo(Equal("rr-2808-a2a"))
+	})
+
+	It("UT-AF-2808-002b: no resolved fingerprint when the evidence read failed", func() {
+		ctx := context.Background()
+		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "reviewer-2808"})
+
+		tc := fakeToolContext{Context: ctx}
+		_, err := callback(tc, fakeTool{name: "kubernaut_list_approval_request_evidence"},
+			map[string]any{"rar_id": "rar-2761"},
+			map[string]any{"correlation_id": "rr-2808-a2a"},
+			fmt.Errorf("invalid input"))
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(auditor.events).To(HaveLen(1))
+		_, hasResolved := auditor.events[0].Detail["resolved_correlation_fingerprint"]
+		Expect(hasResolved).To(BeFalse(), "a failed read resolved nothing; no fingerprint may be fabricated")
+	})
+
+	It("UT-AF-2808-002c: no resolved fingerprint when the result carries no correlation (not_found/unavailable)", func() {
+		ctx := context.Background()
+		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "reviewer-2808"})
+
+		tc := fakeToolContext{Context: ctx}
+		_, err := callback(tc, fakeTool{name: "kubernaut_list_approval_request_evidence"},
+			map[string]any{"rar_id": "rar-2761"},
+			map[string]any{"rar_name": "rar-2761", "correlation_id": "", "state": "not_found"},
+			nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(auditor.events).To(HaveLen(1))
+		_, hasResolved := auditor.events[0].Detail["resolved_correlation_fingerprint"]
+		Expect(hasResolved).To(BeFalse())
+	})
+
+	It("UT-AF-2808-002d: a degraded DS envelope (state unavailable/partial) still fingerprints the targeted correlation", func() {
+		// CONTRACT §5 partial row: the correlation was resolved and targeted
+		// even though no evidence was served; the A2A trail must attribute
+		// the read to it (mirrored by IT-AF-2808-003 on the MCP path).
+		ctx := context.Background()
+		ctx = auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "reviewer-2808"})
+
+		tc := fakeToolContext{Context: ctx}
+		_, err := callback(tc, fakeTool{name: "kubernaut_list_approval_request_evidence"},
+			map[string]any{"rar_id": "rar-2761"},
+			map[string]any{"rar_name": "rar-2761", "correlation_id": "rr-2808-degraded", "state": "unavailable"},
+			nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(auditor.events).To(HaveLen(1))
+		detail := auditor.events[0].Detail
+		Expect(detail).To(HaveKeyWithValue("resolved_correlation_fingerprint", auditlifecycle.CorrelationFingerprint("rr-2808-degraded")))
+		for _, value := range detail {
+			Expect(value).NotTo(ContainSubstring("rr-2808-degraded"), "the raw correlation is never echoed in the read trail")
+		}
 	})
 
 	It("UT-AF-1189-001: includes a2a_task_id when session CreateContext is present", func() {

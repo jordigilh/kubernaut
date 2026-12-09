@@ -33,6 +33,7 @@ import (
 
 	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
@@ -657,6 +658,17 @@ func newAuditToolCallback(auditor audit.Emitter, sessionSvc *session.CRDSessionS
 			detail["a2a_task_id"] = sc.TaskID
 		}
 		correlateRRToSession(sc, t.Name(), toolErr, output, controllerNS, detail)
+		// #2808 (AU-12): post-resolution enrichment for the evidence read.
+		// The callback sees the untyped output map, so the resolved
+		// correlation is lifted from the result wire fields and fingerprinted
+		// with the #2749 non-echo helper — the raw correlation is never
+		// echoed, and the read event never joins the business correlation
+		// stream (the event's CorrelationID is never set to it).
+		if t.Name() == tools.RAREvidenceToolName && toolErr == nil {
+			if resolved, _ := output["correlation_id"].(string); resolved != "" {
+				detail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
+			}
+		}
 
 		userID := ""
 		if identity := auth.UserIdentityFromContext(ctx); identity != nil {
@@ -705,7 +717,7 @@ func buildToolAuditDetail(ctx agent.Context, t tool.Tool, input map[string]any, 
 	// addressing arguments are lifted here and run through the same shared
 	// helper the MCP path's AuditableInput uses (tools.RAREvidenceAuditFields)
 	// — never the raw correlation id.
-	if t.Name() == "kubernaut_list_approval_request_evidence" {
+	if t.Name() == tools.RAREvidenceToolName {
 		rarID, _ := input["rar_id"].(string)
 		name, _ := input["name"].(string)
 		for key, value := range tools.RAREvidenceAuditFields(rarID, name) {

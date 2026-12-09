@@ -34,6 +34,10 @@ import (
 // ────────────────────────────────────────────────────────────────────────────
 
 const (
+	// RAREvidenceToolName is the registered name of the evidence-read tool,
+	// shared by the registration sites and the audit seams (MCP bridge and
+	// A2A callback) that key post-resolution enrichment off it (#2808).
+	RAREvidenceToolName = "kubernaut_list_approval_request_evidence"
 	// rarEvidenceDefaultPageLimit is the default event page size (CONTRACT §2:
 	// the 16 KB tool-output cap governs; console-confirmed 2026-12-07).
 	rarEvidenceDefaultPageLimit = 25
@@ -80,6 +84,28 @@ func RAREvidenceAuditFields(rarID, name string) map[string]string {
 // RAR identity — see RAREvidenceAuditFields.
 func (a ListApprovalRequestEvidenceArgs) AuditFields() map[string]string {
 	return RAREvidenceAuditFields(a.RARID, a.Name)
+}
+
+// ResolvedCorrelationResult is implemented by tool results that resolve a
+// remediation correlation server-side after the addressing arguments are
+// consumed (#2808). The MCP bridge's post-resolution audit seam lifts the
+// resolved correlation from the typed result and fingerprints it (AU-12):
+// pre-resolution AuditableInput fields can only fingerprint the requested
+// identity, so a retargeted RAR's reads would otherwise be indistinguishable.
+type ResolvedCorrelationResult interface {
+	// ResolvedCorrelation returns the server-resolved remediation
+	// correlation for the operation, or empty when nothing was resolved
+	// (terminal not_found/unavailable states resolve no correlation).
+	ResolvedCorrelation() string
+}
+
+// ResolvedCorrelation implements ResolvedCorrelationResult (#2808): the
+// server-resolved remediation correlation the read targeted, derived from the
+// RAR's RemediationRequestRef. Retained even when the DS serves no events
+// (partial/unavailable envelopes — the read still addressed this correlation).
+// Empty for terminal states that resolved nothing.
+func (r ListApprovalRequestEvidenceResult) ResolvedCorrelation() string {
+	return r.CorrelationID
 }
 
 // RAREvidencePaging carries the honest paging signals (CONTRACT §4):
@@ -274,7 +300,7 @@ func rarEvidenceFinalize(result *ListApprovalRequestEvidenceResult, offset int) 
 // kubernaut_list_approval_request_evidence tool.
 func NewListApprovalRequestEvidenceTool(client crclient.Client, dsClient ds.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
-		Name:        "kubernaut_list_approval_request_evidence",
+		Name:        RAREvidenceToolName,
 		Description: "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
 	}, func(ctx agent.Context, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {
 		args.Namespace = controllerNS

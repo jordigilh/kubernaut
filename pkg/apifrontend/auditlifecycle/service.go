@@ -389,14 +389,19 @@ func (s *Service) emitRead(ctx context.Context, user, correlationID string, stat
 		UserID:        user,
 		Detail: map[string]string{
 			"result_state":            string(state),
-			"correlation_fingerprint": correlationFingerprint(correlationID),
+			"correlation_fingerprint": CorrelationFingerprint(correlationID),
 			"total_events":            strconv.Itoa(total),
 			"truncated":               strconv.FormatBool(truncated),
 		},
 	})
 }
 
-func correlationFingerprint(correlationID string) string {
+// CorrelationFingerprint renders the non-echo fingerprint for a remediation
+// correlation (#2749): a sha256 over a fixed domain prefix, never the raw
+// correlation id. Exported for #2808 so the evidence-read tool_executed trail
+// can carry the same fingerprint as this service's read events, making the
+// two trails joinable per correlation (AU-12/CC7.2) without echoing raw ids.
+func CorrelationFingerprint(correlationID string) string {
 	sum := sha256.Sum256([]byte("audit-lifecycle:" + correlationID))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
