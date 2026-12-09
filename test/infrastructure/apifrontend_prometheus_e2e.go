@@ -634,6 +634,32 @@ groups:
           name: fleet-session-active-target
         annotations:
           summary: "Synthetic grounding alert for Fleet-mode session_active AF E2E (#2462)"
+      - alert: FleetReplayGrounding
+        expr: vector(1) > 0
+        for: 0s
+        labels:
+          severity: warning
+          source: prometheus
+          cluster: "__HUB_CLUSTER_ID__"
+          route_skip_gateway: "true"
+          namespace: fleet-replay-e2e
+          kind: Pod
+          name: fleet-replay-target
+        annotations:
+          summary: "Synthetic grounding alert for the #2817 session-join replay journey (dedicated target -- multi-process lane contention fix)"
+      - alert: FleetConsoleMetaGrounding
+        expr: vector(1) > 0
+        for: 0s
+        labels:
+          severity: warning
+          source: prometheus
+          cluster: "__HUB_CLUSTER_ID__"
+          route_skip_gateway: "true"
+          namespace: fleet-console-meta-e2e
+          kind: Pod
+          name: fleet-console-meta-target
+        annotations:
+          summary: "Synthetic grounding alert for the #2817 console contract metadata specs (dedicated target -- multi-process lane contention fix)"
       - alert: FleetUnregisteredClusterGrounding
         expr: vector(1) > 0
         for: 0s

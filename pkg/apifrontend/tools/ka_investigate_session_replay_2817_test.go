@@ -155,7 +155,7 @@ func replayCtx() context.Context {
 	)
 }
 
-var _ = Describe("Session-join replay — #2817 (AU-3, AC-6, SI-10, CC7.2)", func() {
+var _ = Describe("Session-join replay — #2817 [BR-INTERACTIVE-004, BR-AUDIT-005] (AU-3, AC-6, SI-10, CC7.2)", func() {
 	It("UT-AF-2817-001: a joining conversation on an active decision-pending session receives KA's stored findings as session_replay, not the empty fallback", func() {
 		stored := &ka.IncidentResponse{
 			SessionID: "inv-744c47fe",

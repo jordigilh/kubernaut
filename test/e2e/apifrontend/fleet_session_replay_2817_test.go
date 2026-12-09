@@ -53,15 +53,13 @@ import (
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
 // hubClusterID is the fleet lane's registered hub backend identity.
 const hubClusterID = "hub"
 
-// Serial: shares the fleet-session-active target and its RR retirement with
-// the 2462 session-active specs and the console-metadata specs; the fleet
-// lane runs multi-process ginkgo (#2817 review round-3 major).
-var _ = Describe("Session-join replay on Fleet AF (#2817)", Serial, Label("e2e", "fleet-mode-af", "issue-2817"), func() {
+var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
 
 	BeforeEach(func() {
@@ -75,18 +73,21 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Serial, Label("e2e",
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
 
-		By("Retiring prior non-terminal RRs on the session-active fixture so this spec owns a fresh RR")
-		retireFleetSessionActiveRRs(ctx)
+		By("Waiting for this spec's dedicated grounding rule to fire")
+		Expect(waitForFleetAFPrometheusRule(ctx, "FleetReplayGrounding", kinfra.RuleStateFiring)).To(Succeed())
+
+		By("Retiring prior non-terminal RRs on this spec's dedicated fixture so it owns a fresh RR")
+		retireFleetAFNonTerminalRRs(ctx, "fleet-replay-e2e", "fleet-replay-target")
 
 		By("First conversation: drive a grounded investigation with stored findings")
 		firstContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-first")
-		groundFleetAFSession(ctx, authToken, "fleet session active investigate", firstContextID)
+		groundFleetAFSession(ctx, authToken, "fleet replay investigate", firstContextID)
 
 		By("Second conversation: the same deterministic target dedups to the same non-terminal RR")
 		secondContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-second")
 		resp, err := fleetA2AStream(ctx, authToken,
 			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-replay-second"), secondContextID,
-				"fleet session active investigate"))
+				"fleet replay investigate"))
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = resp.Body.Close() }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
@@ -120,19 +121,22 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Serial, Label("e2e",
 	})
 })
 
-// retireFleetSessionActiveRRs deletes this suite's prior non-terminal RRs on
-// the fleet-session-active fixture target, mirroring E2E-AF-FLEET-2462-004's
-// own retirement loop: production dedup (checkExistingRRByFingerprint)
-// otherwise reuses a leftover RR and steals the joining spec's action=start
-// proof (#2817 review M3). Mutual with 2462-004's own retirement: whichever
-// spec runs first retires leftovers for the other.
-func retireFleetSessionActiveRRs(ctx context.Context) {
+// retireFleetAFNonTerminalRRs deletes prior non-terminal RRs on one
+// dedicated fixture target, mirroring E2E-AF-FLEET-2462-004's own retirement
+// loop: production dedup (checkExistingRRByFingerprint) otherwise reuses a
+// leftover RR and steals the spec's action=start proof across lane runs.
+// Scoped to the caller's own target — with multi-process lane runs, retiring
+// a SHARED target from one spec's setup can delete the RR another process's
+// stream is mid-flight on, which is why each #2817 spec owns a dedicated
+// deterministic target instead (see FleetReplayGrounding /
+// FleetConsoleMetaGrounding).
+func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName string) {
 	var priorRRs remediationv1alpha1.RemediationRequestList
 	Expect(fleetAFK8sClient.List(ctx, &priorRRs, client.InNamespace(e2eNamespace))).To(Succeed())
 	for i := range priorRRs.Items {
 		rr := &priorRRs.Items[i]
 		target := rr.Spec.TargetResource
-		if target.Namespace == "fleet-session-active-e2e" && target.Name == "fleet-session-active-target" &&
+		if target.Namespace == namespace && target.Name == targetName &&
 			rr.Spec.ClusterID == hubClusterID && !tools.IsTerminalPhase(string(rr.Status.OverallPhase)) {
 			Expect(fleetAFK8sClient.Delete(ctx, rr)).To(Succeed())
 		}

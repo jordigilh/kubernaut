@@ -18,13 +18,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Serial: the 2462-003/004 session-active specs and the #2817 specs (replay,
-// console metadata) share the deterministic fleet-session-active target and
-// each retire its leftover non-terminal RRs in setup. The fleet lane runs
-// ginkgo --procs=N (Makefile TEST_PROCS), so without Serial a retirement in
-// one process could delete the RR another process's stream is mid-flight on
-// (#2817 review round-3 major).
-var _ = Describe("Fleet-mode API Frontend contracts [BR-FLEET-054, BR-INTEGRATION-065]", Serial, Label("e2e", "fleet-mode-af", "issue-2462"), func() {
+var _ = Describe("Fleet-mode API Frontend contracts [BR-FLEET-054, BR-INTEGRATION-065]", Label("e2e", "fleet-mode-af", "issue-2462"), func() {
 	var authToken string
 
 	BeforeEach(func() {

@@ -37,6 +37,8 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+
+	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
 // consoleThinkingPanelTypes is the exact set of status-event type values the
@@ -61,10 +63,7 @@ var consoleThinkingPanelTypes = map[string]bool{
 // schema version.
 const investigationSummarySchemaVersion = "1.0"
 
-// Serial: shares the fleet-session-active target and its RR retirement with
-// the 2462 session-active specs and the replay spec; the fleet lane runs
-// multi-process ginkgo (#2817 review round-3 major).
-var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Serial, Label("e2e", "fleet-mode-af", "issue-2817"), func() {
+var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
 
 	BeforeEach(func() {
@@ -72,16 +71,18 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Serial
 		token, err := fetchFleetAFA2AToken()
 		Expect(err).NotTo(HaveOccurred(), "Fleet AF SRE Keycloak password token")
 		authToken = token
-		// M3 (#2817 review): retire leftovers on the shared session-active
-		// fixture so dedup cannot steal this spec's grounding proof.
-		retireFleetSessionActiveRRs(context.Background())
+		// Isolation (#2817): retire only this spec's OWN dedicated-fixture
+		// leftovers; shared-target retirement is unsafe under multi-process
+		// lane runs.
+		retireFleetAFNonTerminalRRs(context.Background(), "fleet-console-meta-e2e", "fleet-console-meta-target")
 	})
 
 	groundOnce := func(ctx context.Context) (string, []a2aSSEEvent) {
+		Expect(waitForFleetAFPrometheusRule(ctx, "FleetConsoleMetaGrounding", kinfra.RuleStateFiring)).To(Succeed())
 		contextID := fleetAFUniqueTaskID("ctx-fleet-af-console-meta")
 		resp, err := fleetA2AStream(ctx, authToken,
 			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-console-meta"), contextID,
-				"fleet session active investigate"))
+				"fleet console meta investigate"))
 		Expect(err).NotTo(HaveOccurred(), "the console-metadata grounding stream must start")
 		defer func() { _ = resp.Body.Close() }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))

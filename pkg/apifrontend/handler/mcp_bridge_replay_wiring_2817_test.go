@@ -53,7 +53,7 @@ func (r *replayWiringReader) Result(_ context.Context, _ string) (*ka.IncidentRe
 	}, nil
 }
 
-var _ = Describe("MCP Bridge — session-join replay wiring (#2817)", func() {
+var _ = Describe("MCP Bridge — session-join replay wiring (#2817) [BR-INTERACTIVE-004]", func() {
 	var (
 		h         http.Handler
 		sessionID string

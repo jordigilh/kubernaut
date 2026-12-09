@@ -38,7 +38,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
-var _ = Describe("Grounding gate x session_replay — #2817 (AU-3, CC7.2)", func() {
+var _ = Describe("Grounding gate x session_replay — #2817 [BR-AUDIT-005, BR-INTERACTIVE-004] (AU-3, CC7.2)", func() {
 	var (
 		state       *mapState
 		toolCtx     agent.Context

@@ -84,6 +84,8 @@ func prepareFleetAFFixtures(ctx context.Context, kubeconfigPath string) error {
 		"fleet-af-hub-triage":            {"af-hub-triage-target"},
 		"fleet-unregistered-cluster-e2e": {"fleet-unregistered-target"},
 		"fleet-session-active-e2e":       {"fleet-session-active-target"},
+		"fleet-replay-e2e":               {"fleet-replay-target"},
+		"fleet-console-meta-e2e":         {"fleet-console-meta-target"},
 	}
 	for namespace, deployments := range fixtures {
 		if err := kinfra.EnsureManagedNamespace(ctx, client, namespace); err != nil {
@@ -103,6 +105,8 @@ func prepareFleetAFFixtures(ctx context.Context, kubeconfigPath string) error {
 		"structured-decision-target-3",
 		"structured-decision-target-4")
 	helpers.EnsureTestPods(ctx, client, "fleet-session-active-e2e", "fleet-session-active-target")
+	helpers.EnsureTestPods(ctx, client, "fleet-replay-e2e", "fleet-replay-target")
+	helpers.EnsureTestPods(ctx, client, "fleet-console-meta-e2e", "fleet-console-meta-target")
 
 	return nil
 }
@@ -260,6 +264,14 @@ func fleetAFScenarioSelectors() []fleetAFScenarioSelector {
 		fleetAFInvestigateSelector("fleet-af-structured-ground-4", "fleet structured grounding four", "af-structured-decision-e2e", "structured-decision-target-4"),
 		fleetAFStructuredDecisionSelector(),
 		fleetAFInvestigateSelector("fleet-af-session-active-grounding", "fleet session active investigate", "fleet-session-active-e2e", "fleet-session-active-target"),
+		// #2817: dedicated targets so the replay and console-metadata specs
+		// never contend with the session-active fixture (or each other) —
+		// with multi-process lane runs, shared deterministic targets get
+		// their RR retired mid-flight by another spec's setup; dedicated
+		// targets are this suite's established contention fix (see the
+		// StructuredDecisionGrounding2/3/4 annotations).
+		fleetAFInvestigateSelector("fleet-af-replay-grounding", "fleet replay investigate", "fleet-replay-e2e", "fleet-replay-target"),
+		fleetAFInvestigateSelector("fleet-af-console-meta-grounding", "fleet console meta investigate", "fleet-console-meta-e2e", "fleet-console-meta-target"),
 		fleetAFUnregisteredClusterSelector(),
 		fleetAFHubTriageSelector(),
 	}

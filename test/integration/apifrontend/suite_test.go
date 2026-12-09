@@ -240,6 +240,7 @@ func afIntegrationSuiteTimeout() time.Duration {
 		if minutes, err := strconv.Atoi(raw); err == nil && minutes > 0 {
 			return time.Duration(minutes) * time.Minute
 		}
+		fmt.Fprintf(os.Stderr, "invalid AF_IT_SUITE_NODE_TIMEOUT_MINUTES=%q; falling back to the default 10m — a silent default here would mask exactly the misconfiguration this knob exists for\n", raw)
 	}
 	return 10 * time.Minute
 }
