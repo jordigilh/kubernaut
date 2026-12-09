@@ -971,12 +971,19 @@ func sessionReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, driv
 	// ..."): E2E-AF-FLEET-2462-004's lease-guidance validator asserts them
 	// for a second caller on the same RR, and they remain correct for a
 	// joining conversation too (#2817 review B1).
-	_ = launcher.EmitStatusSafe(ctx, fmt.Sprintf(
+	if err := launcher.EmitStatusSafe(ctx, fmt.Sprintf(
 		"An investigation for this remediation is already in progress, driven by %s. "+
 			"Re-presenting the existing investigation findings for this remediation. "+
 			"Do not retry kubernaut_investigate. "+
 			"Use kubernaut_get_remediation with rr_id %s to check its status.",
-		driver, rrID))
+		driver, rrID)); err != nil {
+		// Fail-open like sessionActiveInvestigationResult's guidance emit, but
+		// leave a trace: without this marker on the stream the (stricter)
+		// lease/replay validators treat the follow-on grounded decision
+		// artifacts as synthetic findings.
+		logger.V(1).Info("session replay: guidance/status emission failed; the replay result still returns",
+			"rr_id", rrID, "error", err)
+	}
 
 	return &InvestigateMCPResult{
 		Status:  statusSessionReplay,

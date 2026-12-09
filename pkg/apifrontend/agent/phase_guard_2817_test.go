@@ -31,6 +31,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	"google.golang.org/adk/v2/agent"
+	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/adk/v2/tool"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
@@ -125,11 +126,15 @@ var _ = Describe("Grounding gate x session_replay — #2817 (AU-3, CC7.2)", func
 		}, nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		// driverActive must remain unset/false: a joiner re-presents, it does
-		// not drive (no KA lease). Unset state is the success shape here —
-		// the key is only written by recordDriverEntryState.
+		// driverActive must remain unset: a joiner re-presents, it does not
+		// drive (no KA lease). The key is only ever written by
+		// recordDriverEntryState, so mapState's not-exist error IS the
+		// success shape — assert it explicitly rather than passing vacuously.
 		driverActive, getErr := state.Get(stateKeyDriverActive)
-		if getErr == nil {
+		if getErr != nil {
+			Expect(getErr).To(MatchError(adksession.ErrStateKeyNotExist),
+				"#2817: a replayed join must leave driver state untouched")
+		} else {
 			active, _ := driverActive.(bool)
 			Expect(active).To(BeFalse(),
 				"#2817: a joining conversation holds no lease; it must not be marked driverActive")

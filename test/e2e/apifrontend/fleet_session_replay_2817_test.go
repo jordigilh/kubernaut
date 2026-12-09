@@ -58,7 +58,10 @@ import (
 // hubClusterID is the fleet lane's registered hub backend identity.
 const hubClusterID = "hub"
 
-var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
+// Serial: shares the fleet-session-active target and its RR retirement with
+// the 2462 session-active specs and the console-metadata specs; the fleet
+// lane runs multi-process ginkgo (#2817 review round-3 major).
+var _ = Describe("Session-join replay on Fleet AF (#2817)", Serial, Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
 
 	BeforeEach(func() {

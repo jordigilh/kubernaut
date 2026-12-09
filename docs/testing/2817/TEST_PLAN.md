@@ -106,6 +106,7 @@ remainder is wiring (IT) and journey (E2E) proof. No coverage-padding tests.
 |---|---|---|---|
 | KAResultReader replay path | kubernaut_investigate tool (production dispatcher) | pkg/apifrontend/handler/mcp_bridge.go investigate cfg construction | IT-AF-2817-004 |
 | session_replay result shape | ADK agent loop -> present_decision | pkg/apifrontend/tools/ka_investigate_mcp.go rejectKnownActiveSession | UT-AF-2817-001/003 + E2E-AF-2817-010 |
+| A2A-path replay wiring (round-2 blocker) | buildRootAgentConfig -> ADK investigate tool | cmd/apifrontend/mcp_a2a_handlers.go KAResultReader + pkg/apifrontend/agent/root.go | IT-AF-2817-009 |
 | E2E metadata assertions | console client contract | test/e2e/apifrontend (local+fleet lanes) | E2E-AF-2817-020/030..032 |
 
 ## 6. Controls

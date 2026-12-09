@@ -61,7 +61,10 @@ var consoleThinkingPanelTypes = map[string]bool{
 // schema version.
 const investigationSummarySchemaVersion = "1.0"
 
-var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
+// Serial: shares the fleet-session-active target and its RR retirement with
+// the 2462 session-active specs and the replay spec; the fleet lane runs
+// multi-process ginkgo (#2817 review round-3 major).
+var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Serial, Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
 
 	BeforeEach(func() {

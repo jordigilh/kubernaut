@@ -246,7 +246,9 @@ func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocatio
 
 // fleetAFStatusParts returns the text parts of a status-update-style event
 // (either a status event or an artifact's parts), so callers can scan all
-// streamed text for marker phrases regardless of event shape.
+// streamed text for marker phrases regardless of event shape. One shape per
+// event on today's wire; an event carrying BOTH Status and Artifact would
+// have its artifact text skipped here — revisit if the wire shape ever merges.
 func fleetAFStatusParts(event a2aSSEEvent) []a2aSSEPart {
 	if event.Status != nil && event.Status.Message != nil {
 		return event.Status.Message.Parts

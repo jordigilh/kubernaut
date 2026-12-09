@@ -132,4 +132,28 @@ var _ = Describe("Fleet current invocation barrier [BR-INTERACTIVE-004, BR-INTEG
 			Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{event}, binding)).To(HaveOccurred())
 		}
 	})
+
+	It("UT-AF-2817-011: the #2817 replay journey passes the lease validator only when the replay marker precedes decision content", func() {
+		binding := fleetAFInvocation{ContextID: "ctx-second", TaskID: "first-task", RRID: "rr-current"}
+
+		guidance := a2aSSEEvent{Kind: "status-update", ContextID: "ctx-second", TaskID: "second-task",
+			Metadata: map[string]any{"type": "status", "rr_id": "rr-current"},
+			Status: &a2aSSEStatus{Message: &a2aSSEMessage{Parts: []a2aSSEPart{{
+				Text: "An investigation for this remediation is already in progress, driven by alice. " +
+					"Re-presenting the existing investigation findings for this remediation. " +
+					"Do not retry kubernaut_investigate. Use kubernaut_get_remediation with rr_id rr-current to check its status.",
+			}}}}}
+		decision := a2aSSEEvent{Kind: "artifact-update", ContextID: "ctx-second", TaskID: "second-task",
+			Artifact: &a2aSSEArtifact{Metadata: map[string]any{"schema": investigationSummarySchema},
+				Parts: []a2aSSEPart{{Data: []byte(`{"summary":"stored finding","rca":null}`)}}}}
+
+		By("Replay marker first: grounded re-presentation is the by-design #2817 path")
+		Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{guidance, decision}, binding)).To(Succeed())
+
+		By("Decision content with no replay marker on the stream stays rejected")
+		Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{decision}, binding)).To(HaveOccurred())
+
+		By("Marker after the decision does not retroactively legitimize it (stream order is load-bearing)")
+		Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{decision, guidance}, binding)).To(HaveOccurred())
+	})
 })
