@@ -69,6 +69,7 @@ var _ = Describe("Grounding gate x session_replay — #2817 (AU-3, CC7.2)", func
 			"rr_id":      "rr-2817-replay",
 			"session_id": "inv-2817",
 			"status":     "session_replay",
+			"replay":     true,
 			"summary":    "Stored KA finding: CrashLoopBackOff from a failed readiness probe after rollout.",
 			"rca":        map[string]any{"severity": "critical", "confidence": 0.92, "causal_chain": []any{"probe", "CrashLoopBackOff"}},
 		}, nil)
@@ -88,6 +89,49 @@ var _ = Describe("Grounding gate x session_replay — #2817 (AU-3, CC7.2)", func
 		Expect(err).NotTo(HaveOccurred())
 		Expect(presentArgs["summary"]).To(ContainSubstring("Stored KA finding"),
 			"the replayed stored finding must reach the AU-3 artifact un-replaced")
+		Expect(presentArgs["options"]).To(BeEmpty(),
+			"#2817 review M1: a replayed conversation with no live discovery must not present model-invented workflow options")
+	})
+
+	It("UT-AF-2817-007: a replayed conversation WITH live workflow discovery keeps its own options", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
+			"rr_id": "rr-2817-replay-disc", "status": "session_replay", "replay": true,
+			"summary": "Stored KA finding.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, map[string]any{
+			"workflows": []any{map[string]any{"workflow_id": "wf-live", "name": "Restart"}},
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := map[string]any{
+			"session_id": "session-2817-disc",
+			"summary":    "Stored KA finding.",
+			"options":    []any{map[string]any{"workflow_id": "wf-live", "name": "Restart"}},
+		}
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["options"]).NotTo(BeEmpty(),
+			"this conversation's own live discovery is groundable; its options must pass through")
+	})
+
+	It("UT-AF-2817-008: a non-replay grounded conversation keeps model options when no discovery is recorded (pre-existing #2047 posture unchanged)", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
+			"rr_id": "rr-2817-live", "session_id": "sess-live", "status": "completed",
+			"summary": "Live investigation found the root cause.",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := map[string]any{
+			"session_id": "session-2817-live",
+			"summary":    "Live investigation found the root cause.",
+			"options":    []any{map[string]any{"workflow_id": "wf-1", "name": "Restart"}},
+		}
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["options"]).NotTo(BeEmpty(),
+			"the replay-blanking rule must not leak into ordinary grounded conversations (#2047 regression pin)")
 	})
 
 	It("UT-AF-2817-006: session_active stays ungrounded (#1922 pin) so the guard treats the two codes differently", func() {

@@ -125,6 +125,14 @@ const (
 	// narrative is blocked, never the artifact.
 	StateKeyGroundedContentAvailable = "af_grounded_content_available"
 
+	// StateKeyGroundedReplay records that the groundable content behind
+	// StateKeyGroundedContentAvailable came from a #2817 session-join
+	// replay: another driver's STORED findings for the same RR, not a live
+	// investigation this conversation ran. A replayed conversation has no
+	// discovery of its own, so present_decision's options must not be
+	// trusted as model-authored (phase_guard.go, #2817 review M1).
+	StateKeyGroundedReplay = "af_grounded_replay"
+
 	// StateKeyGroundedRCA records a *tools.InvestigateRCA (severity,
 	// confidence, causal_chain, target, total_tool_calls, total_llm_turns)
 	// carried by the most recent kubernaut_investigate response, keyed

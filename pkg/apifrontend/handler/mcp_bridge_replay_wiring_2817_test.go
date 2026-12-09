@@ -40,6 +40,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
 type replayWiringReader struct{ called bool }
@@ -77,7 +78,13 @@ var _ = Describe("MCP Bridge — session-join replay wiring (#2817)", func() {
 			},
 		}
 		is := &isv1alpha1.InvestigationSession{
-			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "is-2817-wiring"},
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default",
+				Name:      "is-2817-wiring",
+				// Production ISes carry the RR-name label (session.LabelRRName)
+				// the replay lookup selects on.
+				Labels: map[string]string{session.LabelRRName: rrID},
+			},
 			Spec: isv1alpha1.InvestigationSessionSpec{
 				RemediationRequestRef: isv1alpha1.ObjectRef{Namespace: "default", Name: rrID},
 			},

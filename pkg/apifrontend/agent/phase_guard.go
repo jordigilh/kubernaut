@@ -409,6 +409,20 @@ func recordInvestigateGroundingState(ctx agent.Context, resp map[string]any, isS
 		logger.Error(err, "phase-guard failed to persist grounded_content_available state")
 	}
 
+	// #2817: a session_replay result is groundable content, but content the
+	// joining conversation did not generate live — flag it so
+	// enforceGroundingGuard can keep the model from inventing options it
+	// never discovered (review M1). Never set for a non-replay call, so a
+	// failed replay correctly overwrites a stale marker left by an earlier
+	// one (same unconditional-overwrite discipline as the flag above).
+	replay := false
+	if grounded {
+		replay, _ = resp["replay"].(bool)
+	}
+	if err := state.Set(session.StateKeyGroundedReplay, replay); err != nil {
+		logger.Error(err, "phase-guard failed to persist grounded_replay state")
+	}
+
 	rca, artifactSeverity, provisional := groundedInvestigateRCA(resp, grounded)
 	selection := katypes.LiveSelectionContext{}
 	if rca != nil {
@@ -1092,6 +1106,22 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 		// payload before ADK's schema validation runs -- see
 		// repairPresentDecisionOptions' own doc comment.
 		repairPresentDecisionOptions(ctx, args)
+		// #2817 review M1: when the groundable content is a session-join
+		// REPLAY and this conversation never ran kubernaut_discover_workflows
+		// (no discovery result in state), any options the model lists are
+		// invented — the stored workflow discovery happened in the FIRST
+		// conversation, whose options are not in this conversation's
+		// context. The AU-3 artifact still emits (summary is replay-grounded
+		// and honest); only fabricated options are blanked. When this
+		// conversation did discover live, its own options pass through
+		// unchanged.
+		if replayGrounded(state) {
+			if _, err := state.Get(session.StateKeyDiscoveryResult); errors.Is(err, adksession.ErrStateKeyNotExist) {
+				logr.FromContextOrDiscard(ctx).Info("grounding-guard blanking replayed present_decision options: no live workflow discovery in this conversation",
+					"reason", "session_replay_without_discovery")
+				args["options"] = []any{}
+			}
+		}
 		return
 	}
 
@@ -1108,6 +1138,16 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 	// execute and emit its structured artifact even when ungrounded).
 	args["rca"] = emptyRCAPayload
 	args["options"] = []any{}
+}
+
+// replayGrounded reports whether the state records that this conversation's
+// groundable investigate content came from a #2817 session-join replay.
+func replayGrounded(state adksession.State) bool {
+	if v, err := state.Get(session.StateKeyGroundedReplay); err == nil {
+		b, _ := v.(bool)
+		return b
+	}
+	return false
 }
 
 // NewPhaseGuardForTest exports the phase guard without registry for unit testing.

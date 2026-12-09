@@ -41,7 +41,14 @@ import (
 
 // consoleThinkingPanelTypes is the exact set of status-event type values the
 // kubernaut-console ThinkingPanel mounts DOM entries from
-// (e2e/live/contract-compliance.spec.ts row 1).
+// (e2e/live/contract-compliance.spec.ts row 1). Upstream emitter coverage
+// note (#2817 review m5): today launcher event_bridge.go emits
+// reasoning/status/output/tool_call_delta among these families. "preflight"
+// and "tool_call" have no upstream producer at this revision and
+// "tool_call_delta" (a real producer with no console-declared slot) is
+// pending console-side confirmation — the assertion is an intersection (at
+// least one emitted type in the console set), so the phantom values are
+// harmless until the console contract clarifies them.
 var consoleThinkingPanelTypes = map[string]bool{
 	"preflight": true,
 	"reasoning": true,
@@ -62,6 +69,9 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 		token, err := fetchFleetAFA2AToken()
 		Expect(err).NotTo(HaveOccurred(), "Fleet AF SRE Keycloak password token")
 		authToken = token
+		// M3 (#2817 review): retire leftovers on the shared session-active
+		// fixture so dedup cannot steal this spec's grounding proof.
+		retireFleetSessionActiveRRs(context.Background())
 	})
 
 	groundOnce := func(ctx context.Context) (string, []a2aSSEEvent) {
@@ -115,7 +125,7 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			// the banner context is emitted at all.
 			Expect(namespace).NotTo(BeEmpty(), "banner namespace (fallback target_namespace) must be present with context")
 			Expect(target).NotTo(BeEmpty(), "banner resource (from target, rendered kind/name) must be present with context")
-			Expect(clusterID).To(Equal("hub"),
+			Expect(clusterID).To(Equal(hubClusterID),
 				"the fleet lane's grounded RR is hub-attributed; the banner Cluster must match")
 		}
 	})

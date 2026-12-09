@@ -40,7 +40,7 @@ UT-AF-1959-001/002, UT-AF-1426/1403).
 
 ### 1.3 Design decision (approved 2026-12-09)
 
-`rejectKnownActiveSession` (`pkg/apifrontend/tools/ka_investigate_mcp.go:889`)
+`rejectKnownActiveSession` (`pkg/apifrontend/tools/ka_investigate_mcp.go` `rejectKnownActiveSession` (join preflight) and `startKAInvestigation` (race barrier))
 adds an AF-side replay attempt before returning session_active guidance:
 resolve the RR's InvestigationSession CRD -> `Status.KACorrelationID` ->
 `ka.Client.Result` (production client exists, `backend_deps.go:511`). When a
@@ -72,8 +72,10 @@ decision-expired result flows through the Completed transition.
 | UT-AF-2817-001 | UT | Join on active session with stored KA result returns session_replay carrying the stored summary/rr_id (never the empty fallback) | AU-3, SI-10 | pkg/apifrontend/tools/ka_investigate_session_replay_2817_test.go |
 | UT-AF-2817-002 | UT | Join on active session with NO stored result (Result error, no IS CRD, empty summary) keeps session_active guidance (#1922 regression guard) | AC-6, SI-10 | same |
 | UT-AF-2817-003 | UT | A nil KAResult reader leaves the legacy session_active behavior unchanged (fail-open to guidance, never to fabrication) | AU-3, AC-6 | same |
-| UT-AF-2817-005 | UT | session_replay with KA's stored summary is grounded: #2047 guard does NOT override present_decision | AU-3 | pkg/apifrontend/agent/phase_guard_2817_test.go |
+| UT-AF-2817-005 | UT | session_replay with KA's stored summary is grounded: #2047 guard does NOT override present_decision's summary, and blanks model-authored options (the joining conversation has no live discovery of its own; #2817 review M1) | AU-3 | pkg/apifrontend/agent/phase_guard_2817_test.go |
 | UT-AF-2817-006 | UT | session_active stays ungrounded (#1922/#2047 pin): the guard treats the two status codes differently | AU-3 | same |
+| UT-AF-2817-007 | UT | a replayed conversation WITH live workflow discovery keeps its own options | AU-3, AC-6 | same |
+| UT-AF-2817-008 | UT | a non-replay grounded conversation keeps model options when no discovery is recorded — pre-existing #2047 posture unchanged | AU-3 | same |
 | IT-AF-2817-004 | IT | Wiring: MCPBridgeConfig.KAResultReader populated from backendDeps.KAClient through the mcp_bridge investigate handler construction, proven through the real registered-tool MCP dispatch | AC-6 | pkg/apifrontend/handler/mcp_bridge_replay_wiring_2817_test.go |
 | IT-AF-2817-007 | IT | status/subscribe channel (the channel whose payload keys rr_id/phase/final/metadata match the console banner contract exactly) carries approval_request_name on AwaitingApproval plus the banner identity keys (namespace/target/alert_name) and payload rr_id on the wire. (workflow_id/ea_phase/final were already proven here by IT-AF-1460-011/012/015; approval_request_name and banner keys were not.) | AU-3, SI-10 | test/integration/apifrontend/status_subscribe_test.go |
 | E2E-AF-2817-010 | E2E (fleet) | Full join-replay journey: interactive investigation to decision-pending, new conversation joins, receives replayed summary + decision on the joining stream | AC-4, AU-3, SI-10 | test/e2e/apifrontend (fleet lane; added alongside E2E-AF-FLEET-2462-004 helpers) |

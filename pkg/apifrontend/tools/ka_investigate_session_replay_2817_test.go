@@ -42,7 +42,9 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -91,7 +93,14 @@ func replayRR() *remediationv1.RemediationRequest {
 
 func replayIS(correlationID string) *isv1alpha1.InvestigationSession {
 	return &isv1alpha1.InvestigationSession{
-		ObjectMeta: objMeta("kubernaut-system", "is-"+replayTestRRID),
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "kubernaut-system",
+			Name:      "is-" + replayTestRRID,
+			// Production ISes carry the RR-name label the replay lookup
+			// selects on (session.LabelRRName; CRDSessionService sets it at
+			// creation).
+			Labels: map[string]string{session.LabelRRName: replayTestRRID},
+		},
 		Spec: isv1alpha1.InvestigationSessionSpec{
 			RemediationRequestRef: isv1alpha1.ObjectRef{
 				Namespace: "kubernaut-system",
@@ -171,7 +180,7 @@ var _ = Describe("Session-join replay — #2817 (AU-3, AC-6, SI-10, CC7.2)", fun
 		Expect(result.Summary).To(Equal(stored.Summary),
 			"the replayed summary must be KA's stored finding verbatim, never fabricated (AU-3)")
 		Expect(result.Error).To(BeEmpty(), "session_replay is not an error state")
-		Expect(reader.calls).To(Equal(1), "exactly oneKA result fetch per join")
+		Expect(reader.calls).To(Equal(1), "exactly one KA result fetch per join")
 	})
 
 	It("UT-AF-2817-002: with no stored result the join keeps the session_active guidance contract (#1922 regression guard)", func() {

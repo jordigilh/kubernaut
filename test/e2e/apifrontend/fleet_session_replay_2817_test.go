@@ -25,16 +25,17 @@ package e2e_test
 // "Re-presenting the existing investigation findings" status stream — never
 // the empty-content fallback that made the console time out at 300s.
 //
+// The unit/IT tiers (UT-AF-2817-001..003, UT-AF-2817-005..008,
+// IT-AF-2817-004) prove the replay logic and its wiring; this spec proves
+// the live fleet journey end to end: real triager/dedup resolving the
+// deterministic non-terminal RR, real KA status probe reporting the held
+// interactive lease, and the real KA REST result for the correlated
+// investigation-analysis session.
+//
 // Business requirements: BR-INTERACTIVE-004 (single-driver semantics
 // preserved for actively-driven sessions; joining callers receive state,
 // never a second driver seat), BR-AUDIT-005 (AU-3: replayed content is KA's
 // stored finding, never fabricated).
-//
-// The unit/IT tiers (UT-AF-2817-001..003, IT-AF-2817-004) prove the replay
-// logic and its wiring; this spec proves the live fleet journey end to end:
-// real triager/dedup resolving the deterministic non-terminal RR, real KA
-// status probe reporting the held interactive lease, and the real KA REST
-// result for the correlated investigation-analysis session.
 //
 // FedRAMP: AC-4 (same-conversation binding for the joining stream),
 // AU-3 (re-presented content is KA's stored finding), SI-10.
@@ -48,7 +49,14 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
+
+// hubClusterID is the fleet lane's registered hub backend identity.
+const hubClusterID = "hub"
 
 var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
@@ -63,6 +71,9 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 	It("E2E-AF-2817-010: a second conversation joining a decision-pending investigation receives the stored findings replayed", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
+
+		By("Retiring prior non-terminal RRs on the session-active fixture so this spec owns a fresh RR")
+		retireFleetSessionActiveRRs(ctx)
 
 		By("First conversation: drive a grounded investigation with stored findings")
 		firstContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-first")
@@ -84,9 +95,8 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		replayed := false
 		fallback := false
 		for _, event := range events {
-			if event.ContextID != secondContextID {
-				continue
-			}
+			Expect(event.ContextID).To(Equal(secondContextID),
+				"AC-4: every joining-stream event must stay on the joining conversation")
 			if event.Kind != statusUpdate {
 				continue
 			}
@@ -100,21 +110,31 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		}
 		Expect(fallback).To(BeFalse(),
 			"the 2026-12-08 RCA failure: a joining conversation must not receive the empty-content fallback")
-		// The replay status event is emitted exactly when the joining
-		// investigate call finds a stored result and an active interactive
-		// lease. If the lane's first-session lease has already been released
-		// (KA TTL expiry, test-ordering variance), the join legitimately
-		// starts a fresh investigation instead -- which still must never
-		// surface the fallback.
-		if replayed {
-			for _, event := range events {
-				Expect(event.ContextID).To(Equal(secondContextID),
-					"AC-4: replay events must stay on the joining conversation")
-			}
-		}
-		Expect(events).NotTo(BeEmpty(), "the joining conversation must receive stream events")
+		Expect(replayed).To(BeTrue(),
+			"the join must receive the stored findings re-presented: the first conversation produced a grounded "+
+				"investigation with stored results and its interactive lease is held, so rejectKnownActiveSession "+
+				"must take the session_replay path (never a silent fresh start or guidance-only)")
 	})
 })
+
+// retireFleetSessionActiveRRs deletes this suite's prior non-terminal RRs on
+// the fleet-session-active fixture target, mirroring E2E-AF-FLEET-2462-004's
+// own retirement loop: production dedup (checkExistingRRByFingerprint)
+// otherwise reuses a leftover RR and steals the joining spec's action=start
+// proof (#2817 review M3). Mutual with 2462-004's own retirement: whichever
+// spec runs first retires leftovers for the other.
+func retireFleetSessionActiveRRs(ctx context.Context) {
+	var priorRRs remediationv1alpha1.RemediationRequestList
+	Expect(fleetAFK8sClient.List(ctx, &priorRRs, client.InNamespace(e2eNamespace))).To(Succeed())
+	for i := range priorRRs.Items {
+		rr := &priorRRs.Items[i]
+		target := rr.Spec.TargetResource
+		if target.Namespace == "fleet-session-active-e2e" && target.Name == "fleet-session-active-target" &&
+			rr.Spec.ClusterID == hubClusterID && !tools.IsTerminalPhase(string(rr.Status.OverallPhase)) {
+			Expect(fleetAFK8sClient.Delete(ctx, rr)).To(Succeed())
+		}
+	}
+}
 
 func statusTextOf(event a2aSSEEvent) string {
 	if event.Status == nil || event.Status.Message == nil {
