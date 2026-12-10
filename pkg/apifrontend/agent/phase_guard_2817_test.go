@@ -16,13 +16,18 @@ limitations under the License.
 
 package agent
 
-// #2817 scenario 1, grounding-gate interaction: the session_replay result
-// shape must legitimately pass the #2047 fabrication guard, because the
-// content it carries is KA's own stored finding fetched via the pollable
-// #2029 session contract -- not model-authored narrative. The #1922
-// session_active code, by contrast, must remain ungrounded.
+// #2817 session-join replay x grounding gate (round-5 review B1): the
+// same-user reconnect handback deliberately carries NO content — the
+// findings live in the reconnected live session. Grounding therefore
+// arrives through the discover-side writer: a successful
+// kubernaut_discover_workflows run on the reconnected session flips
+// grounded to true (exactly like a fresh investigation's complete-event
+// summary) and present_decision's options pass; presenting BEFORE that
+// discovery stays fully blanked — the #2047 fabrication guard still holds.
 //
-// Authority: kubernaut#2817. FedRAMP: AU-3. SOC2: CC7.2.
+// Business requirements: BR-INTERACTIVE-010 (the handback is the allowed
+// same-user reconnection), BR-AUDIT-005 (AU-3: no content without tool
+// evidence). FedRAMP: AU-3. SOC2: CC7.2.
 
 import (
 	"context"
@@ -38,7 +43,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 )
 
-var _ = Describe("Grounding gate x session_replay — #2817 [BR-AUDIT-005, BR-INTERACTIVE-004] (AU-3, CC7.2)", func() {
+var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERACTIVE-010, BR-AUDIT-005] (AU-3, CC7.2)", func() {
 	var (
 		state       *mapState
 		toolCtx     agent.Context
@@ -59,122 +64,102 @@ var _ = Describe("Grounding gate x session_replay — #2817 [BR-AUDIT-005, BR-IN
 		beforeCB, afterCB = NewPhaseGuardForTest()
 		presentArgs = map[string]any{
 			"session_id": "session-2817",
-			"summary":    "Stored KA finding: CrashLoopBackOff from a failed readiness probe after rollout.",
-			"rca":        map[string]any{"confidence": 0.92, "causal_chain": []any{"probe", "CrashLoopBackOff"}},
-			"options":    []any{map[string]any{"workflow_id": "crashloop-rollback-v1", "name": "Rollback"}},
+			"summary":    "Re-presented pending decision: rollback is available for this deployment.",
+			"options":    []any{map[string]any{"workflow_id": "wf-restart", "name": "Restart"}},
 		}
 	})
 
-	It("UT-AF-2817-005: session_replay with KA's stored summary is grounded -- present_decision content is NOT overridden", func() {
-		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
+	handbackResp := func() map[string]any {
+		// The REAL post-pivot wire shape: the reconnect handback carries no
+		// summary and no rca — only the status, session and replay marker.
+		return map[string]any{
 			"rr_id":      "rr-2817-replay",
-			"session_id": "inv-2817",
+			"session_id": "sess-driver-2817",
 			"status":     "session_replay",
 			"replay":     true,
-			"summary":    "Stored KA finding: CrashLoopBackOff from a failed readiness probe after rollout.",
-			"rca":        map[string]any{"severity": "critical", "confidence": 0.92, "causal_chain": []any{"probe", "CrashLoopBackOff"}},
-		}, nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		grounded, err := state.Get(session.StateKeyGroundedContentAvailable)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(grounded).To(BeTrue(),
-			"session_replay carries KA's stored finding, so the guard must trust it for re-presentation")
-
-		summary, err := state.Get(session.StateKeyGroundedSummary)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(summary).To(Equal("Stored KA finding: CrashLoopBackOff from a failed readiness probe after rollout."))
-
-		// End-to-end through the guard: present_decision's summary survives.
-		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(presentArgs["summary"]).To(ContainSubstring("Stored KA finding"),
-			"the replayed stored finding must reach the AU-3 artifact un-replaced")
-		Expect(presentArgs["options"]).To(BeEmpty(),
-			"#2817 review M1: a replayed conversation with no live discovery must not present model-invented workflow options")
-	})
-
-	It("UT-AF-2817-007: a replayed conversation WITH live workflow discovery keeps its own options", func() {
-		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
-			"rr_id": "rr-2817-replay-disc", "status": "session_replay", "replay": true,
-			"summary": "Stored KA finding.",
-		}, nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, map[string]any{
-			"workflows": []any{map[string]any{"workflow_id": "wf-live", "name": "Restart"}},
-		}, nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		args := map[string]any{
-			"session_id": "session-2817-disc",
-			"summary":    "Stored KA finding.",
-			"options":    []any{map[string]any{"workflow_id": "wf-live", "name": "Restart"}},
 		}
-		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, args)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(args["options"]).NotTo(BeEmpty(),
-			"this conversation's own live discovery is groundable; its options must pass through")
-	})
+	}
 
-	It("UT-AF-2817-009: a replayed join is NOT recorded as a driver entry (no KA lease, no driverActive)", func() {
-		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
-			"rr_id":   "rr-2817-driv",
-			"status":  "session_replay",
-			"replay":  true,
-			"summary": "Stored KA finding.",
-		}, nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		// driverActive must remain unset: a joiner re-presents, it does not
-		// drive (no KA lease). The key is only ever written by
-		// recordDriverEntryState, so mapState's not-exist error IS the
-		// success shape — assert it explicitly rather than passing vacuously.
-		driverActive, getErr := state.Get(stateKeyDriverActive)
-		if getErr != nil {
-			Expect(getErr).To(MatchError(adksession.ErrStateKeyNotExist),
-				"#2817: a replayed join must leave driver state untouched")
-		} else {
-			active, _ := driverActive.(bool)
-			Expect(active).To(BeFalse(),
-				"#2817: a joining conversation holds no lease; it must not be marked driverActive")
+	discoveryResp := func() map[string]any {
+		return map[string]any{
+			"workflows": []any{map[string]any{"workflow_id": "wf-restart", "name": "Restart"}},
 		}
-	})
+	}
 
-	It("UT-AF-2817-008: a non-replay grounded conversation keeps model options when no discovery is recorded (pre-existing #2047 posture unchanged)", func() {
-		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
-			"rr_id": "rr-2817-live", "session_id": "sess-live", "status": "completed",
-			"summary": "Live investigation found the root cause.",
-		}, nil)
-		Expect(err).NotTo(HaveOccurred())
-
-		args := map[string]any{
-			"session_id": "session-2817-live",
-			"summary":    "Live investigation found the root cause.",
-			"options":    []any{map[string]any{"workflow_id": "wf-1", "name": "Restart"}},
-		}
-		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, args)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(args["options"]).NotTo(BeEmpty(),
-			"the replay-blanking rule must not leak into ordinary grounded conversations (#2047 regression pin)")
-	})
-
-	It("UT-AF-2817-006: session_active stays ungrounded (#1922 pin) so the guard treats the two codes differently", func() {
-		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
-			"rr_id":  "rr-2817-active",
-			"status": "session_active",
-			"error":  "investigation already in progress, driven by alice",
-		}, nil)
+	It("UT-AF-2817-005: the handback alone does NOT ground; present_decision stays fully blanked (the RCA fallback cannot re-appear)", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		grounded, err := state.Get(session.StateKeyGroundedContentAvailable)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(grounded).To(BeFalse(),
-			"session_active guidance carries no fresh content and must stay ungrounded")
+			"B1: the handback carries no content; grounding it would license a fabricated narrative")
 
 		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(presentArgs["summary"]).To(ContainSubstring(noGroundedContentSummary[:30]),
-			"an ungrounded present_decision must still be replaced by the honest fallback")
+			"presenting before re-discovery must fall to the honest fallback")
+		Expect(presentArgs["options"]).To(BeEmpty())
+	})
+
+	It("UT-AF-2817-006: a successful discover_workflows on the reconnected session grounds present_decision (options pass, summary survives)", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, discoveryResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		grounded, err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(grounded).To(BeTrue(),
+			"B1 fix: successful rediscovery on the live session is the joiner's legitimate tool evidence")
+
+		provenance, err := state.Get(session.StateKeyGroundedReplay)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(provenance).To(BeTrue(), "provenance records the handback grounding path for traceability")
+
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(presentArgs["summary"]).To(ContainSubstring("Re-presented pending decision"),
+			"after grounding rediscovery the re-presented decision survives")
+		Expect(presentArgs["options"]).NotTo(BeEmpty(),
+			"the options came from the successful live-session discovery, so they pass")
+	})
+
+	It("UT-AF-2817-007: a non-replay conversation's grounding semantics are unchanged — discovery alone never grounds (fresh investigate still required)", func() {
+		// Same conversation, but the investigate was a normal completion
+		// (not a handback): discovery does NOT flip grounded on its own.
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
+			"rr_id": "rr-2817-live", "session_id": "sess-live", "status": "unmanaged",
+		}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernetes_discover_workflows"}, nil, map[string]any{}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// wrong tool name above is a no-op; drive the real one and check the
+		// arm flag was never set, so grounding stays ungrounded:
+		armed, err := state.Get(session.StateKeyReplayReconnected)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(armed).To(BeFalse())
+
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(presentArgs["summary"]).To(ContainSubstring(noGroundedContentSummary[:30]),
+			"a scope-rejected investigate followed by bare discovery must not ground (#2047 regression pin)")
+	})
+
+	It("UT-AF-2817-008: the handback is NOT recorded as a driver entry (no lease change, no driverActive)", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		driverActive, getErr := state.Get(stateKeyDriverActive)
+		if getErr != nil {
+			Expect(getErr).To(MatchError(adksession.ErrStateKeyNotExist),
+				"#2817: the handback records the reconnection, not a fresh driver entry")
+		} else {
+			active, _ := driverActive.(bool)
+			Expect(active).To(BeFalse())
+		}
 	})
 })

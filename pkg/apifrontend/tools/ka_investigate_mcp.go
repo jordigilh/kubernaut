@@ -978,26 +978,33 @@ func sameUserReconnectResult(ctx context.Context, cfg *InvestigateConfig, rrID, 
 }
 
 // sessionActiveOrReplayResult converts a KA StartInvestigation
-// "session_active" error into the #2817 join result for that state: the
-// same-user handback when KA's error names the caller as the driver, the
-// #1922 guidance otherwise.
+// "session_active" error into the #2817 join result for that state. Unlike
+// the status preflight (where KA itself vouches the driver==caller by
+// populating the name), the race-barrier error names the CURRENT driver —
+// possibly a different user — so the handback is attempted only when the
+// error's driver matches this caller's own identity. Everyone else, and
+// every refused handback, keeps the #1922 guidance.
 func sessionActiveOrReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, rrSeverity string, startErr error) *InvestigateMCPResult {
 	driver := extractDriverFromSessionActiveError(startErr)
 	logr.FromContextOrDiscard(ctx).Info("session_active from KA: returning structured result instead of error",
 		"rr_id", rrID, "driver", driver)
 	if driver != "" {
-		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
-			return replay
+		if identity := auth.UserIdentityFromContext(ctx); identity != nil && identity.Username == driver {
+			if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+				return replay
+			}
 		}
 	}
 	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver)
 }
 
-// statusSessionReplay is the #2817 join-replay status: the result carries
-// KA's stored findings for an investigation another driver already ran, so
-// the joining conversation can re-present them instead of reporting nothing.
-// Distinct from session_active deliberately: session_active remains the
-// nothing-stored guidance code the #1922 contract describes.
+// statusSessionReplay is the #2817 join-replay status: a same-user
+// reconnection handback — the joining conversation re-acquired its own
+// still-active decision-pending session (BR-INTERACTIVE-010) and can
+// re-present the pending decision by re-running discovery/presentation on
+// the live session. Distinct from session_active deliberately:
+// session_active remains the other-user/no-handback guidance code the #1922
+// contract describes.
 const statusSessionReplay = "session_replay"
 
 // driverUnknownText fills an absent driver in user-facing guidance strings.

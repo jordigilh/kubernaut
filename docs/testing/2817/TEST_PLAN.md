@@ -69,45 +69,39 @@ decision-expired result flows through the Completed transition.
 
 | ID | Tier | Business behavior | Control objectives | File |
 |---|---|---|---|---|
-| UT-AF-2817-001 | UT | Join on active session with stored KA result returns session_replay carrying the stored summary/rr_id (never the empty fallback) | AU-3, SI-10 | pkg/apifrontend/tools/ka_investigate_session_replay_2817_test.go |
-| UT-AF-2817-002 | UT | Join on active session with NO stored result (Result error, no IS CRD, empty summary) keeps session_active guidance (#1922 regression guard) | AC-6, SI-10 | same |
-| UT-AF-2817-003 | UT | A nil KAResult reader leaves the legacy session_active behavior unchanged (fail-open to guidance, never to fabrication) | AU-3, AC-6 | same |
-| UT-AF-2817-005 | UT | session_replay with KA's stored summary is grounded: #2047 guard does NOT override present_decision's summary, and blanks model-authored options (the joining conversation has no live discovery of its own; #2817 review M1) | AU-3 | pkg/apifrontend/agent/phase_guard_2817_test.go |
-| UT-AF-2817-006 | UT | session_active stays ungrounded (#1922/#2047 pin): the guard treats the two status codes differently | AU-3 | same |
-| UT-AF-2817-007 | UT | a replayed conversation WITH live workflow discovery keeps its own options | AU-3, AC-6 | same |
-| UT-AF-2817-008 | UT | a non-replay grounded conversation keeps model options when no discovery is recorded — pre-existing #2047 posture unchanged | AU-3 | same |
-| UT-AF-2817-009 | UT | a replayed join is NOT recorded as a driver entry (no KA lease, no driverActive) | AC-6 | same |
-| IT-AF-2817-004 | IT | Wiring: MCPBridgeConfig.KAResultReader populated from backendDeps.KAClient through the mcp_bridge investigate handler construction, proven through the real registered-tool MCP dispatch | AC-6 | pkg/apifrontend/handler/mcp_bridge_replay_wiring_2817_test.go |
-| IT-AF-2817-009 | IT | A2A-path wiring (round-2 blocker close): buildRootAgentConfig threads Backends.KAClient into AgentConfig.KAResultReader, so the ADK kubernaut_investigate tool the kubernaut-console drives on /a2a gets the same replay seam as the MCP bridge | AC-6 | cmd/apifrontend/main_wiring_test.go (TC-WIRING-02 upgraded) |
-| IT-AF-2817-007 | IT | status/subscribe channel (the channel whose payload keys rr_id/phase/final/metadata match the console banner contract exactly) carries approval_request_name on AwaitingApproval plus the banner identity keys (namespace/target/alert_name) and payload rr_id on the wire. (workflow_id/ea_phase/final were already proven here by IT-AF-1460-011/012/015; approval_request_name and banner keys were not.) | AU-3, SI-10 | test/integration/apifrontend/status_subscribe_test.go |
-| E2E-AF-2817-010 | E2E (fleet) | Full join-replay journey: interactive investigation to decision-pending, new conversation joins, receives replayed summary + decision on the joining stream | AC-4, AU-3, SI-10 | test/e2e/apifrontend (fleet lane; added alongside E2E-AF-FLEET-2462-004 helpers) |
-| E2E-AF-2817-020 | E2E (local) | One orchestrated console-shaped SSE journey on ONE conversation: investigate (rr_id-bound events) -> complete_no_action dismiss -> RR terminal phase — the journey's dismiss-to-terminal close that no other spec pins. ThinkingPanel/banner/summary-schema pins are owned by E2E-AF-2817-030..032 (fleet lane, real emitters); dismiss/escalate tool behavior by E2E-KA-1418-001/002 | AU-2/AU-3, SI-10, AC-4 | test/e2e/apifrontend/console_contract_journey_e2e_test.go |
+| UT-AF-2817-001 | UT | A same-user joining conversation receives the reconnect handback (session_replay + reconnected session id + replay marker), never the empty fallback | AU-3, SI-10 | pkg/apifrontend/tools/ka_investigate_session_replay_2817_test.go |
+| UT-AF-2817-002 | UT | A different-user join keeps the session_active guidance contract (#1922 regression guard) | AC-6, SI-10 | same |
+| UT-AF-2817-003 | UT | A refused/rejected handback (KA policy, transport error, race) fails open to session_active guidance — never a silent fresh start | AU-3, AC-6 | same |
+| UT-AF-2817-005 | UT | The handback alone does NOT ground (no content carried — round-5 B1); present_decision before rediscovery stays fully blanked | AU-3 | pkg/apifrontend/agent/phase_guard_2817_test.go |
+| UT-AF-2817-006 | UT | A successful discover_workflows on the reconnected live session grounds present_decision (the discover-side writer); options pass, summary survives | AU-3, AC-6 | same |
+| UT-AF-2817-007 | UT | A non-replay conversation's grounding semantics unchanged — discovery never grounds by itself (#2047 regression pin) | AU-3 | same |
+| UT-AF-2817-008 | UT | The handback is NOT recorded as a fresh driver entry | AC-6 | same |
+| IT-AF-2817-007 | IT | status/subscribe channel carries approval_request_name on AwaitingApproval plus the banner identity keys (namespace/target/alert_name) and payload rr_id on the wire (workflow_id/ea_phase/final already proven by IT-AF-1460-011/012/015) | AU-3, SI-10 | test/integration/apifrontend/status_subscribe_test.go |
+| E2E-AF-2817-010 | E2E (fleet) | The live join journey: a second conversation joining its own decision-pending RR on the same deterministic target receives the reconnect handback streamed guidance (marker + #1922 sentinel phrases), never the empty-content fallback | AC-4, AU-3, SI-10 | test/e2e/apifrontend/fleet_session_replay_2817_test.go |
+| E2E-AF-2817-020 | E2E (local) | One orchestrated console-shaped SSE journey on ONE conversation: investigate (rr_id-bound events on the wire) -> follow-up message asserts same-conversation continuity. Local-lane scope truth: the local mock has no complete_no_action scenario, so dismiss-to-terminal stays pinned by E2E-KA-1418-001 (MCP) and the fleet 010 journey | AU-2/AU-3, SI-10, AC-4 | test/e2e/apifrontend/console_contract_journey_e2e_test.go |
 | E2E-AF-2817-030 | E2E (fleet) | RR context metadata on status events (console two-message journey per 2462-002 pattern, per-spec dedicated target): rr_id, namespace/target, alert_name — same conversation | SI-10, AU-3, AC-4 | test/e2e/apifrontend/fleet_mode_console_metadata_test.go |
-| E2E-AF-2817-031 | E2E (fleet) | ThinkingPanel type metadata: >=1 status event with type in {preflight, reasoning, tool_call, output, status} mid-investigation | SI-10 | same |
-| E2E-AF-2817-032 | E2E (fleet) | after the structured decision turn: investigation_summary DataPart carries the wire schema — session_id, rr_id (#2364 passthrough), signal_name (BR-API-023), summary, rca (RCAData shape: severity/confidence decimal 0-1/causal_chain/tool_calls_count/llm_turns), options[] (WorkflowOption keys) — and the type=decision event reaches the wire. NOTE: console-claimed keys top-level namespace and rca.summary/root_cause/namespace are NOT in AF's wire shape; flagged to the console team (their parser must rely on its documented fallbacks). | AU-3, SI-10 | same |
+| E2E-AF-2817-031 | E2E (fleet) | A typed status event in the console ThinkingPanel set reaches the client mid-journey | SI-10 | same |
+| E2E-AF-2817-032 | E2E (fleet) | The investigation_summary DataPart carries the wire schema — signal_name on the grounding artifact (BR-API-023); decision artifact: session_id/summary/rca (RCAData shape) /options (WorkflowOption keys) + the type=decision event; the decision artifact's server-owned signal_name drop asserted | AU-3, SI-10 | same |
 
-Coverage: UT tier covers 3/3 defined business scenarios for the new logic
-(replay, guidance fallback, grounding interaction) = 100% of critical; the
-remainder is wiring (IT) and journey (E2E) proof. No coverage-padding tests.
+Coverage note: UT tier covers 7/7 defined business scenarios for the handback + grounding-gate interaction (100% of critical); wiring is per-design inherent — the handback runs over the SAME MCPClient the investigate dispatch already threads (both A2A and bridge paths), and the retired data-source ITs (004/009) were removed with the seam they proved.
 
 ## 4. TDD phases
 
-- RED: UT-AF-2817-001/002/003 (session_replay does not exist -> 001 fails,
-  002 pins existing behavior, 003 pins gate interaction). IT-AF-2817-004
-  fails (no KAResultReader seam). E2E specs added (compile; run in lanes).
-- GREEN: add `KAResultReader` interface + `sessionReplayResult` in
-  ka_investigate_mcp.go; wire backendDeps.KAClient through mcp_bridge.
-- REFACTOR: extract replay helper, error handling with context, anti-pattern
-  checklist pass.
+- RED (done, superseded designs): the original data-source iterations (REST reader, then AgentSession-CRD reader) were implemented, review-looped, and retired on live-lane evidence — their record lives in §1.3 and on kubernaut#2817.
+- GREEN (current design): sameUserReconnectResult handback on the status-preflight and race-barrier paths; the #2047 discover-side grounding writer (handback arms StateKeyReplayReconnected; successful rediscovery grounds with provenance).
+- REFACTOR: extracted sessionActiveOrReplayResult for the barrier path (nestif gate), identity-compared against the error's driver name; retry-loop lock-step gates continuously green.
 
 ## 5. Wiring manifest
 
 | Component | Entry point | Wiring location | Proving test |
 |---|---|---|---|
-| KAResultReader replay path | kubernaut_investigate tool (production dispatcher) | pkg/apifrontend/handler/mcp_bridge.go investigate cfg construction | IT-AF-2817-004 |
-| session_replay result shape | ADK agent loop -> present_decision | pkg/apifrontend/tools/ka_investigate_mcp.go rejectKnownActiveSession | UT-AF-2817-001/003 + E2E-AF-2817-010 |
-| A2A-path replay wiring (round-2 blocker) | buildRootAgentConfig -> ADK investigate tool | cmd/apifrontend/mcp_a2a_handlers.go KAResultReader + pkg/apifrontend/agent/root.go | IT-AF-2817-009 |
+| Same-user reconnect handback (status preflight path) | kubernaut_investigate tool dispatch | pkg/apifrontend/tools/ka_investigate_mcp.go rejectKnownActiveSession (both A2A root.go and bridge mcp_bridge.go construct this InvestigateConfig with the same MCPClient) | UT-AF-2817-001..003 + E2E-AF-2817-010 |
+| Same-user reconnect handback (race-barrier path) | startKAInvestigation session_active barrier | pkg/apifrontend/tools/ka_investigate_mcp.go sessionActiveOrReplayResult (identity-compared) | UT-AF-2817-003 |
+| Discover-side grounding writer | phase-guard after-callback (discover) | pkg/apifrontend/agent/phase_guard.go recordDiscoverWorkflowsCheckpoint | UT-AF-2817-005..007 |
+| status/subscribe console banner keys | console client contract | pkg/apifrontend/handler/status_types.go BuildPhaseMetadata | E2E-AF-2817-020/030..032 + IT-AF-2817-007 |
 | E2E metadata assertions | console client contract | test/e2e/apifrontend (local+fleet lanes) | E2E-AF-2817-020/030..032 |
+
+Note: unlike the retired data-source designs, the handback content path has no separate production entry point to wire — it reuses the MCPClient + phase-guard chain every investigate/discover call already runs through, so the round-2 "A2A path not wired" blocker class is structurally closed.
 
 ## 6. Controls
 

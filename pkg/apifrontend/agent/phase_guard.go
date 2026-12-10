@@ -404,6 +404,24 @@ func phaseGuardAfterTool(ctx agent.Context, toolName string, resp map[string]any
 //   - StateKeyDecisionRCAClassification: the trusted severity and provisional
 //     provenance projected into the server-built decision artifact, including
 //     when present_decision runs on a later request with a new EventBridge.
+//
+// recordHandbackReconnection persists the #2817 same-user-reconnection arm
+// flag for the most recent kubernaut_investigate call: true only for a
+// successful session_replay handback carrying the replay marker. The next
+// successful kubernaut_discover_workflows on the reconnected live session
+// consumes the flag and grounds the conversation (round-5 review B1).
+func recordHandbackReconnection(state adksession.State, logger logr.Logger, isSuccess bool, resp map[string]any) {
+	reconnected := false
+	if isSuccess {
+		if status, _ := resp["status"].(string); status == "session_replay" {
+			reconnected, _ = resp["replay"].(bool)
+		}
+	}
+	if err := state.Set(session.StateKeyReplayReconnected, reconnected); err != nil {
+		logger.Error(err, "phase-guard failed to persist replay_reconnected state")
+	}
+}
+
 func recordInvestigateGroundingState(ctx agent.Context, resp map[string]any, isSuccess bool) {
 	state := ctx.State()
 	if state == nil {
@@ -416,18 +434,18 @@ func recordInvestigateGroundingState(ctx agent.Context, resp map[string]any, isS
 		logger.Error(err, "phase-guard failed to persist grounded_content_available state")
 	}
 
-	// #2817: a session_replay result is groundable content, but content the
-	// joining conversation did not generate live — flag it so
-	// enforceGroundingGuard can keep the model from inventing options it
-	// never discovered (review M1). Never set for a non-replay call, so a
-	// failed replay correctly overwrites a stale marker left by an earlier
-	// one (same unconditional-overwrite discipline as the flag above).
-	replay := false
-	if grounded {
-		replay, _ = resp["replay"].(bool)
-	}
-	if err := state.Set(session.StateKeyGroundedReplay, replay); err != nil {
-		logger.Error(err, "phase-guard failed to persist grounded_replay state")
+	// #2817: a session_replay handback is a same-user reconnection, NOT
+	// fresh content — grounded stays false for the join itself (round-5
+	// review B1: the handback deliberately carries no summary, so grounding
+	// it would license a fabricated narrative — the exact #2047 failure).
+	// Instead the reconnection flag arms the discover-side writer; see
+	// recordHandbackReconnection and recordDiscoverWorkflowsCheckpoint. The
+	// grounded-replay marker tracks only handback-then-grounded states, so
+	// it is cleared here unconditionally (same overwrite discipline as the
+	// grounded flag itself).
+	recordHandbackReconnection(state, logger, isSuccess, resp)
+	if err := state.Set(session.StateKeyGroundedReplay, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear grounded_replay state")
 	}
 
 	rca, artifactSeverity, provisional := groundedInvestigateRCA(resp, grounded)
@@ -590,6 +608,12 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
 	if err := state.Set(session.StateKeyDiscoveryResult, resp); err != nil {
 		logger.Error(err, "phase-guard failed to persist discovery_result state")
 	}
+	// #2817 round-5 review B1 — discover-side grounding writer: successful
+	// discover_workflows on a session this conversation reconnected to via
+	// the #2817 handback is the joiner's legitimate tool evidence (the
+	// reconnected live session already holds the pending decision state).
+	// See groundHandbackOnRediscovery for the arm/consume semantics.
+	groundHandbackOnRediscovery(state, logger)
 	obligation := session.DecisionObligation(mode, true, blocked)
 	status := session.DecisionArtifactNotRequired
 	if obligation.PresentationRequired {
@@ -607,6 +631,37 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
 	}
 	if err := state.Set(session.StateKeyPresentationRecoveryCount, 0); err != nil {
 		logger.Error(err, "phase-guard failed to reset presentation recovery count")
+	}
+}
+
+// groundHandbackOnRediscovery consumes the #2817 reconnection arm flag set
+// by recordHandbackReconnection: when armed, this conversation's most
+// recent investigate was a same-user session_replay handback, and the
+// just-completed successful kubernaut_discover_workflows ran on the
+// reconnected live session — the legitimate tool evidence that grounds
+// present_decision (exactly like a fresh investigation's complete-event
+// summary). Grounded-replay provenance is recorded for traceability and
+// the arm flag consumed so a later plain investigate re-arms the default
+// (non-handback) grounding semantics.
+func groundHandbackOnRediscovery(state adksession.State, logger logr.Logger) {
+	v, err := state.Get(session.StateKeyReplayReconnected)
+	if err != nil {
+		return
+	}
+	armed, _ := v.(bool)
+	if !armed {
+		return
+	}
+	if err := state.Set(session.StateKeyGroundedContentAvailable, true); err != nil {
+		logger.Error(err, "phase-guard failed to persist handback-grounded state")
+	}
+	if err := state.Set(session.StateKeyGroundedReplay, true); err != nil {
+		logger.Error(err, "phase-guard failed to persist grounded_replay provenance")
+	}
+	logger.Info("#2817 handback grounding: successful discover_workflows on the reconnected session grounds present_decision",
+		"provenance", "session_replay_rediscovery")
+	if err := state.Set(session.StateKeyReplayReconnected, false); err != nil {
+		logger.Error(err, "phase-guard failed to consume replay_reconnected flag")
 	}
 }
 

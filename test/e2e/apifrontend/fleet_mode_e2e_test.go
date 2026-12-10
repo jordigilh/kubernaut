@@ -275,7 +275,7 @@ var _ = Describe("Fleet-mode API Frontend contracts [BR-FLEET-054, BR-INTEGRATIO
 		Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("text/event-stream"))
 		binding.ContextID = secondContextID
 		Expect(validateFleetAFLeaseGuidance(readFleetAFEvents(resp), binding)).To(Succeed(),
-			"AC-4: exact existing-RR caller must receive session_active, without synthetic findings")
+			"AC-4: the exact existing-RR caller receives the session guidance (or, same-user per #2817, the reconnect handback carrying the same sentinel phrases), without synthetic findings")
 	})
 
 	It("E2E-AF-FLEET-2462-005 [BR-FLEET-054, BR-INTEGRATION-065]: unregistered cluster identity fails closed despite a same-named hub target", func() {

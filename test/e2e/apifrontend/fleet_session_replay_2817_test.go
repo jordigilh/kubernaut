@@ -25,12 +25,12 @@ package e2e_test
 // "Re-presenting the existing investigation findings" status stream — never
 // the empty-content fallback that made the console time out at 300s.
 //
-// The unit/IT tiers (UT-AF-2817-001..003, UT-AF-2817-005..008,
-// IT-AF-2817-004) prove the replay logic and its wiring; this spec proves
-// the live fleet journey end to end: real triager/dedup resolving the
-// deterministic non-terminal RR, real KA status probe reporting the held
-// interactive lease, and the real KA REST result for the correlated
-// investigation-analysis session.
+// The unit tiers (UT-AF-2817-001..003 in tools; UT-AF-2817-005..008 in
+// agent) prove the handback mechanics and the grounding-gate interaction;
+// this spec proves the live fleet journey end to end: real triager/dedup
+// resolving the deterministic non-terminal RR, real KA status probe
+// reporting the held same-user lease, and the real KA reconnect action
+// completing the handback.
 //
 // Business requirements: BR-INTERACTIVE-004 (single-driver semantics
 // preserved for actively-driven sessions; joining callers receive state,
@@ -43,7 +43,6 @@ package e2e_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -52,7 +51,6 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	investigationsessionv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
@@ -115,38 +113,6 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 
 		events := readFleetAFEvents(resp)
 
-		By("Precondition: the replay lookup's inputs are provably present")
-		// Prune the fail-open branches deterministically: the IS for the RR
-		// must exist, carry the RR-name label, be non-terminal, and have the
-		// KA correlation the REST result read needs (all UT-proven in
-		// isolation; here they must hold live for the replay to be reachable).
-		var isList investigationsessionv1alpha1.InvestigationSessionList
-		Expect(fleetAFK8sClient.List(ctx, &isList, client.InNamespace(e2eNamespace))).To(Succeed())
-		correlated := 0
-		probeCorrelationID := ""
-		isDump := make([]string, 0, len(isList.Items))
-		for i := range isList.Items {
-			is := &isList.Items[i]
-			isDump = append(isDump, fmt.Sprintf("%s labels=%v rrref=%s corr=%q phase=%q",
-				is.Name, is.Labels, is.Spec.RemediationRequestRef.Name,
-				is.Status.KACorrelationID, string(is.Status.Phase)))
-			if is.Status.KACorrelationID != "" &&
-				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCompleted &&
-				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCancelled &&
-				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseFailed {
-				correlated++
-				if probeCorrelationID == "" {
-					probeCorrelationID = is.Status.KACorrelationID
-				}
-			}
-		}
-		Expect(correlated).To(BeNumerically(">", 0),
-			"the replay path needs a live IS with a KA correlation after the decision turn. IS dump: %v", isDump)
-
-		By("Diagnostic: probe the replay data layer exactly as production would use it")
-		replayDiagnostics := fleetReplayDataLayerProbe(isDump)
-		GinkgoWriter.Println("replay data-layer probe: " + replayDiagnostics)
-
 		By("The join re-presents the stored findings instead of the empty-content fallback")
 		replayed := false
 		fallback := false
@@ -172,7 +138,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 			"the join must receive the stored findings re-presented: the first conversation produced a grounded "+
 				"investigation with stored results and its interactive lease is held, so rejectKnownActiveSession "+
 				"must take the session_replay path (never a silent fresh start or guidance-only). "+
-				"Join-stream status texts: %v. Data-layer diagnostics: %s", joinStatusTexts, replayDiagnostics)
+				"Join-stream status texts: %v", joinStatusTexts)
 	})
 })
 
@@ -196,14 +162,6 @@ func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName stri
 			Expect(fleetAFK8sClient.Delete(ctx, rr)).To(Succeed())
 		}
 	}
-}
-
-// fleetReplayDataLayerProbe is retired with the data-source designs it was
-// built to discriminate (retired KA REST endpoints, absent AgentSession
-// CRD for interactive sessions — live-lane evidence 2026-12-10). The
-// handback design needs no external data source.
-func fleetReplayDataLayerProbe(isDump []string) string {
-	return fmt.Sprintf("IS dump: %v", isDump)
 }
 
 func statusTextOf(event a2aSSEEvent) string {

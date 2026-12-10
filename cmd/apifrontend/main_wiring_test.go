@@ -845,7 +845,7 @@ func TestBuildA2AHandler_ThreadsKAClient(t *testing.T) {
 	// dispatch already threads (KA's same-user reconnect action), so the
 	// A2A/bridge wiring needs no extra seam: the round-2 blocker class is
 	// structurally closed — both dispatch paths share InvestigateConfig.MCPClient.
-	_ = d.Backends.KAClient // still threaded for the retired REST reader's other contract holders
+	_ = d.Backends.KAClient // production consumer: the fleet readiness gate's .Healthy() probe
 }
 
 // TC-WIRING-03: A2A handler threads DSClient into AgentConfig

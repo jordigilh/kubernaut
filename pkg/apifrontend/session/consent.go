@@ -127,11 +127,24 @@ const (
 
 	// StateKeyGroundedReplay records that the groundable content behind
 	// StateKeyGroundedContentAvailable came from a #2817 session-join
-	// replay: another driver's STORED findings for the same RR, not a live
-	// investigation this conversation ran. A replayed conversation has no
-	// discovery of its own, so present_decision's options must not be
-	// trusted as model-authored (phase_guard.go, #2817 review M1).
+	// replay handback: the SAME user reconnected to a still-active session
+	// they already drive (BR-INTERACTIVE-010), not a fresh investigation
+	// this conversation ran. The handback carries no content by design (the
+	// findings live in the reconnected session), so grounding arrives only
+	// through a subsequent kubernaut_discover_workflows run on the live
+	// session — until then present_decision's options must not be trusted
+	// as model-authored (phase_guard.go, #2817 review M1).
 	StateKeyGroundedReplay = "af_grounded_replay"
+
+	// StateKeyReplayReconnected records that the most recent
+	// kubernaut_investigate in this conversation returned a #2817
+	// session_replay handback (same-user reconnection succeeded). It arms
+	// the discover-side grounding writer: the next successful
+	// kubernaut_discover_workflows on the reconnected session is the
+	// conversation's legitimate tool evidence, flipping
+	// StateKeyGroundedContentAvailable to true exactly like a fresh
+	// investigation's complete-event summary would (round-5 review B1).
+	StateKeyReplayReconnected = "af_replay_reconnected"
 
 	// StateKeyGroundedRCA records a *tools.InvestigateRCA (severity,
 	// confidence, causal_chain, target, total_tool_calls, total_llm_turns)
