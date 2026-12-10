@@ -90,7 +90,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		Expect(decisionEvents).NotTo(BeEmpty(), "the decision turn must produce stream events")
 		decisionSeen := false
 		for _, event := range decisionEvents {
-			if event.Artifact != nil && event.Artifact.Metadata != nil && event.Artifact.Metadata["type"] == "decision" {
+			if event.Artifact != nil && event.Artifact.Metadata != nil && event.Artifact.Metadata["type"] == decision {
 				decisionSeen = true
 			}
 		}
