@@ -174,13 +174,13 @@ func waitFleetAFCurrentStart(ctx context.Context, binding fleetAFInvocation, upd
 func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocation) error {
 	found := false
 	var secondTaskID string
-	// #2817: a second caller whose RR already has a stored KA result takes
-	// the session-join REPLAY journey — an honest re-presentation of the
-	// stored findings — instead of guidance-only. The replay status text
-	// carries the same sentinel phrases, and the grounded decision artifacts
-	// that follow it are legitimate (content-checked server-side by the
-	// #2047 guard), not synthetic findings. Only content that appears
-	// WITHOUT the replay marker stays rejected.
+	// #2817: a second caller taking the same-user reconnect handback runs
+	// the join-replay journey — re-presentation grounded by a successful
+	// rediscovery on the reconnected live session — instead of
+	// guidance-only. The handback status text carries the same sentinel
+	// phrases, and the decision artifacts that follow a rediscovery are
+	// legitimate (server-side #2047 chain), not synthetic findings. Only
+	// content that appears WITHOUT the handback marker stays rejected.
 	replaySeen := false
 	for _, event := range events {
 		for _, part := range fleetAFStatusParts(event) {

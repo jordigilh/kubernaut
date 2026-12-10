@@ -126,27 +126,31 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 			"the options came from the successful live-session discovery, so they pass")
 	})
 
-	It("UT-AF-2817-007: a non-replay conversation's grounding semantics are unchanged — discovery alone never grounds (fresh investigate still required)", func() {
-		// Same conversation, but the investigate was a normal completion
-		// (not a handback): discovery does NOT flip grounded on its own.
+	It("UT-AF-2817-007: discovery never grounds a NON-handback conversation — the arm flag is the writer's only trigger", func() {
+		// Same conversation, but the investigate was scope-rejected (not a
+		// handback), so the arm flag stays false and even a genuinely
+		// successful kubernaut_discover_workflows run cannot ground.
 		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, map[string]any{
 			"rr_id": "rr-2817-live", "session_id": "sess-live", "status": "unmanaged",
 		}, nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		_, err = afterCB(toolCtx, fakeTool{name: "kubernetes_discover_workflows"}, nil, map[string]any{}, nil)
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, discoveryResp(), nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		// wrong tool name above is a no-op; drive the real one and check the
-		// arm flag was never set, so grounding stays ungrounded:
 		armed, err := state.Get(session.StateKeyReplayReconnected)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(armed).To(BeFalse())
+		Expect(armed).To(BeFalse(), "the arm flag is only set by a session_replay handback")
+
+		grounded, err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(grounded).To(BeFalse(),
+			"the discover-side writer must never fire without the handback arm (#2047 regression pin)")
 
 		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(presentArgs["summary"]).To(ContainSubstring(noGroundedContentSummary[:30]),
-			"a scope-rejected investigate followed by bare discovery must not ground (#2047 regression pin)")
+			"a scope-rejected investigate followed by successful discovery must not ground")
 	})
 
 	It("UT-AF-2817-008: the handback is NOT recorded as a driver entry (no lease change, no driverActive)", func() {

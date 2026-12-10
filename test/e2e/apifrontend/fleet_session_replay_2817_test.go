@@ -18,12 +18,14 @@ package e2e_test
 
 // E2E-AF-2817-010 (kubernaut#2817, scenario 1): the session-join replay
 // journey the kubernaut-console live lane lost (RCA 2026-12-08, lane
-// 48086973580): after a first conversation produces a grounded investigation
-// with stored findings (decision-pending session within KA's 10-min
-// inactivity TTL), a NEW conversation joining the same deterministic target
-// must receive the stored findings re-presented — the
-// "Re-presenting the existing investigation findings" status stream — never
-// the empty-content fallback that made the console time out at 300s.
+// 48086973580): after a first conversation grounds an investigation and
+// drives its structured decision (decision-pending session within KA's
+// 10-min inactivity TTL), a NEW conversation joining the same deterministic
+// target must receive the same-user reconnect handback — the
+// "Re-presenting the existing investigation findings" status stream
+// (BR-INTERACTIVE-010) — never the empty-content fallback that made the
+// console time out at 300s. The handback re-opens the live session; the
+// joining conversation re-presents by re-running discovery on it.
 //
 // The unit tiers (UT-AF-2817-001..003 in tools; UT-AF-2817-005..008 in
 // agent) prove the handback mechanics and the grounding-gate interaction;
@@ -69,7 +71,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		authToken = token
 	})
 
-	It("E2E-AF-2817-010: a second conversation joining a decision-pending investigation receives the stored findings replayed", func() {
+	It("E2E-AF-2817-010: a second conversation joining a decision-pending investigation receives the reconnect handback", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
 
@@ -97,9 +99,8 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		Expect(decisionSeen).To(BeTrue(), "the first conversation must present the decision (decision-pending, stored findings)")
 		Expect(decisionResp.Body.Close()).To(Succeed())
 		// The structured present leaves the session decision-pending
-		// (input-required): the interactive lease is held and KA stores the
-		// workflow-discovery result for the correlated analysis session
-		// (#2029) — the exact state of the 2026-12-08 RCA failure.
+		// (input-required) with the interactive lease held — the exact
+		// state of the 2026-12-08 RCA failure.
 
 		By("Second conversation: a NEW conversation joining the same deterministic, non-terminal RR")
 		secondContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-second")

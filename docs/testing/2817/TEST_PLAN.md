@@ -59,11 +59,12 @@ decision-expired result flows through the Completed transition.
 
 ## 2. Business requirements
 
-- BR-API-021 (console contract surface), BR-INTERACTIVE-004 (single-driver
-  semantics — unchanged for actively-driven sessions), #2047 grounding
-  integrity (replayed content is KA's stored finding; fabrication guard
-  still applies when nothing is stored), BR-AUDIT-005 (AU-3: join replay
-  emits an honest artifact).
+- BR-INTERACTIVE-010 (same-user reconnection is the allowed case the
+  handback implements), BR-INTERACTIVE-004 (different-user joins keep
+  session_active guidance), #2047 grounding integrity (the handback carries
+  no content; nothing is fabricated, and grounding arrives only through a
+  successful rediscovery on the reconnected live session), BR-AUDIT-005
+  (AU-3: honest handback with provenance-tracked grounding).
 
 ## 3. Test scenario inventory
 
@@ -72,11 +73,13 @@ decision-expired result flows through the Completed transition.
 | UT-AF-2817-001 | UT | A same-user joining conversation receives the reconnect handback (session_replay + reconnected session id + replay marker), never the empty fallback | AU-3, SI-10 | pkg/apifrontend/tools/ka_investigate_session_replay_2817_test.go |
 | UT-AF-2817-002 | UT | A different-user join keeps the session_active guidance contract (#1922 regression guard) | AC-6, SI-10 | same |
 | UT-AF-2817-003 | UT | A refused/rejected handback (KA policy, transport error, race) fails open to session_active guidance — never a silent fresh start | AU-3, AC-6 | same |
+| UT-AF-2817-004 | UT | The session_active race barrier takes the handback only when the error's driver IS the caller: different-user -> zero reconnect attempts, guidance; same-user -> handback | AC-6, AU-3 | pkg/apifrontend/tools/ka_investigate_session_replay_2817_test.go |
 | UT-AF-2817-005 | UT | The handback alone does NOT ground (no content carried — round-5 B1); present_decision before rediscovery stays fully blanked | AU-3 | pkg/apifrontend/agent/phase_guard_2817_test.go |
 | UT-AF-2817-006 | UT | A successful discover_workflows on the reconnected live session grounds present_decision (the discover-side writer); options pass, summary survives | AU-3, AC-6 | same |
 | UT-AF-2817-007 | UT | A non-replay conversation's grounding semantics unchanged — discovery never grounds by itself (#2047 regression pin) | AU-3 | same |
 | UT-AF-2817-008 | UT | The handback is NOT recorded as a fresh driver entry | AC-6 | same |
 | IT-AF-2817-007 | IT | status/subscribe channel carries approval_request_name on AwaitingApproval plus the banner identity keys (namespace/target/alert_name) and payload rr_id on the wire (workflow_id/ea_phase/final already proven by IT-AF-1460-011/012/015) | AU-3, SI-10 | test/integration/apifrontend/status_subscribe_test.go |
+| UT-AF-2817-011 | UT | The lease validator accepts the handback journey's decision content only when the replay marker precedes it; content without or after the marker stays rejected (stream order is load-bearing) | AU-3 | test/e2e/apifrontend/fleet_session_stream_unit_test.go |
 | E2E-AF-2817-010 | E2E (fleet) | The live join journey: a second conversation joining its own decision-pending RR on the same deterministic target receives the reconnect handback streamed guidance (marker + #1922 sentinel phrases), never the empty-content fallback | AC-4, AU-3, SI-10 | test/e2e/apifrontend/fleet_session_replay_2817_test.go |
 | E2E-AF-2817-020 | E2E (local) | One orchestrated console-shaped SSE journey on ONE conversation: investigate (rr_id-bound events on the wire) -> follow-up message asserts same-conversation continuity. Local-lane scope truth: the local mock has no complete_no_action scenario, so dismiss-to-terminal stays pinned by E2E-KA-1418-001 (MCP) and the fleet 010 journey | AU-2/AU-3, SI-10, AC-4 | test/e2e/apifrontend/console_contract_journey_e2e_test.go |
 | E2E-AF-2817-030 | E2E (fleet) | RR context metadata on status events (console two-message journey per 2462-002 pattern, per-spec dedicated target): rr_id, namespace/target, alert_name — same conversation | SI-10, AU-3, AC-4 | test/e2e/apifrontend/fleet_mode_console_metadata_test.go |
@@ -96,7 +99,7 @@ Coverage note: UT tier covers 7/7 defined business scenarios for the handback + 
 | Component | Entry point | Wiring location | Proving test |
 |---|---|---|---|
 | Same-user reconnect handback (status preflight path) | kubernaut_investigate tool dispatch | pkg/apifrontend/tools/ka_investigate_mcp.go rejectKnownActiveSession (both A2A root.go and bridge mcp_bridge.go construct this InvestigateConfig with the same MCPClient) | UT-AF-2817-001..003 + E2E-AF-2817-010 |
-| Same-user reconnect handback (race-barrier path) | startKAInvestigation session_active barrier | pkg/apifrontend/tools/ka_investigate_mcp.go sessionActiveOrReplayResult (identity-compared) | UT-AF-2817-003 |
+| Same-user reconnect handback (race-barrier path) | startKAInvestigation session_active barrier | pkg/apifrontend/tools/ka_investigate_mcp.go sessionActiveOrReplayResult (identity-compared) | UT-AF-2817-004 |
 | Discover-side grounding writer | phase-guard after-callback (discover) | pkg/apifrontend/agent/phase_guard.go recordDiscoverWorkflowsCheckpoint | UT-AF-2817-005..007 |
 | status/subscribe console banner keys | console client contract | pkg/apifrontend/handler/status_types.go BuildPhaseMetadata | E2E-AF-2817-020/030..032 + IT-AF-2817-007 |
 | E2E metadata assertions | console client contract | test/e2e/apifrontend (local+fleet lanes) | E2E-AF-2817-020/030..032 |

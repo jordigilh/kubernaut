@@ -988,11 +988,12 @@ func sessionActiveOrReplayResult(ctx context.Context, cfg *InvestigateConfig, rr
 	driver := extractDriverFromSessionActiveError(startErr)
 	logr.FromContextOrDiscard(ctx).Info("session_active from KA: returning structured result instead of error",
 		"rr_id", rrID, "driver", driver)
-	if driver != "" {
-		if identity := auth.UserIdentityFromContext(ctx); identity != nil && identity.Username == driver {
-			if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
-				return replay
-			}
+	// NB: extractDriverFromSessionActiveError never returns empty (it
+	// yields "another user" on no match), and the identity compare itself
+	// rejects every non-caller name — including the placeholder.
+	if identity := auth.UserIdentityFromContext(ctx); identity != nil && identity.Username == driver {
+		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+			return replay
 		}
 	}
 	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver)

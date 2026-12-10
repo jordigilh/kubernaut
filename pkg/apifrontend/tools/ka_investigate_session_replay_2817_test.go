@@ -38,6 +38,7 @@ package tools_test
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -75,7 +76,7 @@ func replayActiveSameDriverMCP(rrID, driver string) *ka.MockMCPClient {
 	return &ka.MockMCPClient{
 		InvokeActionFn: func(_ context.Context, args ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
 			switch args.Action {
-			case "status":
+			case statusMetaType:
 				return &ka.InvokeActionResult{
 					Status:   "status",
 					Response: fmt.Sprintf(`{"rr_id":%q,"mode":"interactive","driver":%q}`, rrID, driver),
@@ -124,6 +125,37 @@ func replayCtx() context.Context {
 		}),
 		queue, "task-2817-replay", "ctx-2817-replay", nil,
 	)
+}
+
+// barrierMCP reaches startKAInvestigation's session_active race barrier with a
+// KA error naming the given driver, and counts reconnect attempts.
+func barrierMCP(rrID, driver string, reconnectOK bool) (*ka.MockMCPClient, *int32) {
+	var reconnectCalls int32
+	return &ka.MockMCPClient{
+		InvokeActionFn: func(_ context.Context, args ka.InvokeActionArgs) (*ka.InvokeActionResult, error) {
+			switch args.Action {
+			case statusMetaType:
+				// Not interactive at preflight time (autonomous mode passes
+				// through) so the join reaches the StartInvestigation
+				// barrier — that is the path UT-AF-2817-004 exercises.
+				return &ka.InvokeActionResult{
+					Status:   "status",
+					Response: fmt.Sprintf(`{"rr_id":%q,"mode":"autonomous"}`, rrID),
+				}, nil
+			case "reconnect":
+				atomic.AddInt32(&reconnectCalls, 1)
+				if reconnectOK {
+					return &ka.InvokeActionResult{SessionID: "sess-driver-2817", Status: "reconnected"}, nil
+				}
+				return nil, fmt.Errorf("not_driving")
+			}
+			Fail("unexpected action on the barrier path: " + args.Action)
+			return nil, nil
+		},
+		StartInvestigationFn: func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+			return nil, fmt.Errorf("kubernaut_investigate start_autonomous: session_active: Investigation is being driven by another user (map[driver:%s])", driver)
+		},
+	}, &reconnectCalls
 }
 
 var _ = Describe("Session-join replay — #2817 [BR-INTERACTIVE-010, BR-AUDIT-005] (AU-3, AC-6, SI-10, CC7.2)", func() {
@@ -197,5 +229,39 @@ var _ = Describe("Session-join replay — #2817 [BR-INTERACTIVE-010, BR-AUDIT-00
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Status).To(Equal("session_active"),
 			"a refused handback fails open to the #1922 guidance, never to a silent fresh start or fabrication")
+	})
+
+	It("UT-AF-2817-004: the session_active race barrier takes the handback only when the error's driver IS the caller", func() {
+		By("Different-user driver named: no reconnect attempt, guidance only")
+		differentMCP, differentCalls := barrierMCP(replayTestRRID, "charlie", true)
+		result, err := tools.HandleInvestigationMCPWithRegistry(
+			replayCtx(), &tools.InvestigateConfig{
+				MCPClient: differentMCP,
+				Client:    newTypedClientForInvestigate(replayRR()),
+				Namespace: "kubernaut-system",
+			}, tools.InvestigateMCPArgs{RRID: replayTestRRID},
+			true, "alice",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Status).To(Equal("session_active"),
+			"m1: a barrier error naming ANOTHER user must never attempt the handback")
+		Expect(atomic.LoadInt32(differentCalls)).To(Equal(int32(0)),
+			"no wasted reconnect RPC for a different-user barrier hit")
+		Expect(result.Error).To(ContainSubstring("charlie"))
+
+		By("Caller named: handback via the barrier path")
+		sameMCP, sameCalls := barrierMCP(replayTestRRID, "alice", true)
+		result, err = tools.HandleInvestigationMCPWithRegistry(
+			replayCtx(), &tools.InvestigateConfig{
+				MCPClient: sameMCP,
+				Client:    newTypedClientForInvestigate(replayRR()),
+				Namespace: "kubernaut-system",
+			}, tools.InvestigateMCPArgs{RRID: replayTestRRID},
+			true, "alice",
+		)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Status).To(Equal("session_replay"),
+			"the same-user barrier hit takes the handback for the reconnected session")
+		Expect(atomic.LoadInt32(sameCalls)).To(Equal(int32(1)))
 	})
 })
