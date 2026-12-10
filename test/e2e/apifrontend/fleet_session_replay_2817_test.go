@@ -51,6 +51,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	investigationsessionv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
@@ -113,9 +114,30 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 
 		events := readFleetAFEvents(resp)
 
+		By("Precondition: the replay lookup's inputs are provably present")
+		// Prune the fail-open branches deterministically: the IS for the RR
+		// must exist, carry the RR-name label, be non-terminal, and have the
+		// KA correlation the REST result read needs (all UT-proven in
+		// isolation; here they must hold live for the replay to be reachable).
+		var isList investigationsessionv1alpha1.InvestigationSessionList
+		Expect(fleetAFK8sClient.List(ctx, &isList, client.InNamespace(e2eNamespace))).To(Succeed())
+		correlated := 0
+		for i := range isList.Items {
+			is := &isList.Items[i]
+			if is.Status.KACorrelationID != "" &&
+				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCompleted &&
+				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCancelled &&
+				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseFailed {
+				correlated++
+			}
+		}
+		Expect(correlated).To(BeNumerically(">", 0),
+			"the replay path needs a live IS with a KA correlation after the decision turn")
+
 		By("The join re-presents the stored findings instead of the empty-content fallback")
 		replayed := false
 		fallback := false
+		joinStatusTexts := make([]string, 0, len(events))
 		for _, event := range events {
 			Expect(event.ContextID).To(Equal(secondContextID),
 				"AC-4: every joining-stream event must stay on the joining conversation")
@@ -123,6 +145,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 				continue
 			}
 			text := statusTextOf(event)
+			joinStatusTexts = append(joinStatusTexts, text)
 			if strings.Contains(text, "Re-presenting the existing investigation findings") {
 				replayed = true
 			}
@@ -135,7 +158,8 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		Expect(replayed).To(BeTrue(),
 			"the join must receive the stored findings re-presented: the first conversation produced a grounded "+
 				"investigation with stored results and its interactive lease is held, so rejectKnownActiveSession "+
-				"must take the session_replay path (never a silent fresh start or guidance-only)")
+				"must take the session_replay path (never a silent fresh start or guidance-only). "+
+				"Join-stream status texts: %v", joinStatusTexts)
 	})
 })
 
