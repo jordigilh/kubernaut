@@ -77,7 +77,6 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 	It("E2E-AF-2817-010: a second conversation joining a decision-pending investigation receives the stored findings replayed", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
-		replayDiagnostics := "not captured"
 
 		By("Waiting for this spec's dedicated grounding rule to fire")
 		Expect(waitForFleetAFPrometheusRule(ctx, "FleetReplayGrounding", kinfra.RuleStateFiring)).To(Succeed())
@@ -148,9 +147,8 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 			"the replay path needs a live IS with a KA correlation after the decision turn. IS dump: %v", isDump)
 
 		By("Diagnostic: probe the replay data layer exactly as production would use it")
-		diagnostics := fleetReplayDataLayerProbe(ctx, isDump)
-		GinkgoWriter.Println("replay data-layer probe: " + diagnostics)
-		replayDiagnostics = diagnostics
+		replayDiagnostics := fleetReplayDataLayerProbe(ctx, isDump)
+		GinkgoWriter.Println("replay data-layer probe: " + replayDiagnostics)
 
 		By("The join re-presents the stored findings instead of the empty-content fallback")
 		replayed := false
