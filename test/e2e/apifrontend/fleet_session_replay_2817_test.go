@@ -79,11 +79,29 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		By("Retiring prior non-terminal RRs on this spec's dedicated fixture so it owns a fresh RR")
 		retireFleetAFNonTerminalRRs(ctx, "fleet-replay-e2e", "fleet-replay-target")
 
-		By("First conversation: drive a grounded investigation with stored findings")
+		By("First conversation: ground, then drive the structured decision to decision-pending with stored findings")
 		firstContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-first")
-		groundFleetAFSession(ctx, authToken, "fleet replay investigate", firstContextID)
+		groundFleetAFSession(ctx, authToken, "fleet replay grounding", firstContextID)
+		decisionResp, err := fleetA2AStream(ctx, authToken,
+			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-replay-decision"), firstContextID,
+				"fleet replay decision"))
+		Expect(err).NotTo(HaveOccurred())
+		decisionEvents := readFleetAFEvents(decisionResp)
+		Expect(decisionEvents).NotTo(BeEmpty(), "the decision turn must produce stream events")
+		decisionSeen := false
+		for _, event := range decisionEvents {
+			if event.Artifact != nil && event.Artifact.Metadata != nil && event.Artifact.Metadata["type"] == "decision" {
+				decisionSeen = true
+			}
+		}
+		Expect(decisionSeen).To(BeTrue(), "the first conversation must present the decision (decision-pending, stored findings)")
+		Expect(decisionResp.Body.Close()).To(Succeed())
+		// The structured present leaves the session decision-pending
+		// (input-required): the interactive lease is held and KA stores the
+		// workflow-discovery result for the correlated analysis session
+		// (#2029) — the exact state of the 2026-12-08 RCA failure.
 
-		By("Second conversation: the same deterministic target dedups to the same non-terminal RR")
+		By("Second conversation: a NEW conversation joining the same deterministic, non-terminal RR")
 		secondContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-second")
 		resp, err := fleetA2AStream(ctx, authToken,
 			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-replay-second"), secondContextID,

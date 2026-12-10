@@ -17,26 +17,24 @@ limitations under the License.
 package e2e_test
 
 // E2E-AF-2817-020 (kubernaut#2817, scenario 2): one orchestrated
-// console-shaped journey over the /a2a SSE stream, driven the way the
-// kubernaut-console client drives it — one conversation, investigate ->
-// investigation_summary artifact -> present_decision -> complete_no_action ->
-// terminal — asserting the status-update metadata the console renders
-// (ThinkingPanel types, RR context, decision artifact).
+// console-shaped journey over the /a2a SSE stream — investigate ->
+// investigate-tool-driven findings -> complete_no_action dismiss -> terminal
+// — all on ONE conversation, bound to the RR it requested, closing it
+// honestly. This spec owns the journey's END: the console's "no action
+// needed" dismiss closing the remediation terminal-state through the same
+// conversation that opened it. The console contract metadata pins
+// (ThinkingPanel types, banner keys, summary DataPart schema) are owned by
+// the fleet-lane specs E2E-AF-2817-030..032 against the real emitters; the
+// complete_no_action dismiss/escalate tool behaviors themselves are pinned
+// by E2E-KA-1418-001/002. What none of those pin: the multi-turn
+// same-conversation close on the A2A SSE channel the console drives.
 //
-// Contract authority: kubernaut-console e2e/live/contract-compliance.spec.ts
-// and docs/integration-guide.md (exact wire keys asserted here). Pieces of
-// this journey exist across a2a_test.go (T04), interactive_wiring_e2e_test.go
-// (E2E-KA-1418-001/002) and mcp_fullpath_test.go; this spec chains them in
-// ONE conversation and pins the console-visible metadata.
-//
-// Business requirements: BR-API-023 (signal_name on the summary artifact),
-// BR-INTERACTIVE-004 (journey on one session), BR-AUDIT-005 (AU-2/AU-3
-// structured artifact + attribution), SI-10 (prompt is user input, validated
-// on the wire). SOC2: CC7.2.
+// Business requirements: BR-API-023, BR-INTERACTIVE-004 (journey on one
+// session), BR-AUDIT-005 (AU-2/AU-3 structured artifact + attribution),
+// SI-10 (prompt is user input, validated on the wire). SOC2: CC7.2.
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -44,6 +42,10 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
 var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e", "a2e2e", "2817"), func() {
@@ -74,18 +76,18 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 			"A2A endpoint must be available — mock-LLM Gemini endpoint is required for E2E")
 	})
 
-	It("E2E-AF-2817-020: investigate -> investigation_summary -> present_decision -> complete_no_action -> terminal in one console-shaped SSE conversation", NodeTimeout(4*time.Minute), func(_ SpecContext) {
+	It("E2E-AF-2817-020: investigate -> complete_no_action dismiss closes the remediation terminal on one console-shaped SSE conversation", NodeTimeout(5*time.Minute), func(_ SpecContext) {
 		const contextID = "ctx-2817-journey"
 		rrName := fmt.Sprintf("rr-2817-journey-%d", time.Now().UnixNano())
 		Expect(createRR("kubernaut-system", rrName, "web-2817-journey")).To(Succeed())
 		DeferCleanup(func() { deleteRR("kubernaut-system", rrName) })
 
-		By("Turn 1: console-style investigate + present-decision request on one SSE stream")
+		By("Turn 1: console-style investigate request on one SSE stream")
 		turn1Ctx, turn1Cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer turn1Cancel()
 		resp, err := consoleJourneyStream(turn1Ctx, sreToken,
 			"2817-turn-1", contextID,
-			fmt.Sprintf("start investigation on rr_id %s, then present remediation options to the user", rrName))
+			fmt.Sprintf("start investigation on rr_id %s", rrName))
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = resp.Body.Close() }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
@@ -103,122 +105,28 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 			Expect(event.ContextID).To(Equal(contextID),
 				"AC-4: every event must belong to the SAME conversation that requested the investigation")
 		}
-
-		By("Console contract row 1: a ThinkingPanel-visible typed status event reaches the client mid-journey")
-		seenThinkingType := false
+		// The investigation turn must bind this conversation to the RR it
+		// asked for: rr_id surfaces either on status-event metadata or on an
+		// artifact's metadata once the RR context is set (#1423).
+		bound := false
 		for _, event := range turn1 {
-			if event.Kind != statusUpdate || event.Metadata == nil {
-				continue
-			}
-			if t, _ := event.Metadata["type"].(string); consoleThinkingPanelTypes[t] {
-				seenThinkingType = true
-			}
-		}
-		Expect(seenThinkingType).To(BeTrue(),
-			"the console ThinkingPanel only mounts entries for type in {preflight, reasoning, tool_call, output, status}")
-
-		By("Console contract row 2: RR context metadata on status events populates the banner")
-		rrID, namespace, target, clusterID, alertName := "", "", "", "", ""
-		for _, event := range turn1 {
-			if event.Kind != statusUpdate || event.Metadata == nil {
-				continue
-			}
-			if id, _ := event.Metadata["rr_id"].(string); id != "" {
-				rrID = id
-			}
-			if ns, _ := event.Metadata["namespace"].(string); ns != "" {
-				namespace = ns
-			}
-			if t, _ := event.Metadata["target"].(string); t != "" {
-				target = t
-			}
-			if c, _ := event.Metadata["cluster_id"].(string); c != "" {
-				clusterID = c
-			}
-			if a, _ := event.Metadata["alert_name"].(string); a != "" {
-				alertName = a
-			}
-		}
-		if rrID == "" {
-			for _, event := range turn1 {
-				if event.Artifact == nil || event.Artifact.Metadata == nil {
+			for _, meta := range []map[string]any{event.Metadata, artifactMetaOf(event)} {
+				if meta == nil {
 					continue
 				}
-				if id, _ := event.Artifact.Metadata["rr_id"].(string); id != "" {
-					rrID = id
-				}
-				if c, _ := event.Artifact.Metadata["cluster_id"].(string); c != "" {
-					clusterID = c
+				if id, _ := meta["rr_id"].(string); id == rrName {
+					bound = true
 				}
 			}
-		}
-		Expect(rrID).To(Equal(rrName),
-			"the banner's rr_id must bind this conversation to the RR it requested (kubernaut-console renders it per-run)")
-		if namespace != "" || target != "" || clusterID != "" || alertName != "" {
-			Expect(namespace).NotTo(BeEmpty(), "console falls back namespace->target_namespace; a present banner must carry namespace")
-			Expect(target).NotTo(BeEmpty(), "console renders resource from target as kind/name")
-		}
-
-		By("Turn 1 outcome: the investigation_summary artifact carries the console-parsed schema")
-		var summaryData map[string]any
-		for _, event := range turn1 {
-			if event.Kind != artifactUpdate || event.Artifact == nil {
+			if event.Kind != statusUpdate {
 				continue
 			}
-			if event.Artifact.Metadata == nil ||
-				event.Artifact.Metadata["schema"] != investigationSummarySchema ||
-				event.Artifact.Metadata["schema_version"] != investigationSummarySchemaVersion {
-				continue
-			}
-			var rendered bool
-			for _, part := range event.Artifact.Parts {
-				if len(part.Data) == 0 {
-					continue
-				}
-				var data map[string]any
-				if err := json.Unmarshal(part.Data, &data); err != nil {
-					continue
-				}
-				summaryData = data
-				rendered = true
-				break
-			}
-			if rendered {
-				break
+			if id, _ := event.Metadata["rr_id"].(string); id == rrName {
+				bound = true
 			}
 		}
-		if summaryData != nil {
-			for _, key := range []string{"session_id", "summary"} {
-				Expect(summaryData).To(HaveKey(key), "console schema: %s is required", key)
-			}
-			if rca, ok := summaryData["rca"].(map[string]any); ok {
-				for _, key := range []string{"summary", "root_cause", "causal_chain"} {
-					Expect(rca).To(HaveKey(key), "console schema: rca.%s is required", key)
-				}
-				if conf, ok := rca["confidence"].(float64); ok {
-					Expect(conf).To(BeNumerically(">=", 0), "console contract: RCA confidence is a raw 0-1 decimal")
-					Expect(conf).To(BeNumerically("<=", 1), "console contract: RCA confidence is a raw 0-1 decimal")
-				}
-			}
-			if options, ok := summaryData["options"].([]any); ok && len(options) > 0 {
-				first, _ := options[0].(map[string]any)
-				if first != nil {
-					for _, key := range []string{"workflow_id", "name", "description", "risk", "recommended"} {
-						Expect(first).To(HaveKey(key), "console schema: options[].%s is required", key)
-					}
-				}
-			}
-		}
-
-		By("Turn 1 outcome: present_decision surfaced the decision (input-required for a long-running presentation)")
-		turn1State := ""
-		for _, event := range turn1 {
-			if event.Status != nil && event.Status.State != "" {
-				turn1State = event.Status.State
-			}
-		}
-		Expect(turn1State).To(BeElementOf("input-required", completed, "working", failed),
-			"the mock-LLM journey must close turn 1 with a defined task state")
+		Expect(bound).To(BeTrue(),
+			"the conversation must be bound to the RR it requested via status/artifact rr_id metadata (#1423)")
 
 		By("Turn 2: console-style dismiss drives complete_no_action to a terminal outcome")
 		turn2Ctx, turn2Cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -249,5 +157,15 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		case <-turn2Ctx.Done():
 			Fail("the dismiss turn did not close within the timeout")
 		}
+
+		By("The remediation reaches its terminal state on the same conversation's RR")
+		rr := &remediationv1alpha1.RemediationRequest{}
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(context.Background(), client.ObjectKey{
+				Namespace: "kubernaut-system", Name: rrName,
+			}, rr)).To(Succeed())
+			g.Expect(tools.IsTerminalPhase(string(rr.Status.OverallPhase))).To(BeTrue(),
+				"the dismiss turn must terminal-close the RR; got phase %s", rr.Status.OverallPhase)
+		}, 2*time.Minute, 5*time.Second).Should(Succeed())
 	})
 })

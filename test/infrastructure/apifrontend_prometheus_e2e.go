@@ -647,7 +647,7 @@ groups:
           name: fleet-replay-target
         annotations:
           summary: "Synthetic grounding alert for the #2817 session-join replay journey (dedicated target -- multi-process lane contention fix)"
-      - alert: FleetConsoleMetaGrounding
+      - alert: FleetConsoleMetaGrounding1
         expr: vector(1) > 0
         for: 0s
         labels:
@@ -657,9 +657,35 @@ groups:
           route_skip_gateway: "true"
           namespace: fleet-console-meta-e2e
           kind: Pod
-          name: fleet-console-meta-target
+          name: fleet-console-meta-target-1
         annotations:
-          summary: "Synthetic grounding alert for the #2817 console contract metadata specs (dedicated target -- multi-process lane contention fix)"
+          summary: "Synthetic grounding alert for the #2817 console contract metadata spec 030 (dedicated per-spec target -- sibling Its can run in different ginkgo processes)"
+      - alert: FleetConsoleMetaGrounding2
+        expr: vector(1) > 0
+        for: 0s
+        labels:
+          severity: warning
+          source: prometheus
+          cluster: "__HUB_CLUSTER_ID__"
+          route_skip_gateway: "true"
+          namespace: fleet-console-meta-e2e
+          kind: Pod
+          name: fleet-console-meta-target-2
+        annotations:
+          summary: "Synthetic grounding alert for the #2817 console contract metadata spec 031 (dedicated per-spec target)"
+      - alert: FleetConsoleMetaGrounding3
+        expr: vector(1) > 0
+        for: 0s
+        labels:
+          severity: warning
+          source: prometheus
+          cluster: "__HUB_CLUSTER_ID__"
+          route_skip_gateway: "true"
+          namespace: fleet-console-meta-e2e
+          kind: Pod
+          name: fleet-console-meta-target-3
+        annotations:
+          summary: "Synthetic grounding alert for the #2817 console contract metadata spec 032 (dedicated per-spec target)"
       - alert: FleetUnregisteredClusterGrounding
         expr: vector(1) > 0
         for: 0s
