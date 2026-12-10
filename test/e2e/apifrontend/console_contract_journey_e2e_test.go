@@ -37,6 +37,7 @@ package e2e_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -108,7 +109,8 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 			}
 		}
 		Expect(boundRRID).NotTo(BeEmpty(),
-			"the console's opening request must receive its RR's rr_id on the wire via #1423 RRContext metadata")
+			"the console's opening request must receive its RR's rr_id on the wire via #1423 RRContext metadata. "+
+				"Turn-1 events: %v", consoleJourneyEventDump(turn1))
 
 		By("Turn 2: a follow-up message on the SAME conversation keeps the session continuous")
 		turn2Ctx, turn2Cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -137,3 +139,27 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		}
 	})
 })
+
+// consoleJourneyEventDump renders each event's kind/metadata/status text for
+// failure-message triage (#2817-020: a local-lane rr_id gap could be a real
+// #1423 console-banner finding, so the dump shows exactly what streamed).
+func consoleJourneyEventDump(events []a2aSSEEvent) []string {
+	dump := make([]string, 0, len(events))
+	for _, event := range events {
+		text := ""
+		if event.Status != nil && event.Status.Message != nil {
+			for _, part := range event.Status.Message.Parts {
+				text += part.Text
+			}
+		}
+		dump = append(dump, fmt.Sprintf("kind=%s task=%s meta=%v state=%s text=%q",
+			event.Kind, event.TaskID, event.Metadata,
+			func() string {
+				if event.Status == nil {
+					return ""
+				}
+				return event.Status.State
+			}(), text))
+	}
+	return dump
+}
