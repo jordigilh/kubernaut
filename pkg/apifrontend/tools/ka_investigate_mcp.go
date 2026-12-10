@@ -263,12 +263,14 @@ type InvestigateMCPResult struct {
 	// AmbiguityReason/CandidateAPIGroups classify the ambiguity (#2658).
 	AmbiguityReason    string   `json:"ambiguity_reason,omitempty"`
 	CandidateAPIGroups []string `json:"candidate_api_groups,omitempty"`
-	// Replay marks a #2817 session-join replay: this result re-presents
-	// another driver's STORED findings for the same RR, fetched via the
-	// KAResultReader seam. The joining conversation has no live RCA,
-	// discovery or options of its own; the #2047 grounding guard
-	// (phase_guard.go) reads this to keep the model from fabricating
-	// workflow options it never saw.
+	// Replay marks a #2817 same-user reconnection handback: this result
+	// re-acquired the CALLER's own still-active decision-pending session
+	// via KA's reconnect action (BR-INTERACTIVE-010). The handback carries
+	// no content by design — the findings live in the reconnected live
+	// session — so the #2047 grounding chain (phase_guard.go) reads this
+	// to arm the discover-side writer: present_decision grounds only after
+	// a successful kubernaut_discover_workflows run on the reconnected
+	// session, keeping early presentation blank (round-5 review B1).
 	Replay bool `json:"replay,omitempty"`
 	// AlignmentVerdict carries KA's #1096 shadow-agent full-context grounding
 	// review verdict for this investigation, when ai.alignmentCheck is

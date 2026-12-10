@@ -13,10 +13,12 @@ kubernaut-console client:
 
 1. **Session-join replay**: a new conversation joining an already-active
    interactive session on a deterministic non-terminal RR receives the
-   session's existing investigation_summary + decision re-presented, not the
-   "No investigation content is available" fallback. This is a production
-   behavior change (approved design: AF-side REST replay via the existing
-   `pkg/apifrontend/ka/rest_client.go`, no KA changes).
+   same-user reconnect handback (KA's own reconnect action,
+   BR-INTERACTIVE-010) instead of the "No investigation content is
+   available" fallback. The handback carries no content; the joining
+   conversation picks up the live session and re-presents by re-running
+   discovery/presentation on it. Production change, no KA changes (the
+   superseded data-source designs' record lives in §1.3).
 2. **One orchestrated console-shaped SSE journey** (local AF lane): single
    stream driving investigate -> investigation_summary artifact ->
    present_decision -> complete_no_action OR approve -> terminal, asserting
@@ -86,7 +88,7 @@ decision-expired result flows through the Completed transition.
 | E2E-AF-2817-031 | E2E (fleet) | A typed status event in the console ThinkingPanel set reaches the client mid-journey | SI-10 | same |
 | E2E-AF-2817-032 | E2E (fleet) | The investigation_summary DataPart carries the wire schema — signal_name on the grounding artifact (BR-API-023); decision artifact: session_id/summary/rca (RCAData shape) /options (WorkflowOption keys) + the type=decision event; the decision artifact's server-owned signal_name drop asserted | AU-3, SI-10 | same |
 
-Coverage note: UT tier covers 7/7 defined business scenarios for the handback + grounding-gate interaction (100% of critical); wiring is per-design inherent — the handback runs over the SAME MCPClient the investigate dispatch already threads (both A2A and bridge paths), and the retired data-source ITs (004/009) were removed with the seam they proved.
+Coverage note: UT tier covers 9/9 defined business scenarios for the handback + grounding-gate interaction (UT-001..004, 005..008, 011); wiring is per-design inherent — the handback runs over the SAME MCPClient the investigate dispatch already threads (both A2A and bridge paths), and the retired data-source ITs (004/009) were removed with the seam they proved.
 
 ## 4. TDD phases
 

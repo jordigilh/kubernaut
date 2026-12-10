@@ -27,7 +27,7 @@ package e2e_test
 // console time out at 300s. The handback re-opens the live session; the
 // joining conversation re-presents by re-running discovery on it.
 //
-// The unit tiers (UT-AF-2817-001..003 in tools; UT-AF-2817-005..008 in
+// The unit tiers (UT-AF-2817-001..004 in tools; UT-AF-2817-005..008 in
 // agent) prove the handback mechanics and the grounding-gate interaction;
 // this spec proves the live fleet journey end to end: real triager/dedup
 // resolving the deterministic non-terminal RR, real KA status probe
@@ -81,7 +81,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		By("Retiring prior non-terminal RRs on this spec's dedicated fixture so it owns a fresh RR")
 		retireFleetAFNonTerminalRRs(ctx, "fleet-replay-e2e", "fleet-replay-target")
 
-		By("First conversation: ground, then drive the structured decision to decision-pending with stored findings")
+		By("First conversation: ground, then drive the structured decision to decision-pending")
 		firstContextID := fleetAFUniqueTaskID("ctx-fleet-af-replay-first")
 		groundFleetAFSession(ctx, authToken, "fleet replay grounding", firstContextID)
 		decisionResp, err := fleetA2AStream(ctx, authToken,
@@ -96,7 +96,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 				decisionSeen = true
 			}
 		}
-		Expect(decisionSeen).To(BeTrue(), "the first conversation must present the decision (decision-pending, stored findings)")
+		Expect(decisionSeen).To(BeTrue(), "the first conversation must present the decision (decision-pending, lease held)")
 		Expect(decisionResp.Body.Close()).To(Succeed())
 		// The structured present leaves the session decision-pending
 		// (input-required) with the interactive lease held — the exact
@@ -114,7 +114,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 
 		events := readFleetAFEvents(resp)
 
-		By("The join re-presents the stored findings instead of the empty-content fallback")
+		By("The join receives the reconnect handback instead of the empty-content fallback")
 		replayed := false
 		fallback := false
 		joinStatusTexts := make([]string, 0, len(events))
@@ -136,9 +136,10 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		Expect(fallback).To(BeFalse(),
 			"the 2026-12-08 RCA failure: a joining conversation must not receive the empty-content fallback")
 		Expect(replayed).To(BeTrue(),
-			"the join must receive the stored findings re-presented: the first conversation produced a grounded "+
-				"investigation with stored results and its interactive lease is held, so rejectKnownActiveSession "+
-				"must take the session_replay path (never a silent fresh start or guidance-only). "+
+			"the join must receive the reconnect handback marker: the first conversation produced a grounded "+
+				"investigation and holds the interactive lease, so rejectKnownActiveSession must take the "+
+				"session_replay handback for this same user (never a silent fresh start or the bare "+
+				"empty-content fallback). "+
 				"Join-stream status texts: %v", joinStatusTexts)
 	})
 })
