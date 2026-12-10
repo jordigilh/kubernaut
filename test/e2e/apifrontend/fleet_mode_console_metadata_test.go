@@ -59,10 +59,6 @@ var consoleThinkingPanelTypes = map[string]bool{
 	"status":    true,
 }
 
-// investigationSummarySchemaVersion pins the console-parsed summary artifact
-// schema version.
-const investigationSummarySchemaVersion = "1.0"
-
 var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label("e2e", "fleet-mode-af", "issue-2817"), func() {
 	var authToken string
 
@@ -173,6 +169,8 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			if summary != nil || !fleetAFHasInvestigationSummary(event) {
 				continue
 			}
+			Expect(event.Artifact.Metadata["schema_version"]).To(Equal("1.0"),
+				"console row 3: the summary artifact pins its schema version on the wire")
 			for _, part := range event.Artifact.Parts {
 				if len(part.Data) == 0 {
 					continue
