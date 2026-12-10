@@ -43,8 +43,11 @@ package e2e_test
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -74,6 +77,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 	It("E2E-AF-2817-010: a second conversation joining a decision-pending investigation receives the stored findings replayed", func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 		defer cancel()
+		replayDiagnostics := "not captured"
 
 		By("Waiting for this spec's dedicated grounding rule to fire")
 		Expect(waitForFleetAFPrometheusRule(ctx, "FleetReplayGrounding", kinfra.RuleStateFiring)).To(Succeed())
@@ -123,6 +127,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		var isList investigationsessionv1alpha1.InvestigationSessionList
 		Expect(fleetAFK8sClient.List(ctx, &isList, client.InNamespace(e2eNamespace))).To(Succeed())
 		correlated := 0
+		probeCorrelationID := ""
 		isDump := make([]string, 0, len(isList.Items))
 		for i := range isList.Items {
 			is := &isList.Items[i]
@@ -134,10 +139,18 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCancelled &&
 				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseFailed {
 				correlated++
+				if probeCorrelationID == "" {
+					probeCorrelationID = is.Status.KACorrelationID
+				}
 			}
 		}
 		Expect(correlated).To(BeNumerically(">", 0),
 			"the replay path needs a live IS with a KA correlation after the decision turn. IS dump: %v", isDump)
+
+		By("Diagnostic: probe the replay data layer exactly as production would use it")
+		diagnostics := fleetReplayDataLayerProbe(ctx, isDump)
+		GinkgoWriter.Println("replay data-layer probe: " + diagnostics)
+		replayDiagnostics = diagnostics
 
 		By("The join re-presents the stored findings instead of the empty-content fallback")
 		replayed := false
@@ -164,7 +177,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 			"the join must receive the stored findings re-presented: the first conversation produced a grounded "+
 				"investigation with stored results and its interactive lease is held, so rejectKnownActiveSession "+
 				"must take the session_replay path (never a silent fresh start or guidance-only). "+
-				"Join-stream status texts: %v", joinStatusTexts)
+				"Join-stream status texts: %v. Data-layer diagnostics: %s", joinStatusTexts, replayDiagnostics)
 	})
 })
 
@@ -188,6 +201,101 @@ func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName stri
 			Expect(fleetAFK8sClient.Delete(ctx, rr)).To(Succeed())
 		}
 	}
+}
+
+// fleetReplayDataLayerProbe reproduces the production replay data path from
+// the test process: read the deployed AF's actual agent.kaBaseURL, mint the
+// AF service-account JWT with the audience AF uses, port-forward KA's TLS
+// port, and GET the correlated session's /status and /result. The returned
+// string is diagnostic only (baked into failure messages); network or tool
+// failures degrade to an explanatory line, never a spec failure (#2817
+// instrumented-run evidence).
+func fleetReplayDataLayerProbe(ctx context.Context, isDump []string) string {
+	kubectl := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", fleetAFKubeconfigPath}, args...)...)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "IS dump: %v\n", isDump)
+
+	cfgOut, err := kubectl("-n", "kubernaut-system", "get", "configmap", "apifrontend-config",
+		"-o", "jsonpath={.data.config\\.yaml}")
+	if err != nil {
+		fmt.Fprintf(&b, "AF config read failed: %v (%s)\n", err, firstLine(cfgOut))
+		return b.String()
+	}
+	for _, line := range strings.Split(cfgOut, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "kaBaseURL") || strings.HasPrefix(t, "kaMCPEndpoint") ||
+			strings.HasPrefix(t, "kaBearerTokenFile") || strings.Contains(t, "namespace:") {
+			b.WriteString(t + "\n")
+		}
+	}
+
+	tokenOut, err := kubectl("-n", "kubernaut-system", "create", "token", "apifrontend",
+		"--audience=kubernaut-apifrontend")
+	if err != nil {
+		fmt.Fprintf(&b, "token mint failed: %v (%s)\n", err, firstLine(tokenOut))
+		return b.String()
+	}
+	token := strings.TrimSpace(tokenOut)
+
+	pfCtx, pfCancel := context.WithCancel(ctx)
+	defer pfCancel()
+	pf := exec.CommandContext(pfCtx, "kubectl", "--kubeconfig", fleetAFKubeconfigPath,
+		"-n", "kubernaut-system", "port-forward", "service/kubernaut-agent", "18443:8443")
+	_ = pf.Start()
+	time.Sleep(3 * time.Second)
+
+	client := &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			//nolint:gosec // diagnostic probe against a test-cluster self-signed cert
+			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		},
+	}
+	probe := func(path string) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+			"https://127.0.0.1:18443/api/v1/incident/session/"+pickCorrelation(isDump)+path, nil)
+		if err != nil {
+			fmt.Fprintf(&b, "probe build failed: %v\n", err)
+			return
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			fmt.Fprintf(&b, "GET %s failed: %v\n", path, err)
+			return
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		fmt.Fprintf(&b, "GET %s -> %d: %s\n", path, resp.StatusCode, string(body))
+	}
+	probe("")
+	probe("/result")
+	return b.String()
+}
+
+// pickCorrelation extracts the first non-empty KA correlation id from the
+// 010 precondition's IS dump lines (corr="...").
+func pickCorrelation(isDump []string) string {
+	for _, d := range isDump {
+		if i := strings.Index(d, `corr="`); i >= 0 {
+			rest := d[i+len(`corr="`):]
+			if j := strings.Index(rest, `"`); j > 0 {
+				return rest[:j]
+			}
+		}
+	}
+	return ""
+}
+
+func firstLine(s string) string {
+	if i := strings.Index(s, "\n"); i > 0 {
+		return s[:i]
+	}
+	return s
 }
 
 func statusTextOf(event a2aSSEEvent) string {
