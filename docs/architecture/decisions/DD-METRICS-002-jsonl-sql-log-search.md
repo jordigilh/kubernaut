@@ -2,7 +2,7 @@
 
 **Status**: ✅ Approved (2026-12-10, project owner)
 **Decision Date**: 2026-12-10
-**Version**: 1.4
+**Version**: 1.5
 **Confidence**: 88%
 **Deciders**: Kubernaut Architecture Team / project owner (pending final approval)
 **Applies To**: All Kubernaut services' logging output; shared logging configuration (`pkg/log/logger.go`, `internal/config/logging.go`); operations/forensics tooling
@@ -35,6 +35,7 @@
 | 1.3 | 2026-12-10 | Kubernaut agent | Review 3 (adversarial) fixes + owner decisions: dropped `attrs` nesting (flat schema; `attrs` would have required a custom zap encoder and hides drift instead of fixing it, contra Decision Driver 4); corrected construction-path enumeration (7 `ctrl.SetLogger` sites; FMC `zap.NewProduction()` is a separate mechanism with epoch-float `ts`; apifrontend bootstrap loggers); `ts`→`timestamp` reclassified as CONFORMANCE to LOG_CORRELATION_ID_STANDARD (it already mandates `timestamp`); LOGGING_STANDARD.md added to the standards updated; security-event AU-2 retention carve-out (logs are compliance records for deny/outage paths); fixed showcase query (explicit columns, correct `rem` prefix); BR-LOG-009 cited for collection; corrected "JSON comes from `LoggingConfig.Format`" claim; `service` via zap `NameKey`; console-format exemption; test-ID family per `UT-LOG-{issue}-NNN` convention |
 | 1.4 | 2026-12-10 | Kubernaut agent | Round 4 delta review: pinned showcase-query column type corrected `TIMESTAMP`→`TIMESTAMPTZ` (RFC 3339 UTC values must not go through a session-timezone cast); reviewer confirmed all round-3 resolutions verified, no other findings |
 | 1.4 (approved) | 2026-12-10 | Project owner | Approved via 4-round bounded review loop; owner decisions: schema normalization kept in-DD, backwards compatibility waived, `attrs` nesting rejected |
+| 1.5 | 2026-12-10 | Project owner / Kubernaut agent | Post-approval amendment (owner decision, recorded on #2820 before being folded into this DD): canonical `correlation_id` value = `RemediationRequest.Name` (aligns with the audit channel, enables per-RR cross-service queries); gateway-minted `req-` ID preserved as optional `request_id` field; LOG_CORRELATION_ID_STANDARD value-semantics amendment + `kubernaut.ai`/`.io` label-spelling fix added to the same-change standards update; Divergence section documents the key-spelling and value-regime defects; Validation §2 strengthened to require all journey services to return for one RR name |
 
 ---
 
@@ -53,7 +54,7 @@ Today's zap output does not yet match the schema this DD mandates:
 
 - Current field names: `ts` (via `TimeKey = "ts"` in `pkg/log/logger.go:294`; `logger` via zap `NameKey`; `caller`), `msg` (zap default `MessageKey`), `level`.
 - **FleetMetadataCache is a special case**: it uses `zap.NewProduction()` (`cmd/fleetmetadatacache/main.go:733`), whose `ts` is an epoch float, not RFC 3339 — a documented divergence (`pkg/log/logger.go:271-278`).
-- `correlation_id` is present only where a call site explicitly adds it.
+- `correlation_id` is present only where a call site explicitly adds it. Two additional live defects (found post-approval, amended here): the **key spelling differs per service** (`correlation_id` in KA vs `correlationID` in RO, `remediation_approval_request.go:174`), and the **value regime is split** — Gateway logs its minted `req-…` ID per LOG_CORRELATION_ID_STANDARD while downstream audit correlation uses `RemediationRequest.Name` per DD-AUDIT-CORRELATION-002; neither ID alone queries the whole journey.
 - There is no `schema_version` field today. `service`/`logger` is present only where a service name is set via `Options.ServiceName` (`WithName`, `pkg/log/logger.go:146-147`).
 
 Consequently, schema conformance **is a code change** — see Implementation Details for the four distinct logger-construction mechanisms.
@@ -172,9 +173,10 @@ This DD couples two tightly related changes, both approved by the owner on 2026-
 | `timestamp` | string, RFC 3339 UTC | **conformance**: LOG_CORRELATION_ID_STANDARD §Standard Log Format (line 465) already mandates `timestamp`; today's `ts` key violates it. FMC's epoch-float `ts` is normalized here too |
 | `level` | string | `debug`/`info`/`warn`/`error` lowercase |
 | `service` | string | **already nearly free**: setting `NameKey = "service"` maps the existing `Options.ServiceName`/`WithName` value (`pkg/log/logger.go:146-147`) to this key — no per-call-site stamping needed |
-| `correlation_id` | string | target: on every line per LOG_CORRELATION_ID_STANDARD; today call-site-dependent — closing that gap is in scope; nullable only for startup/shutdown lines |
+| `correlation_id` | string | **canonical value: `RemediationRequest.Name`** (owner decision, 2026-12-10) — aligns the log channel with the audit channel's reconstruction key per DD-AUDIT-CORRELATION-002; Gateway stamps it once it creates the RemediationRequest; target: on every line, today call-site-dependent — closing that gap is in scope; nullable only for startup/shutdown lines |
 | `message` | string | renames zap's `msg`; **amends** LOG_CORRELATION_ID_STANDARD §Standard Log Format (line 461-474) |
 | `schema_version` | string | `"1"`; backed by BR-LOG-004 as the mechanism declaring/detecting a consistent schema |
+| `request_id` | string, optional | the Gateway-minted ID from LOG_CORRELATION_ID_STANDARD (`req-YYYY-MM-DD-xxxxxx`), preserved as a second standard field so signal-level correlation is not lost; present where a gateway-minted ID exists (Gateway pre-creation lines carry it without `correlation_id`) |
 
 Extra top-level fields are **permitted** (LOGGING_STANDARD.md mandates operational top-level fields such as `namespace`, `component`, `operation`, `path`, `method`, `status_code`, `duration`); SQL recipes pin only the mandatory columns above. Promotion of a new field to mandatory = schema change = `schema_version` bump + DD update. `attrs` nesting was considered and rejected (see Decision).
 
@@ -187,7 +189,7 @@ Extra top-level fields are **permitted** (LOGGING_STANDARD.md mandates operation
 All four mechanisms are key-name configuration changes (`zapcore.EncoderConfig` exposes the key names); no custom encoder is needed because `attrs` was dropped.
 
 **Standards updated in the same change (version bumps):**
-- **LOG_CORRELATION_ID_STANDARD.md** — `ts`→`timestamp` is *conformance* (it already mandates `timestamp` at line 465 and `service` at 467); `msg`→`message` is a genuine amendment to §Standard Log Format (lines 461-474).
+- **LOG_CORRELATION_ID_STANDARD.md** — `ts`→`timestamp` is *conformance* (it already mandates `timestamp` at line 465 and `service` at 467); `msg`→`message` is a genuine amendment to §Standard Log Format (lines 461-474). **This DD additionally amends its value semantics**: the canonical `correlation_id` value is `RemediationRequest.Name` (aligning with DD-AUDIT-CORRELATION-002 and enabling per-RR cross-service queries); the standard's gateway-minted `req-` ID moves to the optional `request_id` field. Also fix its label-spelling divergence: code uses `kubernaut.ai/correlation-id` (`pkg/datastorage/reconstruction/builder.go:42`), the standard writes `kubernaut.io/correlation-id` (line 250).
 - **LOGGING_STANDARD.md** — update its example `LoggingConfig` (stale: shows no `Format` field; the real struct has it at `internal/config/logging.go:19`), the `msg`/`ts` spellings, and align its operational top-level field list with this schema. Its approved status and top-level-field approach are compatible — no conflict once `attrs` is dropped.
 
 **Blast radius (concomitant test/doc updates so the implementing issue doesn't discover them mid-TDD):**
@@ -251,7 +253,7 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 ## Validation Strategy
 
 1. **Schema conformance UTs**: per-service Ginkgo UTs asserting emitted JSON lines carry the six mandatory fields with correct types (console-format output exempt, KA only). Test Scenario IDs per the project convention `UT-LOG-{issue}-NNN`, assigned in the test plan.
-2. **Ops validation script**: a documented recipe collecting logs from a kind cluster into per-service `.jsonl` files and executing a reference DuckDB query joining two services on a `correlation_id`; success = same event set as a manual grep-based reconstruction.
+2. **Ops validation script**: a documented recipe collecting logs from a kind cluster into per-service `.jsonl` files and executing a reference DuckDB query filtering by one `correlation_id` (RR name); success = lines from every participating service in the journey (Gateway, SP, RO, AIAnalysis, WFE, NT, EM, KA, DS) return in a coherent timeline, matching a manual grep-based reconstruction.
 3. **Audit-boundary check**: the SOC2 CC7.2 reconstruction test (BR-AUDIT-005) must keep passing using audit traces only.
 4. **security_event retention test**: each collection recipe must prove `security_event` lines are either excluded from the collected set or retained/enriched at the AU-11 floor — a recipe that drops them at day-level retention fails validation.
 
@@ -280,5 +282,5 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 
 ---
 
-**Document Version**: 1.4
+**Document Version**: 1.5
 **Last Updated**: 2026-12-10
