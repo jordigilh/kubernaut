@@ -38,7 +38,7 @@ investigation_summary DataPart + wire schema grounding
 stabilization_window / approval_request_name / ea_phase (UT-AF-1460-006,
 UT-AF-1959-001/002, UT-AF-1426/1403).
 
-### 1.3 Design decision (approved 2026-12-09)
+### 1.3 Design decision (superseded 2026-12-10: same-user reconnect handback)
 
 `rejectKnownActiveSession` (`pkg/apifrontend/tools/ka_investigate_mcp.go` `rejectKnownActiveSession` (join preflight) and `startKAInvestigation` (race barrier))
 adds an AF-side replay attempt before returning session_active guidance:

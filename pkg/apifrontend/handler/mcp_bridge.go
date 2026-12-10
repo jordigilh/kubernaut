@@ -105,12 +105,6 @@ type MCPBridgeConfig struct {
 	// ClusterLister names known fleet clusters for the unattributed-refusal
 	// message (#2362). Nil-safe: a nil lister preserves the legacy message.
 	ClusterLister tools.ClusterLister
-	// KAResultReader is the #2817 session-join replay seam over the KA REST
-	// client: a joining conversation on an active session re-presents KA's
-	// stored findings instead of an empty-content fallback. The production
-	// wiring passes backendDeps.KAClient. Nil keeps the legacy session_active
-	// guidance.
-	KAResultReader tools.KAResultReader
 }
 
 // MCPBridgeMetrics holds Prometheus collectors specific to MCP bridge operations.
@@ -270,7 +264,6 @@ func registerInvestigationTool(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semap
 				Triager:        cfg.Triager,
 				ScopeChecker:   cfg.ScopeChecker,
 				ClusterLister:  cfg.ClusterLister,
-				KAResultReader: cfg.KAResultReader,
 			}, args, false, "")
 		})
 }

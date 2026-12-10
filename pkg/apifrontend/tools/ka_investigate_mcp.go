@@ -33,7 +33,6 @@ import (
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	aiav1alpha1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
-	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
@@ -41,7 +40,6 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/validate"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
@@ -348,19 +346,6 @@ type InvestigateConfig struct {
 	// ClusterLister names known fleet clusters for the unattributed-refusal
 	// message (#2362). Nil-safe: a nil lister preserves the legacy message.
 	ClusterLister ClusterLister
-	// KAResultReader fetches a completed KA investigation-analysis session's
-	// stored result (#2817 session-join replay; #2029 pollable-session
-	// contract). It is satisfied by the production *ka.Client REST client.
-	// Nil disables the replay attempt: a join on an active session then keeps
-	// the legacy #1922 session_active guidance, never a fabricated replay.
-	KAResultReader KAResultReader
-}
-
-// KAResultReader is the minimal seam the #2817 session-join replay path
-// needs over the KA REST client: retrieving the stored investigation result
-// for a pollable investigation-analysis session ID.
-type KAResultReader interface {
-	Result(ctx context.Context, sessionID string) (*ka.IncidentResponse, error)
 }
 
 // HandleInvestigationMCP starts a dedicated MCP investigation session. When a
@@ -849,18 +834,13 @@ func startKAInvestigation(ctx context.Context, cfg *InvestigateConfig, rrID, kaS
 		SessionID: kaSessionID,
 	})
 	if err != nil {
+		// #2817: a caller that slipped past the status preflight (probe
+		// timeout, malformed response) can still hit KA's session_active
+		// race barrier here. Same semantics as the preflight path: a
+		// same-user driver gets the join-replay handback, everyone else the
+		// #1922 guidance; every other error is a genuine start failure.
 		if strings.Contains(err.Error(), "session_active") {
-			driver := extractDriverFromSessionActiveError(err)
-			logger.Info("session_active from KA: returning structured result instead of error",
-				"rr_id", rrID, "driver", driver)
-			// #2817: same join-replay attempt as the preflight rejection
-			// path — a caller that slipped past the status preflight (probe
-			// timeout, malformed response) still deserves the stored
-			// findings when they exist; fail-open to guidance otherwise.
-			if replay := sessionReplayResult(ctx, cfg, rrID, driver); replay != nil {
-				return nil, replay, nil
-			}
-			return nil, sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver), nil
+			return nil, sessionActiveOrReplayResult(ctx, cfg, rrID, rrSeverity, err), nil
 		}
 		return nil, nil, fmt.Errorf("start MCP investigation: %w", err)
 	}
@@ -921,54 +901,49 @@ func rejectKnownActiveSession(ctx context.Context, cfg *InvestigateConfig, rrID,
 	}
 	logr.FromContextOrDiscard(ctx).Info("active interactive session detected before readiness wait",
 		"rr_id", rrID, "driver", driver)
-	// #2817: before handing the joining conversation the status-only guidance,
-	// attempt to re-present the session's already-stored findings (the
-	// console's live lane RCA showed a decision-pending session with real
-	// findings absorbing new joins with an empty-content fallback). Any
-	// failure/absence falls back to the #1922 guidance below — fail-open to
-	// guidance, never to fabrication (AU-3).
-	if replay := sessionReplayResult(ctx, cfg, rrID, driver); replay != nil {
-		return replay, true
+	// #2817 (design pivot, approved 2026-12-10): KA's status action only
+	// reports the driver name when the REQUESTING USER is the driver — an
+	// empty driver with mode=interactive means another user holds the lease.
+	// A non-empty driver is therefore exactly BR-INTERACTIVE-010's allowed
+	// same-user reconnection case surfacing as a new conversation (the
+	// kubernaut-console pattern). Instead of an empty-content summary, hand
+	// the join back the live session through KA's own reconnect action: on
+	// success the reconnected conversation can re-run discover_workflows /
+	// present_decision against the still-pending decision state. Any failure
+	// falls back to the #1922 guidance below (fail-open, never fabrication).
+	if driver != "" {
+		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+			return replay, true
+		}
 	}
 	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver), true
 }
 
-// sessionReplayResult fetches KA's stored result for the RR's investigation
-// session and shapes it as a session_replay InvestigateMCPResult so the ADK
-// model can re-present the existing investigation_summary to the joining
-// conversation (#2817). The stored content is KA's own finding — the #2047
-// grounding gate (investigateHasGroundedContent) treats session_replay
-// as grounded precisely because nothing here is model-authored. Returns nil
-// (keep the legacy session_active guidance) when no reader is configured, no
-// correlated session is resolvable, KA's result fetch fails (e.g. 409 while
-// the analysis session is genuinely still in progress), or the stored result
-// carries no findings.
-func sessionReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, driver string) *InvestigateMCPResult {
+// sameUserReconnectResult performs the #2817 join-replay handback: it
+// invokes KA's MCP reconnect action for the RR and, on success, returns the
+// session_replay result so the joining conversation drives the still-pending
+// decision (discover_workflows / present_decision) instead of reporting
+// nothing. KA's handleReconnect itself authorizes only the active driver
+// (BR-INTERACTIVE-010 same-user reconnection; a different user gets an auth
+// error here and we keep the session_active guidance). Live-lane evidence
+// (2026-12-10) closed the previous data-source designs: the KA REST
+// incident endpoints are retired (404, DD-AA-KA-001) and interactive
+// sessions never create an AgentSession CRD, so the only re-presentation
+// surface is the live session itself.
+func sameUserReconnectResult(ctx context.Context, cfg *InvestigateConfig, rrID, driver string) *InvestigateMCPResult {
 	logger := logr.FromContextOrDiscard(ctx)
-	if cfg == nil || cfg.KAResultReader == nil || cfg.Client == nil || cfg.Namespace == "" {
+	result, err := cfg.MCPClient.InvokeAction(ctx, ka.InvokeActionArgs{
+		RRID:   rrID,
+		Action: "reconnect",
+	})
+	if err != nil || result == nil || result.Status != "reconnected" {
+		logger.Info("session replay: same-user reconnect did not succeed; keeping session_active guidance",
+			"rr_id", rrID, "driver", driver, "error", err)
 		return nil
 	}
 
-	correlationID, err := replayCorrelationID(ctx, cfg, rrID)
-	if err != nil || correlationID == "" {
-		return nil
-	}
-
-	result, err := cfg.KAResultReader.Result(ctx, correlationID)
-	if err != nil || result == nil || strings.TrimSpace(result.Summary) == "" {
-		// Info (not V(1)): this is the one branch a live lane cannot
-		// otherwise distinguish from a WIP session, and silent guidance
-		// degradation is exactly the 2026-12-08 RCA failure mode.
-		logger.Info("session replay: no stored investigation result; keeping session_active guidance",
-			"rr_id", rrID, "correlation_id", correlationID, "error", err)
-		return nil
-	}
-
-	if driver == "" {
-		driver = driverUnknownText
-	}
-	logger.Info("session replay: re-presenting stored investigation findings to joining conversation",
-		"rr_id", rrID, "correlation_id", correlationID, "driver", driver)
+	logger.Info("session replay: reconnected the same user's decision-pending session for the joining conversation",
+		"rr_id", rrID, "driver", driver, "session_id", result.SessionID)
 	// Keep the legacy guidance suffix sentinel phrases ("Do not retry
 	// kubernaut_investigate", "Use kubernaut_get_remediation with rr_id
 	// ..."): E2E-AF-FLEET-2462-004's lease-guidance validator asserts them
@@ -984,82 +959,38 @@ func sessionReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, driv
 		// leave a trace: without this marker on the stream the (stricter)
 		// lease/replay validators treat the follow-on grounded decision
 		// artifacts as synthetic findings.
-		logger.V(1).Info("session replay: guidance/status emission failed; the replay result still returns",
+		logger.Info("session replay: guidance/status emission failed; the replay result still returns",
 			"rr_id", rrID, "error", err)
 	}
 
 	return &InvestigateMCPResult{
-		Status:  statusSessionReplay,
-		RRID:    rrID,
-		Summary: result.Summary,
-		// Replay marks the result as a re-presentation of another driver's
-		// stored findings: the joining conversation has no live RCA,
-		// discovery or options of its own, and the #2047 guard uses this to
-		// prevent the model from fabricating workflow options it never saw
-		// (#2817 review M1).
+		Status:    statusSessionReplay,
+		RRID:      rrID,
+		SessionID: result.SessionID,
+		// Replay marks the result as a same-user reconnection handback: the
+		// joining conversation did not generate fresh RCA content itself. The
+		// reconnected live session is the legitimate source — the model runs
+		// discover_workflows / present_decision against it — so the #2047
+		// guard keeps replay blanking (no live discovery) in place (#2817
+		// review M1), while a genuine re-presented decision flows normally.
 		Replay: true,
 	}
 }
 
-// replayCorrelationID resolves the RR's live investigation-analysis session
-// ID (the #2029 pollable session) from the InvestigationSession CRD, or
-// returns "" when none is resolvable. An error means the same thing to the
-// caller (fail-open to session_active guidance), so both are logged here and
-// collapsed into ("", nil)/("", err).
-func replayCorrelationID(ctx context.Context, cfg *InvestigateConfig, rrID string) (string, error) {
-	logger := logr.FromContextOrDiscard(ctx)
-	correlationID, err := listReplayableCorrelation(ctx, cfg, rrID,
-		crclient.MatchingLabels{session.LabelRRName: rrID})
-	if err != nil {
-		return "", err
-	}
-	if correlationID == "" {
-		// Live-lane evidence (fleet run 2026-12-10): an IS with a KA
-		// correlation can exist yet carry no rr-name label (schema/version
-		// drift, or a creation path that skipped labelling), silently
-		// degrading every join to guidance. Fall back to a spec-ref scan
-		// before giving up — request-scoped cost, only on joins.
-		logger.Info("session replay: no labeled IS match; falling back to spec-ref scan",
-			"rr_id", rrID)
-		correlationID, err = listReplayableCorrelation(ctx, cfg, rrID)
-		if err != nil {
-			return "", err
+// sessionActiveOrReplayResult converts a KA StartInvestigation
+// "session_active" error into the #2817 join result for that state: the
+// same-user handback when KA's error names the caller as the driver, the
+// #1922 guidance otherwise.
+func sessionActiveOrReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, rrSeverity string, startErr error) *InvestigateMCPResult {
+	driver := extractDriverFromSessionActiveError(startErr)
+	logr.FromContextOrDiscard(ctx).Info("session_active from KA: returning structured result instead of error",
+		"rr_id", rrID, "driver", driver)
+	if driver != "" {
+		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+			return replay
 		}
 	}
-	if correlationID == "" {
-		logger.Info("session replay: no correlated investigation session; keeping session_active guidance",
-			"rr_id", rrID)
-	}
-	return correlationID, nil
-}
-
-// listReplayableCorrelation lists ISes with the caller's list options and
-// returns the KA correlation of the first non-terminal match for rrID.
-// options are always namespace-scoped; pass a bare MatchingLabels for the
-// cheap label-first probe and none for the spec-ref fallback.
-func listReplayableCorrelation(ctx context.Context, cfg *InvestigateConfig, rrID string, options ...crclient.ListOption) (string, error) {
-	logger := logr.FromContextOrDiscard(ctx)
-	opts := append([]crclient.ListOption{crclient.InNamespace(cfg.Namespace)}, options...)
-	var sessions isv1alpha1.InvestigationSessionList
-	if err := cfg.Client.List(ctx, &sessions, opts...); err != nil {
-		logger.Info("session replay: InvestigationSession list unavailable; keeping session_active guidance",
-			"rr_id", rrID, "error", err)
-		return "", err
-	}
-	// Prefer a non-terminal IS when several match (only a transient
-	// terminal-delete overlap can produce more than one): a terminal IS's
-	// correlation is by definition not the live decision-pending session.
-	for i := range sessions.Items {
-		is := &sessions.Items[i]
-		if is.Spec.RemediationRequestRef.Name != rrID || is.Status.KACorrelationID == "" ||
-			is.Status.Phase == isv1alpha1.SessionPhaseCompleted ||
-			is.Status.Phase == isv1alpha1.SessionPhaseCancelled ||
-			is.Status.Phase == isv1alpha1.SessionPhaseFailed {
-			continue
-		}
-		return is.Status.KACorrelationID, nil
-	}
-	return "", nil
+	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver)
 }
 
 // statusSessionReplay is the #2817 join-replay status: the result carries

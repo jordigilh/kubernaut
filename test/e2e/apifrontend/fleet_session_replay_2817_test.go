@@ -45,7 +45,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -53,7 +52,6 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	agentsessionv1alpha1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	investigationsessionv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -146,7 +144,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 			"the replay path needs a live IS with a KA correlation after the decision turn. IS dump: %v", isDump)
 
 		By("Diagnostic: probe the replay data layer exactly as production would use it")
-		replayDiagnostics := fleetReplayDataLayerProbe(ctx, isDump)
+		replayDiagnostics := fleetReplayDataLayerProbe(isDump)
 		GinkgoWriter.Println("replay data-layer probe: " + replayDiagnostics)
 
 		By("The join re-presents the stored findings instead of the empty-content fallback")
@@ -200,67 +198,12 @@ func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName stri
 	}
 }
 
-// fleetReplayDataLayerProbe reproduces the production replay data path from
-// the test process: read the deployed AF's actual agent.kaBaseURL, then dump
-// the AgentSession CRD that carries the decision-pending session's stored
-// findings (AgentSession.Status.Result, matched by Status.SessionID — the
-// same correlation the production AgentSessionResultReader resolves). The
-// returned string is diagnostic only (baked into failure messages); lookup
-// failures degrade to an explanatory line, never a spec failure (#2817
-// instrumented-run evidence).
-func fleetReplayDataLayerProbe(ctx context.Context, isDump []string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "IS dump: %v\n", isDump)
-
-	kubectl := func(args ...string) string {
-		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", fleetAFKubeconfigPath}, args...)...)
-		out, _ := cmd.CombinedOutput()
-		return string(out)
-	}
-	cfgOut := kubectl("-n", "kubernaut-system", "get", "configmap", "apifrontend-config",
-		"-o", "jsonpath={.data.config\\.yaml}")
-	for _, line := range strings.Split(cfgOut, "\n") {
-		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "kaBaseURL") || strings.HasPrefix(t, "kaMCPEndpoint") {
-			b.WriteString(t + "\n")
-		}
-	}
-
-	var asList agentsessionv1alpha1.AgentSessionList
-	if err := fleetAFK8sClient.List(ctx, &asList, client.InNamespace(e2eNamespace)); err != nil {
-		fmt.Fprintf(&b, "agent session list failed: %v\n", err)
-		return b.String()
-	}
-	corr := pickCorrelation(isDump)
-	if corr == "" {
-		return b.String() + "no correlation id captured\n"
-	}
-	for i := range asList.Items {
-		as := &asList.Items[i]
-		if as.Status.SessionID != corr {
-			continue
-		}
-		fmt.Fprintf(&b, "agent session %s matches correlation; phase=%q result=%+v\n",
-			as.Name, as.Status.Phase, as.Status.Result)
-		return b.String()
-	}
-	fmt.Fprintf(&b, "no AgentSession with Status.SessionID == %q among %d sessions\n",
-		corr, len(asList.Items))
-	return b.String()
-}
-
-// pickCorrelation extracts the first non-empty KA correlation id from the
-// 010 precondition's IS dump lines (corr="...").
-func pickCorrelation(isDump []string) string {
-	for _, d := range isDump {
-		if i := strings.Index(d, `corr="`); i >= 0 {
-			rest := d[i+len(`corr="`):]
-			if j := strings.Index(rest, `"`); j > 0 {
-				return rest[:j]
-			}
-		}
-	}
-	return ""
+// fleetReplayDataLayerProbe is retired with the data-source designs it was
+// built to discriminate (retired KA REST endpoints, absent AgentSession
+// CRD for interactive sessions — live-lane evidence 2026-12-10). The
+// handback design needs no external data source.
+func fleetReplayDataLayerProbe(isDump []string) string {
+	return fmt.Sprintf("IS dump: %v", isDump)
 }
 
 func statusTextOf(event a2aSSEEvent) string {
