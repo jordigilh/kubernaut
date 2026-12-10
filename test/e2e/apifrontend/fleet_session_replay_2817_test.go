@@ -43,6 +43,7 @@ package e2e_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -122,8 +123,12 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 		var isList investigationsessionv1alpha1.InvestigationSessionList
 		Expect(fleetAFK8sClient.List(ctx, &isList, client.InNamespace(e2eNamespace))).To(Succeed())
 		correlated := 0
+		isDump := make([]string, 0, len(isList.Items))
 		for i := range isList.Items {
 			is := &isList.Items[i]
+			isDump = append(isDump, fmt.Sprintf("%s labels=%v rrref=%s corr=%q phase=%q",
+				is.Name, is.Labels, is.Spec.RemediationRequestRef.Name,
+				is.Status.KACorrelationID, string(is.Status.Phase)))
 			if is.Status.KACorrelationID != "" &&
 				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCompleted &&
 				is.Status.Phase != investigationsessionv1alpha1.SessionPhaseCancelled &&
@@ -132,7 +137,7 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 			}
 		}
 		Expect(correlated).To(BeNumerically(">", 0),
-			"the replay path needs a live IS with a KA correlation after the decision turn")
+			"the replay path needs a live IS with a KA correlation after the decision turn. IS dump: %v", isDump)
 
 		By("The join re-presents the stored findings instead of the empty-content fallback")
 		replayed := false

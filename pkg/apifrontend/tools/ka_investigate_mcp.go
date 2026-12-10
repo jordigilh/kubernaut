@@ -956,7 +956,10 @@ func sessionReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, driv
 
 	result, err := cfg.KAResultReader.Result(ctx, correlationID)
 	if err != nil || result == nil || strings.TrimSpace(result.Summary) == "" {
-		logger.V(1).Info("session replay: no stored investigation result; keeping session_active guidance",
+		// Info (not V(1)): this is the one branch a live lane cannot
+		// otherwise distinguish from a WIP session, and silent guidance
+		// degradation is exactly the 2026-12-08 RCA failure mode.
+		logger.Info("session replay: no stored investigation result; keeping session_active guidance",
 			"rr_id", rrID, "correlation_id", correlationID, "error", err)
 		return nil
 	}
@@ -1005,14 +1008,41 @@ func sessionReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, driv
 // collapsed into ("", nil)/("", err).
 func replayCorrelationID(ctx context.Context, cfg *InvestigateConfig, rrID string) (string, error) {
 	logger := logr.FromContextOrDiscard(ctx)
-	// session.LabelRRName is set on every AF-managed IS at creation; the
-	// label selector keeps this O(matches) instead of listing every IS in
-	// the controller namespace on each join (#2817 review m4).
+	correlationID, err := listReplayableCorrelation(ctx, cfg, rrID,
+		crclient.MatchingLabels{session.LabelRRName: rrID})
+	if err != nil {
+		return "", err
+	}
+	if correlationID == "" {
+		// Live-lane evidence (fleet run 2026-12-10): an IS with a KA
+		// correlation can exist yet carry no rr-name label (schema/version
+		// drift, or a creation path that skipped labelling), silently
+		// degrading every join to guidance. Fall back to a spec-ref scan
+		// before giving up — request-scoped cost, only on joins.
+		logger.Info("session replay: no labeled IS match; falling back to spec-ref scan",
+			"rr_id", rrID)
+		correlationID, err = listReplayableCorrelation(ctx, cfg, rrID)
+		if err != nil {
+			return "", err
+		}
+	}
+	if correlationID == "" {
+		logger.Info("session replay: no correlated investigation session; keeping session_active guidance",
+			"rr_id", rrID)
+	}
+	return correlationID, nil
+}
+
+// listReplayableCorrelation lists ISes with the caller's list options and
+// returns the KA correlation of the first non-terminal match for rrID.
+// options are always namespace-scoped; pass a bare MatchingLabels for the
+// cheap label-first probe and none for the spec-ref fallback.
+func listReplayableCorrelation(ctx context.Context, cfg *InvestigateConfig, rrID string, options ...crclient.ListOption) (string, error) {
+	logger := logr.FromContextOrDiscard(ctx)
+	opts := append([]crclient.ListOption{crclient.InNamespace(cfg.Namespace)}, options...)
 	var sessions isv1alpha1.InvestigationSessionList
-	if err := cfg.Client.List(ctx, &sessions,
-		crclient.InNamespace(cfg.Namespace),
-		crclient.MatchingLabels{session.LabelRRName: rrID}); err != nil {
-		logger.V(1).Info("session replay: InvestigationSession list unavailable; keeping session_active guidance",
+	if err := cfg.Client.List(ctx, &sessions, opts...); err != nil {
+		logger.Info("session replay: InvestigationSession list unavailable; keeping session_active guidance",
 			"rr_id", rrID, "error", err)
 		return "", err
 	}
@@ -1021,7 +1051,7 @@ func replayCorrelationID(ctx context.Context, cfg *InvestigateConfig, rrID strin
 	// correlation is by definition not the live decision-pending session.
 	for i := range sessions.Items {
 		is := &sessions.Items[i]
-		if is.Status.KACorrelationID == "" ||
+		if is.Spec.RemediationRequestRef.Name != rrID || is.Status.KACorrelationID == "" ||
 			is.Status.Phase == isv1alpha1.SessionPhaseCompleted ||
 			is.Status.Phase == isv1alpha1.SessionPhaseCancelled ||
 			is.Status.Phase == isv1alpha1.SessionPhaseFailed {
@@ -1029,8 +1059,6 @@ func replayCorrelationID(ctx context.Context, cfg *InvestigateConfig, rrID strin
 		}
 		return is.Status.KACorrelationID, nil
 	}
-	logger.V(1).Info("session replay: no correlated investigation session; keeping session_active guidance",
-		"rr_id", rrID)
 	return "", nil
 }
 
