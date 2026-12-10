@@ -456,6 +456,31 @@ var _ = Describe("kubernaut_list_approval_request_evidence — TP-2761", func() 
 		Expect(string(argsJSON)).NotTo(ContainSubstring("correlation"))
 	})
 
+	// ── UT-AF-2808-003: resolved-correlation seam (post-resolution audit) ────
+	It("UT-AF-2808-003: the result exposes the server-resolved correlation for post-resolution audit enrichment, empty when unresolved", func() {
+		// The MCP bridge enrichment seam (#2808) lifts the resolved
+		// correlation through ResolvedCorrelationResult; it must mirror the
+		// wire result's correlation and stay empty for terminal states that
+		// resolved nothing (not_found/unavailable).
+		rar := newTypedDetailedRAR("payments", "rar-oom-1")
+		rar.Spec.RemediationRequestRef.Name = "rr-retargeted"
+		result, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(rar), &ds.MockClient{QueryCorrelationAuditEventsFn: func(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
+			Expect(opts.CorrelationID).To(Equal("rr-retargeted"))
+			return rarEvidencePage(), nil
+		}}, tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
+		Expect(err).NotTo(HaveOccurred())
+		rc, ok := interface{}(result).(tools.ResolvedCorrelationResult)
+		Expect(ok).To(BeTrue(), "the evidence result must implement the resolved-correlation seam")
+		Expect(rc.ResolvedCorrelation()).To(Equal("rr-retargeted"))
+
+		// Unresolvable terminal state: RemediationRequestRef empty.
+		noRef := newTypedDetailedRAR("payments", "rar-oom-1")
+		noRef.Spec.RemediationRequestRef.Name = ""
+		unresolved, err := tools.HandleListApprovalRequestEvidence(ctx, newTypedFakeClient(noRef), &ds.MockClient{}, tools.ListApprovalRequestEvidenceArgs{Namespace: "payments", Name: "rar-oom-1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(unresolved.ResolvedCorrelation()).To(BeEmpty())
+	})
+
 	// ── UT-AF-2761-018: extraction pin — ReadPage preserves error-path totals ─
 	It("UT-AF-2761-018: auditlifecycle.ReadPage returns the served page Total even on error (Console-route pin, UT-AF-2749-021)", func() {
 		// Mid-scan failure: first (served) query succeeds with Total=2 and

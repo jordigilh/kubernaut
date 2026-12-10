@@ -82,6 +82,28 @@ func (a ListApprovalRequestEvidenceArgs) AuditFields() map[string]string {
 	return RAREvidenceAuditFields(a.RARID, a.Name)
 }
 
+// ResolvedCorrelationResult is implemented by tool results that resolve a
+// remediation correlation server-side after the addressing arguments are
+// consumed (#2808). The MCP bridge's post-resolution audit seam lifts the
+// resolved correlation from the typed result and fingerprints it (AU-12):
+// pre-resolution AuditableInput fields can only fingerprint the requested
+// identity, so a retargeted RAR's reads would otherwise be indistinguishable.
+type ResolvedCorrelationResult interface {
+	// ResolvedCorrelation returns the server-resolved remediation
+	// correlation for the operation, or empty when nothing was resolved
+	// (terminal not_found/unavailable states resolve no correlation).
+	ResolvedCorrelation() string
+}
+
+// ResolvedCorrelation implements ResolvedCorrelationResult (#2808): the
+// server-resolved remediation correlation the read targeted, derived from the
+// RAR's RemediationRequestRef. Retained even when the DS serves no events
+// (partial/unavailable envelopes — the read still addressed this correlation).
+// Empty for terminal states that resolved nothing.
+func (r ListApprovalRequestEvidenceResult) ResolvedCorrelation() string {
+	return r.CorrelationID
+}
+
 // RAREvidencePaging carries the honest paging signals (CONTRACT §4):
 // next_cursor = offset + len(events_served) whenever has_more || truncated —
 // never offset + limit, so a byte-trimmed or short page never skips events.
@@ -274,6 +296,11 @@ func rarEvidenceFinalize(result *ListApprovalRequestEvidenceResult, offset int) 
 // kubernaut_list_approval_request_evidence tool.
 func NewListApprovalRequestEvidenceTool(client crclient.Client, dsClient ds.Client, controllerNS string) (tool.Tool, error) {
 	return functiontool.New(functiontool.Config{
+		// The tool name is a string literal (not a shared const) on purpose:
+		// the RBAC roles-matrix scanner (test/infrastructure/rbacdocs/
+		// roles_registry.go) collects production tool names by AST-scanning
+		// for literal `Name:` values; an Ident here would silently drop the
+		// tool from the authorizable registry (UT-INFRA-RBAC-003).
 		Name:        "kubernaut_list_approval_request_evidence",
 		Description: "List the typed, redacted audit evidence for a remediation approval request's owning remediation (paged; pass next_cursor to page). Read-only review evidence; it does not affect approvals.",
 	}, func(ctx agent.Context, args ListApprovalRequestEvidenceArgs) (ListApprovalRequestEvidenceResult, error) {

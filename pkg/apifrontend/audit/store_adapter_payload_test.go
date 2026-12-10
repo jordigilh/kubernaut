@@ -57,9 +57,13 @@ var _ = Describe("BR-AUDIT-001 / BR-AUDIT-005: complete denial payload (AU-3, SI
 		// The bridge emits resource_name + correlation_fingerprint via
 		// AuditableInput; the persisted payload must retain both (CodeRabbit
 		// #2809: the in-memory event carrying them is not enough).
+		// #2808: resolved_correlation_fingerprint is the post-resolution
+		// enrichment (AU-12); it must survive persistence too, or the
+		// retargeting gap reappears in the Data Store trail.
 		union := buildToolExecutedPayload(&Event{Type: EventToolExecuted, Detail: map[string]string{
 			"tool_name": "kubernaut_list_approval_request_evidence", "tool_outcome": "success",
 			"resource_name": "rar-2761", "correlation_fingerprint": "sha256:abcdef0123456789",
+			"resolved_correlation_fingerprint": "sha256:" + repeatHex(64),
 		}})
 		Expect(union.Validate()).To(Succeed())
 		var encoder jx.Encoder
@@ -68,6 +72,7 @@ var _ = Describe("BR-AUDIT-001 / BR-AUDIT-005: complete denial payload (AU-3, SI
 		Expect(json.Unmarshal(encoder.Bytes(), &fields)).To(Succeed())
 		Expect(string(fields["resource_name"])).To(MatchJSON(`"rar-2761"`))
 		Expect(string(fields["correlation_fingerprint"])).To(MatchJSON(`"sha256:abcdef0123456789"`))
+		Expect(string(fields["resolved_correlation_fingerprint"])).To(MatchJSON(`"sha256:` + repeatHex(64) + `"`))
 	})
 
 	DescribeTable("required array and protocol survive generated validation and serialization",

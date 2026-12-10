@@ -12382,6 +12382,10 @@ type ApifrontendToolExecutedPayload struct {
 	ResourceName OptString `json:"resource_name"`
 	// Sha256 fingerprint of the addressed resource identity (non-echo per the.
 	CorrelationFingerprint OptString `json:"correlation_fingerprint"`
+	// Sha256 fingerprint of the server-resolved remediation correlation for reads that resolve one
+	// post-resolution (#2808, AU-12 — the audit-lifecycle non-echo domain; the raw correlation id is
+	// never stored).
+	ResolvedCorrelationFingerprint OptString `json:"resolved_correlation_fingerprint"`
 	// Reviewed workflow identifier for an approval decision.
 	WorkflowID OptString `json:"workflow_id"`
 	// Name of the reviewed RemediationApprovalRequest.
@@ -12453,6 +12457,11 @@ func (s *ApifrontendToolExecutedPayload) GetResourceName() OptString {
 // GetCorrelationFingerprint returns the value of CorrelationFingerprint.
 func (s *ApifrontendToolExecutedPayload) GetCorrelationFingerprint() OptString {
 	return s.CorrelationFingerprint
+}
+
+// GetResolvedCorrelationFingerprint returns the value of ResolvedCorrelationFingerprint.
+func (s *ApifrontendToolExecutedPayload) GetResolvedCorrelationFingerprint() OptString {
+	return s.ResolvedCorrelationFingerprint
 }
 
 // GetWorkflowID returns the value of WorkflowID.
@@ -12548,6 +12557,11 @@ func (s *ApifrontendToolExecutedPayload) SetResourceName(val OptString) {
 // SetCorrelationFingerprint sets the value of CorrelationFingerprint.
 func (s *ApifrontendToolExecutedPayload) SetCorrelationFingerprint(val OptString) {
 	s.CorrelationFingerprint = val
+}
+
+// SetResolvedCorrelationFingerprint sets the value of ResolvedCorrelationFingerprint.
+func (s *ApifrontendToolExecutedPayload) SetResolvedCorrelationFingerprint(val OptString) {
+	s.ResolvedCorrelationFingerprint = val
 }
 
 // SetWorkflowID sets the value of WorkflowID.

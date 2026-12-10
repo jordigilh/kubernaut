@@ -19,6 +19,7 @@ import (
 
 	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
@@ -658,6 +659,18 @@ func handleToolSuccess[In any](ctx context.Context, cfg *MCPBridgeConfig, toolNa
 	enrichAuditFromArgs(auditDetail, input)
 	if cfg.Namespace != "" {
 		auditDetail["namespace"] = cfg.Namespace
+	}
+	// #2808 (AU-12): post-resolution enrichment. enrichAuditFromArgs runs on
+	// the pre-resolution args, so it can only fingerprint the requested RAR
+	// identity. Tools whose result resolves a remediation correlation
+	// server-side expose it via ResolvedCorrelationResult; the resolved
+	// correlation is fingerprinted with the #2749 non-echo helper — the raw
+	// correlation is never echoed, and the read event never joins the
+	// business correlation stream (CorrelationID is left untouched).
+	if rc, ok := result.(tools.ResolvedCorrelationResult); ok {
+		if resolved := rc.ResolvedCorrelation(); resolved != "" {
+			auditDetail["resolved_correlation_fingerprint"] = auditlifecycle.CorrelationFingerprint(resolved)
+		}
 	}
 	var auditOptions []emitAuditOption
 	if approval, ok := result.(tools.ApproveResult); ok && approval.Audit != nil {
