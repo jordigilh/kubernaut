@@ -17,6 +17,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -52,7 +53,9 @@ func buildMCPHandler(d *handlerDeps) (http.Handler, func() bool, error) {
 		RESTMapper:            d.Backends.Mapper,
 		ScopeChecker:          d.Backends.ScopeChecker,
 		ClusterLister:         d.Backends.FleetClusterRegistry,
-		KAResultReader:        d.Backends.KAClient,
+		// #2817: see buildRootAgentConfig — the replay reader is
+		// AgentSession-backed; the KA REST incident endpoints are retired.
+		KAResultReader: tools.NewAgentSessionResultReader(d.Backends.TypedClient(), d.Cfg.Session.Namespace),
 	}
 
 	h, err := handler.NewMCPHandler(handler.MCPConfig{
@@ -164,11 +167,17 @@ func buildRootAgentConfig(d *handlerDeps, llmModel model.LLM, sessionSvcForAgent
 		FleetReaderFactory:    d.Backends.FleetReaderFactory,
 		ClusterRegistry:       d.Backends.FleetClusterRegistry,
 		ScopeChecker:          d.Backends.ScopeChecker,
-		// #2817: the A2A-path kubernaut_investigate tool gets the same KA
-		// REST reader the MCP bridge does (buildMCPHandler), so a joining
-		// conversation on the /a2a stream also receives the session-join
-		// replay — this is the path the kubernaut-console client drives.
-		KAResultReader: d.Backends.KAClient,
+		// #2817: the A2A-path kubernaut_investigate tool gets the same
+		// AgentSession-backed result reader the MCP bridge does
+		// (buildMCPHandler), so a joining conversation on the /a2a stream
+		// also receives the session-join replay — this is the path the
+		// kubernaut-console client drives. The retired KA REST incident
+		// endpoints (/api/v1/incident/*) 404 since DD-AA-KA-001 removed
+		// them (live-lane evidence 2026-12-10); the curated findings live
+		// in AgentSession.Status.Result.
+		// #2817: see buildMCPHandler — the replay reader is
+		// AgentSession-backed; the KA REST incident endpoints are retired.
+		KAResultReader: tools.NewAgentSessionResultReader(d.Backends.TypedClient(), d.Cfg.Session.Namespace),
 	}
 }
 

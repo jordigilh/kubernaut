@@ -43,9 +43,7 @@ package e2e_test
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
-	"io"
 	"net/http"
 	"os/exec"
 	"strings"
@@ -55,6 +53,7 @@ import (
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	agentsessionv1alpha1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	investigationsessionv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -202,76 +201,51 @@ func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName stri
 }
 
 // fleetReplayDataLayerProbe reproduces the production replay data path from
-// the test process: read the deployed AF's actual agent.kaBaseURL, mint the
-// AF service-account JWT with the audience AF uses, port-forward KA's TLS
-// port, and GET the correlated session's /status and /result. The returned
-// string is diagnostic only (baked into failure messages); network or tool
+// the test process: read the deployed AF's actual agent.kaBaseURL, then dump
+// the AgentSession CRD that carries the decision-pending session's stored
+// findings (AgentSession.Status.Result, matched by Status.SessionID — the
+// same correlation the production AgentSessionResultReader resolves). The
+// returned string is diagnostic only (baked into failure messages); lookup
 // failures degrade to an explanatory line, never a spec failure (#2817
 // instrumented-run evidence).
 func fleetReplayDataLayerProbe(ctx context.Context, isDump []string) string {
-	kubectl := func(args ...string) (string, error) {
-		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", fleetAFKubeconfigPath}, args...)...)
-		out, err := cmd.CombinedOutput()
-		return string(out), err
-	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "IS dump: %v\n", isDump)
 
-	cfgOut, err := kubectl("-n", "kubernaut-system", "get", "configmap", "apifrontend-config",
-		"-o", "jsonpath={.data.config\\.yaml}")
-	if err != nil {
-		fmt.Fprintf(&b, "AF config read failed: %v (%s)\n", err, firstLine(cfgOut))
-		return b.String()
+	kubectl := func(args ...string) string {
+		cmd := exec.CommandContext(ctx, "kubectl", append([]string{"--kubeconfig", fleetAFKubeconfigPath}, args...)...)
+		out, _ := cmd.CombinedOutput()
+		return string(out)
 	}
+	cfgOut := kubectl("-n", "kubernaut-system", "get", "configmap", "apifrontend-config",
+		"-o", "jsonpath={.data.config\\.yaml}")
 	for _, line := range strings.Split(cfgOut, "\n") {
 		t := strings.TrimSpace(line)
-		if strings.HasPrefix(t, "kaBaseURL") || strings.HasPrefix(t, "kaMCPEndpoint") ||
-			strings.HasPrefix(t, "kaBearerTokenFile") || strings.Contains(t, "namespace:") {
+		if strings.HasPrefix(t, "kaBaseURL") || strings.HasPrefix(t, "kaMCPEndpoint") {
 			b.WriteString(t + "\n")
 		}
 	}
 
-	tokenOut, err := kubectl("-n", "kubernaut-system", "create", "token", "apifrontend",
-		"--audience=kubernaut-apifrontend")
-	if err != nil {
-		fmt.Fprintf(&b, "token mint failed: %v (%s)\n", err, firstLine(tokenOut))
+	var asList agentsessionv1alpha1.AgentSessionList
+	if err := fleetAFK8sClient.List(ctx, &asList, client.InNamespace(e2eNamespace)); err != nil {
+		fmt.Fprintf(&b, "agent session list failed: %v\n", err)
 		return b.String()
 	}
-	token := strings.TrimSpace(tokenOut)
-
-	pfCtx, pfCancel := context.WithCancel(ctx)
-	defer pfCancel()
-	pf := exec.CommandContext(pfCtx, "kubectl", "--kubeconfig", fleetAFKubeconfigPath,
-		"-n", "kubernaut-system", "port-forward", "service/kubernaut-agent", "18443:8443")
-	_ = pf.Start()
-	time.Sleep(3 * time.Second)
-
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			//nolint:gosec // diagnostic probe against a test-cluster self-signed cert
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
-		},
+	corr := pickCorrelation(isDump)
+	if corr == "" {
+		return b.String() + "no correlation id captured\n"
 	}
-	probe := func(path string) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-			"https://127.0.0.1:18443/api/v1/incident/session/"+pickCorrelation(isDump)+path, nil)
-		if err != nil {
-			fmt.Fprintf(&b, "probe build failed: %v\n", err)
-			return
+	for i := range asList.Items {
+		as := &asList.Items[i]
+		if as.Status.SessionID != corr {
+			continue
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			fmt.Fprintf(&b, "GET %s failed: %v\n", path, err)
-			return
-		}
-		defer func() { _ = resp.Body.Close() }()
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		fmt.Fprintf(&b, "GET %s -> %d: %s\n", path, resp.StatusCode, string(body))
+		fmt.Fprintf(&b, "agent session %s matches correlation; phase=%q result=%+v\n",
+			as.Name, as.Status.Phase, as.Status.Result)
+		return b.String()
 	}
-	probe("")
-	probe("/result")
+	fmt.Fprintf(&b, "no AgentSession with Status.SessionID == %q among %d sessions\n",
+		corr, len(asList.Items))
 	return b.String()
 }
 
@@ -287,13 +261,6 @@ func pickCorrelation(isDump []string) string {
 		}
 	}
 	return ""
-}
-
-func firstLine(s string) string {
-	if i := strings.Index(s, "\n"); i > 0 {
-		return s[:i]
-	}
-	return s
 }
 
 func statusTextOf(event a2aSSEEvent) string {

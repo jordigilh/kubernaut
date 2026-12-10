@@ -34,6 +34,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/resilience"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -841,16 +842,18 @@ func TestBuildA2AHandler_ThreadsKAClient(t *testing.T) {
 	}
 
 	// IT-AF-2817-009 (#2817 review round-2 blocker): prove the A2A-path
-	// kubernaut_investigate tool actually receives the KA REST reader — the
-	// handler being non-nil proves nothing about threading. This is the
+	// kubernaut_investigate tool actually receives the replay result reader —
+	// the handler being non-nil proves nothing about threading. This is the
 	// path the kubernaut-console client drives, so the session-join replay
 	// must be wired here, not only in the MCP bridge (IT-AF-2817-004).
+	// The reader is AgentSession-backed since 2026-12-10: the KA REST
+	// incident endpoints it originally wrapped are retired (DD-AA-KA-001).
 	agentCfg := buildRootAgentConfig(d, nil, nil)
 	if agentCfg.KAResultReader == nil {
-		t.Fatal("IT-AF-2817-009: buildRootAgentConfig must thread Backends.KAClient into AgentConfig.KAResultReader")
+		t.Fatal("IT-AF-2817-009: buildRootAgentConfig must thread the replay result reader into AgentConfig.KAResultReader")
 	}
-	if _, ok := agentCfg.KAResultReader.(*ka.Client); !ok {
-		t.Fatalf("IT-AF-2817-009: KAResultReader must be the production *ka.Client REST reader, got %T", agentCfg.KAResultReader)
+	if _, ok := agentCfg.KAResultReader.(*tools.AgentSessionResultReader); !ok {
+		t.Fatalf("IT-AF-2817-009: KAResultReader must be the production *tools.AgentSessionResultReader, got %T", agentCfg.KAResultReader)
 	}
 }
 
