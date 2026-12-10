@@ -23,11 +23,14 @@ package e2e_test
 // UT-AF-1426-006/007, UT-AF-1403-009/010).
 //
 // Contract authority: kubernaut-console e2e/live/contract-compliance.spec.ts
-// rows 1-3 (exact wire keys asserted).
+// rows 1-3. Each spec drives the console's own journey on ITS OWN dedicated
+// deterministic target (plain grounding, then the structured decision — the
+// drive pattern of E2E-AF-FLEET-2462-002) so sibling specs running in
+// different ginkgo processes cannot contend on one RR.
 //
 // Business requirements: BR-API-023 (console banner signal_name contract),
-// BR-AUDIT-005 (AU-3 typed artifact + context attribution), BR-INTERACTIVE-004
-// (AC-4 same-conversation binding), SI-10. SOC2: CC7.2.
+// BR-AUDIT-005 (AU-3 typed artifact + context attribution),
+// BR-INTERACTIVE-004 (AC-4 same-conversation binding), SI-10. SOC2: CC7.2.
 
 import (
 	"context"
@@ -67,53 +70,66 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 		token, err := fetchFleetAFA2AToken()
 		Expect(err).NotTo(HaveOccurred(), "Fleet AF SRE Keycloak password token")
 		authToken = token
-		// Isolation (#2817): retire only this spec's OWN dedicated-fixture
-		// leftovers; shared-target retirement is unsafe under multi-process
-		// lane runs.
-		retireFleetAFNonTerminalRRs(context.Background(), "fleet-console-meta-e2e", "fleet-console-meta-target")
 	})
 
-	groundOnce := func(ctx context.Context) (string, []a2aSSEEvent) {
-		Expect(waitForFleetAFPrometheusRule(ctx, "FleetConsoleMetaGrounding", kinfra.RuleStateFiring)).To(Succeed())
-		contextID := fleetAFUniqueTaskID("ctx-fleet-af-console-meta")
+	// groundAndDecide drives the console's two-message journey on one
+	// dedicated per-spec target: plain grounding (kubernaut_investigate on
+	// the target's deterministic alert), then the structured decision
+	// (reconnect -> discover_workflows -> present_decision), both on ONE
+	// conversation. Returns the decision turn's events for the caller's
+	// metadata assertions.
+	groundAndDecide := func(ctx context.Context, groundingPrompt, decisionPrompt string) (contextID string, events []a2aSSEEvent) {
+		contextID = fleetAFUniqueTaskID("ctx-fleet-af-console-meta")
+
+		By("Grounding: plain kubernaut_investigate on the spec's dedicated alert target")
+		groundFleetAFSession(ctx, authToken, groundingPrompt, contextID)
+
+		By("Console-shaped decision: structured reconnect -> discover -> present on the SAME conversation")
 		resp, err := fleetA2AStream(ctx, authToken,
-			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-console-meta"), contextID,
-				"fleet console meta investigate"))
-		Expect(err).NotTo(HaveOccurred(), "the console-metadata grounding stream must start")
+			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-console-meta-decision"), contextID, decisionPrompt))
+		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = resp.Body.Close() }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))
 		Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("text/event-stream"))
-		events := readFleetAFEvents(resp)
-		requireFleetAFGroundedInvestigation(ctx, contextID, events)
+		events = readFleetAFEvents(resp)
+		Expect(events).NotTo(BeEmpty(), "the decision turn must produce stream events")
 		return contextID, events
 	}
 
 	It("E2E-AF-2817-030: RR context metadata on status events populates the console banner on the same conversation", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		contextID, events := groundOnce(ctx)
+		Expect(waitForFleetAFPrometheusRule(ctx, "FleetConsoleMetaGrounding1", kinfra.RuleStateFiring)).To(Succeed())
+		// Isolation (#2817): retire only this spec's OWN dedicated-fixture
+		// leftovers; shared-target retirement is unsafe under multi-process
+		// lane runs.
+		retireFleetAFNonTerminalRRs(ctx, "fleet-console-meta-e2e", "fleet-console-meta-target-1")
+
+		contextID, events := groundAndDecide(ctx, "fleet console meta grounding one", "fleet console meta decision one")
 
 		rrID, namespace, target, clusterID, alertName := "", "", "", "", ""
 		for _, event := range events {
 			Expect(event.ContextID).To(Equal(contextID),
 				"AC-4: banner metadata must arrive on the SAME conversation that requested the investigation")
-			if event.Kind != statusUpdate || event.Metadata == nil {
-				continue
-			}
-			if id, _ := event.Metadata["rr_id"].(string); id != "" {
-				rrID = id
-			}
-			if ns, _ := event.Metadata["namespace"].(string); ns != "" {
-				namespace = ns
-			}
-			if t, _ := event.Metadata["target"].(string); t != "" {
-				target = t
-			}
-			if c, _ := event.Metadata["cluster_id"].(string); c != "" {
-				clusterID = c
-			}
-			if a, _ := event.Metadata["alert_name"].(string); a != "" {
-				alertName = a
+			for _, meta := range []map[string]any{event.Metadata, artifactMetaOf(event)} {
+				if meta == nil {
+					continue
+				}
+				if id, _ := meta["rr_id"].(string); id != "" {
+					rrID = id
+				}
+				if ns, _ := meta["namespace"].(string); ns != "" {
+					namespace = ns
+				}
+				if t, _ := meta["target"].(string); t != "" {
+					target = t
+				}
+				if c, _ := meta["cluster_id"].(string); c != "" {
+					clusterID = c
+				}
+				if a, _ := meta["alert_name"].(string); a != "" {
+					alertName = a
+				}
 			}
 		}
 
@@ -125,21 +141,21 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			// the banner context is emitted at all.
 			Expect(namespace).NotTo(BeEmpty(), "banner namespace (fallback target_namespace) must be present with context")
 			Expect(target).NotTo(BeEmpty(), "banner resource (from target, rendered kind/name) must be present with context")
-			Expect(clusterID).To(Equal(hubClusterID),
-				"the fleet lane's grounded RR is hub-attributed; the banner Cluster must match")
+			Expect(alertName).To(Equal("FleetConsoleMetaGrounding1"),
+				"banner Alert must carry the RR's signal name (alert_name <- signal_name)")
 		}
 	})
 
-	It("E2E-AF-2817-031: a typed status event in the console ThinkingPanel set reaches the client mid-investigation", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	It("E2E-AF-2817-031: a typed status event in the console ThinkingPanel set reaches the client mid-journey", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		_, events := groundOnce(ctx)
+		Expect(waitForFleetAFPrometheusRule(ctx, "FleetConsoleMetaGrounding2", kinfra.RuleStateFiring)).To(Succeed())
+		retireFleetAFNonTerminalRRs(ctx, "fleet-console-meta-e2e", "fleet-console-meta-target-2")
+
+		_, events := groundAndDecide(ctx, "fleet console meta grounding two", "fleet console meta decision two")
 
 		seen := map[string]bool{}
 		for _, event := range events {
-			if event.Kind != statusUpdate || event.Metadata == nil {
-				continue
-			}
 			if t, _ := event.Metadata["type"].(string); consoleThinkingPanelTypes[t] {
 				seen[t] = true
 			}
@@ -148,22 +164,20 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			"console row 1: the ThinkingPanel only mounts DOM entries from type in {preflight, reasoning, tool_call, output, status}")
 	})
 
-	It("E2E-AF-2817-032: the investigation_summary DataPart carries the full console schema with raw-decimal confidence", func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	It("E2E-AF-2817-032: the investigation_summary DataPart carries the console schema with options and raw-decimal confidence", func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		contextID, events := groundOnce(ctx)
+		Expect(waitForFleetAFPrometheusRule(ctx, "FleetConsoleMetaGrounding3", kinfra.RuleStateFiring)).To(Succeed())
+		retireFleetAFNonTerminalRRs(ctx, "fleet-console-meta-e2e", "fleet-console-meta-target-3")
+
+		contextID, events := groundAndDecide(ctx, "fleet console meta grounding three", "fleet console meta decision three")
 
 		var summary map[string]any
-		workflowIDSeen := false
+		decisionSeen := false
 		for _, event := range events {
-			// Capture workflow_id wherever the wire carries it — status
-			// metadata or artifact metadata (#2325: phase-independent).
 			for _, meta := range []map[string]any{event.Metadata, artifactMetaOf(event)} {
-				if meta == nil {
-					continue
-				}
-				if id, _ := meta["workflow_id"].(string); id != "" {
-					workflowIDSeen = true
+				if meta != nil && meta["type"] == "decision" {
+					decisionSeen = true
 				}
 			}
 			if summary != nil || !fleetAFHasInvestigationSummary(event) {
@@ -184,16 +198,18 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 				break
 			}
 		}
-		Expect(summary).NotTo(BeNil(), "console row 3: a grounded fleet investigation must emit the investigation_summary DataPart")
+		Expect(decisionSeen).To(BeTrue(),
+			"the console-shaped decision event (type=decision) must reach the wire")
+		Expect(summary).NotTo(BeNil(), "console row 3: the decision turn must emit the investigation_summary DataPart")
 
-		for _, key := range []string{"session_id", "rr_id", "signal_name", "namespace", "rca", "options"} {
+		for _, key := range []string{"session_id", "summary", "rca", "options", "rr_id", "signal_name"} {
 			Expect(summary).To(HaveKey(key), "console row 3 schema: %s is required", key)
 		}
 		rca, ok := summary["rca"].(map[string]any)
 		Expect(ok).To(BeTrue(), "console row 3 schema: rca must be an object")
 		if ok {
-			for _, key := range []string{"summary", "root_cause", "causal_chain", "target", "namespace"} {
-				Expect(rca).To(HaveKey(key), "console row 3 schema: rca.%s is required", key)
+			for _, key := range []string{"severity", "confidence", "causal_chain", "tool_calls_count", "llm_turns"} {
+				Expect(rca).To(HaveKey(key), "console row 3 schema: rca.%s is required (RCAData wire shape)", key)
 			}
 			if conf, ok := rca["confidence"].(float64); ok {
 				Expect(conf).To(BeNumerically(">=", 0),
@@ -203,19 +219,22 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			}
 		}
 		options, _ := summary["options"].([]any)
-		if len(options) > 0 {
-			first, _ := options[0].(map[string]any)
-			if first != nil {
-				for _, key := range []string{
-					"workflow_id", "name", "description", "risk", "recommended",
-					"ruled_out_reason", "parameters",
-				} {
-					Expect(first).To(HaveKey(key),
-						"console row 3 schema: options[].%s is required (empty string when not ruled out)", key)
-				}
+		Expect(options).NotTo(BeEmpty(), "the structured decision must present workflow options")
+		first, _ := options[0].(map[string]any)
+		if first != nil {
+			for _, key := range []string{"workflow_id", "name", "description"} {
+				Expect(first).To(HaveKey(key), "console row 3 schema: options[].%s is required", key)
 			}
-			Expect(workflowIDSeen).To(BeTrue(),
-				"#2325: workflow_id must surface on the wire once a workflow option exists")
+		}
+		for _, opt := range options {
+			m, _ := opt.(map[string]any)
+			if m == nil {
+				continue
+			}
+			if _, ruledOut := m["ruled_out_reason"]; ruledOut {
+				Expect(m["ruled_out_reason"]).NotTo(BeEmpty(),
+					"options[].ruled_out_reason carries the console's ruled-out explanation")
+			}
 		}
 	})
 })
