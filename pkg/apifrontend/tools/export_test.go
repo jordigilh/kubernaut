@@ -31,3 +31,8 @@ const SignalInteractiveMaxAttempts = signalInteractiveMaxAttempts
 // CreateRRArgs) can be proven without the full MCP await machinery
 // (IT-AF-2658-104).
 var CreateRRForInvestigation = createRRForInvestigation
+
+// ResolveReader exposes resolveReader for external test packages, so the
+// fleet-vs-local reader choice shared by kubectl_get/kubectl_list (#1688) can
+// be unit-tested without building and invoking the ADK tools.
+var ResolveReader = resolveReader
