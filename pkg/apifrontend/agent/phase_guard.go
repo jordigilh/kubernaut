@@ -922,6 +922,18 @@ func clearDriverSessionState(ctx agent.Context) {
 	if err := state.Set(session.StateKeyGroundedReplay, false); err != nil {
 		logger.Error(err, "phase-guard failed to clear grounded replay state")
 	}
+	// #2817 round 2 (impl-review F2): clear the reconnection arm AND its
+	// rr_id stash too. A stale arm surviving the terminal tool could, on a
+	// later kubernaut_reconnect (which does not rewrite the stash — only
+	// kubernaut_investigate does) plus a discovery with no resolvable
+	// rr_id, ground a conversation whose handback was for a different RR.
+	// Symmetric with the GroundedReplay clear above.
+	if err := state.Set(session.StateKeyReplayReconnected, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear replay reconnected state")
+	}
+	if err := state.Set(session.StateKeyReplayReconnectedRRID, ""); err != nil {
+		logger.Error(err, "phase-guard failed to clear replay reconnected rr_id state")
+	}
 }
 
 // syncActiveContextRegistry sets or clears the per-user ActiveContextRegistry

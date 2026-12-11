@@ -313,4 +313,25 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(grounded2).To(BeTrue(),
 			"the matching rediscovery is the reconnected session's legitimate tool evidence")
 	})
+
+	// UT-AF-2817-017 (impl-review F2): a session-terminal tool clears the
+	// reconnection arm AND its rr_id stash, so a later reconnect in the same
+	// chat (which does NOT rewrite the stash — only kubernaut_investigate
+	// does) cannot inherit a stale arm and ground on an unbound discovery.
+	It("UT-AF-2817-017: a terminal tool clears the replay arm and its rr_id stash", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		armed, aerr := state.Get(session.StateKeyReplayReconnected)
+		Expect(aerr).NotTo(HaveOccurred())
+		Expect(armed).To(BeTrue())
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_complete_no_action"}, nil, map[string]any{}, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		armed2, a2err := state.Get(session.StateKeyReplayReconnected)
+		Expect(a2err).NotTo(HaveOccurred())
+		Expect(armed2).To(BeFalse(), "the terminal tool consumes the reconnection arm")
+		stash, serr := state.Get(session.StateKeyReplayReconnectedRRID)
+		Expect(serr).NotTo(HaveOccurred())
+		Expect(stash).To(Equal(""), "the rr_id stash is cleared with the arm")
+	})
 })

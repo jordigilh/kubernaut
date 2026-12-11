@@ -241,19 +241,31 @@ needs an observation/severity source is UNDECIDED from code alone: the
 memory-eater refusal died at observation_missing (scope_reason field) for a
 target that was never deployed; no local spec has ever driven a fresh
 kubernaut_investigate New-RR create to completion.
-DECISION: hold empirically. The local lane at c40d19120 (running on
-helios08) executes the fixed 020 with the dedicated managed target:
-- If 020 passes: reply with the green spec as the counter-evidence; no
-  fixture rule is added (a rule would be coverage-padding).
-- If 020 fails PAST the scope gate (triage/severity/observation refusal on
-  af-console-journey-e2e/console-journey-target): CodeRabbit is right —
-  add a local PrometheusRule mirroring how the lane provisions HighCPU
-  (e2e_suite_test.go:292/457, SeverityTriageAlertRulesYAML) targeting
-  namespace af-console-journey-e2e / Pod console-journey-target, firing
-  before the spec runs; one focused rerun proves it.
-- If 020 fails BEFORE the scope gate (scenario-selection regression): the
-  fixture keyword/registry chain gains a defect — triage the AF pod log via
-  the existing consoleJourneyAFPodLog capture.
+CORRECTED (plan-review round 1, F1): CodeRabbit is right and the code
+DECIDES it — the original "no local spec has ever driven a fresh
+investigate" claim was false (structured_decision_e2e_test.go groundSession
+and progressive_flow_e2e_test.go E2E-AF-1407-002/1408-001 all drive fresh
+New-RR creates to grounding IN the local lane), and each of those runs on a
+DEDICATED grounding rule precisely because an ungrounded fixture fails:
+createRRForInvestigation -> HandleCreateRRWithHooks ->
+resolveCreateRRSeverity FAILS CLOSED with ErrSeverityUndetermined when the
+Triager finds no correlating evidence (af_create_rr.go:404-443, both the
+nil-Triager and empty-severity paths; nil-Triager fail-closed twin pinned
+at ka_remediate_test.go:104-111). No rule in SeverityTriageAlertRulesYAML
+targeted af-console-journey-e2e/console-journey-target, so without one the
+fixed 020 cannot clear triage and cannot create its RR — the #1839 lane
+convention (every sibling investigate fixture got a dedicated rule)
+applies exactly.
+DECISION (settled): add the rule unconditionally — ConsoleJourneyGrounding
+in SeverityTriageAlertRulesYAML, AFInvestigateGrounding's shape
+(for: 0s + vector(1), never stale), labels namespace=af-console-journey-e2e,
+kind=Pod, name=console-journey-target, severity=warning. The c40d19120
+local lane therefore CONFIRMS rather than decides: 020 there is expected to
+fail with ErrSeverityUndetermined (scope passes — checkRRScope is
+identity/presence-only, scope_helpers.go:144-243; observation_missing is
+the presence-first "resource not found" reason,
+pkg/shared/scope/manager.go:105/:271-316), and the focused rerun at the new
+head proves the rule closes it.
 
 ### CR2-N2 (major, r4882241469 — phase_guard.go:674: bind replay grounding
 to the reconnected RR)
@@ -281,7 +293,7 @@ FIX (minimal, keeps every passing UT green):
 3. groundHandbackOnRediscovery reads the stashed handback rr_id and
    compares: match -> ground + consume the arm (current behavior); MISMATCH
    -> do NOT ground, do NOT consume the arm (the genuine retry on the right
-   RR can still ground), log a Warning with both rr_ids (AU-3 observable).
+   RR can still ground), log at Info with both rr_ids (AU-3 observable — a mismatch is not an error condition; impl-review nit resolved in favor of the implementation).
    Stash empty (replay without rr_id in resp) -> current behavior (ground:
    the arm itself proves the handback; the handback resp carries rr_id in
    every real KA path per ka_investigate_mcp.go:968-979, so the empty case
@@ -376,7 +388,8 @@ regressed; the lane's 241-green baseline is the comparator.
 ### Execution order
 1. Implement CR2-N2 + CR2-N4 + CR2-N5 + the 030 cluster_id strengthening
    (code complete regardless of N1's branch).
-2. Local lane result at c40d19120 decides CR2-N1 (no action / add rule).
+2. Local lane result at c40d19120 CONFIRMS CR2-N1 (the rule is already
+   added: settle-outcome decision recorded above).
 3. Focused reruns at the new head: fleet 010/02462-004/030 + local 020
    (+ streaming/session_lifecycle regression watch).
 4. #2817 scenario-3 written disposition; inline CodeRabbit replies (all
