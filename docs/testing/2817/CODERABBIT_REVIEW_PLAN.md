@@ -510,3 +510,64 @@ semantics (round 2, reviewed); no change to present_decision's blanking
 readers; no rr_id validation in phaseGuardBefore (the harness gate keeps
 its current scope — the checkpoint guard covers this finding's data
 integrity).
+
+---
+
+## CodeRabbit review round 4 (review 6299507987 @ 88d675411) — remediation plan
+
+Triage: 1 major (r4888383104, comment on this plan file's round-3 section at
+476-478). Facts verified BEFORE this section was written:
+
+### CR4-N1 (major — the mismatched discovery RESPONSE still reaches the model)
+Code facts (Engram-verified):
+- The round-3 checkpoint guard (1329a14eb) preserves A's state on a
+  mismatched discovery, but phaseGuardBefore ADMITS the call (no rr_id
+  validation at :202-214; injectStoredRRID only fills OMITTED ids) and the
+  after-callback passes B's response through to the model unchanged — the
+  model SEES B's workflows.
+- blankReplayedOptionsWithoutDiscovery (phase_guard.go:1339-1353, body
+  verified) blanks options ONLY when StateKeyDiscoveryResult is nil/absent
+  — it never validates option CONTENTS against the stored discovery. In a
+  replay-governed conversation grounded for A (A's DiscoveryResult
+  present), a model that echoes B's options into present_decision passes
+  the blanking guard: B-derived options reach A's decision artifact.
+- Conclusion: VALID — the residual leak is the response reaching the model
+  at all. The correct cut is the review's own ask: reject the mismatched
+  discovery BEFORE it runs.
+FIX (before-callback rejection):
+1. New const errReplayDiscoveryMismatch (lowercase message mirroring the
+   errCheckpointBlocked family's style, actionable for the model: name the
+   reconnected RR and direct the model to the user's next message).
+2. In phaseGuardBefore, for kubernaut_discover_workflows ONLY, AFTER the
+   driverIsActive gate and AFTER injectStoredRRID (an OMITTED rr_id is
+   backfilled from StateKeyActiveRRID — the handback's own RR — and must
+   never false-reject), when armedOrGroundedReplay(state) AND the stash
+   (StateKeyReplayReconnectedRRID, string-typed) is non-empty AND the
+   call's explicit rr_id differs: return
+   map[string]any{"error": errReplayDiscoveryMismatch}, nil — the
+   short-circuit contract stops the tool call; the model never sees B's
+   response. Matching and injected-id discovers stay admitted (no lockout,
+   same boundary as the round-3 checkpoint guard).
+3. The after-callback checkpoint guard STAYS as defense-in-depth (it also
+   covers the reconnect corner where the active rr_id can legitimately
+   change without rewriting the stash, and any path that bypasses the
+   before-callback).
+4. UT-AF-2817-019 (RED-first): replay-governed, stash set, explicit
+   mismatched rr_id -> beforeCB returns {error: errReplayDiscoveryMismatch}
+   with nil error (tool short-circuited); matching rr_id -> admitted
+   (nil, nil); OMITTED rr_id while replay-governed -> admitted (the
+   stored-rr_id injection makes it matching) and the after-callback then
+   grounds on it; a FOREIGN discovery in a NON-replay conversation (e.g.
+   after a fresh non-handback investigate cleared the stash) -> admitted
+   (guard inert — no cross-RR lockout for legitimately re-targeted
+   conversations).
+5. UT-016/018 adjustment check: their mismatched-discovery calls exercise
+   the AFTER callback directly (afterCB bypasses beforeCB in the test
+   harness) — the checkpoint guard remains what they prove; no change
+   needed unless the harness asserts before+after pairs (verify).
+Non-goals: no rr_id validation for other tools; no options-content
+validation at present time (the harness-family error contract is the
+designed prevention surface for the model; present-time validation of
+option contents vs stored discovery is a separate, larger design question
+out of #2817's scope — record as a follow-up note for the team, NOT
+implemented here).
