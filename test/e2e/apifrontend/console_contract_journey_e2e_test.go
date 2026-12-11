@@ -145,8 +145,13 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		Expect(states).NotTo(BeEmpty(),
 			"the follow-up turn must close with a defined task state, not an empty transport success")
 		for state := range states {
-			Expect(state).To(BeElementOf(completed, failed, "working", "input-required", "canceled", "rejected"),
-				"only valid A2A task states may reach the console")
+			// "submitted" joined the accepted set in #2817 round 2: with the
+			// resume selector fixed to a real rr_id, the follow-up investigate
+			// actually runs and its stream carries the full A2A task
+			// lifecycle (submitted is the protocol's initial state; a rejected
+			// tool call — the pre-fix behavior — never produced a lifecycle).
+			Expect(state).To(BeElementOf(completed, failed, "submitted", "working", "input-required", "canceled", "rejected"),
+				"only valid A2A task states may reach the console. Observed states: %v", states)
 		}
 		// #2817 CodeRabbit round 2 (outside-diff): the continuation must be a
 		// REAL RR-bound follow-up, not a rejected tool call whose bare text
