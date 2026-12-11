@@ -158,7 +158,9 @@ type Page struct {
 }
 
 // StateError carries a safe wire state while retaining an internal cause for
-// tests and handler classification (policyread pattern).
+// tests and handler classification (policyread pattern). NOTE: it must stay
+// a distinct type here — policyread imports this package (policy_context),
+// so aliasing to policyread.StateError would create an import cycle.
 type StateError struct {
 	State inventory.State
 	Err   error

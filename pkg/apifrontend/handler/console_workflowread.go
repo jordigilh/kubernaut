@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,16 +11,12 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
 const (
-	// consoleWorkflowResponseBytes is the provisional serialized-response
-	// safety guard for the workflow catalog, matching the policyread budget.
-	consoleWorkflowResponseBytes = 2 << 20
 	consoleWorkflowListPath      = "/api/v1/console/workflows"
 	consoleWorkflowDetailPattern = consoleWorkflowListPath + "/{workflowID}"
 )
@@ -144,26 +139,16 @@ func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
 // legacy ?version= links — is rejected with 400; there is deliberately no
 // back-compat surface.
 func parseWorkflowDetailQuery(r *http.Request) error {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return fmt.Errorf("%w: malformed query encoding", workflowread.ErrInvalidFilter)
-	}
-	for key := range values {
-		return fmt.Errorf("%w: exact workflow reads accept no query parameters (unknown %q)", workflowread.ErrInvalidFilter, key)
-	}
-	return nil
+	return rejectAnyConsoleQueryParam(r.URL.RawQuery, workflowread.ErrInvalidFilter, "exact workflow")
 }
 
 func (h *ConsoleWorkflowReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, workflowread.ErrInvalidFilter) {
-		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console workflow read filter")
+		writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console workflow read filter")
 		return
 	}
-	state := workflowread.StateOf(err)
-	if state == "" {
-		state = inventory.StateUnavailable
-	}
-	status, message := workflowStateResponse(state)
+	state := consoleStateOf(err)
+	status, message := consoleProjectionResponse(state, "workflow not found")
 	h.writeJSON(w, r, status, consoleStateEnvelope{
 		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
@@ -172,71 +157,27 @@ func (h *ConsoleWorkflowReadHandler) writeServiceError(w http.ResponseWriter, r 
 	}
 }
 
-// workflowStateResponse maps projection states to wire responses. Unlisted
-// states keep the fail-safe default (503 / unavailable).
-func workflowStateResponse(state inventory.State) (int, string) {
-	switch state {
-	case inventory.StateForbidden:
-		return http.StatusForbidden, "access forbidden"
-	case inventory.StateNotFound:
-		return http.StatusNotFound, "workflow not found"
-	default:
-		return http.StatusServiceUnavailable, consoleProjectionUnavailableMessage
-	}
-}
-
 func (h *ConsoleWorkflowReadHandler) writeInvalidFilter(w http.ResponseWriter, r *http.Request) inventory.State {
-	h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console workflow read filter")
+	writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console workflow read filter")
 	return inventory.StateUnavailable
 }
 
 func (h *ConsoleWorkflowReadHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httpProblem := &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	}
-	httputil.WriteProblemFull(w, httpProblem)
+	writeConsoleProblem(w, r, status, title, detail)
 }
 
 func (h *ConsoleWorkflowReadHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
-	status, message := workflowStateResponse(state)
+	status, message := consoleProjectionResponse(state, "workflow not found")
 	_ = h.writeJSON(w, r, status, consoleStateEnvelope{
 		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
 }
 
 func (h *ConsoleWorkflowReadHandler) writeJSON(w http.ResponseWriter, r *http.Request, status int, value any, state inventory.State) inventory.State {
-	body, err := json.Marshal(value)
-	if err != nil {
-		return h.writeJSONEncodingFailure(w, err)
-	}
-	if int64(len(body)) > consoleWorkflowResponseBytes {
-		// Serialized-response safety guard, checked before the first write so
-		// an oversized projection cannot become a partial success response.
-		h.logger.Error(fmt.Errorf("serialized Console workflow projection exceeds provisional response budget"), "reject Console workflow projection response", "bytes", len(body), "budget", consoleWorkflowResponseBytes)
-		h.writeState(w, r, inventory.StateUnavailable)
-		return inventory.StateUnavailable
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if _, err := w.Write(body); err != nil {
-		h.logger.Error(err, "write Console workflow projection response")
-		return inventory.StateUnavailable
-	}
-	return state
-}
-
-func (h *ConsoleWorkflowReadHandler) writeJSONEncodingFailure(w http.ResponseWriter, err error) inventory.State {
-	h.logger.Error(err, "encode Console workflow projection response")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	if _, writeErr := w.Write([]byte(`{"state":"unavailable","message":"Console projection unavailable"}`)); writeErr != nil {
-		h.logger.Error(writeErr, "write Console workflow projection encoding failure")
-	}
-	return inventory.StateUnavailable
+	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
+		logger: h.logger, w: w, status: status, value: value, state: state,
+		budget: consoleProjectionResponseBytes, label: "workflow", requestID: requestid.FromContext(r.Context()),
+	})
 }
 
 func consoleWorkflowReadEventType(exact bool) audit.EventType {

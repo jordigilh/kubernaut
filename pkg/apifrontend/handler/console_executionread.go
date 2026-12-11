@@ -28,7 +28,6 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
@@ -37,9 +36,6 @@ import (
 const (
 	// consoleExecutionListPath is the list route.
 	consoleExecutionListPath = "/api/v1/console/executions"
-	// consoleExecutionResponseBytes is the provisional serialized-response
-	// safety guard, matching the workflowread budget.
-	consoleExecutionResponseBytes = 2 << 20
 )
 
 // ConsoleExecutionReadHandler serves the authenticated, same-origin
@@ -206,16 +202,9 @@ func parseExecutionListFilters(r *http.Request) (executionread.Filters, error) {
 }
 
 // rejectAnyExecutionQueryParam enforces the exact-read routes' closed,
-// empty query parameter set.
+// empty query parameter set (shared #2825 kit).
 func rejectAnyExecutionQueryParam(r *http.Request) error {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return fmt.Errorf("%w: malformed query encoding", executionread.ErrInvalidQuery)
-	}
-	for key := range values {
-		return fmt.Errorf("%w: exact execution reads accept no query parameters (unknown %q)", executionread.ErrInvalidQuery, key)
-	}
-	return nil
+	return rejectAnyConsoleQueryParam(r.URL.RawQuery, executionread.ErrInvalidQuery, "exact execution")
 }
 
 // writeServiceError writes the fail-closed state envelope and returns the
@@ -225,47 +214,38 @@ func rejectAnyExecutionQueryParam(r *http.Request) error {
 // (CodeRabbit #2776).
 func (h *ConsoleExecutionReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) inventory.State {
 	if errors.Is(err, executionread.ErrInvalidQuery) {
-		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console execution query")
+		writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console execution query")
 		return inventory.StateUnavailable
 	}
-	state := policyread.StateOf(err)
-	if state == "" {
-		state = inventory.StateUnavailable
-	}
-	if status := executionReadStatus(state); status >= http.StatusInternalServerError {
+	state := consoleStateOf(err)
+	if status, _ := consoleProjectionResponse(state, "execution not found"); status >= http.StatusInternalServerError {
 		h.logger.Error(err, "Console execution projection read failed", "state", state)
 	}
 	return h.writeState(w, r, state)
 }
 
 func (h *ConsoleExecutionReadHandler) writeInvalidQuery(w http.ResponseWriter, r *http.Request) inventory.State {
-	h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console execution query")
+	writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console execution query")
 	return inventory.StateUnavailable
 }
 
 func (h *ConsoleExecutionReadHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httpProblem := &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	}
-	httputil.WriteProblemFull(w, httpProblem)
+	writeConsoleProblem(w, r, status, title, detail)
 }
 
 // writeState writes the state-only envelope and returns the final wire
 // state (a failed write reports unavailable).
 func (h *ConsoleExecutionReadHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) inventory.State {
-	return h.writeJSON(w, r, executionReadStatus(state), consoleStateEnvelope{
-		State: state, RequestID: requestid.FromContext(r.Context()), Message: executionReadMessage(state),
+	status, message := consoleProjectionResponse(state, "execution not found")
+	return h.writeJSON(w, r, status, consoleStateEnvelope{
+		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
 }
 
 func (h *ConsoleExecutionReadHandler) writeJSON(w http.ResponseWriter, request *http.Request, status int, value any, state inventory.State) inventory.State {
 	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
 		logger: h.logger, w: w, status: status, value: value, state: state,
-		budget: consoleExecutionResponseBytes, label: "execution", requestID: requestid.FromContext(request.Context()),
+		budget: consoleProjectionResponseBytes, label: "execution", requestID: requestid.FromContext(request.Context()),
 	})
 }
 
@@ -292,33 +272,3 @@ func consoleExecutionReadEventType(path, executionID string) audit.EventType {
 func isExecutionVerificationRoute(path, executionID string) bool {
 	return executionID != "" && path == consoleExecutionListPath+"/"+executionID+"/verification"
 }
-
-// executionReadStatus maps projection states to wire responses. Unlisted
-// states keep the fail-safe default (503 / unavailable).
-func executionReadStatus(state inventory.State) int {
-	switch state {
-	case inventory.StateForbidden:
-		return http.StatusForbidden
-	case inventory.StateNotFound:
-		return http.StatusNotFound
-	case inventory.StateSuccess, inventory.StateEmpty, inventory.StatePartial:
-		return http.StatusOK
-	default:
-		return http.StatusServiceUnavailable
-	}
-}
-
-func executionReadMessage(state inventory.State) string {
-	switch state {
-	case inventory.StateForbidden:
-		return consoleAccessForbiddenMessage
-	case inventory.StateNotFound:
-		return "execution not found"
-	default:
-		return consoleProjectionUnavailableMessage
-	}
-}
-
-// consoleAccessForbiddenMessage is the shared fail-closed forbidden wire
-// message for the Console read handlers.
-const consoleAccessForbiddenMessage = "access forbidden"

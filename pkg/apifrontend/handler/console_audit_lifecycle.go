@@ -11,7 +11,6 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -178,12 +177,5 @@ func (h *ConsoleAuditLifecycleHandler) writeState(w http.ResponseWriter, r *http
 }
 
 func (h *ConsoleAuditLifecycleHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httpProblem := &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	}
-	httputil.WriteProblemFull(w, httpProblem)
+	writeConsoleProblem(w, r, status, title, detail)
 }

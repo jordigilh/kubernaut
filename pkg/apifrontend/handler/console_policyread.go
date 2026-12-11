@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
@@ -111,30 +109,24 @@ func (h *ConsolePolicyReadHandler) servePolicyContext(w http.ResponseWriter, r *
 	result, err := h.service.ListPolicyContext(r.Context(), user)
 	if err != nil {
 		h.writeServiceError(w, r, err)
-		return unavailableState(err)
+		return consoleStateOf(err)
 	}
 	return writeConsoleJSON(h, w, r, http.StatusOK, result, result.State)
 }
 
 // rejectConsolePolicyContextQuery enforces the policy-context read's closed,
-// empty query set (SI-10). There is no cluster/filter surface: both engines
-// are hub-local, so any parameter is a malformed request.
+// empty query set (SI-10, shared #2825 kit). There is no cluster/filter
+// surface: both engines are hub-local, so any parameter is a malformed
+// request.
 func rejectConsolePolicyContextQuery(r *http.Request) error {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return fmt.Errorf("%w: malformed query encoding", inventory.ErrInvalidFilter)
-	}
-	for key := range values {
-		return fmt.Errorf("%w: policy-context reads accept no query parameters (unknown %q)", inventory.ErrInvalidFilter, key)
-	}
-	return nil
+	return rejectAnyConsoleQueryParam(r.URL.RawQuery, inventory.ErrInvalidFilter, "policy-context")
 }
 
 func (h *ConsolePolicyReadHandler) servePolicyScope(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, filters inventory.Filters) inventory.State {
 	result, err := h.service.ListPolicyScope(r.Context(), user, filters)
 	if err != nil {
 		h.writeServiceError(w, r, err)
-		return unavailableState(err)
+		return consoleStateOf(err)
 	}
 	return writeConsoleJSON(h, w, r, http.StatusOK, result, result.State)
 }
@@ -143,7 +135,7 @@ func (h *ConsolePolicyReadHandler) serveInventoryList(w http.ResponseWriter, r *
 	result, err := h.service.ListInventory(r.Context(), user, filters)
 	if err != nil {
 		h.writeServiceError(w, r, err)
-		return unavailableState(err)
+		return consoleStateOf(err)
 	}
 	return writeConsoleJSON(h, w, r, http.StatusOK, managedResourceListResponse{
 		ObservedAt:   result.ObservedAt,
@@ -159,7 +151,7 @@ func (h *ConsolePolicyReadHandler) serveInventoryGet(w http.ResponseWriter, r *h
 	result, err := h.service.GetInventory(r.Context(), user, filters, resourceID)
 	if err != nil {
 		h.writeServiceError(w, r, err)
-		return unavailableState(err)
+		return consoleStateOf(err)
 	}
 	return writeConsoleJSON(h, w, r, http.StatusOK, result, resultState(result))
 }
@@ -173,8 +165,20 @@ type managedResourceListResponse struct {
 	NextCursor   string                      `json:"next_cursor,omitempty"`
 }
 
+// consoleInventoryMaxLimit is the ratified ConsoleLimit maximum for the
+// policy/inventory and policy-scope reads (issue #2825 contract, OAS
+// components/parameters/ConsoleLimit).
+const consoleInventoryMaxLimit = 100
+
 func parseConsoleFilters(r *http.Request, exact bool) (inventory.Filters, error) {
-	values := r.URL.Query()
+	// URL.Query() silently drops undecodable pairs; parsing the raw query
+	// rejects malformed encodings (e.g. ?kind=%ZZ) instead of accepting a
+	// request whose real content was discarded (#2825 D1, CodeRabbit #2752,
+	// mirroring the workflowread/executionread/remediationcase contract).
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return inventory.Filters{}, fmt.Errorf("%w: malformed query encoding", inventory.ErrInvalidFilter)
+	}
 	allowed := map[string]bool{
 		"cluster_id": true, "namespace": true, "group": true, "version": true,
 		"kind": true, "name": true, "resource_id": true, "limit": true, "cursor": true,
@@ -202,14 +206,42 @@ func parseConsoleFilters(r *http.Request, exact bool) (inventory.Filters, error)
 		ResourceID: get("resource_id"),
 		Cursor:     get("cursor"),
 	}
-	if rawLimit := get("limit"); rawLimit != "" {
-		limit, err := strconv.Atoi(rawLimit)
+	// A SUPPLIED key with an empty value is a malformed request, not an
+	// omitted filter (#2825 D2, #2763 round-3 finding 9); only genuinely
+	// absent keys keep their defaults (a hub-local read omits cluster_id).
+	for _, key := range []string{"cluster_id", "namespace", "group", "version", "kind", "name", "resource_id", "cursor"} {
+		if supplied, present := values[key]; present && supplied[0] == "" {
+			return inventory.Filters{}, fmt.Errorf("%w: %s must not be empty when supplied", inventory.ErrInvalidFilter, key)
+		}
+	}
+	if rawLimit, present := values["limit"]; present {
+		limit, err := parseConsoleLimit(rawLimit[0])
 		if err != nil {
-			return inventory.Filters{}, fmt.Errorf("%w: limit must be an integer", inventory.ErrInvalidFilter)
+			return inventory.Filters{}, err
 		}
 		filters.Limit = limit
 	}
 	return filters, nil
+}
+
+// parseConsoleLimit decodes one supplied limit value. Presence, not
+// emptiness, decides: an explicitly requested empty limit (?limit=) is a
+// malformed request, not "use the default" (#2763 re-review finding 4).
+// Duplicated values were already rejected by the closed query-parameter
+// set. An explicitly requested limit of zero or a negative value is a
+// malformed request, not "use the default" (SI-10).
+func parseConsoleLimit(raw string) (int, error) {
+	if raw == "" {
+		return 0, fmt.Errorf("%w: limit must be an integer", inventory.ErrInvalidFilter)
+	}
+	limit, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, fmt.Errorf("%w: limit must be an integer", inventory.ErrInvalidFilter)
+	}
+	if limit < 1 || limit > consoleInventoryMaxLimit {
+		return 0, fmt.Errorf("%w: limit must be between 1 and %d", inventory.ErrInvalidFilter, consoleInventoryMaxLimit)
+	}
+	return limit, nil
 }
 
 func (h *ConsolePolicyReadHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
@@ -217,12 +249,8 @@ func (h *ConsolePolicyReadHandler) writeServiceError(w http.ResponseWriter, r *h
 		h.writeInvalidFilter(w, r)
 		return
 	}
-	state := policyread.StateOf(err)
-	if state == "" {
-		state = inventory.StateUnavailable
-	}
-	status := projectionStatus(state)
-	message := projectionMessage(state)
+	state := consoleStateOf(err)
+	status, message := consoleProjectionResponse(state, "resource not found")
 	writeConsoleJSON(h, w, r, status, consoleStateEnvelope{
 		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
@@ -231,54 +259,18 @@ func (h *ConsolePolicyReadHandler) writeServiceError(w http.ResponseWriter, r *h
 	}
 }
 
-// consoleStateResponse is the wire mapping for one projection state.
-type consoleStateResponse struct {
-	status  int
-	message string
-}
-
-// consoleStateResponses collapses the former parallel projectionStatus and
-// projectionMessage switches into one table (TP-2661 REFACTOR, in-package
-// only). Unlisted states keep the fail-safe default (503 / "Console
-// projection unavailable"): a bare map lookup would zero-value them and
-// change handler behavior for partial, stale and future states.
-var consoleStateResponses = map[inventory.State]consoleStateResponse{
-	inventory.StateForbidden: {status: http.StatusForbidden, message: "access forbidden"},
-	inventory.StateNotFound:  {status: http.StatusNotFound, message: "resource not found"},
-}
-
-func projectionStatus(state inventory.State) int {
-	if response, ok := consoleStateResponses[state]; ok {
-		return response.status
-	}
-	return http.StatusServiceUnavailable
-}
-
-func projectionMessage(state inventory.State) string {
-	if response, ok := consoleStateResponses[state]; ok {
-		return response.message
-	}
-	return "Console projection unavailable"
-}
-
 func (h *ConsolePolicyReadHandler) writeInvalidFilter(w http.ResponseWriter, r *http.Request) {
-	h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console read filter")
+	writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console read filter")
 }
 
 func (h *ConsolePolicyReadHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httpProblem := &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	}
-	httputil.WriteProblemFull(w, httpProblem)
+	writeConsoleProblem(w, r, status, title, detail)
 }
 
 func (h *ConsolePolicyReadHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
-	_ = writeConsoleJSON(h, w, r, projectionStatus(state), consoleStateEnvelope{
-		State: state, RequestID: requestid.FromContext(r.Context()), Message: projectionMessage(state),
+	status, message := consoleProjectionResponse(state, "resource not found")
+	_ = writeConsoleJSON(h, w, r, status, consoleStateEnvelope{
+		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
 }
 
@@ -288,40 +280,14 @@ type consoleStateEnvelope struct {
 	Message   string          `json:"message"`
 }
 
+// writeConsoleJSON serializes one Console policy/inventory projection
+// through the shared #2825 kit (budget guard, encoding fallback carrying
+// the request id, write-failure observation).
 func writeConsoleJSON[T any](h *ConsolePolicyReadHandler, w http.ResponseWriter, r *http.Request, status int, value T, state inventory.State) inventory.State {
-	body, err := json.Marshal(value)
-	if err != nil {
-		return h.writeJSONEncodingFailure(w, err)
-	}
-	return h.writeJSON(w, r, status, body, state)
-}
-
-func (h *ConsolePolicyReadHandler) writeJSONEncodingFailure(w http.ResponseWriter, err error) inventory.State {
-	h.logger.Error(err, "encode Console projection response")
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	if _, writeErr := w.Write([]byte(`{"state":"unavailable","message":"Console projection unavailable"}`)); writeErr != nil {
-		h.logger.Error(writeErr, "write Console projection encoding failure")
-	}
-	return inventory.StateUnavailable
-}
-
-func (h *ConsolePolicyReadHandler) writeJSON(w http.ResponseWriter, r *http.Request, status int, body []byte, state inventory.State) inventory.State {
-	if int64(len(body)) > policyread.DefaultInventoryResponseBytes {
-		// This is a provisional serialized-response safety guard, not a
-		// Console item cap. The check happens before the first write so an
-		// oversized projection cannot become a partial success response.
-		h.logger.Error(fmt.Errorf("serialized Console projection exceeds provisional response budget"), "reject Console projection response", "bytes", len(body), "budget", policyread.DefaultInventoryResponseBytes)
-		h.writeState(w, r, inventory.StateUnavailable)
-		return inventory.StateUnavailable
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	if _, err := w.Write(body); err != nil {
-		h.logger.Error(err, "write Console projection response")
-		return inventory.StateUnavailable
-	}
-	return state
+	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
+		logger: h.logger, w: w, status: status, value: value, state: state,
+		budget: consoleProjectionResponseBytes, label: "projection", requestID: requestid.FromContext(r.Context()),
+	})
 }
 
 func consoleReadEventType(path string) audit.EventType {
@@ -340,14 +306,6 @@ func consoleReadEventType(path string) audit.EventType {
 		}
 		return ""
 	}
-}
-
-func unavailableState(err error) inventory.State {
-	state := policyread.StateOf(err)
-	if state == "" {
-		return inventory.StateUnavailable
-	}
-	return state
 }
 
 func resultState(resource inventory.Resource) inventory.State {

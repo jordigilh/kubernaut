@@ -31,7 +31,6 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
@@ -372,13 +371,7 @@ func (h *ConsoleInvestigationCancelHandler) emitAuthDenied(ctx context.Context, 
 }
 
 func (h *ConsoleInvestigationCancelHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httputil.WriteProblemFull(w, &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	})
+	writeConsoleProblem(w, r, status, title, detail)
 }
 
 // consoleInvestigationCancelRejectQuery enforces the route's closed, empty
