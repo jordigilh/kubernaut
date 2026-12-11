@@ -193,6 +193,15 @@ func validateFleetAFLeaseGuidance(events []a2aSSEEvent, binding fleetAFInvocatio
 				if !replaySeen {
 					return fmt.Errorf("lease rejection emitted synthetic investigation findings")
 				}
+				// r4881550003 (#2817): read event.ContextID DIRECTLY — it is
+				// populated on both event shapes (status events carry it at
+				// the top level, artifacts carry the artifact's conversation
+				// identity), so an either/or parts view would miss a
+				// both-shape event. Replay-marked content is accepted only
+				// when it belongs to the joining caller's conversation.
+				if event.ContextID != binding.ContextID {
+					return fmt.Errorf("lease stream carried replay content from another conversation (context %s)", event.ContextID)
+				}
 				continue
 			}
 		}
