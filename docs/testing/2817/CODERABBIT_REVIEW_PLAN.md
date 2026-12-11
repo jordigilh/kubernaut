@@ -449,13 +449,33 @@ FIX (checkpoint identity guard):
    session (stash "" — recordHandbackReconnection rewrites it on every
    investigate).
 2. New helper armedOrGroundedReplay(state) — reads the two flags; ErrState
-   (key-not-exist) is the false case for each, no error surface.
+   (key-not-exist) is the false case for each, no error surface. The
+   stash read is STRING-TYPED (stash, _ := v.(string)) — an untyped any
+   read makes nil != "" true on key-absence, arming the outer condition
+   with no identity stored (plan-review nit; currently unreachable
+   because recordHandbackReconnection always Sets, but the typed read
+   removes the trap).
 3. UT reconciliation:
-   - UT-AF-2817-016: mismatch-while-armed paragraph now asserts NO
-     checkpoint write (e.g. DiscoverWorkflowsSucceeded/DiscoveryResult
-     keys remain unset/absent after the mismatched call) instead of the
-     Phase3Blocked-still-set assertion; the no-grounding + arm-kept
-     assertions stay.
+   - UT-AF-2817-016 (AMENDED per plan-review round 1 — the original
+     by-absence wording was factually wrong): the handback investigate's
+     recordInteractionMode PRE-SETS DiscoverWorkflowsSucceeded=false
+     (phase_guard.go:856), so that key EXISTS as false at the mismatch
+     point. The mismatched-while-armed paragraph asserts, instead of the
+     obsolete Phase3Blocked-still-set sub-assertion (currently RED at
+     phase_guard_2817_test.go:305 — this reconciliation IS the outstanding
+     RED step of this plan):
+       (a) DiscoverWorkflowsSucceeded is still FALSE (not absent);
+       (b) StateKeyDiscoveryResult is ABSENT (ErrStateKeyNotExist — its
+           sole writer is the checkpoint at :665, and the first guard
+           write target precedes any other writer);
+       (c) StateKeyPhase3Blocked is ABSENT — this doubles as the
+           PLACEMENT PROOF: in this test nothing else ever writes
+           Phase3Blocked, so its absence proves the guard returns BEFORE
+           the FIRST checkpoint write (:657). UT-018's equality checks
+           alone cannot catch a guard misplaced after any write whose
+           value a partial write would reproduce identically
+           (plan-review major: partial-write regression gap).
+     The no-grounding + arm-kept assertions stay.
    - NEW UT-AF-2817-018 (the round-3 sequence proper): handback ->
      matching rediscovery grounds (arm consumed, checkpoint written,
      snapshot DiscoveryResult) -> mismatched discovery: DiscoveryResult
