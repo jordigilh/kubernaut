@@ -114,6 +114,11 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(grounded).To(BeTrue(),
 			"B1 fix: successful rediscovery on the live session is the joiner's legitimate tool evidence")
 
+		driverActive, derr := state.Get(stateKeyDriverActive)
+		Expect(derr).NotTo(HaveOccurred())
+		active, _ := driverActive.(bool)
+		Expect(active).To(BeTrue(), "A1: the handback conversation is the recorded driver")
+
 		provenance, err := state.Get(session.StateKeyGroundedReplay)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(provenance).To(BeTrue(), "provenance records the handback grounding path for traceability")
@@ -153,17 +158,110 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 			"a scope-rejected investigate followed by successful discovery must not ground")
 	})
 
-	It("UT-AF-2817-008: the handback is NOT recorded as a driver entry (no lease change, no driverActive)", func() {
+	It("UT-AF-2817-008: the handback IS recorded as a driver entry — the same-user reconnection re-acquired the live session (A1)", func() {
 		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		driverActive, getErr := state.Get(stateKeyDriverActive)
-		if getErr != nil {
-			Expect(getErr).To(MatchError(adksession.ErrStateKeyNotExist),
-				"#2817: the handback records the reconnection, not a fresh driver entry")
-		} else {
-			active, _ := driverActive.(bool)
-			Expect(active).To(BeFalse())
+		Expect(getErr).NotTo(HaveOccurred())
+		active, _ := driverActive.(bool)
+		Expect(active).To(BeTrue(),
+			"A1: the handback conversation holds the session — discover/present must be admitted afterwards")
+
+		rrID, getErr := state.Get(stateKeyActiveRRID)
+		Expect(getErr).NotTo(HaveOccurred())
+		Expect(rrID).To(Equal("rr-2817-replay"), "the driver entry stashes the handback's rr_id")
+
+		sessID, getErr := state.Get(stateKeyActiveSession)
+		Expect(getErr).NotTo(HaveOccurred())
+		Expect(sessID).To(Equal("sess-driver-2817"), "the driver entry stashes the reconnected session id")
+	})
+	// UT-AF-2817-014 (plan A1, RED-first): the full two-layer gate walk after a
+	// handback — driverActive (A1) + the genuine-turn checkpoint clear
+	// (clearCheckpointFlags clears BOTH phase flags, reinvoking_runner.go:313-336,
+	// invoked once per turn by reinvokingRunner.Run at :92-100) — admits the
+	// discover before-callback, and successful discovery then grounds a
+	// present_decision whose content passes.
+	It("UT-AF-2817-014: after a handback and the genuine-turn checkpoint clear, discovery is admitted and grounds the re-presented decision", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		// recordInteractionMode set Phase2Blocked=true (interactive default) for
+		// a handback without interaction_mode; the genuine user turn clears
+		// both checkpoint flags exactly as clearCheckpointFlags does.
+		Expect(state.Set(session.StateKeyPhase2Blocked, false)).To(Succeed())
+		Expect(state.Set(session.StateKeyPhase3Blocked, false)).To(Succeed())
+
+		discoverArgs := map[string]any{"rr_id": "rr-2817-replay"}
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, discoverArgs)
+		Expect(err).NotTo(HaveOccurred(),
+			"both gate layers open: driverActive (A1) + cleared Phase2Blocked")
+
+		// Successful discovery on the reconnected live session grounds.
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, discoveryResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		args := map[string]any{
+			"session_id": "sess-driver-2817",
+			"summary":    "Re-presented pending decision: rollback is available for this deployment.",
+			"options":    []any{map[string]any{"workflow_id": "wf-restart", "name": "Restart"}},
 		}
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, args)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(args["summary"]).To(ContainSubstring("Re-presented pending decision"),
+			"the full A1+B1 chain lets the joiner re-present the grounded decision")
+		Expect(args["options"]).NotTo(BeEmpty(),
+			"options pass: discovery succeeded, so blankReplayedOptionsWithoutDiscovery does not blank")
+	})
+
+	// UT-AF-2817-015 (plan A2, RED-first): a TIMED-OUT discovery is not phase
+	// progress — the checkpoint must early-return before every side effect, and
+	// the handback must stay ungrounded. A genuine zero-workflow discovery still
+	// grounds (the joiner performed the call). The UT also pins the
+	// completion-recovery delta: pre-fix the timeout persisted an EMPTY
+	// discovery that discoveryFromState would read; post-fix it stays nil (the
+	// designed "no discovery" shape) — do not "fix" it back.
+	It("UT-AF-2817-015: a timed-out discovery does not ground the handback and leaves no discovery state; a zero-workflow discovery still grounds", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		timedOutDiscovery := map[string]any{
+			"workflows": []any{}, "count": int64(0), "timed_out": true,
+		}
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, timedOutDiscovery, nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		grounded, err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(grounded).To(BeFalse(), "A2: a timed-out discovery is not grounding evidence")
+
+		succeeded, err := state.Get(session.StateKeyDiscoverWorkflowsSucceeded)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(succeeded).To(BeFalse(), "A2: a timeout is not a successful discovery (#2098 ordering stays blocked)")
+
+		result, rerr := state.Get(session.StateKeyDiscoveryResult)
+		if rerr == nil {
+			Expect(result).To(BeNil(), "A2: no empty-discovery persistence — discoveryFromState reads nil, not a fake empty result")
+		} else {
+			Expect(rerr).To(MatchError(adksession.ErrStateKeyNotExist), "A2: the discovery-result key is never written on a timeout")
+		}
+
+		armed, err := state.Get(session.StateKeyReplayReconnected)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(armed).To(BeTrue(), "A2: the reconnection arm survives a timeout — the genuine retry can still ground")
+
+		presentArgs := map[string]any{"session_id": "sess-driver-2817", "summary": "x", "options": []any{}}
+		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_present_decision"}, presentArgs)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(presentArgs["summary"]).To(ContainSubstring(noGroundedContentSummary[:30]),
+			"presenting after a timed-out rediscovery falls to the honest fallback")
+
+		By("A genuine zero-workflow discovery still grounds")
+		zeroWorkflows := map[string]any{"workflows": []any{}, "count": int64(0)}
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, zeroWorkflows, nil)
+		Expect(err).NotTo(HaveOccurred())
+		g2, err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(g2).To(BeTrue(), "a genuine zero-workflow discovery is legitimate evidence — it grounds")
 	})
 })

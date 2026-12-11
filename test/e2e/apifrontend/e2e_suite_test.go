@@ -631,6 +631,12 @@ var _ = SynchronizedBeforeSuite(
 		helpers.EnsureTestPods(context.Background(), k8sClient, "af-structured-decision-e2e",
 			"structured-decision-target", "structured-decision-target-2",
 			"structured-decision-target-3", "structured-decision-target-4")
+		// #2817 (B1): E2E-AF-2817-020's dedicated managed fixture —
+		// disambiguated from every other investigate scenario's target so
+		// per-spec contention cannot strike under Ginkgo --procs>1.
+		Expect(kinfra.EnsureManagedNamespace(context.Background(), k8sClient, "af-console-journey-e2e")).
+			To(Succeed(), "af-console-journey-e2e namespace must exist and be labeled managed")
+		helpers.EnsureTestPods(context.Background(), k8sClient, "af-console-journey-e2e", "console-journey-target")
 		finishAFBeforeSuiteStep("ensure local managed namespaces and APIF test pods", fixturesStarted)
 
 		healthURL := e2eHostURL("http", 18081)

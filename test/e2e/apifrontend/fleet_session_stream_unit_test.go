@@ -155,5 +155,11 @@ var _ = Describe("Fleet current invocation barrier [BR-INTERACTIVE-004, BR-INTEG
 
 		By("Marker after the decision does not retroactively legitimize it (stream order is load-bearing)")
 		Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{decision, guidance}, binding)).To(HaveOccurred())
+
+		By("r4881550003: a foreign-context artifact is rejected even when the replay marker precedes it")
+		foreign := decision
+		foreign.ContextID = "ctx-someone-else"
+		Expect(validateFleetAFLeaseGuidance([]a2aSSEEvent{guidance, foreign}, binding)).To(HaveOccurred(),
+			"artifact identity must match the joining caller before replay content is accepted")
 	})
 })

@@ -18,9 +18,12 @@ package e2e_test
 
 // E2E-AF-2817-020 (kubernaut#2817, scenario 2): the multi-turn
 // console-shaped journey over the /a2a SSE stream in the LOCAL lane: one
-// conversation, "start investigation" (the console's opening request; the
-// mock's af_investigate scenario investigates its deterministic fixture)
-// binds the conversation to the RR it created on the wire, and a follow-up
+// conversation, the dedicated "console journey opens its investigation"
+// prompt (#2817 B1: collision-free keyword + dedicated managed fixture,
+// because the phase scope gate kills phase-scoped investigations for
+// non-"investigate"-substring prompts and the builtin afCreateRR wildcard
+// would otherwise serve the memory-eater remediate path — pod-log RCA
+// 2026-12-11) binds the conversation to the RR it created on the wire, and a follow-up
 // message on the SAME conversation is served with session continuity — the
 // events of both turns stay on one contextId and the RR stays bound.
 //
@@ -82,7 +85,7 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		turn1Ctx, turn1Cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer turn1Cancel()
 		resp, err := consoleJourneyStream(turn1Ctx, sreToken,
-			"2817-turn-1", contextID, "start investigation")
+			"2817-turn-1", contextID, "console journey opens its investigation")
 		Expect(err).NotTo(HaveOccurred())
 		defer func() { _ = resp.Body.Close() }()
 		Expect(resp.StatusCode).To(Equal(http.StatusOK))

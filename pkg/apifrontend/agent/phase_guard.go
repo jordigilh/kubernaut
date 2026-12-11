@@ -338,14 +338,17 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 	}
 
 	if isEntry {
-		// #2817 review round-2 minor: a session-join REPLAY is not a driver
-		// entry — the joining conversation holds no KA lease and must not be
-		// marked driverActive (subsequent MCP-dependent tools would pass the
-		// harness gate and fail at KA with not_driving, instead of the clean
-		// errNoActiveDriver here).
-		if replay, _ := resp["replay"].(bool); !replay {
-			recordDriverEntryState(ctx, toolName, inputArgs, resp)
-		}
+		// #2817 (A1, CodeRabbit r4881549943): a session_replay handback IS a
+		// driver entry. Under the same-user reconnection pivot the joining
+		// conversation re-acquired the live session (KA's reconnect action
+		// authorized exactly this user), so driverActive=true is semantically
+		// true and REQUIRED: without it the harness gate below blocks
+		// kubernaut_discover_workflows with errNoActiveDriver, the
+		// grounding-by-rediscovery design (round-5 B1) becomes unreachable,
+		// and present_decision stays blanked — the RCA failure one layer
+		// deeper. The old round-2 skip guarded the retired stored-findings
+		// design where no lease transferred; it no longer applies.
+		recordDriverEntryState(ctx, toolName, inputArgs, resp)
 	}
 	if isTerminal {
 		clearDriverSessionState(ctx)
@@ -594,6 +597,22 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
 		return
 	}
 	logger := logr.FromContextOrDiscard(ctx)
+	// #2817 (A2, CodeRabbit r4881549951): HandleDiscoverWorkflows' timeout
+	// path returns an empty result with timed_out=true and NO error
+	// (ka_tools.go). toolCallSucceeded therefore admits it here, but a
+	// timeout is not phase progress: the checkpoint must early-return
+	// BEFORE every side effect — the selection-context projection (an empty
+	// resp would overwrite the investigate-derived trusted selection
+	// context), the phase flags, DiscoverWorkflowsSucceeded/#2098 ordering,
+	// DiscoveryResult persistence (an empty fake would be read back by
+	// discoveryFromState), the handback grounding writer, and the
+	// presentation-state resets. The reconnection arm stays set so the
+	// genuine retry can still ground.
+	if timedOut, _ := resp["timed_out"].(bool); timedOut {
+		logger.Info("phase-guard: timed-out discover_workflows is not phase progress; checkpoint side effects skipped",
+			"#2817", "A2")
+		return
+	}
 	recordDecisionSelectionContext(ctx, decodeTrustedSelectionContext(ctx, resp))
 	mode := interactionModeFromState(state)
 	blocked := mode != session.InteractionModeFullRemediationAutonomous

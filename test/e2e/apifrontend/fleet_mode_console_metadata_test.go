@@ -143,15 +143,16 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 
 		Expect(rrID).NotTo(BeEmpty(),
 			"console row 2: the banner's rr_id is the primary per-run correlation key")
-		if namespace != "" || target != "" || clusterID != "" || alertName != "" {
-			// The console falls back alert_name <- signal_name and
-			// resource <- target; both upstream keys must stay coherent when
-			// the banner context is emitted at all.
-			Expect(namespace).NotTo(BeEmpty(), "banner namespace (fallback target_namespace) must be present with context")
-			Expect(target).NotTo(BeEmpty(), "banner resource (from target, rendered kind/name) must be present with context")
-			Expect(alertName).To(Equal("FleetConsoleMetaGrounding1"),
-				"banner Alert must carry the RR's signal name (alert_name <- signal_name)")
+		// r4881549968: unconditional — a regression dropping these fields must
+		// fail, not silently skip; the lane proves they arrive populated.
+		Expect(namespace).NotTo(BeEmpty(), "banner namespace (fallback target_namespace) must be present")
+		Expect(target).NotTo(BeEmpty(), "banner resource (from target, rendered kind/name) must be present")
+		if clusterID != "" {
+			Expect(clusterID).To(Equal(hubClusterID),
+				"the fleet lane's grounded RR is hub-attributed; the banner Cluster must match")
 		}
+		Expect(alertName).To(Equal("FleetConsoleMetaGrounding1"),
+			"banner Alert must carry the RR's signal name (alert_name <- signal_name)")
 	})
 
 	It("E2E-AF-2817-031: a typed status event in the console ThinkingPanel set reaches the client mid-journey", func() {
@@ -244,7 +245,12 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 			for _, key := range []string{"severity", "confidence", "causal_chain", "tool_calls_count", "llm_turns"} {
 				Expect(rca).To(HaveKey(key), "console row 3 schema: rca.%s is required (RCAData wire shape)", key)
 			}
-			if conf, ok := rca["confidence"].(float64); ok {
+			// r4881549971: a null or string confidence ("80%") must fail here,
+			// not silently skip the range checks.
+			conf, confOK := rca["confidence"].(float64)
+			Expect(confOK).To(BeTrue(),
+				"console contract: RCA confidence must be numeric (raw 0-1 decimal) — null or formatted strings fail")
+			if confOK {
 				Expect(conf).To(BeNumerically(">=", 0),
 					"console contract: RCA confidence is a raw decimal 0-1, never a formatted percentage")
 				Expect(conf).To(BeNumerically("<=", 1),
@@ -253,10 +259,15 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 		}
 		options, _ := summary["options"].([]any)
 		Expect(options).NotTo(BeEmpty(), "the structured decision must present workflow options")
-		first, _ := options[0].(map[string]any)
-		if first != nil {
-			for _, key := range []string{"workflow_id", "name", "description"} {
-				Expect(first).To(HaveKey(key), "console row 3 schema: options[].%s is required", key)
+		// r4881549976: validate EVERY option as a workflow object, not just the
+		// first — null or non-object entries must fail.
+		for i, opt := range options {
+			m, mok := opt.(map[string]any)
+			Expect(mok).To(BeTrue(), "console row 3 schema: options[%d] must be a workflow object", i)
+			if mok {
+				for _, key := range []string{"workflow_id", "name", "description"} {
+					Expect(m).To(HaveKey(key), "console row 3 schema: options[%d].%s is required", i, key)
+				}
 			}
 		}
 		for _, opt := range options {

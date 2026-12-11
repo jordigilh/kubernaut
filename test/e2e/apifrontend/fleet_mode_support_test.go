@@ -461,7 +461,7 @@ func fleetAF2817DecisionSelector(name, keyword string) fleetAFScenarioSelector {
 				Name: "kubernaut_present_decision",
 				Arguments: map[string]any{
 					"rr_id":      "$from_tool:kubernaut_investigate:rr_id",
-					"session_id": "$from_tool:kubernaut_investigate:rr_id",
+					"session_id": "$from_tool:kubernaut_investigate:session_id",
 					"summary":    "Hub-scoped CrashLoopBackOff investigation: readiness probe failing since the latest rollout.",
 					"rca": map[string]any{
 						"severity":         "critical",

@@ -45,6 +45,7 @@ package e2e_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -54,8 +55,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
 
 // hubClusterID is the fleet lane's registered hub backend identity.
@@ -141,6 +144,40 @@ var _ = Describe("Session-join replay on Fleet AF (#2817)", Label("e2e", "fleet-
 				"session_replay handback for this same user (never a silent fresh start or the bare "+
 				"empty-content fallback). "+
 				"Join-stream status texts: %v", joinStatusTexts)
+
+		By("Turn 3 (r4881549991): the JOINING conversation re-presents the pending decision on the reconnected session")
+		joinDecisionResp, jErr := fleetA2AStream(ctx, authToken,
+			a2aMessageStreamWithContext(fleetAFUniqueTaskID("fleet-af-replay-join-decision"), secondContextID,
+				"fleet replay decision"))
+		Expect(jErr).NotTo(HaveOccurred())
+		defer func() { _ = joinDecisionResp.Body.Close() }()
+		Expect(joinDecisionResp.StatusCode).To(Equal(http.StatusOK))
+		joinDecisionEvents := readFleetAFEvents(joinDecisionResp)
+
+		decisionJoin := ""
+		summaryJoin := ""
+		for _, event := range joinDecisionEvents {
+			Expect(event.ContextID).To(Equal(secondContextID),
+				"AC-4: every join-decision event must stay on the joining conversation")
+			for _, meta := range []map[string]any{event.Metadata, artifactMetaOf(event)} {
+				if meta != nil && meta["type"] == decision {
+					decisionJoin = fmt.Sprintf("%v", meta)
+				}
+			}
+			if summaryJoin == "" && fleetAFHasInvestigationSummary(event) {
+				for _, part := range event.Artifact.Parts {
+					if len(part.Data) > 0 {
+						summaryJoin += string(part.Data)
+					}
+				}
+			}
+		}
+		Expect(decisionJoin).NotTo(BeEmpty(),
+			"the joining conversation's re-presentation reached the wire: a type=decision event for the original RR")
+		Expect(summaryJoin).NotTo(BeEmpty(),
+			"the joining conversation re-presented the investigation_summary content (grounded via rediscovery)")
+		Expect(strings.Contains(summaryJoin, "from_tool") || strings.Contains(decisionJoin, "from_tool")).To(BeFalse(),
+			"r4881549984 n2: no half-resolved mock template literal may reach the join-decision artifacts")
 	})
 })
 
@@ -162,6 +199,14 @@ func retireFleetAFNonTerminalRRs(ctx context.Context, namespace, targetName stri
 		if target.Namespace == namespace && target.Name == targetName &&
 			rr.Spec.ClusterID == hubClusterID && !tools.IsTerminalPhase(string(rr.Status.OverallPhase)) {
 			Expect(fleetAFK8sClient.Delete(ctx, rr)).To(Succeed())
+			// r4881549996: production dedup can still match a deleting RR
+			// until the API removes it — wait for NotFound with the same
+			// client before returning (bounded, poll by name).
+			key := client.ObjectKeyFromObject(rr)
+			Eventually(func() bool {
+				return apierrors.IsNotFound(fleetAFK8sClient.Get(ctx, key, &remediationv1alpha1.RemediationRequest{}))
+			}, 30*time.Second, time.Second).Should(BeTrue(),
+				"the retired RR must leave the API before the next grounding request")
 		}
 	}
 }

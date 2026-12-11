@@ -99,6 +99,13 @@ type DiscoverWorkflowsResult struct {
 	Count          int              `json:"count"`
 	SearchedTarget *TargetInfo      `json:"searched_target,omitempty"`
 	SignalTarget   *TargetInfo      `json:"signal_target,omitempty"`
+	// TimedOut marks the #2817 (A2) timeout contract: the pooled-tool
+	// deadline fired and the result carries NO evidence (empty workflows are
+	// indistinguishable from a genuine zero-workflow success by shape
+	// alone). The phase guard's checkpoint reads this to skip every side
+	// effect — a timeout is not phase progress. Marshals only when true
+	// (omitempty), so non-timeout wire JSON is byte-identical to base.
+	TimedOut bool `json:"timed_out,omitempty"`
 }
 
 // HandleDiscoverWorkflows implements kubernaut_discover_workflows via KA MCP.
@@ -125,7 +132,10 @@ func HandleDiscoverWorkflows(ctx context.Context, mcpClient ka.MCPClient, args D
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 			logPooledToolTimeoutFired(ctx, "discover_workflows", args.RRID, start)
-			return DiscoverWorkflowsResult{Workflows: []WorkflowDetail{}, Count: 0}, nil
+			// #2817 (A2): the empty result alone is indistinguishable from a
+			// genuine zero-workflow success; the marker lets the phase guard's
+			// checkpoint skip its side effects (not phase progress).
+			return DiscoverWorkflowsResult{Workflows: []WorkflowDetail{}, Count: 0, TimedOut: true}, nil
 		}
 		return DiscoverWorkflowsResult{}, fmt.Errorf("discover workflows: %w", err)
 	}
