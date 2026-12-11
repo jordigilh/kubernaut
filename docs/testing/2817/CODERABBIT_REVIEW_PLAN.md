@@ -222,3 +222,151 @@ option avoids per-spec contention under --procs, the suite's established pattern
    loop before implementation per the standing directive.
 5. Commit/push; PR watch re-arms CI; reply inline to each CodeRabbit comment with
    the resolved action (A1/A2/B1/B2/B3 mapping), including linked-gate evidence.
+
+---
+
+## CodeRabbit review round 2 (review 6291862708 @ aa9c1b7ed) — remediation plan
+
+Triage: 3 majors, 1 minor, 1 outside-diff, 3 linked-issues items. All facts
+below verified against code (file:line in this section) or held for
+empirical lane evidence where the code cannot decide.
+
+### CR2-N1 (major, r4882241477 — mock-llm.yaml:193-194: severity grounding
+for the dedicated local target)
+Code fact: checkRRScope validates managed/unmanaged identity only
+(pkg/apifrontend/tools/scope_helpers.go:141-229: nil-checker fail-closed at
+:153, identity retry loop at :172+, ScopeVerifiedManaged passes at :215) —
+the scope gate needs NO Prometheus rule. CodeRabbit's claim that triage
+needs an observation/severity source is UNDECIDED from code alone: the
+memory-eater refusal died at observation_missing (scope_reason field) for a
+target that was never deployed; no local spec has ever driven a fresh
+kubernaut_investigate New-RR create to completion.
+DECISION: hold empirically. The local lane at c40d19120 (running on
+helios08) executes the fixed 020 with the dedicated managed target:
+- If 020 passes: reply with the green spec as the counter-evidence; no
+  fixture rule is added (a rule would be coverage-padding).
+- If 020 fails PAST the scope gate (triage/severity/observation refusal on
+  af-console-journey-e2e/console-journey-target): CodeRabbit is right —
+  add a local PrometheusRule mirroring how the lane provisions HighCPU
+  (e2e_suite_test.go:292/457, SeverityTriageAlertRulesYAML) targeting
+  namespace af-console-journey-e2e / Pod console-journey-target, firing
+  before the spec runs; one focused rerun proves it.
+- If 020 fails BEFORE the scope gate (scenario-selection regression): the
+  fixture keyword/registry chain gains a defect — triage the AF pod log via
+  the existing consoleJourneyAFPodLog capture.
+
+### CR2-N2 (major, r4882241469 — phase_guard.go:674: bind replay grounding
+to the reconnected RR)
+Code facts: groundHandbackOnRediscovery (phase_guard.go:665-685) grounds on
+ANY successful discover_workflows while armed; recordHandbackReconnection
+(:416-426) stores only the boolean arm; DiscoverWorkflowsResult carries NO
+rr_id (ka_tools.go — LiveSelectionContext has no rr_id member), so the
+binding cannot come from resp alone. phaseGuardBefore/After DO have the
+call's inputArgs (the after-callback already passes inputArgs to
+recordDriverEntryState at :346-352) and discover's args carry rr_id
+(fleetAF2817DecisionSelector chain, fleet_mode_support_test.go).
+FIX (minimal, keeps every passing UT green):
+1. recordHandbackReconnection ALSO stashes the handback's rr_id from the
+   handback resp ({rr_id, session_id} — same source A1's driver entry
+   uses) into a NEW state key (e.g. StateKeyReplayReconnectedRRID) next to
+   the arm flag; write "" when not reconnected (same reset semantics as
+   the flag itself — every investigate rewrites it).
+2. phaseGuardAfterTool passes the discover call's inputArgs into
+   recordDiscoverWorkflowsCheckpoint; the checkpoint extracts args' rr_id.
+3. groundHandbackOnRediscovery reads the stashed handback rr_id and
+   compares: match -> ground + consume the arm (current behavior); MISMATCH
+   -> do NOT ground, do NOT consume the arm (the genuine retry on the right
+   RR can still ground), log a Warning with both rr_ids (AU-3 observable).
+   Stash empty (replay without rr_id in resp) -> current behavior (ground:
+   the arm itself proves the handback; the handback resp carries rr_id in
+   every real KA path per ka_investigate_mcp.go:968-979, so the empty case
+   is defensive only).
+4. UT: extend UT-AF-2817-015's spec (or add UT-AF-2817-016) with the
+   mismatch case: armed handback + successful discovery with a DIFFERENT
+   rr_id -> NOT grounded, arm STILL SET; then discovery with the matching
+   rr_id -> grounded. RED-first.
+The timeout early-return (A2) stays FIRST: a timed-out discovery never
+reaches the identity comparison.
+
+### CR2-N3 (major, r4882241469 — replayed decisions grounded without the
+findings they cite)
+Design reply, no code change: the design picks CodeRabbit's option (a) —
+the joining conversation IS delivered the original RR's findings. After the
+handback, the re-presented decision content is the server-built artifact
+from the RR's STORED selection context/decision state (the #2047 trusted
+structured facts — DecisionSelectionContext projected by
+recordDiscoverWorkflowsCheckpoint's decodeTrustedSelectionContext), and the
+join-decision journey asserts the investigation_summary CONTENT for the
+original RR on the joining stream (E2E-AF-2817-010 turn 3,
+fleet_session_replay_2817_test.go:148-179: decisionJoin + summaryJoin both
+asserted non-empty, plus the no-from_tool guard). No narrative is invented
+and none is cited without delivery: UT-AF-2817-005 pins handback-alone
+never grounds; UT-AF-2817-006 pins the grounded rediscovery provenance;
+UT-AF-2817-007 pins discovery never grounds a non-handback. CR2-N2's
+identity binding closes the remaining hole (grounding on a DIFFERENT RR's
+discovery).
+
+### CR2-N4 (minor, r4882241461 — phase_guard_2817_test.go:196: assert the
+before-callback permits the tool call)
+Code fact: phaseGuardBefore returns (map, error) — it mutates args in
+place, never short-circuits (phase_guard.go:165-169); there is no separate
+"rejection result" value. The review's literal ask is a misread; its intent
+(gate proof) is right. UT-014 gets two hardened assertions instead:
+- NEGATIVE pre-step (RED ordering): with the flags still set (before the
+  modeled genuine-turn clear), the discover before-callback BLOCKS with
+  errCheckpointBlocked AND the returned args map stays unmodified.
+- POSITIVE: after the clear, the admitted discover call returns a nil
+  error AND a non-nil args map.
+
+### CR2-N5 (outside-diff, mock-llm.yaml:224 — af_investigate_resume sends
+session_id only; the handler requires rr_id)
+VERIFIED TRUE: resolveInvestigationRR rejects session_id-only calls
+(ka_investigate_mcp.go:484-490: "rr_id or api_version/kind/name required").
+The resume selector has never produced a real continuation; specs depending
+on it (020 turn 2, streaming_test.go:509 progressive t2, session_lifecycle)
+pass only because their state assertions accept any valid terminal state of
+a rejected call.
+FIX: af_investigate_resume gains `rr_id: "$from_tool:kubernaut_investigate:
+rr_id"` (resolves from the conversation's prior investigate response — the
+same cross-turn resolution af_investigate_resume already uses for
+session_id); session_id stays as a hint. 020's turn-2 assertion is
+strengthened from "any valid task state" to "the continuation produced an
+investigation-bearing event on the same conversation" (artifact-update or
+status event referencing the bound rr_id OR the replay marker under the
+same-user handback). BLAST RADIUS: streaming/session_lifecycle specs drive
+the same selector in the local lane — the focused/local rerun proves none
+regressed; the lane's 241-green baseline is the comparator.
+
+### Linked-issues gate (3 items)
+1. Scenario 2 (020 terminal-state requirement): resolved by 020 PASSING at
+   the fixed fixture (local lane at c40d19120 decides; if CR2-N1's second
+   branch fires, add the rule and rerun). No written removal of the
+   terminal-state requirement is sought — dismiss-to-terminal stays pinned
+   where it is E2E-provable.
+2. Scenario 1 (handback-plus-discovery amendment): DONE — posted on #2817
+   (issuecomment-7607339706, 2026-12-10 user-approved pivot record).
+3. Scenario 3 (stabilization_window, validity_deadline, ea_phase,
+   cluster_id): disposition to record IN WRITING on #2817 once the focused
+   rerun confirms the cluster_id strengthening below —
+   - ea_phase: proven on the wire by IT-AF-1460-011/012/015
+     (pre-existing), referenced by this PR's IT-AF-2817-007 row.
+   - stabilization_window / validity_deadline: UT/IT-proven keys
+     (UT-AF-1460-006, UT-AF-1959-001/002, UT-AF-1426/1403); E2E OUT OF
+     SCOPE — the E2E lanes drive no execution-approval-window journey that
+     would carry them on the A2A wire; deferring to the IT tier is the
+     documented scope cut.
+   - cluster_id: E2E-AF-2817-030's banner cluster equality check
+     (currently gated on non-empty) is made UNCONDITIONAL (assert present
+     AND == hubClusterID — the grounding RR is hub-attributed on the fleet
+     lane); the focused fleet rerun proves it. If the field proves empty on
+     the real banner, fall back to documented out-of-scope WITH that
+     observed evidence, never with a silent conditional.
+
+### Execution order
+1. Implement CR2-N2 + CR2-N4 + CR2-N5 + the 030 cluster_id strengthening
+   (code complete regardless of N1's branch).
+2. Local lane result at c40d19120 decides CR2-N1 (no action / add rule).
+3. Focused reruns at the new head: fleet 010/02462-004/030 + local 020
+   (+ streaming/session_lifecycle regression watch).
+4. #2817 scenario-3 written disposition; inline CodeRabbit replies (all
+   round-1 + round-2 threads); re-arm PR watch.
