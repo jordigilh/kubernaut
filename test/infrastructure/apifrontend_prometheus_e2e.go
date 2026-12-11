@@ -347,6 +347,13 @@ func AFInjectOTLPMetrics(ctx context.Context, prometheusURL, metricName string, 
 //   - AFInvestigateGrounding: for:0s + vector(1) (never stale) -> tier 1, grounds
 //     the mock-LLM's dedicated "af-investigate-e2e/Pod/af-investigate-target"
 //     investigate fixture (see below)
+//   - ConsoleJourneyGrounding: for:0s + vector(1) (never stale) -> tier 1,
+//     grounds E2E-AF-2817-020's dedicated "af-console-journey-e2e/Pod/
+//     console-journey-target" fixture. Required for the same fail-closed
+//     reason as every sibling: resolveCreateRRSeverity fails closed with
+//     ErrSeverityUndetermined when the Triager finds no correlating
+//     evidence (af_create_rr.go:404-443), and the fresh namespace has no
+//     firing alerts without this rule (#2817 CodeRabbit round 2, r4882241477).
 //   - AFProgressiveGrounding: same deterministic grounding for E2E-AF-1407's
 //     isolated "af-progressive-e2e/Pod/af-progressive-target" fixture
 //   - AFStructuredArtifactGrounding: same deterministic grounding for
@@ -517,6 +524,19 @@ groups:
           name: af-investigate-target
         annotations:
           summary: "Synthetic grounding alert for AF investigate E2E fixture (dedicated namespace/name, #1839)"
+      - alert: ConsoleJourneyGrounding
+        expr: vector(1) > 0
+        for: 0s
+        labels:
+          severity: warning
+          source: prometheus
+          cluster: "__HUB_CLUSTER_ID__"
+          route_skip_gateway: "true"
+          namespace: af-console-journey-e2e
+          kind: Pod
+          name: console-journey-target
+        annotations:
+          summary: "Synthetic grounding alert for the #2817 E2E-AF-2817-020 console-journey fixture (dedicated namespace/name, mirrors AFInvestigateGrounding)"
       - alert: AFProgressiveGrounding
         expr: vector(1) > 0
         for: 0s

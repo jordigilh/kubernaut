@@ -314,7 +314,7 @@ func (r *LocalInventoryReader) projectMetadata(ctx context.Context, kind LocalRe
 	// cluster_id and the opaque canonical ID hash the empty identity — no
 	// salt, no remap.
 	resource := inventory.Resource{
-		ID: inventory.CanonicalResourceID(scopeIdentity),
+		ID:         inventory.CanonicalResourceID(scopeIdentity),
 		ClusterID:  "",
 		Group:      kind.Group,
 		Version:    kind.Version,

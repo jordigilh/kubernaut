@@ -128,11 +128,17 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		Expect(resp2.StatusCode).To(Equal(http.StatusOK), "the follow-up turn must be accepted")
 
 		states := map[string]bool{}
+		boundOnTurn2 := false
 		Expect(scanFleetAFEvents(resp2.Body, func(event a2aSSEEvent) error {
 			Expect(event.ContextID).To(Equal(contextID),
 				"the follow-up turn must stay on the SAME conversation (session continuity, BR-INTERACTIVE-004)")
 			if event.Status != nil && event.Status.State != "" {
 				states[event.Status.State] = true
+			}
+			for _, meta := range []map[string]any{event.Metadata, artifactMetaOf(event)} {
+				if id, _ := meta["rr_id"].(string); id == boundRRID {
+					boundOnTurn2 = true
+				}
 			}
 			return nil
 		})).To(Succeed())
@@ -142,6 +148,13 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 			Expect(state).To(BeElementOf(completed, failed, "working", "input-required", "canceled", "rejected"),
 				"only valid A2A task states may reach the console")
 		}
+		// #2817 CodeRabbit round 2 (outside-diff): the continuation must be a
+		// REAL RR-bound follow-up, not a rejected tool call whose bare text
+		// response still closes the task. Previously the resume selector sent
+		// session_id only (rejected by resolveInvestigationRR) and this spec
+		// passed vacuously on any valid terminal state.
+		Expect(boundOnTurn2).To(BeTrue(),
+			"the follow-up turn must reference the conversation's bound RR on the wire (#1423 RRContext continuity)")
 	})
 })
 

@@ -273,6 +273,11 @@ FIX (minimal, keeps every passing UT green):
    the flag itself — every investigate rewrites it).
 2. phaseGuardAfterTool passes the discover call's inputArgs into
    recordDiscoverWorkflowsCheckpoint; the checkpoint extracts args' rr_id.
+   (Plan-review nit: this WIDENS phaseGuardAfterTool's signature
+   (phase_guard.go:361 -> ctx, toolName, inputArgs, resp, callErr) and its
+   single call site at :336 — phaseGuardAfter itself already receives
+   inputArgs (:309) and it is the one caller; no other callers exist
+   (grep-verified). Test callbacks wrap phaseGuardAfter unchanged.)
 3. groundHandbackOnRediscovery reads the stashed handback rr_id and
    compares: match -> ground + consume the arm (current behavior); MISMATCH
    -> do NOT ground, do NOT consume the arm (the genuine retry on the right
@@ -308,15 +313,21 @@ discovery).
 
 ### CR2-N4 (minor, r4882241461 — phase_guard_2817_test.go:196: assert the
 before-callback permits the tool call)
-Code fact: phaseGuardBefore returns (map, error) — it mutates args in
-place, never short-circuits (phase_guard.go:165-169); there is no separate
-"rejection result" value. The review's literal ask is a misread; its intent
-(gate proof) is right. UT-014 gets two hardened assertions instead:
-- NEGATIVE pre-step (RED ordering): with the flags still set (before the
-  modeled genuine-turn clear), the discover before-callback BLOCKS with
-  errCheckpointBlocked AND the returned args map stays unmodified.
-- POSITIVE: after the clear, the admitted discover call returns a nil
-  error AND a non-nil args map.
+CORRECTED (plan-review round 1): the original code facts were wrong.
+phaseGuardBefore DOES short-circuit blocked gated calls — a blocked call
+returns a NON-NIL result map {"error": errCheckpointBlocked} with a NIL
+error (phase_guard.go:212, same shape at :199 for errNoActiveDriver), and
+per its own contract (:160-164) a non-nil result stops the actual tool
+call. So there IS a rejection result value. Also, "args stay unmodified"
+only holds because UT-014's fixture args pre-carry rr_id — injectStoredRRID
+runs at :202 BEFORE the checkpoint gate (:209-214) and would otherwise add
+one. UT-014 gets:
+- NEGATIVE pre-step: with Phase2Blocked still set, beforeCB returns
+  {"error": errCheckpointBlocked} with nil error (tool never runs); the
+  fixture args pre-carry rr_id so the stored-rr_id injection is a no-op
+  (asserted as a precondition).
+- POSITIVE: after the modeled clear, the admitted call returns
+  (nil, nil) — no short-circuit result, nil error.
 
 ### CR2-N5 (outside-diff, mock-llm.yaml:224 — af_investigate_resume sends
 session_id only; the handler requires rr_id)

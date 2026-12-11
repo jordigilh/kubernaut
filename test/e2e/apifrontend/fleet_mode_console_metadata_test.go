@@ -147,10 +147,14 @@ var _ = Describe("Console contract metadata on Fleet AF streams (#2817)", Label(
 		// fail, not silently skip; the lane proves they arrive populated.
 		Expect(namespace).NotTo(BeEmpty(), "banner namespace (fallback target_namespace) must be present")
 		Expect(target).NotTo(BeEmpty(), "banner resource (from target, rendered kind/name) must be present")
-		if clusterID != "" {
-			Expect(clusterID).To(Equal(hubClusterID),
-				"the fleet lane's grounded RR is hub-attributed; the banner Cluster must match")
-		}
+		// Scenario-3 linked-issues disposition (#2817 CodeRabbit round 2):
+		// cluster_id is shown on the wire — the banner's Cluster field is
+		// the grounding RR's hub attribution, asserted unconditionally
+		// (present AND equal), never a silent conditional.
+		Expect(clusterID).NotTo(BeEmpty(),
+			"banner Cluster: the fleet lane's grounded RR is hub-attributed; cluster_id must reach the wire")
+		Expect(clusterID).To(Equal(hubClusterID),
+			"the fleet lane's grounded RR is hub-attributed; the banner Cluster must match")
 		Expect(alertName).To(Equal("FleetConsoleMetaGrounding1"),
 			"banner Alert must carry the RR's signal name (alert_name <- signal_name)")
 	})

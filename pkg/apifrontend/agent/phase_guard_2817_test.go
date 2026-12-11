@@ -187,18 +187,33 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(err).NotTo(HaveOccurred())
 
 		// recordInteractionMode set Phase2Blocked=true (interactive default) for
-		// a handback without interaction_mode; the genuine user turn clears
-		// both checkpoint flags exactly as clearCheckpointFlags does.
+		// a handback without interaction_mode. NEGATIVE pre-step (CR2-N4,
+		// r4882241461): with the checkpoint flag still set, the discover
+		// before-callback must BLOCK — it returns a non-nil result map
+		// ({"error": errCheckpointBlocked}, nil error) which short-circuits
+		// the actual tool call (phaseGuardBefore contract :160-164). Only
+		// after the modeled genuine-turn clear (both flags, exactly as
+		// clearCheckpointFlags does) is the call admitted with a nil result.
+		gateArgs := map[string]any{"rr_id": "rr-2817-replay"}
+		blockedResult, berr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, gateArgs)
+		Expect(berr).NotTo(HaveOccurred())
+		Expect(blockedResult).To(Equal(map[string]any{"error": errCheckpointBlocked}),
+			"with Phase2Blocked set, discovery is short-circuited by the checkpoint gate")
+		Expect(gateArgs["rr_id"]).To(Equal("rr-2817-replay"),
+			"the caller's args carry rr_id already, so injectStoredRRID is a no-op on this path")
+
 		Expect(state.Set(session.StateKeyPhase2Blocked, false)).To(Succeed())
 		Expect(state.Set(session.StateKeyPhase3Blocked, false)).To(Succeed())
 
 		discoverArgs := map[string]any{"rr_id": "rr-2817-replay"}
-		_, err = beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, discoverArgs)
+		admittedResult, err := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, discoverArgs)
 		Expect(err).NotTo(HaveOccurred(),
 			"both gate layers open: driverActive (A1) + cleared Phase2Blocked")
+		Expect(admittedResult).To(BeNil(),
+			"an admitted call passthrough is (nil, nil) — no short-circuit result")
 
 		// Successful discovery on the reconnected live session grounds.
-		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, nil, discoveryResp(), nil)
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, discoverArgs, discoveryResp(), nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		args := map[string]any{
@@ -263,5 +278,39 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		g2, err := state.Get(session.StateKeyGroundedContentAvailable)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(g2).To(BeTrue(), "a genuine zero-workflow discovery is legitimate evidence — it grounds")
+	}) // UT-AF-2817-016 (#2817 round 2, CodeRabbit r4882241469): the
+	// discover-side grounding writer is BOUND to the reconnected RR. A
+	// successful discovery of a DIFFERENT rr_id while the handback arm is
+	// set does NOT ground (real tool evidence about another RR must not
+	// unlock this conversation's present_decision), and the arm STAYS
+	// armed so the genuine rediscovery of the right RR can still ground.
+	It("UT-AF-2817-016: a discovery of a different RR does not ground the handback, and the arm survives for the genuine rediscovery", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Discovering a DIFFERENT RR while armed: no grounding, arm kept")
+		otherArgs := map[string]any{"rr_id": "rr-someone-else"}
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, otherArgs, discoveryResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		grounded, gerr := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(gerr).NotTo(HaveOccurred())
+		Expect(grounded).To(BeFalse(),
+			"a discovery of another RR is not this conversation's grounding evidence")
+		armed, aerr := state.Get(session.StateKeyReplayReconnected)
+		Expect(aerr).NotTo(HaveOccurred())
+		Expect(armed).To(BeTrue(), "the arm survives the mismatch — the genuine retry can still ground")
+
+		By("Stash: Phase3Blocked is still set (the wrong-RR discovery did write the ordinary checkpoint)")
+		blocked, _ := state.Get(session.StateKeyPhase3Blocked)
+		Expect(blocked).To(BeTrue())
+
+		By("The genuine rediscovery of the handback RR grounds")
+		rightArgs := map[string]any{"rr_id": "rr-2817-replay"}
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, rightArgs, discoveryResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		grounded2, g2err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(g2err).NotTo(HaveOccurred())
+		Expect(grounded2).To(BeTrue(),
+			"the matching rediscovery is the reconnected session's legitimate tool evidence")
 	})
 })

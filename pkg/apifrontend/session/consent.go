@@ -146,6 +146,17 @@ const (
 	// investigation's complete-event summary would (round-5 review B1).
 	StateKeyReplayReconnected = "af_replay_reconnected"
 
+	// StateKeyReplayReconnectedRRID carries the rr_id of the RR whose
+	// handback armed StateKeyReplayReconnected (#2817 CodeRabbit round 2,
+	// r4882241469). The discover-side grounding writer compares it with the
+	// discover call's own rr_id so only a rediscovery of the reconnected
+	// conversation's OWN RR grounds — a discovery of any other RR is real
+	// tool evidence about a different remediation request and must not
+	// unlock present_decision for this one. Rewritten on every
+	// kubernaut_investigate (empty when not a handback), same reset
+	// semantics as the arm flag itself.
+	StateKeyReplayReconnectedRRID = "af_replay_reconnected_rrid"
+
 	// StateKeyGroundedRCA records a *tools.InvestigateRCA (severity,
 	// confidence, causal_chain, target, total_tool_calls, total_llm_turns)
 	// carried by the most recent kubernaut_investigate response, keyed

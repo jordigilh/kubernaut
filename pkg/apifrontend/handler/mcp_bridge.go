@@ -265,17 +265,17 @@ func registerInvestigationTool(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semap
 		func(ctx context.Context, args tools.InvestigateMCPArgs) (any, error) {
 			ctx = tools.ContextWithRESTMapper(ctx, cfg.RESTMapper)
 			return tools.HandleInvestigationMCPWithRegistry(ctx, &tools.InvestigateConfig{
-				MCPClient:      dedicatedClient,
-				Client:         cfg.TypedClient,
-				DynClient:      cfg.K8sClient,
-				Namespace:      cfg.Namespace,
-				Auditor:        cfg.Auditor,
-				Registry:       cfg.InvestigationRegistry,
-				OnStarted:      onInvestigateStarted,
-				Signaler:       isSignaler,
-				Triager:        cfg.Triager,
-				ScopeChecker:   cfg.ScopeChecker,
-				ClusterLister:  cfg.ClusterLister,
+				MCPClient:     dedicatedClient,
+				Client:        cfg.TypedClient,
+				DynClient:     cfg.K8sClient,
+				Namespace:     cfg.Namespace,
+				Auditor:       cfg.Auditor,
+				Registry:      cfg.InvestigationRegistry,
+				OnStarted:     onInvestigateStarted,
+				Signaler:      isSignaler,
+				Triager:       cfg.Triager,
+				ScopeChecker:  cfg.ScopeChecker,
+				ClusterLister: cfg.ClusterLister,
 			}, args, false, "")
 		})
 }

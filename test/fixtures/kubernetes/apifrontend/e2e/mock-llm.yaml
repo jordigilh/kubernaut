@@ -221,6 +221,14 @@ data:
         tool_call:
           name: "kubernaut_investigate"
           arguments:
+            # #2817 CodeRabbit round 2 (outside-diff): session_id alone is
+            # REJECTED by resolveInvestigationRR ("rr_id or api_version/
+            # kind/name required", ka_investigate_mcp.go:488-490) -- this
+            # selector never produced a real continuation. rr_id resolves
+            # from the conversation's prior investigate response (the same
+            # cross-turn $from_tool resolution session_id already used);
+            # session_id stays as an ignorable hint.
+            rr_id: "$from_tool:kubernaut_investigate:rr_id"
             session_id: "$from_tool:kubernaut_investigate:session_id"
 
       - name: "af_discover_workflows"
