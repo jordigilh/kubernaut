@@ -634,12 +634,17 @@ this section was written:
 ### CR5-N1 (major — replay-handback RACE: a concurrent discovery response for
 another RR reaches the model)
 Code facts:
-- ADK runs the tool calls of ONE model response CONCURRENTLY:
-  google.golang.org/adk internal/llminternal/base_flow.go launches each
-  FunctionCall in its own goroutine behind a sync.WaitGroup (:579, :583; the
-  surrounding code even labels the span "parallel tool calls", :568) — so a
-  kubernaut_discover_workflows(B) emitted beside a kubernaut_investigate(A)
-  genuinely overlaps it.
+- ADK runs the tool calls of ONE model response CONCURRENTLY. Citation
+  amended per plan-review round 1 (the original cited the v1.0.0 INDIRECT
+  dependency's line numbers; production imports adk/v2): in
+  google.golang.org/adk/v2 (go.mod:67) base_flow.go:1163-1176 builds the
+  task slice behind a span labeled "parallel tool calls" (:1164);
+  platform.RunTasks fans them out (:1359); the barrier is
+  platform/exec.go:87-100 (sync.WaitGroup, one goroutine per task,
+  unbounded, errors per-call isolated — no sibling cancels another);
+  kubernaut installs no custom TaskRunner (no WithTaskRunner in the repo).
+  So a kubernaut_discover_workflows(B) emitted beside a
+  kubernaut_investigate(A) genuinely overlaps it.
 - The round-4 before-callback rejection validates at CALL-START state. In
   the race, the discovery's before-callback runs BEFORE the investigate's
   handback is recorded (the conversation is not yet replay-governed) -> the
@@ -649,13 +654,21 @@ Code facts:
   successful response through — B's workflow list reaches the model in A's
   replay conversation. The race violates the guard's own stated invariant
   (phase_guard.go:229-234 comment). VALID.
-- Response-replacement mechanism exists and is designed-for:
-  invokeAfterToolCallbacks treats a non-nil result map from an
-  AfterToolCallback as an explicit OVERRIDE of fResult that stops the
-  callback chain (phase_guard.go:300-308 documents the semantics — including
-  the accepted trade-off that a returned map skips later after-callback
-  callbacks such as afterLog for that call; the before-callback's blocked
-  result maps already produce exactly this model-visible shape).
+- Response-replacement mechanism exists and is designed-for (citations
+  corrected per plan-review round 1: the semantics comment lives at
+  phase_guard.go:338-347, not :300-308 — that range is
+  presentDecisionRequiresDiscoveryFirst's body): v2
+  invokeAfterToolCallbacks (base_flow.go:1437-1452) returns a non-nil
+  result immediately and stops the chain, and callTool (:1398-1407) swaps
+  it in as the model-visible FunctionResponse. Trade-off, stated fully:
+  the override skips afterLog for that call — but root.go:96 registers
+  afterAudit BEFORE afterPhase, so the foreign discovery's completion is
+  STILL AUDITED; the guard's Info log (reason
+  "replay_rr_mismatch_after", stashed_rr_id) is the observable bridge
+  from the audit event to the guard decision (AU-3, SOC2 CC7.2), a
+  STRONGER story than the plan originally told. The before-callback's
+  blocked result maps already produce exactly this model-visible shape
+  (phase_guard.go:251).
 - Serial-ordering nuance (recorded, NOT this finding's scope): when the
   model emits discover(B) FIRST and ADK completes it before investigate(A)'s
   handback, B's response passes legitimately (the conversation was not
@@ -699,7 +712,27 @@ FIX (after-callback revalidation + response override):
    matching by construction (rr_id resolved from the handback response) —
    unaffected; a focused fleet-2817 rerun at the new head confirms (the
    prior full-fleet and focused lanes stay the baseline).
+Stale-state companion fix (plan-review round 1, minor — a reachable state
+the original plan missed): in the SERIAL ordering inside the same
+concurrency scenario — discover(B) completing PRE-handback —
+recordDiscoverWorkflowsCheckpoint writes B's StateKeyDiscoveryResult
+(:705) and only the handback's recordInteractionMode resets
+DiscoverWorkflowsSucceeded (:915) and overwrites the selection context
+(:512); StateKeyDiscoveryResult's single writer (:705) never clears it,
+and completion-coordinator's discoveryFromState (completion_coordinator.
+go:50/:138) later pairs it with activeRRID (A) inside
+BuildRecoveredDecisionArtifact (:64-71) — a business-outcome recovery
+artifact can carry B's options tagged to RR A if the session ends
+pre-rediscovery. FIX TAKEN (not deferred to a follow-up): on a reconnected
+handback, recordHandbackReconnection CLEARS StateKeyDiscoveryResult
+(mirroring the :912-917 reset discipline) so no foreign discovery result
+can survive into a replay conversation's state; UT-AF-2817-022 pins it
+(handback -> StateKeyDiscoveryResult absent).
 Non-goals: serializing discovery with investigate (the reviewer's
-alternative — rejected: the override is the smaller, uniform-contract
-change and needs no ADK-runner surgery); present-time option-content
-validation (still the recorded round-4 F4 follow-up).
+alternative — rejected for its BLAST RADIUS, per plan-review round 1: v2
+does support a custom runner, platform.WithTaskRunner (exec.go:25-37,
+serial execution is a documented supported mode), but it serializes ALL
+tool calls globally — a perf and behavior change for every unrelated
+tool — while the override is a local, uniform-contract change);
+present-time option-content validation (still the recorded round-4 F4
+follow-up).
