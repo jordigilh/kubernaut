@@ -85,29 +85,38 @@ omitempty bool is additive and harmless):
 
 ### B1. E2E-AF-2817-020 local-lane target (comment r4881549960, major; also unblocks
 the linked-issues gate item for scenario 2)
-Problem (re-derived per plan-review): CodeRabbit cited the shared-lane memory-eater
-scenario, but code inspection shows that entry (shared_e2e.go:901-915) renders into
-the fullpipeline lane's mock only — the LOCAL AF lane's registry is built solely
-from test/fixtures/kubernetes/apifrontend/e2e/mock-llm.yaml (afDeployMockLLM). For
-keyword "start investigation", the local registry serves the FIXTURE entry
-(mock-llm.yaml:177-194): kubernaut_investigate on the MANAGED, DEPLOYED
-af-investigate-e2e/af-investigate-target Pod — which should pass scope. Yet the
-helios08 evidence shows a real scope refusal ("scope validation unavailable;
-refusing to create a remediation request") and NO rr_id on any event. Root cause
-is therefore NOT the fixture (plan-review item 1) — something else refuses the
-create. ACTION: pull the helios08 focused-run's consoleJourneyAFPodLog capture (the
-log-pulling instrumentation committed at 05ff74c2/840e2fc) — the capture is baked
-into the turn-1 rr_id failure message of /tmp/2817-focus-020.log on helios08 (the
-last focused 020 iteration), and it is emitted ONLY by that assertion (no other
-failure site includes it; --tail=400 snapshot, fine because the refusal fires
-immediately after turn 1). Identify the exact scope branch line (nil-checker vs
-Retryable-exhausted vs InvalidIdentity — checkRRScope's three log signatures
-discriminate) before writing B1's fix. The dedicated
-managed-target fix direction below stands regardless (it removes keyword ambiguity
-AND per-spec contention), but the production-path question — WHY did the local
-lane's investigate refuse scope against a managed, deployed fixture — must be
-answered from the pod log, since it may be a REAL local-lane wiring gap with
-console impact, not a test fixture problem.
+Problem (ROOT CAUSE DECODED from the pod-log capture, /tmp/2817-focus-020.log):
+the failing tool is kubernaut_remediate — NOT kubernaut_investigate — refusing
+scope against kubernaut-system/memory-eater (Deployment, apps/v1) with
+scope_state=unavailable, scope_reason=observation_missing from the retry branch
+(scope_helpers.go:210). Three-step chain (all file:line verified):
+1. The fixture's af_investigate entry (mock-llm.yaml:178-181) is scope-gated
+   (caller: af, phase: investigation); the scope gate (detection.go:74-82)
+   excludes it BEFORE keyword matching.
+2. Phase inference can never reach "investigation" for the prompt "start
+   investigation": phaseFromText requires the substring "investigate"
+   ("investigation" lacks the trailing e) -> PhaseUnknown; uniqueAFPhase is
+   ambiguous (multiple kubernaut_* tools) -> PhaseUnknown; the combined-text
+   fallback hits "workflow discovery" in the embedded prompt.txt:62 BEFORE
+   "investigate" -> PhaseWorkflowDiscovery. The fixture entry is dead for this
+   prompt in every lane — no test has ever driven it.
+3. The wildcard BUILT-IN afCreateRRDynScenario (scenario_af_create_rr.go:119-133,
+   confidence 0.9, no caller/phase scope, matches "create a remediation request"
+   from the system instruction prompt.txt:178) therefore wins and drives
+   kubernaut_remediate on kubernaut-system/memory-eater — a target the local
+   lane never deploys; the scope refusal was CORRECT production behavior.
+   No local-lane wiring gap exists; the defect is entirely mock scenario
+   selection.
+B1 fix implications (verified):
+- Precedence works: fixture scenario_selectors register at confidence 1.0
+  (registry_default.go:202-208) vs the built-in's 0.9; Detect takes
+  strictly-greater (registry.go:99) — the dedicated entry always wins on match.
+- CRITICAL: the new af_console_journey_investigate entry must carry NO
+  caller: and NO phase: fields — inheriting af_investigate's scope gating
+  would kill it in the same gate. The YAML sketch below already omits them;
+  keep it that way and say so in a comment so a future edit does not
+  "consistency-fix" it back.
+- The collision-free keyword stands (round-3 verified).
 
 Fix: give 020 its own managed fixture + dedicated scenario instead of contending on
 shared keywords or existing fixtures (both options CodeRabbit offered; the dedicated
