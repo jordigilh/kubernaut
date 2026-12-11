@@ -33,7 +33,7 @@ ARG BUILD_DATE=unknown
 FROM --platform=$BUILDPLATFORM registry.access.redhat.com/ubi10/go-toolset:10.3@sha256:0f96f84f0f01190e917e36448f3330727d50a7a7b0d7608ae38a3cc451a70108 AS goose-builder
 USER root
 ARG TARGETARCH
-ENV GOTOOLCHAIN=go1.26.11+auto
+ENV GOTOOLCHAIN=go1.26.12+auto
 ENV CGO_ENABLED=0 GOOS=linux GOARCH=${TARGETARCH}
 # no_clickhouse/no_mssql/no_mysql/no_sqlite3/no_turso/no_vertica/no_ydb: keep
 # only the postgres driver (see comment above) -- libsql remains registered
