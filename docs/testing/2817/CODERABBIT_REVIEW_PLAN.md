@@ -33,14 +33,16 @@ Fix (option b from CodeRabbit's list, consistent with pivot semantics):
   driver entry now (assert driverActive=true, active rr_id/session injected); rewrite
   its rationale comment to the pivot semantics.
 - Add UT-AF-2817-014 (plan-review amendment): after a handback AND the turn-start
-  checkpoint clear (model reinvoking_runner.go's clearCheckpointFlags semantics:
-  clear StateKeyPhase2Blocked on this turn before the discover), the discover
-  before-callback is admitted (no errNoActiveDriver, no errCheckpointBlocked),
-  and after a successful discovery the present callback passes content (grounded
-  via the writer), closing the loop end-to-end at UT level. The UT explicitly
-  models both gate layers (driverActive from A1 + Phase2Blocked cleared at the
-  genuine user turn, exactly as the live lane's StreamingExecutor does for the
-  proven 2462-002 chain). RED-first.
+  checkpoint clear (model reinvoking_runner.go's clearCheckpointFlags exactly:
+  it clears BOTH StateKeyPhase2Blocked and StateKeyPhase3Blocked, at
+  reinvoking_runner.go:313-336, invoked once per genuine turn by
+  reinvokingRunner.Run at :92-100), the discover before-callback is admitted
+  (no errNoActiveDriver, no errCheckpointBlocked), and after a successful
+  discovery the present callback passes content (grounded via the writer),
+  closing the loop end-to-end at UT level. The UT explicitly models both gate
+  layers (driverActive from A1 + Phase2Blocked cleared at the genuine user turn,
+  exactly as the live lane's reinvokingRunner does for the proven 2462-002 chain).
+  RED-first.
 - UT-AF-2817-006 gains one line: additionally pin driverActive=true after the
   handback (A1 behavior pinned at both gate layers).
 - Update the round-2 rationale comment at phase_guard.go:343-347.
@@ -93,10 +95,14 @@ af-investigate-e2e/af-investigate-target Pod — which should pass scope. Yet th
 helios08 evidence shows a real scope refusal ("scope validation unavailable;
 refusing to create a remediation request") and NO rr_id on any event. Root cause
 is therefore NOT the fixture (plan-review item 1) — something else refuses the
-create. ACTION: pull the helios08 focused-run's consoleJourneyAFPodLog capture
-(the log-pulling instrumentation committed at 05ff74c2/840e2fc ran in the last
-focused 020 iteration) and identify the exact scope branch line (nil-checker vs
-Retryable-exhausted vs InvalidIdentity) before writing B1's fix. The dedicated
+create. ACTION: pull the helios08 focused-run's consoleJourneyAFPodLog capture (the
+log-pulling instrumentation committed at 05ff74c2/840e2fc) — the capture is baked
+into the turn-1 rr_id failure message of /tmp/2817-focus-020.log on helios08 (the
+last focused 020 iteration), and it is emitted ONLY by that assertion (no other
+failure site includes it; --tail=400 snapshot, fine because the refusal fires
+immediately after turn 1). Identify the exact scope branch line (nil-checker vs
+Retryable-exhausted vs InvalidIdentity — checkRRScope's three log signatures
+discriminate) before writing B1's fix. The dedicated
 managed-target fix direction below stands regardless (it removes keyword ambiguity
 AND per-spec contention), but the production-path question — WHY did the local
 lane's investigate refuse scope against a managed, deployed fixture — must be
@@ -109,14 +115,14 @@ option avoids per-spec contention under --procs, the suite's established pattern
 - e2e_suite_test.go: `EnsureManagedNamespace(k8sClient, "af-console-journey-e2e")`
   + `EnsureTestPods(..., "af-console-journey-e2e", "console-journey-target")`.
 - test/fixtures/kubernetes/apifrontend/e2e/mock-llm.yaml: new scenario
-  "af_console_journey_investigate", keywords ["console journey start investigation"],
+  "af_console_journey_investigate", keywords ["console journey opens its investigation"],
   match_last_only, tool_call kubernaut_investigate {api_version: v1, namespace:
   af-console-journey-e2e, name: console-journey-target, kind: Pod, cluster_id:
   "__HUB_CLUSTER_ID__"}.
 - CRITICAL (plan-review item 2): the scenario MUST be placed BEFORE the generic
   af_investigate entry in mock-llm.yaml, AND the keyword must not be a superset of
   any existing keyword — Registry.Detect keeps the FIRST-registered entry on 1.0
-  confidence ties (scenarios/registry.go:98, document-order registration), and
+  confidence ties (scenarios/registry.go:99, document-order registration), and
   superset keywords degrade to 1.0 ties even when they match more text
   (documented trap: shared_e2e.go:966-972, ka_tool_call_e2e_scenario_test.go:30).
   Use the keyword "console journey opens its investigation" — not a substring or
