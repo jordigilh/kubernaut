@@ -149,7 +149,11 @@ option avoids per-spec contention under --procs, the suite's established pattern
   turn on the JOINING conversation driving the existing "fleet replay decision"
   selector chain (reconnect handled by the handback; then discovery, then present),
   asserting a type=decision artifact + investigation_summary grounded content for
-  the original RR on the joining stream. Keep the marker + no-fallback assertions.
+  the original RR on the joining stream. Keep the marker + no-fallback
+  assertions, and add a no-`from_tool`-literal assertion: the
+  investigation_summary content and decision artifact on the joining stream
+  must not contain the substring `from_tool` (mirrors the mock's
+  unresolved-template guard, repeat_tool_call_test.go:1504).
   This also end-to-end proves A1's driver-entry fix on the live lane.
 - r4881549984 (selector chain order): verify `fleetAF2817DecisionSelector`'s chain
   advancement matches the proven `fleetAFStructuredDecisionSelector` pattern
