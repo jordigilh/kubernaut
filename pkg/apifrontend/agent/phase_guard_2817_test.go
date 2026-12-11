@@ -288,10 +288,12 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
 		Expect(err).NotTo(HaveOccurred())
 
-		By("Discovering a DIFFERENT RR while armed: no grounding, arm kept")
+		By("Discovering a DIFFERENT RR while armed: no grounding, arm kept, response overridden")
 		otherArgs := map[string]any{"rr_id": "rr-someone-else"}
-		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, otherArgs, discoveryResp(), nil)
-		Expect(err).NotTo(HaveOccurred())
+		override16, err16 := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, otherArgs, discoveryResp(), nil)
+		Expect(err16).NotTo(HaveOccurred())
+		Expect(override16).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"#2817 round 5: the mismatched discovery's RESPONSE is replaced — the model never sees the foreign workflows")
 		grounded, gerr := state.Get(session.StateKeyGroundedContentAvailable)
 		Expect(gerr).NotTo(HaveOccurred())
 		Expect(grounded).To(BeFalse(),
@@ -307,10 +309,18 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(serr16).NotTo(HaveOccurred())
 		Expect(succeeded).To(BeFalse(),
 			"the mismatched discovery must not flip the #2098 ordering flag")
-		// (b) DiscoveryResult is ABSENT — its sole writer is the checkpoint.
-		_, drErr := state.Get(session.StateKeyDiscoveryResult)
-		Expect(drErr).To(MatchError(adksession.ErrStateKeyNotExist),
-			"the mismatched discovery must not persist a DiscoveryResult")
+		// (b) DiscoveryResult carries NO foreign result — its sole writer is
+		// the checkpoint; the round-5 handback clear leaves the key nil (or
+		// absent on a fresh session — both shapes prove nothing was written
+		// by the mismatched call).
+		drVal, drErr := state.Get(session.StateKeyDiscoveryResult)
+		if drErr != nil {
+			Expect(drErr).To(MatchError(adksession.ErrStateKeyNotExist),
+				"the mismatched discovery must not persist a DiscoveryResult")
+		} else {
+			Expect(drVal).To(BeNil(),
+				"the mismatched discovery must not persist a DiscoveryResult (nil after the handback clear)")
+		}
 		// (c) Phase3Blocked is ABSENT — nothing else in this flow writes it,
 		// so its absence is the guard's PLACEMENT PROOF: the return happens
 		// before the FIRST checkpoint write (phase_guard.go :657), covering
@@ -374,8 +384,10 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		By("Discovering a DIFFERENT RR after grounding: every checkpoint write is skipped")
 		foreign := discoveryResp()
 		foreign["rr_id"] = "rr-someone-else"
-		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"}, foreign, nil)
-		Expect(err).NotTo(HaveOccurred())
+		override18, err18 := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"}, foreign, nil)
+		Expect(err18).NotTo(HaveOccurred())
+		Expect(override18).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"#2817 round 5: on the grounded path too, the foreign response is overridden")
 		persisted2, p2err := state.Get(session.StateKeyDiscoveryResult)
 		Expect(p2err).NotTo(HaveOccurred())
 		Expect(persisted2).To(Equal(persisted),
@@ -482,5 +494,84 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(serr).NotTo(HaveOccurred())
 		Expect(stash).To(Equal("rr-2817-replay"),
 			"the stash still names the handback RR — the reconnect did not rebind the replay identity")
+	}) // UT-AF-2817-021 (#2817 round 5, CodeRabbit r4890374714): the RACE shape.
+	// ADK runs one model response's tool calls concurrently, so a discover(B)
+	// emitted beside an investigate(A) can be admitted by the before-callback
+	// (conversation not yet replay-governed) and deliver its response after
+	// the handback armed the conversation. The after-callback revalidates
+	// against CURRENT state and OVERRIDES the mismatched response with the
+	// same rejection map the before-callback produces. Both replay-governed
+	// morphs (armed, replay-grounded) covered; matching passes unchanged.
+	It("UT-AF-2817-021: the discovery after-callback overrides a mismatched response under current replay state", func() {
+		By("Armed path: the foreign discovery's response is replaced")
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		ovr, aerr := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"},
+			map[string]any{"rr_id": "rr-someone-else"}, discoveryResp(), nil)
+		Expect(aerr).NotTo(HaveOccurred())
+		Expect(ovr).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"the race's foreign workflow list never reaches the model on the armed path")
+
+		By("Grounded path: after a matching grounded rediscovery, the foreign response is replaced too")
+		match, merr := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"},
+			map[string]any{"rr_id": "rr-2817-replay"}, discoveryResp(), nil)
+		Expect(merr).NotTo(HaveOccurred())
+		Expect(match).To(BeNil(), "the matching discovery passes through unchanged")
+		ovr2, aerr2 := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"},
+			map[string]any{"rr_id": "rr-someone-else"}, discoveryResp(), nil)
+		Expect(aerr2).NotTo(HaveOccurred())
+		Expect(ovr2).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"the race's foreign workflow list never reaches the model on the grounded path")
+
+		By("A non-replay conversation is untouched: no override, no error")
+		_, ierr := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, map[string]any{"rr_id": "rr-2817-replay"},
+			map[string]any{"rr_id": "rr-2817-replay", "session_id": "sess-driver-2817", "status": "investigation_started"}, nil)
+		Expect(ierr).NotTo(HaveOccurred())
+		pass, perr := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"},
+			map[string]any{"rr_id": "rr-someone-else"}, discoveryResp(), nil)
+		Expect(perr).NotTo(HaveOccurred())
+		Expect(pass).To(BeNil(),
+			"a non-handback investigate rewrote the stash to empty — foreign discovery responses pass with no override")
+	})
+
+	// UT-AF-2817-022 (#2817 round 5, plan-review minor-2a/2b): a discovery of
+	// another RR that completed BEFORE the handback left its
+	// StateKeyDiscoveryResult in state; the completion coordinator pairs that
+	// key with the ACTIVE rr_id in recovery artifacts, so B's options could
+	// ride an artifact tagged to A. The RECONNECTED handback branch clears it
+	// (Set(key, nil) — adksession has no Delete); a normal re-investigation
+	// (non-handback) must NOT clear it.
+	It("UT-AF-2817-022: a reconnected handback clears a stale foreign DiscoveryResult; a normal re-investigation keeps it", func() {
+		// Seed a foreign discovery result as the serial-ordering race would.
+		Expect(state.Set(session.StateKeyDiscoveryResult, map[string]any{"rr_id": "rr-someone-else"})).To(Succeed())
+
+		By("Handback: the stale result is cleared")
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		cleared, cerr := state.Get(session.StateKeyDiscoveryResult)
+		if cerr != nil {
+			Expect(cerr).To(MatchError(adksession.ErrStateKeyNotExist),
+				"the handback cleared the stale foreign discovery result")
+		} else {
+			Expect(cleared).To(BeNil(), "the handback clears the stale foreign discovery result (Set key nil)")
+		}
+
+		By("Normal re-investigation: a legitimate discovery result survives")
+		_, derr := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"},
+			map[string]any{"rr_id": "rr-2817-replay"}, discoveryResp(), nil)
+		Expect(derr).NotTo(HaveOccurred())
+		kept, kerr := state.Get(session.StateKeyDiscoveryResult)
+		Expect(kerr).NotTo(HaveOccurred())
+		Expect(kept).NotTo(BeNil(), "the matching discovery persisted its result")
+		_, ierr := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, map[string]any{"rr_id": "rr-2817-replay"},
+			map[string]any{"rr_id": "rr-2817-replay", "session_id": "sess-driver-2817", "status": "investigation_started"}, nil)
+		Expect(ierr).NotTo(HaveOccurred())
+		kept2, k2err := state.Get(session.StateKeyDiscoveryResult)
+		if k2err != nil {
+			Expect(k2err).To(MatchError(adksession.ErrStateKeyNotExist))
+		} else {
+			Expect(kept2).NotTo(BeNil(),
+				"a NON-handback re-investigation does not clear the live session's discovery result")
+		}
 	})
 })

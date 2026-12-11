@@ -639,7 +639,7 @@ Code facts:
   dependency's line numbers; production imports adk/v2): in
   google.golang.org/adk/v2 (go.mod:67) base_flow.go:1163-1176 builds the
   task slice behind a span labeled "parallel tool calls" (:1164);
-  platform.RunTasks fans them out (:1359); the barrier is
+  platform.RunTasks fans them out (:1355; the task slice builds at :1178); the barrier is
   platform/exec.go:87-100 (sync.WaitGroup, one goroutine per task,
   unbounded, errors per-call isolated — no sibling cancels another);
   kubernaut installs no custom TaskRunner (no WithTaskRunner in the repo).
@@ -659,8 +659,8 @@ Code facts:
   phase_guard.go:338-347, not :300-308 — that range is
   presentDecisionRequiresDiscoveryFirst's body): v2
   invokeAfterToolCallbacks (base_flow.go:1437-1452) returns a non-nil
-  result immediately and stops the chain, and callTool (:1398-1407) swaps
-  it in as the model-visible FunctionResponse. Trade-off, stated fully:
+  result immediately and stops the chain, and the response swap lands at callTool :1408-1413, making the
+  override the model-visible FunctionResponse. Trade-off, stated fully:
   the override skips afterLog for that call — but root.go:96 registers
   afterAudit BEFORE afterPhase, so the foreign discovery's completion is
   STILL AUDITED; the guard's Info log (reason
@@ -730,7 +730,8 @@ can survive into a replay conversation's state; UT-AF-2817-022 pins it
 (handback -> StateKeyDiscoveryResult absent).
 Non-goals: serializing discovery with investigate (the reviewer's
 alternative — rejected for its BLAST RADIUS, per plan-review round 1: v2
-does support a custom runner, platform.WithTaskRunner (exec.go:25-37,
+does support a custom runner, platform.WithTaskRunner (exec.go:50; its TaskRunner doc comment
+  :25-37,
 serial execution is a documented supported mode), but it serializes ALL
 tool calls globally — a perf and behavior change for every unrelated
 tool — while the override is a local, uniform-contract change);

@@ -45,6 +45,10 @@ const (
 	stateKeyActiveSession = session.StateKeyActiveSession
 )
 
+// discoverWorkflowsTool mirrors presentDecisionTool/investigateTool: the
+// phase guard's tool-name discriminators are package constants.
+const discoverWorkflowsTool = "kubernaut_discover_workflows"
+
 const errNoActiveDriver = "interactive session not active — you must call kubernaut_investigate first to establish a driver session before using this tool"
 
 // errCheckpointBlocked is returned by phaseGuardBefore's DD-AF-011 (#1899)
@@ -244,7 +248,7 @@ func phaseGuardBefore(ctx agent.Context, t tool.Tool, args map[string]any) (map[
 	// model at kubernaut_investigate, the supported re-target path that
 	// rewrites the stash. The stashed rr_id rides the log line as a
 	// structured field (AU-3) — a const cannot embed it.
-	if t.Name() == "kubernaut_discover_workflows" {
+	if t.Name() == discoverWorkflowsTool {
 		if stash, mismatched := replayDiscoverMismatch(state, args); mismatched {
 			logger.Info("phase-guard blocked tool", "tool", t.Name(),
 				"reason", "replay_rr_mismatch", "stashed_rr_id", stash)
@@ -366,6 +370,32 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 		recordInvestigateGroundingState(ctx, resp, isSuccess)
 	}
 
+	// #2817 round 5 (CodeRabbit r4890374714): ADK runs one model response's
+	// tool calls CONCURRENTLY (adk/v2 platform/exec.go: one goroutine per
+	// task), so a discover_workflows(B) emitted beside an investigate(A) can
+	// have its before-callback validated BEFORE the handback arms this
+	// conversation and its response delivered AFTER. Revalidate against the
+	// CURRENT replay state at response time and override the mismatched
+	// response with the SAME rejection map the before-callback produces —
+	// a foreign RR's workflow list must never reach the model in a
+	// replay-governed conversation. The non-nil return stops the after-chain
+	// (invokeAfterToolCallbacks, v2 base_flow.go:1437-1452) and swaps the
+	// model-visible FunctionResponse; afterAudit runs BEFORE this guard
+	// (root.go registration order), so the foreign discovery's completion
+	// stays audited, with this log line as the AU-3 bridge:
+	if toolName == discoverWorkflowsTool && isSuccess {
+		// F2 (impl-review): nil-State guard mirrors the after path's other
+		// state consumers (:525/:691/:897/:914) — production ADK contexts
+		// never return nil, this is defensive-consistency only.
+		if state := ctx.State(); state != nil {
+			if stash, mismatched := replayDiscoverMismatch(state, inputArgs); mismatched {
+				logr.FromContextOrDiscard(ctx).Info("phase-guard overrode discovery response",
+					"tool", toolName, "reason", "replay_rr_mismatch_after", "stashed_rr_id", stash)
+				return map[string]any{"error": errReplayDiscoveryMismatch}, nil
+			}
+		}
+	}
+
 	// Refresh idle timer for any successful tool call to keep the
 	// active session alive during ongoing engagement (#1446, AU-3).
 	if registry != nil && isSuccess && !isEntry && !isTerminal {
@@ -404,7 +434,7 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 func phaseGuardAfterTool(ctx agent.Context, toolName string, inputArgs, resp map[string]any, callErr error) bool {
 	isEntry := driverEntryTools[toolName]
 	isTerminal := sessionTerminalTools[toolName]
-	isDiscoverWorkflows := toolName == "kubernaut_discover_workflows"
+	isDiscoverWorkflows := toolName == discoverWorkflowsTool
 	isPresentDecision := toolName == presentDecisionTool
 	isSelectWorkflow := toolName == "kubernaut_select_workflow"
 	isSuccess := toolCallSucceeded(callErr, resp)
@@ -475,6 +505,23 @@ func recordHandbackReconnection(state adksession.State, logger logr.Logger, isSu
 	}
 	if err := state.Set(session.StateKeyReplayReconnectedRRID, handbackRRID); err != nil {
 		logger.Error(err, "phase-guard failed to persist replay_reconnected_rrid state")
+	}
+	// #2817 round 5 (r4890374714, plan-review minor-2a/2b): a discovery of
+	// another RR that completed BEFORE this handback left its result in
+	// state (sole writer: recordDiscoverWorkflowsCheckpoint), and the
+	// completion coordinator pairs StateKeyDiscoveryResult with the ACTIVE
+	// rr_id in recovery artifacts — B's options could ride a recovery
+	// artifact tagged to A. Clear it on the RECONNECTED handback only
+	// (this branch, reconnected==true): normal same-RR re-investigations
+	// keep their legitimate discovery result. The clear is a Set(key, nil)
+	// (adksession has no Delete); all consumers are nil-safe
+	// (blankReplayedOptionsWithoutDiscovery blanks on nil;
+	// discoveryFromState returns nil). The :912-917 mirror is the WRITE
+	// discipline (unconditional Set + error log), NOT the condition.
+	if reconnected {
+		if err := state.Set(session.StateKeyDiscoveryResult, nil); err != nil {
+			logger.Error(err, "phase-guard failed to clear discovery result at handback")
+		}
 	}
 }
 
