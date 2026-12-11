@@ -538,29 +538,60 @@ FIX (before-callback rejection):
 1. New const errReplayDiscoveryMismatch (lowercase message mirroring the
    errCheckpointBlocked family's style, actionable for the model: name the
    reconnected RR and direct the model to the user's next message).
-2. In phaseGuardBefore, for kubernaut_discover_workflows ONLY, AFTER the
-   driverIsActive gate and AFTER injectStoredRRID (an OMITTED rr_id is
-   backfilled from StateKeyActiveRRID — the handback's own RR — and must
-   never false-reject), when armedOrGroundedReplay(state) AND the stash
-   (StateKeyReplayReconnectedRRID, string-typed) is non-empty AND the
-   call's explicit rr_id differs: return
-   map[string]any{"error": errReplayDiscoveryMismatch}, nil — the
+2. In phaseGuardBefore, for kubernaut_discover_workflows ONLY, placed
+   AFTER the driverIsActive gate (:197-200), AFTER injectStoredRRID
+   (:202), and AFTER the checkpoint gate (:209-214) — ordering decision
+   (plan-review F2): a call that is BOTH mismatched and checkpoint-blocked
+   returns errCheckpointBlocked exactly as UT-014 pins (:198-201), so the
+   rejection fires only on calls that would actually EXECUTE (a blocked
+   call never runs, so the after-guard never sees it — the two layers
+   stay aligned on the same call set) — when armedOrGroundedReplay(state)
+   AND the stash (StateKeyReplayReconnectedRRID, string-typed) is
+   non-empty AND the call's rr_id AS INJECTED differs from the stash:
+   return map[string]any{"error": errReplayDiscoveryMismatch}, nil — the
    short-circuit contract stops the tool call; the model never sees B's
-   response. Matching and injected-id discovers stay admitted (no lockout,
-   same boundary as the round-3 checkpoint guard).
-3. The after-callback checkpoint guard STAYS as defense-in-depth (it also
-   covers the reconnect corner where the active rr_id can legitimately
-   change without rewriting the stash, and any path that bypasses the
-   before-callback).
-4. UT-AF-2817-019 (RED-first): replay-governed, stash set, explicit
-   mismatched rr_id -> beforeCB returns {error: errReplayDiscoveryMismatch}
-   with nil error (tool short-circuited); matching rr_id -> admitted
-   (nil, nil); OMITTED rr_id while replay-governed -> admitted (the
-   stored-rr_id injection makes it matching) and the after-callback then
-   grounds on it; a FOREIGN discovery in a NON-replay conversation (e.g.
-   after a fresh non-handback investigate cleared the stash) -> admitted
-   (guard inert — no cross-RR lockout for legitimately re-targeted
-   conversations).
+   response.
+   Rationale (plan-review F1, replacing the false "never false-reject"
+   claim): matching discovers and handback-conversation omitted-id
+   discovers (injected with the handback's own RR) are admitted. The ONE
+   injected-mismatch case is the cross-RR reconnect: a bare
+   kubernaut_reconnect(B) rewrites StateKeyActiveRRID without rewriting
+   the stash (:969-973), so the model's next omitted-id discover gets B
+   injected and the rejection fires. That rejection is CORRECT, not a
+   false-reject: cross-RR reconnect is a misuse of reconnect (its
+   supported shape keeps the same driver session, prompt.txt:122; KA
+   validates only existence, ka_interactive_test.go:333-378) and letting
+   discover(B) run there is exactly the foreign-options leak this round
+   closes. The error message must NAME the stashed RR and direct the
+   model to kubernaut_investigate as the supported re-target path (the
+   investigate callback rewrites the stash via :437, clearing the
+   mismatch) — the model then has an actionable instruction, not a bare
+   error.
+3. The after-callback checkpoint guard STAYS as defense-in-depth. Its
+   remaining role (plan-review F1d — the reconnect corner is no longer
+   its example, because the before-callback now preempts that corner):
+   covering any path that bypasses the before-callback entirely, and
+   preserving state integrity if the rejection contract itself regresses
+   (the placement proof UT-016(c) keeps that property observable).
+4. UT-AF-2817-019 (RED-first): replay-governed, stash set, checkpoint
+   flags CLEARED (plan-review F3 — the post-handback default is
+   Phase2Blocked=true via recordInteractionMode :870, so the test must
+   model the genuine-turn clear exactly as UT-014 does at :205-206 before
+   any admission case), then: explicit mismatched rr_id -> beforeCB
+   returns {error: errReplayDiscoveryMismatch} with nil error (tool
+   short-circuited); matching rr_id -> admitted (nil, nil); OMITTED rr_id
+   while replay-governed -> admitted (the stored-rr_id injection makes it
+   the handback's own RR) and the after-callback then grounds on it; a
+   MISMATCHED call with Phase2Blocked still SET -> errCheckpointBlocked
+   (the UT-014 contract has priority — pins the F2 ordering); a FOREIGN
+   discovery in a NON-replay conversation (after a fresh non-handback
+   investigate cleared the stash) -> admitted (guard inert).
+   NEW UT-AF-2817-020 (plan-review F1c — pin the cross-RR reconnect
+   corner): handback(A) -> kubernaut_reconnect with rr_id=B via afterCB
+   (rewrites StateKeyActiveRRID, not the stash) -> omitted-rr_id discover
+   through beforeCB (B injected, flags cleared as genuine-turn) ->
+   returns {error: errReplayDiscoveryMismatch}, nil — the reconnect-misuse
+   path errors instead of leaking B's response.
 5. UT-016/018 adjustment check: their mismatched-discovery calls exercise
    the AFTER callback directly (afterCB bypasses beforeCB in the test
    harness) — the checkpoint guard remains what they prove; no change
@@ -569,5 +600,13 @@ Non-goals: no rr_id validation for other tools; no options-content
 validation at present time (the harness-family error contract is the
 designed prevention surface for the model; present-time validation of
 option contents vs stored discovery is a separate, larger design question
-out of #2817's scope — record as a follow-up note for the team, NOT
-implemented here).
+out of #2817's scope — recorded as a follow-up note for the team, NOT
+implemented here). The follow-up's motivating residual, named precisely
+(plan-review F4): a reconnect-path sequence — reconnect(B) after the arm
+is consumed post-grounding, then a discover whose rejection contract has
+regressed or been bypassed — leaves B's response visible while A's
+DiscoveryResult stays present, so NEITHER the blanking rule NOR the
+checkpoint guard blanks the echoed options; only present-time
+options-vs-stored-discovery validation would close that. Until then the
+before-callback rejection is the single prevention surface, which is why
+the after-guard stays as defense-in-depth (item 3).
