@@ -536,8 +536,19 @@ Code facts (Engram-verified):
   discovery BEFORE it runs.
 FIX (before-callback rejection):
 1. New const errReplayDiscoveryMismatch (lowercase message mirroring the
-   errCheckpointBlocked family's style, actionable for the model: name the
-   reconnected RR and direct the model to the user's next message).
+   errCheckpointBlocked family's style, e.g. "remediation request mismatch
+   — this conversation's replay grounding is bound to another remediation;
+   call kubernaut_investigate with the rr_id you want to investigate, then
+   rediscover workflows"). The message DIRECTS TO kubernaut_investigate —
+   the supported re-target path, which rewrites the stash via
+   phase_guard.go:437 — and does NOT embed the stashed rr_id (a const
+   cannot carry a per-session id; embedding a formatted id in the map
+   value would break the const-map-exact-match contract the existing UTs
+   pin, diverging from the only three precedents in the file, :48/:55/:64).
+   The stashed RR stays observable as a structured field on the phase-guard
+   log line, mirroring :211's logger.Info shape ("reason",
+   "replay_rr_mismatch", "stashed_rr_id", <stash>) — AU-3/SOC2 CC7.2
+   observability without touching the pinned contract.
 2. In phaseGuardBefore, for kubernaut_discover_workflows ONLY, placed
    AFTER the driverIsActive gate (:197-200), AFTER injectStoredRRID
    (:202), and AFTER the checkpoint gate (:209-214) — ordering decision
@@ -592,10 +603,12 @@ FIX (before-callback rejection):
    through beforeCB (B injected, flags cleared as genuine-turn) ->
    returns {error: errReplayDiscoveryMismatch}, nil — the reconnect-misuse
    path errors instead of leaking B's response.
-5. UT-016/018 adjustment check: their mismatched-discovery calls exercise
-   the AFTER callback directly (afterCB bypasses beforeCB in the test
-   harness) — the checkpoint guard remains what they prove; no change
-   needed unless the harness asserts before+after pairs (verify).
+5. UT-016/018 adjustment check (RESOLVED — plan-review round 2 verified
+   against the harness at NewPhaseGuardForTest, phase_guard.go:1356-1362):
+   beforeCB and afterCB are SEPARATE callbacks in the test harness;
+   UT-016/018 use afterCB only (:293/:377) and no UT in the old set drives
+   a mismatched discover through beforeCB. NO changes to the existing UTs;
+   UT-019/020 own the before-callback contract.
 Non-goals: no rr_id validation for other tools; no options-content
 validation at present time (the harness-family error contract is the
 designed prevention surface for the model; present-time validation of
