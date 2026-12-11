@@ -39,6 +39,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -110,7 +111,8 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 		}
 		Expect(boundRRID).NotTo(BeEmpty(),
 			"the console's opening request must receive its RR's rr_id on the wire via #1423 RRContext metadata. "+
-				"Turn-1 events: %v", consoleJourneyEventDump(turn1))
+				"Turn-1 events: %v. AF pod scope/RR log: %q",
+			consoleJourneyEventDump(turn1), consoleJourneyAFPodLog(ctx))
 
 		By("Turn 2: a follow-up message on the SAME conversation keeps the session continuous")
 		turn2Ctx, turn2Cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -162,4 +164,35 @@ func consoleJourneyEventDump(events []a2aSSEEvent) []string {
 			}(), text))
 	}
 	return dump
+}
+
+// consoleJourneyAFPodLog pulls the AF deployment's recent scope and
+// RR-creation log lines live from the cluster (the teardown diagnostics do
+// not preserve app pod logs). Diagnostic only: failures degrade to an
+// explanatory string, never a spec failure.
+func consoleJourneyAFPodLog(ctx context.Context) string {
+	cmd := exec.CommandContext(ctx, "kubectl", "--kubeconfig", kubeconfigPath,
+		"-n", "kubernaut-system", "logs", "deployment/apifrontend", "--tail=400")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Sprintf("log capture failed: %v", err)
+	}
+	var lines []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, "scope validation") ||
+			strings.Contains(line, "scope checker") ||
+			strings.Contains(line, "K8s typed client unavailable") ||
+			strings.Contains(line, "RR-creation") ||
+			strings.Contains(line, "resolveInvestigationRR") {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) == 0 {
+		tail := strings.Split(string(out), "\n")
+		if len(tail) > 60 {
+			tail = tail[len(tail)-60:]
+		}
+		lines = tail
+	}
+	return strings.Join(lines, "\n")
 }
