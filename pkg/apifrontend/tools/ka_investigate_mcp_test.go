@@ -591,7 +591,7 @@ var _ = Describe("A2A status channel routing — event type aware emission", fun
 				switch metaType {
 				case reasoning:
 					reasoningCount++
-				case "status":
+				case statusMetaType:
 					statusCount++
 				}
 			}

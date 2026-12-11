@@ -19,6 +19,7 @@ import (
 // goconst dedup: test-fixture literals deduplicated below.
 const (
 	executionProgress = "execution_progress"
+	statusMetaType    = "status"
 )
 
 var _ = Describe("Execution Progress Artifacts (#1403)", func() {
@@ -285,7 +286,7 @@ var _ = Describe("Execution Progress Artifacts (#1403)", func() {
 			var verifyingStatus *a2a.TaskStatusUpdateEvent
 			for _, evt := range events {
 				if se, ok := evt.(*a2a.TaskStatusUpdateEvent); ok {
-					if se.Metadata != nil && se.Metadata["type"] == "status" {
+					if se.Metadata != nil && se.Metadata["type"] == statusMetaType {
 						if se.Status.Message != nil {
 							for _, p := range se.Status.Message.Parts {
 								if tp, tpOK := p.(a2a.TextPart); tpOK {

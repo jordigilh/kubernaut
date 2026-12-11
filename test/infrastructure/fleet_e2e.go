@@ -247,8 +247,8 @@ const (
 	// scream test 2026-12-08..09, permanent decommission 2026-12-16 —
 	// istio.io/blog/2026/retirement-of-gcp). Charts now live at blob.istio.io
 	// and images at docker.io/istio.
-	istioHelmRepoURL         = "https://blob.istio.io/istio-release/charts"
-	istioHelmVersion         = "1.30.2"
+	istioHelmRepoURL = "https://blob.istio.io/istio-release/charts"
+	istioHelmVersion = "1.30.2"
 	// traefikHelmRepoURL: ingress controller for manual setup-e2e-fleet-infra
 	// Console access only (SetupFleetCoreInfrastructure). ingress-nginx was
 	// considered but is EOL (best-effort maintenance ended March 2026, no
@@ -1276,7 +1276,8 @@ func bindConsoleReadQualificationRBAC(ctx context.Context, kubeconfigPath string
 	return nil
 }
 
-func deployFleetGatewayPhase(ctx context.Context, state fleetGatewayPhaseState, writer io.Writer) (*FleetDeployOptions, error) {	clusterName := state.ClusterName
+func deployFleetGatewayPhase(ctx context.Context, state fleetGatewayPhaseState, writer io.Writer) (*FleetDeployOptions, error) {
+	clusterName := state.ClusterName
 	kubeconfigPath := state.KubeconfigPath
 	namespace := state.Namespace
 	keycloakNamespace := state.KeycloakNamespace

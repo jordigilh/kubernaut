@@ -357,6 +357,58 @@ var _ = Describe("status/subscribe SSE endpoint (IT)", func() {
 		Expect(inner["phase"]).To(Equal("Completed"))
 	})
 
+	// IT-AF-2817-007 (kubernaut#2817, scenario 3 / console contract row 2):
+	// the console investigation banner reads rr_id, phase, final and the
+	// metadata map from status/subscribe events; approval_request_name was
+	// the one console-consumed metadata key with no channel-level proof
+	// (previously UT-only: UT-AF-1959-001/002 via BuildPhaseMetadata), and
+	// none of the IT specs here pinned the banner identity keys
+	// (namespace/target/alert_name) or the payload rr_id on the wire.
+	//
+	// FedRAMP: AU-3 (typed attribution), SI-10. SOC2: CC7.2.
+	It("IT-AF-2817-007: AwaitingApproval carries approval_request_name and the banner identity keys on the wire", func() {
+		rr := createTestRR(ctx, "rr-2817-banner", testNS, "Processing")
+		defer cleanupTestRR(ctx, rr.Name, testNS)
+
+		resp, err := http.Post(statusSrv.URL, "application/json",
+			bytes.NewReader(statusSubscribeBody(rr.Name)))
+		Expect(err).NotTo(HaveOccurred())
+		defer resp.Body.Close()
+
+		time.Sleep(200 * time.Millisecond)
+		Expect(k8sClient.Get(ctx, crclient.ObjectKeyFromObject(rr), rr)).To(Succeed())
+		rr.Status.OverallPhase = remediationv1.PhaseAwaitingApproval
+		Expect(k8sClient.Status().Update(ctx, rr)).To(Succeed())
+
+		events := collectSSEEvents(resp, 2, 5*time.Second)
+		Expect(events).ToNot(BeEmpty(), "the AwaitingApproval transition must produce an event")
+
+		for _, evt := range events {
+			var data map[string]any
+			if json.Unmarshal([]byte(evt.Data), &data) != nil {
+				continue
+			}
+			inner, _ := data["params"].(map[string]any)
+			if inner == nil || inner["phase"] != "AwaitingApproval" {
+				continue
+			}
+			Expect(inner["rr_id"]).To(Equal(rr.Name),
+				"console banner: the per-run rr_id correlation key must be on the payload itself")
+			meta, _ := inner["metadata"].(map[string]any)
+			Expect(meta).NotTo(BeNil(), "the status/update event must carry a metadata map")
+			Expect(meta["approval_request_name"]).To(Equal("rar-"+rr.Name),
+				"#1959: bare RAR name, no namespace prefix")
+			Expect(meta["namespace"]).To(Equal(testNS),
+				"console falls back namespace <- target_namespace; the wired channel must carry it")
+			Expect(meta["target"]).To(ContainSubstring("api-server"),
+				"console renders resource <- target as kind/name")
+			Expect(meta["alert_name"]).To(Equal("StatusITAlert"),
+				"console falls back Alert <- alert_name <- signal_name")
+			return
+		}
+		Fail("no AwaitingApproval status/update event was received")
+	})
+
 	It("IT-AF-1460-013: watch reconnection re-establishes transparently", func() {
 		rr := createTestRR(ctx, "rr-reconnect", testNS, "Processing")
 

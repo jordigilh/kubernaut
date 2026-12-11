@@ -84,6 +84,8 @@ func prepareFleetAFFixtures(ctx context.Context, kubeconfigPath string) error {
 		"fleet-af-hub-triage":            {"af-hub-triage-target"},
 		"fleet-unregistered-cluster-e2e": {"fleet-unregistered-target"},
 		"fleet-session-active-e2e":       {"fleet-session-active-target"},
+		"fleet-replay-e2e":               {"fleet-replay-target"},
+		"fleet-console-meta-e2e":         {"fleet-console-meta-target"},
 	}
 	for namespace, deployments := range fixtures {
 		if err := kinfra.EnsureManagedNamespace(ctx, client, namespace); err != nil {
@@ -103,6 +105,11 @@ func prepareFleetAFFixtures(ctx context.Context, kubeconfigPath string) error {
 		"structured-decision-target-3",
 		"structured-decision-target-4")
 	helpers.EnsureTestPods(ctx, client, "fleet-session-active-e2e", "fleet-session-active-target")
+	helpers.EnsureTestPods(ctx, client, "fleet-replay-e2e", "fleet-replay-target")
+	helpers.EnsureTestPods(ctx, client, "fleet-console-meta-e2e",
+		"fleet-console-meta-target-1",
+		"fleet-console-meta-target-2",
+		"fleet-console-meta-target-3")
 
 	return nil
 }
@@ -260,6 +267,27 @@ func fleetAFScenarioSelectors() []fleetAFScenarioSelector {
 		fleetAFInvestigateSelector("fleet-af-structured-ground-4", "fleet structured grounding four", "af-structured-decision-e2e", "structured-decision-target-4"),
 		fleetAFStructuredDecisionSelector(),
 		fleetAFInvestigateSelector("fleet-af-session-active-grounding", "fleet session active investigate", "fleet-session-active-e2e", "fleet-session-active-target"),
+		// #2817: dedicated per-SPEC targets so the replay and console-metadata
+		// specs never contend with the session-active fixture or EACH OTHER —
+		// sibling top-level Its can run in different ginkgo processes, so a
+		// target shared between them gets its RR retired mid-flight by another
+		// spec's setup. Per-spec targets are this suite's established
+		// contention fix (see StructuredDecisionGrounding2/3/4 annotations).
+		//
+		// Drive pattern per spec mirrors E2E-AF-FLEET-2462-002's proven
+		// two-message journey: plain grounding first (kubernaut_investigate),
+		// then the structured decision (reconnect -> discover_workflows ->
+		// present_decision carrying the #2364 rr_id passthrough and full
+		// options) — the drive pattern the kubernaut-console client uses.
+		fleetAFInvestigateSelector("fleet-af-replay-grounding", "fleet replay grounding", "fleet-replay-e2e", "fleet-replay-target"),
+		fleetAF2817DecisionSelector("fleet-af-replay-decision", "fleet replay decision"),
+		fleetAFInvestigateSelector("fleet-af-replay-join", "fleet replay investigate", "fleet-replay-e2e", "fleet-replay-target"),
+		fleetAFInvestigateSelector("fleet-af-console-meta-grounding-1", "fleet console meta grounding one", "fleet-console-meta-e2e", "fleet-console-meta-target-1"),
+		fleetAF2817DecisionSelector("fleet-af-console-meta-decision-1", "fleet console meta decision one"),
+		fleetAFInvestigateSelector("fleet-af-console-meta-grounding-2", "fleet console meta grounding two", "fleet-console-meta-e2e", "fleet-console-meta-target-2"),
+		fleetAF2817DecisionSelector("fleet-af-console-meta-decision-2", "fleet console meta decision two"),
+		fleetAFInvestigateSelector("fleet-af-console-meta-grounding-3", "fleet console meta grounding three", "fleet-console-meta-e2e", "fleet-console-meta-target-3"),
+		fleetAF2817DecisionSelector("fleet-af-console-meta-decision-3", "fleet console meta decision three"),
 		fleetAFUnregisteredClusterSelector(),
 		fleetAFHubTriageSelector(),
 	}
@@ -398,6 +426,61 @@ func fleetAFStructuredDecisionSelector() fleetAFScenarioSelector {
 							"workflow_id": "wf-rollback", "name": "Rollback Deployment",
 							"description": "Roll back to previous stable revision without memory leak",
 							"risk":        "low", "ruled_out_reason": "No previous revision available in cluster deployment history",
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// fleetAF2817DecisionSelector mirrors fleetAFStructuredDecisionSelector's
+// proven reconnect -> discover_workflows -> present_decision chain
+// (E2E-AF-FLEET-2462-002), adding the #2364 rr_id ambient hint to the
+// present args — part_converter passes it through to the
+// investigation_summary DataPart the kubernaut-console parser consumes.
+// groundingSelector names the same target's plain-investigate selector,
+// whose $from_tool slot this chain inherits for the rr_id.
+func fleetAF2817DecisionSelector(name, keyword string) fleetAFScenarioSelector {
+	return fleetAFScenarioSelector{
+		Name:           name,
+		Keywords:       []string{keyword},
+		MatchLastOnly:  true,
+		RepeatToolCall: true,
+		ToolCall: fleetAFToolCall{
+			Name: "kubernaut_reconnect",
+			Arguments: map[string]any{
+				"rr_id": "$from_tool:kubernaut_investigate:rr_id",
+			},
+			FallbackArguments: map[string]any{"rr_id": "rr-test"},
+		},
+		NextToolCall: &fleetAFToolCall{
+			Name:      "kubernaut_discover_workflows",
+			Arguments: map[string]any{"rr_id": "$from_tool:kubernaut_investigate:rr_id"},
+			NextToolCall: &fleetAFToolCall{
+				Name: "kubernaut_present_decision",
+				Arguments: map[string]any{
+					"rr_id":      "$from_tool:kubernaut_investigate:rr_id",
+					"session_id": "$from_tool:kubernaut_investigate:session_id",
+					"summary":    "Hub-scoped CrashLoopBackOff investigation: readiness probe failing since the latest rollout.",
+					"rca": map[string]any{
+						"severity":         "critical",
+						"confidence":       0.92,
+						"causal_chain":     []string{"Readiness probe failing after rollout", "Pod stuck in CrashLoopBackOff"},
+						"tool_calls_count": 7,
+						"llm_turns":        5,
+					},
+					"options": []map[string]any{
+						{
+							"workflow_id": "wf-restart-pod-2817", "name": "Restart Pod",
+							"description": "Rolling restart of the affected pod to recover from the crash loop",
+							"risk":        "low", "recommended": true,
+							"parameters": map[string]string{"pod": "fleet-replay-target"},
+						},
+						{
+							"workflow_id": "wf-rollback-2817", "name": "Rollback Deployment",
+							"description": "Roll back to the previous stable revision",
+							"risk":        "low", "ruled_out_reason": "No previous revision available in deployment history",
 						},
 					},
 				},

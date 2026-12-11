@@ -175,6 +175,26 @@ data:
             kind: "Pod"
             cluster_id: "__HUB_CLUSTER_ID__"
 
+      - name: "af_console_journey_investigate"
+        # #2817 E2E-AF-2817-020 (kubernaut#2817 B1): dedicated managed fixture +
+        # collision-free keyword. CRITICAL: deliberately NO caller/phase scope —
+        # the phase scope gate (detection.go:74-82) kills phase: investigation
+        # entries for this prompt (phaseFromText requires the substring
+        # "investigate"; "opens its investigation" never resolves to
+        # PhaseInvestigation), which is exactly how the generic af_investigate
+        # below went dead and the builtin afCreateRR wildcard won (pod-log RCA
+        # 2026-12-11). Do not "consistency-fix" these fields back in.
+        keywords: ["console journey opens its investigation"]
+        match_last_only: true
+        tool_call:
+          name: "kubernaut_investigate"
+          arguments:
+            api_version: "v1"
+            namespace: "af-console-journey-e2e"
+            name: "console-journey-target"
+            kind: "Pod"
+            cluster_id: "__HUB_CLUSTER_ID__"
+
       - name: "af_investigate"
         caller: "af"
         phase: "investigation"
@@ -201,6 +221,14 @@ data:
         tool_call:
           name: "kubernaut_investigate"
           arguments:
+            # #2817 CodeRabbit round 2 (outside-diff): session_id alone is
+            # REJECTED by resolveInvestigationRR ("rr_id or api_version/
+            # kind/name required", ka_investigate_mcp.go:488-490) -- this
+            # selector never produced a real continuation. rr_id resolves
+            # from the conversation's prior investigate response (the same
+            # cross-turn $from_tool resolution session_id already used);
+            # session_id stays as an ignorable hint.
+            rr_id: "$from_tool:kubernaut_investigate:rr_id"
             session_id: "$from_tool:kubernaut_investigate:session_id"
 
       - name: "af_discover_workflows"

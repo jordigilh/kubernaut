@@ -839,6 +839,13 @@ func TestBuildA2AHandler_ThreadsKAClient(t *testing.T) {
 	if h == nil {
 		t.Fatal("TC-WIRING-02: handler must not be nil when KAClient is provided")
 	}
+
+	// IT-AF-2817-009 (#2817): retired with the data-source designs. The
+	// join-replay handback now runs over the SAME MCPClient the investigate
+	// dispatch already threads (KA's same-user reconnect action), so the
+	// A2A/bridge wiring needs no extra seam: the round-2 blocker class is
+	// structurally closed — both dispatch paths share InvestigateConfig.MCPClient.
+	_ = d.Backends.KAClient // production consumer: the fleet readiness gate's .Healthy() probe
 }
 
 // TC-WIRING-03: A2A handler threads DSClient into AgentConfig

@@ -45,6 +45,10 @@ const (
 	stateKeyActiveSession = session.StateKeyActiveSession
 )
 
+// discoverWorkflowsTool mirrors presentDecisionTool/investigateTool: the
+// phase guard's tool-name discriminators are package constants.
+const discoverWorkflowsTool = "kubernaut_discover_workflows"
+
 const errNoActiveDriver = "interactive session not active — you must call kubernaut_investigate first to establish a driver session before using this tool"
 
 // errCheckpointBlocked is returned by phaseGuardBefore's DD-AF-011 (#1899)
@@ -62,6 +66,19 @@ const errCheckpointBlocked = "this action requires explicit user confirmation fi
 // #1899): the real tool handler never runs, and the model is expected to
 // call discover_workflows and retry.
 const errDiscoveryRequiredBeforeDecision = "kubernaut_discover_workflows has not been called yet -- call kubernaut_discover_workflows first, then retry kubernaut_present_decision"
+
+// errReplayDiscoveryMismatch is returned by phaseGuardBefore's #2817 round-4
+// guard when kubernaut_discover_workflows targets a rr_id other than this
+// conversation's replay-bound remediation request (the handback's rr_id stash)
+// while the conversation is replay-governed (reconnection arm armed or
+// replay-grounded provenance set). Mirrors the family's const-map contract:
+// the mismatched handler never runs — a foreign RR's workflow list can never
+// reach the model in a handback conversation — and the message directs the
+// model at kubernaut_investigate, the supported re-target path, whose
+// after-callback rewrites the stash. The stashed rr_id itself is observable
+// as a structured field on the phase-guard log line (AU-3); a const cannot
+// embed a per-session id.
+const errReplayDiscoveryMismatch = "remediation request mismatch — this conversation's replay grounding is bound to another remediation; call kubernaut_investigate with the rr_id you want to investigate, then rediscover workflows"
 
 // noGroundedContentSummary is the fixed, honest payload #2047's (main clone
 // of #2023) grounding guard substitutes for present_decision's summary when
@@ -213,6 +230,32 @@ func phaseGuardBefore(ctx agent.Context, t tool.Tool, args map[string]any) (map[
 		}
 	}
 
+	// #2817 round 4 (CodeRabbit r4888383104): reject a mismatched
+	// discover_workflows BEFORE it runs, so a foreign RR's workflow list can
+	// never reach the model in a replay-governed conversation (the round-3
+	// checkpoint guard preserves this conversation's state but the response
+	// itself was still visible, and blankReplayedOptionsWithoutDiscovery
+	// never validates option CONTENTS — echoed foreign options would pass).
+	// Placement (plan-review F2): AFTER the checkpoint gate, so a call that
+	// is both mismatched and checkpoint-blocked returns errCheckpointBlocked
+	// (the UT-014 contract) and the rejection fires only on calls that would
+	// actually execute — keeping the before/after layers aligned on the same
+	// call set. replayDiscoverMismatch carries the identity logic: the
+	// stash is the handback's rr_id (survives grounding, rewritten by the
+	// next investigate, cleared by terminal tools); the ONE injected-mismatch
+	// case is the cross-RR reconnect misuse (prompt requires the same driver
+	// session) — rejecting it is correct, and the const message points the
+	// model at kubernaut_investigate, the supported re-target path that
+	// rewrites the stash. The stashed rr_id rides the log line as a
+	// structured field (AU-3) — a const cannot embed it.
+	if t.Name() == discoverWorkflowsTool {
+		if stash, mismatched := replayDiscoverMismatch(state, args); mismatched {
+			logger.Info("phase-guard blocked tool", "tool", t.Name(),
+				"reason", "replay_rr_mismatch", "stashed_rr_id", stash)
+			return map[string]any{"error": errReplayDiscoveryMismatch}, nil
+		}
+	}
+
 	return nil, nil // nolint:nilnil
 }
 
@@ -327,17 +370,53 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 		recordInvestigateGroundingState(ctx, resp, isSuccess)
 	}
 
+	// #2817 round 5 (CodeRabbit r4890374714): ADK runs one model response's
+	// tool calls CONCURRENTLY (adk/v2 platform/exec.go: one goroutine per
+	// task), so a discover_workflows(B) emitted beside an investigate(A) can
+	// have its before-callback validated BEFORE the handback arms this
+	// conversation and its response delivered AFTER. Revalidate against the
+	// CURRENT replay state at response time and override the mismatched
+	// response with the SAME rejection map the before-callback produces —
+	// a foreign RR's workflow list must never reach the model in a
+	// replay-governed conversation. The non-nil return stops the after-chain
+	// (invokeAfterToolCallbacks, v2 base_flow.go:1437-1452) and swaps the
+	// model-visible FunctionResponse; afterAudit runs BEFORE this guard
+	// (root.go registration order), so the foreign discovery's completion
+	// stays audited, with this log line as the AU-3 bridge:
+	if toolName == discoverWorkflowsTool && isSuccess {
+		// F2 (impl-review): nil-State guard mirrors the after path's other
+		// state consumers (:525/:691/:897/:914) — production ADK contexts
+		// never return nil, this is defensive-consistency only.
+		if state := ctx.State(); state != nil {
+			if stash, mismatched := replayDiscoverMismatch(state, inputArgs); mismatched {
+				logr.FromContextOrDiscard(ctx).Info("phase-guard overrode discovery response",
+					"tool", toolName, "reason", "replay_rr_mismatch_after", "stashed_rr_id", stash)
+				return map[string]any{"error": errReplayDiscoveryMismatch}, nil
+			}
+		}
+	}
+
 	// Refresh idle timer for any successful tool call to keep the
 	// active session alive during ongoing engagement (#1446, AU-3).
 	if registry != nil && isSuccess && !isEntry && !isTerminal {
 		refreshActiveContext(registry, ctx)
 	}
 
-	if phaseGuardAfterTool(ctx, toolName, resp, callErr) {
+	if phaseGuardAfterTool(ctx, toolName, inputArgs, resp, callErr) {
 		return nil, nil
 	}
 
 	if isEntry {
+		// #2817 (A1, CodeRabbit r4881549943): a session_replay handback IS a
+		// driver entry. Under the same-user reconnection pivot the joining
+		// conversation re-acquired the live session (KA's reconnect action
+		// authorized exactly this user), so driverActive=true is semantically
+		// true and REQUIRED: without it the harness gate below blocks
+		// kubernaut_discover_workflows with errNoActiveDriver, the
+		// grounding-by-rediscovery design (round-5 B1) becomes unreachable,
+		// and present_decision stays blanked — the RCA failure one layer
+		// deeper. The old round-2 skip guarded the retired stored-findings
+		// design where no lease transferred; it no longer applies.
 		recordDriverEntryState(ctx, toolName, inputArgs, resp)
 	}
 	if isTerminal {
@@ -348,10 +427,14 @@ func phaseGuardAfter(registry *launcher.ActiveContextRegistry, ctx agent.Context
 	return nil, nil
 }
 
-func phaseGuardAfterTool(ctx agent.Context, toolName string, resp map[string]any, callErr error) bool {
+// phaseGuardAfterTool persists tool-outcome phase state. inputArgs is the
+// call's own arguments map (needed by the #2817 discovery checkpoint to
+// bind replay grounding to the reconnected RR — the discovery resp carries
+// no rr_id of its own).
+func phaseGuardAfterTool(ctx agent.Context, toolName string, inputArgs, resp map[string]any, callErr error) bool {
 	isEntry := driverEntryTools[toolName]
 	isTerminal := sessionTerminalTools[toolName]
-	isDiscoverWorkflows := toolName == "kubernaut_discover_workflows"
+	isDiscoverWorkflows := toolName == discoverWorkflowsTool
 	isPresentDecision := toolName == presentDecisionTool
 	isSelectWorkflow := toolName == "kubernaut_select_workflow"
 	isSuccess := toolCallSucceeded(callErr, resp)
@@ -363,7 +446,7 @@ func phaseGuardAfterTool(ctx agent.Context, toolName string, resp map[string]any
 	}
 	switch {
 	case isDiscoverWorkflows:
-		recordDiscoverWorkflowsCheckpoint(ctx, resp)
+		recordDiscoverWorkflowsCheckpoint(ctx, resp, inputArgs)
 	case isPresentDecision:
 		markDecisionArtifactEmitted(ctx)
 		clearPresentationRecoveryState(ctx)
@@ -397,6 +480,51 @@ func phaseGuardAfterTool(ctx agent.Context, toolName string, resp map[string]any
 //   - StateKeyDecisionRCAClassification: the trusted severity and provisional
 //     provenance projected into the server-built decision artifact, including
 //     when present_decision runs on a later request with a new EventBridge.
+//
+// recordHandbackReconnection persists the #2817 same-user-reconnection arm
+// flag for the most recent kubernaut_investigate call: true only for a
+// successful session_replay handback carrying the replay marker. The next
+// successful kubernaut_discover_workflows on the reconnected live session
+// consumes the flag and grounds the conversation (round-5 review B1).
+func recordHandbackReconnection(state adksession.State, logger logr.Logger, isSuccess bool, resp map[string]any) {
+	reconnected := false
+	handbackRRID := ""
+	if isSuccess {
+		if status, _ := resp["status"].(string); status == "session_replay" {
+			reconnected, _ = resp["replay"].(bool)
+			// #2817 round-2 (r4882241469): stash the handback's rr_id beside
+			// the arm so the discover-side grounding writer can bind to it.
+			// Every same-user reconnect result carries rr_id
+			// (ka_investigate_mcp.go sameUserReconnectResult); an empty stash
+			// is defensive only.
+			handbackRRID, _ = resp["rr_id"].(string)
+		}
+	}
+	if err := state.Set(session.StateKeyReplayReconnected, reconnected); err != nil {
+		logger.Error(err, "phase-guard failed to persist replay_reconnected state")
+	}
+	if err := state.Set(session.StateKeyReplayReconnectedRRID, handbackRRID); err != nil {
+		logger.Error(err, "phase-guard failed to persist replay_reconnected_rrid state")
+	}
+	// #2817 round 5 (r4890374714, plan-review minor-2a/2b): a discovery of
+	// another RR that completed BEFORE this handback left its result in
+	// state (sole writer: recordDiscoverWorkflowsCheckpoint), and the
+	// completion coordinator pairs StateKeyDiscoveryResult with the ACTIVE
+	// rr_id in recovery artifacts — B's options could ride a recovery
+	// artifact tagged to A. Clear it on the RECONNECTED handback only
+	// (this branch, reconnected==true): normal same-RR re-investigations
+	// keep their legitimate discovery result. The clear is a Set(key, nil)
+	// (adksession has no Delete); all consumers are nil-safe
+	// (blankReplayedOptionsWithoutDiscovery blanks on nil;
+	// discoveryFromState returns nil). The :912-917 mirror is the WRITE
+	// discipline (unconditional Set + error log), NOT the condition.
+	if reconnected {
+		if err := state.Set(session.StateKeyDiscoveryResult, nil); err != nil {
+			logger.Error(err, "phase-guard failed to clear discovery result at handback")
+		}
+	}
+}
+
 func recordInvestigateGroundingState(ctx agent.Context, resp map[string]any, isSuccess bool) {
 	state := ctx.State()
 	if state == nil {
@@ -407,6 +535,20 @@ func recordInvestigateGroundingState(ctx agent.Context, resp map[string]any, isS
 	grounded := investigateHasGroundedContent(resp, isSuccess)
 	if err := state.Set(session.StateKeyGroundedContentAvailable, grounded); err != nil {
 		logger.Error(err, "phase-guard failed to persist grounded_content_available state")
+	}
+
+	// #2817: a session_replay handback is a same-user reconnection, NOT
+	// fresh content — grounded stays false for the join itself (round-5
+	// review B1: the handback deliberately carries no summary, so grounding
+	// it would license a fabricated narrative — the exact #2047 failure).
+	// Instead the reconnection flag arms the discover-side writer; see
+	// recordHandbackReconnection and recordDiscoverWorkflowsCheckpoint. The
+	// grounded-replay marker tracks only handback-then-grounded states, so
+	// it is cleared here unconditionally (same overwrite discipline as the
+	// grounded flag itself).
+	recordHandbackReconnection(state, logger, isSuccess, resp)
+	if err := state.Set(session.StateKeyGroundedReplay, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear grounded_replay state")
 	}
 
 	rca, artifactSeverity, provisional := groundedInvestigateRCA(resp, grounded)
@@ -549,12 +691,53 @@ func refreshActiveContext(registry *launcher.ActiveContextRegistry, ctx agent.Co
 // blocked unless the session's interaction_mode is
 // full_remediation_autonomous, in which case the harness may auto-chain
 // straight into kubernaut_select_workflow within the same turn.
-func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
+func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any, inputArgs map[string]any) {
 	state := ctx.State()
 	if state == nil {
 		return
 	}
 	logger := logr.FromContextOrDiscard(ctx)
+	// #2817 (A2, CodeRabbit r4881549951): HandleDiscoverWorkflows' timeout
+	// path returns an empty result with timed_out=true and NO error
+	// (ka_tools.go). toolCallSucceeded therefore admits it here, but a
+	// timeout is not phase progress: the checkpoint must early-return
+	// BEFORE every side effect — the selection-context projection (an empty
+	// resp would overwrite the investigate-derived trusted selection
+	// context), the phase flags, DiscoverWorkflowsSucceeded/#2098 ordering,
+	// DiscoveryResult persistence (an empty fake would be read back by
+	// discoveryFromState), the handback grounding writer, and the
+	// presentation-state resets. The reconnection arm stays set so the
+	// genuine retry can still ground.
+	if timedOut, _ := resp["timed_out"].(bool); timedOut {
+		logger.Info("phase-guard: timed-out discover_workflows is not phase progress; checkpoint side effects skipped",
+			"#2817", "A2")
+		return
+	}
+	// #2817 round 3 (CodeRabbit r4882943745): bind the CHECKPOINT itself to the
+	// conversation's replay identity, not just the grounding writer. The
+	// grounding-bound RR is stashed (StateKeyReplayReconnectedRRID) and — unlike
+	// the reconnection arm — survives after initial grounding (
+	// groundHandbackOnRediscovery consumes the arm but keeps the stash, which is
+	// only rewritten by the next investigate or cleared by a session-terminal
+	// tool). While this conversation is a grounded-by-rediscovery conversation
+	// (arm armed OR GroundedReplay provenance set), a discovery of a DIFFERENT
+	// RR must not replace the selection context, DiscoveryResult, phase flags
+	// or presentation state: those hold the reconnected RR's decision state,
+	// and a mismatched discovery's data (options, trusted selection context)
+	// could otherwise flow into present_decision for the original RR via
+	// blankReplayedOptionsWithoutDiscovery. Skip every checkpoint write on
+	// mismatch (matching rediscovery proceeds unchanged below); the failure is
+	// observable in the log (AU-3).
+	stashV, _ := stateGet(state, session.StateKeyReplayReconnectedRRID, logger)
+	if stash, _ := stashV.(string); stash != "" {
+		if discoverRRID := discoverCallRRID(inputArgs); discoverRRID != "" && discoverRRID != stash {
+			if armedOrGroundedReplay(state) {
+				logger.Info("#2817 replay checkpoint guard: discovery rr_id does not match the conversation's replay RR; checkpoint writes skipped",
+					"replay_rr_id", stash, "discover_rr_id", discoverRRID)
+				return
+			}
+		}
+	}
 	recordDecisionSelectionContext(ctx, decodeTrustedSelectionContext(ctx, resp))
 	mode := interactionModeFromState(state)
 	blocked := mode != session.InteractionModeFullRemediationAutonomous
@@ -569,6 +752,12 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
 	if err := state.Set(session.StateKeyDiscoveryResult, resp); err != nil {
 		logger.Error(err, "phase-guard failed to persist discovery_result state")
 	}
+	// #2817 round-5 review B1 — discover-side grounding writer: successful
+	// discover_workflows on a session this conversation reconnected to via
+	// the #2817 handback is the joiner's legitimate tool evidence (the
+	// reconnected live session already holds the pending decision state).
+	// See groundHandbackOnRediscovery for the arm/consume semantics.
+	groundHandbackOnRediscovery(state, logger, discoverCallRRID(inputArgs))
 	obligation := session.DecisionObligation(mode, true, blocked)
 	status := session.DecisionArtifactNotRequired
 	if obligation.PresentationRequired {
@@ -587,6 +776,110 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any) {
 	if err := state.Set(session.StateKeyPresentationRecoveryCount, 0); err != nil {
 		logger.Error(err, "phase-guard failed to reset presentation recovery count")
 	}
+}
+
+// groundHandbackOnRediscovery consumes the #2817 reconnection arm flag set
+// by recordHandbackReconnection: when armed, this conversation's most
+// recent investigate was a same-user session_replay handback, and the
+// just-completed successful kubernaut_discover_workflows ran on the
+// reconnected live session — the legitimate tool evidence that grounds
+// present_decision (exactly like a fresh investigation's complete-event
+// summary). Grounded-replay provenance is recorded for traceability and
+// the arm flag consumed so a later plain investigate re-arms the default
+// (non-handback) grounding semantics.
+func groundHandbackOnRediscovery(state adksession.State, logger logr.Logger, discoverRRID string) {
+	v, err := state.Get(session.StateKeyReplayReconnected)
+	if err != nil {
+		return
+	}
+	armed, _ := v.(bool)
+	if !armed {
+		return
+	}
+	// #2817 round 2 (CodeRabbit r4882241469): bind the grounding to the
+	// reconnected RR. The handback stashed its own rr_id beside the arm; a
+	// discovery of a DIFFERENT RR is real tool evidence about another
+	// remediation request and must not unlock present_decision for this
+	// one — skip the grounding entirely, KEEP the arm armed (the genuine
+	// rediscovery of the right RR can still ground) and leave the failure
+	// observable in the log (AU-3). Both ids are set (every real handback
+	// carries rr_id and the before-callback's injectStoredRRID backfills
+	// discover args from the same handback), so the empty cases degrade to
+	// the pre-binding behavior rather than fail-closing a legitimate
+	// rediscovery.
+	if handbackRRID, _ := stateGet(state, session.StateKeyReplayReconnectedRRID, logger); handbackRRID != "" && discoverRRID != "" && handbackRRID != discoverRRID {
+		logger.Info("#2817 handback grounding skipped: discovery rr_id does not match the reconnected RR",
+			"handback_rr_id", handbackRRID, "discover_rr_id", discoverRRID)
+		return
+	}
+	if err := state.Set(session.StateKeyGroundedContentAvailable, true); err != nil {
+		logger.Error(err, "phase-guard failed to persist handback-grounded state")
+	}
+	if err := state.Set(session.StateKeyGroundedReplay, true); err != nil {
+		logger.Error(err, "phase-guard failed to persist grounded_replay provenance")
+	}
+	logger.Info("#2817 handback grounding: successful discover_workflows on the reconnected session grounds present_decision",
+		"provenance", "session_replay_rediscovery")
+	if err := state.Set(session.StateKeyReplayReconnected, false); err != nil {
+		logger.Error(err, "phase-guard failed to consume replay_reconnected flag")
+	}
+}
+
+// discoverCallRRID extracts the rr_id of the just-executed
+// kubernaut_discover_workflows call from its input arguments (the result
+// carries no rr_id of its own, ka_tools.go LiveSelectionContext).
+func discoverCallRRID(inputArgs map[string]any) string {
+	if inputArgs == nil {
+		return ""
+	}
+	id, _ := inputArgs["rr_id"].(string)
+	return id
+}
+
+// armedOrGroundedReplay reports whether this conversation's discovery
+// checkpoint is bound to a #2817 replay identity: either the reconnection
+// arm is still armed (handback received, grounding rediscovery not yet
+// run) or the conversation has already been grounded by a rediscovery
+// (StateKeyGroundedReplay provenance).
+func armedOrGroundedReplay(state adksession.State) bool {
+	if v, err := state.Get(session.StateKeyReplayReconnected); err == nil {
+		if armed, _ := v.(bool); armed {
+			return true
+		}
+	}
+	v, err := state.Get(session.StateKeyGroundedReplay)
+	if err != nil {
+		return false
+	}
+	grounded, _ := v.(bool)
+	return grounded
+}
+
+func stateGet(state adksession.State, key string, logger logr.Logger) (any, error) {
+	v, err := state.Get(key)
+	if err != nil && !errors.Is(err, adksession.ErrStateKeyNotExist) {
+		logger.Error(err, "phase-guard failed to read replay state", "key", key)
+	}
+	return v, err
+}
+
+// replayDiscoverMismatch reports whether a kubernaut_discover_workflows
+// call in a replay-governed conversation targets a rr_id other than the
+// conversation's handback-stashed replay RR, returning the stash for
+// observability. The call's rr_id must be read AFTER injectStoredRRID has
+// run (an omitted id is backfilled with the conversation's own RR, which
+// matches; the ONLY injected mismatch is the cross-RR reconnect misuse).
+func replayDiscoverMismatch(state adksession.State, args map[string]any) (string, bool) {
+	if !armedOrGroundedReplay(state) {
+		return "", false
+	}
+	stashV, err := state.Get(session.StateKeyReplayReconnectedRRID)
+	if err != nil || stashV == nil {
+		return "", false
+	}
+	stash, _ := stashV.(string)
+	discoverRRID, _ := args["rr_id"].(string)
+	return stash, stash != "" && discoverRRID != "" && discoverRRID != stash
 }
 
 func clearPresentationRecoveryState(ctx agent.Context) {
@@ -772,6 +1065,23 @@ func clearDriverSessionState(ctx agent.Context) {
 	}
 	if err := state.Set(stateKeyActiveSession, ""); err != nil {
 		logger.Error(err, "phase-guard failed to clear active session state")
+	}
+	// #2817: clear the replay marker symmetrically, so a later session in
+	// the same chat cannot inherit stale replay blanking behavior.
+	if err := state.Set(session.StateKeyGroundedReplay, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear grounded replay state")
+	}
+	// #2817 round 2 (impl-review F2): clear the reconnection arm AND its
+	// rr_id stash too. A stale arm surviving the terminal tool could, on a
+	// later kubernaut_reconnect (which does not rewrite the stash — only
+	// kubernaut_investigate does) plus a discovery with no resolvable
+	// rr_id, ground a conversation whose handback was for a different RR.
+	// Symmetric with the GroundedReplay clear above.
+	if err := state.Set(session.StateKeyReplayReconnected, false); err != nil {
+		logger.Error(err, "phase-guard failed to clear replay reconnected state")
+	}
+	if err := state.Set(session.StateKeyReplayReconnectedRRID, ""); err != nil {
+		logger.Error(err, "phase-guard failed to clear replay reconnected rr_id state")
 	}
 }
 
@@ -1092,6 +1402,7 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 		// payload before ADK's schema validation runs -- see
 		// repairPresentDecisionOptions' own doc comment.
 		repairPresentDecisionOptions(ctx, args)
+		blankReplayedOptionsWithoutDiscovery(ctx, state, args)
 		return
 	}
 
@@ -1108,6 +1419,43 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 	// execute and emit its structured artifact even when ungrounded).
 	args["rca"] = emptyRCAPayload
 	args["options"] = []any{}
+}
+
+// replayGrounded reports whether the state records that this conversation's
+// groundable investigate content came from a #2817 session-join replay.
+func replayGrounded(state adksession.State) bool {
+	if v, err := state.Get(session.StateKeyGroundedReplay); err == nil {
+		b, _ := v.(bool)
+		return b
+	}
+	return false
+}
+
+// blankReplayedOptionsWithoutDiscovery implements the #2817 review M1 rule:
+// when the groundable content is a session-join REPLAY and this conversation
+// never ran kubernaut_discover_workflows (no discovery result in state), any
+// options the model lists are invented — the stored workflow discovery
+// happened in the FIRST conversation, whose options are not in this
+// conversation's context. The AU-3 artifact still emits (summary is
+// replay-grounded and honest); only fabricated options are blanked. When
+// this conversation did discover live, its own options pass through
+// unchanged. Fails CLOSED on state-backend errors (#2817 review round-2
+// minor): fabricated options passing this guard is precisely the failure
+// mode it exists to stop.
+func blankReplayedOptionsWithoutDiscovery(ctx agent.Context, state adksession.State, args map[string]any) {
+	if !replayGrounded(state) {
+		return
+	}
+	discovered, err := state.Get(session.StateKeyDiscoveryResult)
+	if err != nil && !errors.Is(err, adksession.ErrStateKeyNotExist) {
+		logr.FromContextOrDiscard(ctx).Error(err,
+			"grounding-guard could not read discovery state; blanking replayed options fail-closed")
+	}
+	if err != nil || discovered == nil {
+		logr.FromContextOrDiscard(ctx).Info("grounding-guard blanking replayed present_decision options: no live workflow discovery in this conversation",
+			"reason", "session_replay_without_discovery")
+		args["options"] = []any{}
+	}
 }
 
 // NewPhaseGuardForTest exports the phase guard without registry for unit testing.

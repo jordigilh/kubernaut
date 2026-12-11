@@ -263,9 +263,17 @@ type InvestigateMCPResult struct {
 	// AmbiguityReason/CandidateAPIGroups classify the ambiguity (#2658).
 	AmbiguityReason    string   `json:"ambiguity_reason,omitempty"`
 	CandidateAPIGroups []string `json:"candidate_api_groups,omitempty"`
+	// Replay marks a #2817 same-user reconnection handback: this result
+	// re-acquired the CALLER's own still-active decision-pending session
+	// via KA's reconnect action (BR-INTERACTIVE-010). The handback carries
+	// no content by design — the findings live in the reconnected live
+	// session — so the #2047 grounding chain (phase_guard.go) reads this
+	// to arm the discover-side writer: present_decision grounds only after
+	// a successful kubernaut_discover_workflows run on the reconnected
+	// session, keeping early presentation blank (round-5 review B1).
+	Replay bool `json:"replay,omitempty"`
 	// AlignmentVerdict carries KA's #1096 shadow-agent full-context grounding
 	// review verdict for this investigation, when ai.alignmentCheck is
-	// enabled on KA (#2071, forward-port of release/v1.5's #2034 Stage 3b).
 	// Hardening beyond the original #2047 gate: AF's present_decision
 	// grounding guard (phase_guard.go, investigateHasGroundedContent) treats
 	// a non-"aligned" Result here as ungrounded even when Summary/RCA are
@@ -828,12 +836,13 @@ func startKAInvestigation(ctx context.Context, cfg *InvestigateConfig, rrID, kaS
 		SessionID: kaSessionID,
 	})
 	if err != nil {
+		// #2817: a caller that slipped past the status preflight (probe
+		// timeout, malformed response) can still hit KA's session_active
+		// race barrier here. Same semantics as the preflight path: a
+		// same-user driver gets the join-replay handback, everyone else the
+		// #1922 guidance; every other error is a genuine start failure.
 		if strings.Contains(err.Error(), "session_active") {
-			driver := extractDriverFromSessionActiveError(err)
-			logger.Info("session_active from KA: returning structured result instead of error",
-				"rr_id", rrID, "driver", driver)
-
-			return nil, sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver), nil
+			return nil, sessionActiveOrReplayResult(ctx, cfg, rrID, rrSeverity, err), nil
 		}
 		return nil, nil, fmt.Errorf("start MCP investigation: %w", err)
 	}
@@ -894,12 +903,119 @@ func rejectKnownActiveSession(ctx context.Context, cfg *InvestigateConfig, rrID,
 	}
 	logr.FromContextOrDiscard(ctx).Info("active interactive session detected before readiness wait",
 		"rr_id", rrID, "driver", driver)
+	// #2817 (design pivot, approved 2026-12-10): KA's status action only
+	// reports the driver name when the REQUESTING USER is the driver — an
+	// empty driver with mode=interactive means another user holds the lease.
+	// A non-empty driver is therefore exactly BR-INTERACTIVE-010's allowed
+	// same-user reconnection case surfacing as a new conversation (the
+	// kubernaut-console pattern). Instead of an empty-content summary, hand
+	// the join back the live session through KA's own reconnect action: on
+	// success the reconnected conversation can re-run discover_workflows /
+	// present_decision against the still-pending decision state. Any failure
+	// falls back to the #1922 guidance below (fail-open, never fabrication).
+	if driver != "" {
+		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+			return replay, true
+		}
+	}
 	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver), true
 }
 
+// sameUserReconnectResult performs the #2817 join-replay handback: it
+// invokes KA's MCP reconnect action for the RR and, on success, returns the
+// session_replay result so the joining conversation drives the still-pending
+// decision (discover_workflows / present_decision) instead of reporting
+// nothing. KA's handleReconnect itself authorizes only the active driver
+// (BR-INTERACTIVE-010 same-user reconnection; a different user gets an auth
+// error here and we keep the session_active guidance). Live-lane evidence
+// (2026-12-10) closed the previous data-source designs: the KA REST
+// incident endpoints are retired (404, DD-AA-KA-001) and interactive
+// sessions never create an AgentSession CRD, so the only re-presentation
+// surface is the live session itself.
+func sameUserReconnectResult(ctx context.Context, cfg *InvestigateConfig, rrID, driver string) *InvestigateMCPResult {
+	logger := logr.FromContextOrDiscard(ctx)
+	result, err := cfg.MCPClient.InvokeAction(ctx, ka.InvokeActionArgs{
+		RRID:   rrID,
+		Action: "reconnect",
+	})
+	if err != nil || result == nil || result.Status != "reconnected" {
+		logger.Info("session replay: same-user reconnect did not succeed; keeping session_active guidance",
+			"rr_id", rrID, "driver", driver, "error", err)
+		return nil
+	}
+
+	logger.Info("session replay: reconnected the same user's decision-pending session for the joining conversation",
+		"rr_id", rrID, "driver", driver, "session_id", result.SessionID)
+	// Keep the legacy guidance suffix sentinel phrases ("Do not retry
+	// kubernaut_investigate", "Use kubernaut_get_remediation with rr_id
+	// ..."): E2E-AF-FLEET-2462-004's lease-guidance validator asserts them
+	// for a second caller on the same RR, and they remain correct for a
+	// joining conversation too (#2817 review B1).
+	if err := launcher.EmitStatusSafe(ctx, fmt.Sprintf(
+		"An investigation for this remediation is already in progress, driven by %s. "+
+			"Re-presenting the existing investigation findings for this remediation. "+
+			"Do not retry kubernaut_investigate. "+
+			"Use kubernaut_get_remediation with rr_id %s to check its status.",
+		driver, rrID)); err != nil {
+		// Fail-open like sessionActiveInvestigationResult's guidance emit, but
+		// leave a trace: without this marker on the stream the (stricter)
+		// lease/replay validators treat the follow-on grounded decision
+		// artifacts as synthetic findings.
+		logger.Info("session replay: guidance/status emission failed; the replay result still returns",
+			"rr_id", rrID, "error", err)
+	}
+
+	return &InvestigateMCPResult{
+		Status:    statusSessionReplay,
+		RRID:      rrID,
+		SessionID: result.SessionID,
+		// Replay marks the result as a same-user reconnection handback: the
+		// joining conversation did not generate fresh RCA content itself. The
+		// reconnected live session is the legitimate source — the model runs
+		// discover_workflows / present_decision against it — so the #2047
+		// guard keeps replay blanking (no live discovery) in place (#2817
+		// review M1), while a genuine re-presented decision flows normally.
+		Replay: true,
+	}
+}
+
+// sessionActiveOrReplayResult converts a KA StartInvestigation
+// "session_active" error into the #2817 join result for that state. Unlike
+// the status preflight (where KA itself vouches the driver==caller by
+// populating the name), the race-barrier error names the CURRENT driver —
+// possibly a different user — so the handback is attempted only when the
+// error's driver matches this caller's own identity. Everyone else, and
+// every refused handback, keeps the #1922 guidance.
+func sessionActiveOrReplayResult(ctx context.Context, cfg *InvestigateConfig, rrID, rrSeverity string, startErr error) *InvestigateMCPResult {
+	driver := extractDriverFromSessionActiveError(startErr)
+	logr.FromContextOrDiscard(ctx).Info("session_active from KA: returning structured result instead of error",
+		"rr_id", rrID, "driver", driver)
+	// NB: extractDriverFromSessionActiveError never returns empty (it
+	// yields "another user" on no match), and the identity compare itself
+	// rejects every non-caller name — including the placeholder.
+	if identity := auth.UserIdentityFromContext(ctx); identity != nil && identity.Username == driver {
+		if replay := sameUserReconnectResult(ctx, cfg, rrID, driver); replay != nil {
+			return replay
+		}
+	}
+	return sessionActiveInvestigationResult(ctx, rrID, rrSeverity, driver)
+}
+
+// statusSessionReplay is the #2817 join-replay status: a same-user
+// reconnection handback — the joining conversation re-acquired its own
+// still-active decision-pending session (BR-INTERACTIVE-010) and can
+// re-present the pending decision by re-running discovery/presentation on
+// the live session. Distinct from session_active deliberately:
+// session_active remains the other-user/no-handback guidance code the #1922
+// contract describes.
+const statusSessionReplay = "session_replay"
+
+// driverUnknownText fills an absent driver in user-facing guidance strings.
+const driverUnknownText = "another user"
+
 func sessionActiveInvestigationResult(ctx context.Context, rrID, rrSeverity, driver string) *InvestigateMCPResult {
 	if driver == "" {
-		driver = "another user"
+		driver = driverUnknownText
 	}
 	guidance := sessionActiveGuidance(rrID, rrSeverity, driver)
 	_ = launcher.EmitStatusSafe(ctx, guidance)

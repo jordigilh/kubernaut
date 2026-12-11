@@ -15,6 +15,7 @@ import (
 	kinfra "github.com/jordigilh/kubernaut/test/infrastructure"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -232,6 +233,14 @@ var _ = Describe("Fleet-mode API Frontend contracts [BR-FLEET-054, BR-INTEGRATIO
 			if target.Namespace == "fleet-session-active-e2e" && target.Name == "fleet-session-active-target" &&
 				rr.Spec.ClusterID == "hub" && !tools.IsTerminalPhase(string(rr.Status.OverallPhase)) {
 				Expect(fleetAFK8sClient.Delete(firstCtx, rr)).To(Succeed())
+				// r4881549996 (same fix as retireFleetAFNonTerminalRRs):
+				// production dedup can still match a deleting RR until the
+				// API removes it — wait for NotFound before investigating.
+				key := client.ObjectKeyFromObject(rr)
+				Eventually(func() bool {
+					return apierrors.IsNotFound(fleetAFK8sClient.Get(firstCtx, key, &remediationv1alpha1.RemediationRequest{}))
+				}, 30*time.Second, time.Second).Should(BeTrue(),
+					"the retired RR must leave the API before the grounding request")
 			}
 		}
 		// Keep the original 15-second response-header budget without giving the
@@ -275,7 +284,7 @@ var _ = Describe("Fleet-mode API Frontend contracts [BR-FLEET-054, BR-INTEGRATIO
 		Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("text/event-stream"))
 		binding.ContextID = secondContextID
 		Expect(validateFleetAFLeaseGuidance(readFleetAFEvents(resp), binding)).To(Succeed(),
-			"AC-4: exact existing-RR caller must receive session_active, without synthetic findings")
+			"AC-4: the exact existing-RR caller receives the session guidance (or, same-user per #2817, the reconnect handback carrying the same sentinel phrases), without synthetic findings")
 	})
 
 	It("E2E-AF-FLEET-2462-005 [BR-FLEET-054, BR-INTEGRATION-065]: unregistered cluster identity fails closed despite a same-named hub target", func() {

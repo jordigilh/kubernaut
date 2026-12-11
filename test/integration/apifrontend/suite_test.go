@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"path/filepath"
 	goruntime "runtime"
 	"sync"
@@ -229,7 +230,22 @@ func newJWKSServer(jwks jose.JSONWebKeySet) *httptest.Server {
 // Phase 2 (all processes): Per-process envtest + test harness
 // ═══════════════════════════════════════════════════════════════
 
-var _ = SynchronizedBeforeSuite(NodeTimeout(10*time.Minute), func(specCtx SpecContext) []byte {
+// afIntegrationSuiteTimeout returns the SynchronizedBeforeSuite node
+// timeout. The default 10m matches fast CI runners with warm image caches;
+// AF_IT_SUITE_NODE_TIMEOUT_MINUTES (parsed as minutes) raises it on
+// resource-constrained or cold-cache runners (e.g. a shared beefy host
+// rebuilding the DS/KA images from scratch inside the node's budget).
+func afIntegrationSuiteTimeout() time.Duration {
+	if raw := os.Getenv("AF_IT_SUITE_NODE_TIMEOUT_MINUTES"); raw != "" {
+		if minutes, err := strconv.Atoi(raw); err == nil && minutes > 0 {
+			return time.Duration(minutes) * time.Minute
+		}
+		fmt.Fprintf(os.Stderr, "invalid AF_IT_SUITE_NODE_TIMEOUT_MINUTES=%q; falling back to the default 10m — a silent default here would mask exactly the misconfiguration this knob exists for\n", raw)
+	}
+	return 10 * time.Minute
+}
+
+var _ = SynchronizedBeforeSuite(NodeTimeout(afIntegrationSuiteTimeout()), func(specCtx SpecContext) []byte {
 	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
