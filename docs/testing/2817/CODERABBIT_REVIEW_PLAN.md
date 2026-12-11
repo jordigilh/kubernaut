@@ -482,15 +482,29 @@ FIX (checkpoint identity guard):
      UNCHANGED (equal to snapshot), grounding survives -> repeating
      MATCHING rediscovery still writes normally (count=7 differs, result
      replaced) — no lockout.
-4. Write-set verification obligation for the review loop: enumerate every
-   writer of StateKeyReplayReconnectedRRID (recordHandbackReconnection;
-   clearDriverSessionState) and StateKeyGroundedReplay
-   (groundHandbackOnRediscovery true; clearDriverSessionState false;
-   anything else?) to confirm (a) the stash genuinely survives the
-   initial grounding, (b) a fresh non-handback investigate resets the
-   stash so the guard opens for a legitimately re-targeted conversation,
-   (c) no reader consumes GroundedReplay in a way the stricter guard
-   starves (enumerate readers too).
+4. Write-set verification (CLOSED by plan-review round 2 — verified
+   answers, not open questions):
+   (a) StateKeyReplayReconnectedRRID writers: recordHandbackReconnection
+   (:437) + clearDriverSessionState (:934); NEITHER runs at grounding, so
+   the stash genuinely survives the initial grounding.
+   (b) A fresh non-handback investigate re-opens the guard completely:
+   recordHandbackReconnection rewrites the stash to "" (:437),
+   recordInvestigateGroundingState sets GroundedReplay=false (:464), and
+   DiscoverWorkflowsSucceeded resets false (:856) — all three on the same
+   investigate callback.
+   (c) GroundedReplay readers: armedOrGroundedReplay (the new guard) and
+   replayGrounded (blankReplayedOptionsWithoutDiscovery :1320->:1340);
+   NEITHER is starved — GroundedReplay is only ever set true inside a
+   checkpoint that already persisted a DiscoveryResult, so the M1
+   blanking rule's "no discovery result" condition cannot fire against
+   the guarded flow. StateKeyReplayReconnectedRRID readers: the grounding
+   writer's mismatch branch (:698) and the new identity guard only.
+   Accepted corner (recorded, not starvation): kubernaut_reconnect
+   rewrites the ACTIVE rr_id but NOT the stash (only kubernaut_investigate
+   rewrites it — phase_guard.go:921-929 comment); a bare reconnect thus
+   leaves the stash + GroundedReplay pair intact and the checkpoint stays
+   bound to the last handback RR — correct under replay-identity
+   semantics, and recoverable by an explicit investigate of the new RR.
 Non-goals: no change to the grounding writer's mismatch-log arm-kept
 semantics (round 2, reviewed); no change to present_decision's blanking
 readers; no rr_id validation in phaseGuardBefore (the harness gate keeps
