@@ -1,0 +1,205 @@
+# CodeRabbit PR #2821 remediation plan (round 1 review, 2026-12-11)
+
+Triage source: CodeRabbit review 6291011867 on kubernaut PR #2821 (3 major, 7 minor,
+1 failed linked-issues gate). Every finding was verified against current code with
+Engram before acceptance; none rejected outright. Items ordered by dependency.
+
+## A. Production code fixes (majors)
+
+### A1. Handback conversation must be able to run discovery (comment r4881549943, major)
+Problem: `phaseGuardAfter` skips `recordDriverEntryState` for replay handbacks
+(phase_guard.go:346-347), so `driverActive` stays false and `phaseGuardBefore`
+rejects `kubernaut_discover_workflows` with `errNoActiveDriver` (phase_guard.go:197-199).
+The grounding-by-rediscovery design (round-5 B1 fix) is unreachable: the joiner can
+never re-run discovery, so present_decision stays blanked — the RCA failure one
+layer deeper, exactly as CodeRabbit states.
+
+Root cause: the "replays do not become drivers" rule (round-2 minor fix) predates the
+approved pivot. Under the pivot (commit d3aa1f0c), a same-user handback RECONNECTS the
+live session — KA authorizes the caller as the session holder — so this conversation
+genuinely IS the driver. The old rule (stored-findings design, no lease) no longer
+applies.
+
+Fix (option b from CodeRabbit's list, consistent with pivot semantics):
+- In `phaseGuardAfter`, record the driver entry for `session_replay` handbacks the
+  same as any successful investigate entry (`recordDriverEntryState`). The handback
+  result already carries `rr_id` + `session_id`, so state injection works unchanged.
+- `recordInteractionMode` resets `StateKeyDiscoverWorkflowsSucceeded=false` and sets
+  `Phase2Blocked` per declared mode — forcing the re-discovery-before-present ordering
+  that grounding-by-rediscovery requires; no ordering change needed beyond that.
+- `recordInvestigateGroundingState` still sets grounded=false for the handback alone
+  (no content carried) — unchanged; grounding arrives only via discovery success.
+- Update UT-AF-2817-008 (phase_guard_2817_test.go): a handback IS recorded as a
+  driver entry now (assert driverActive=true, active rr_id/session injected); rewrite
+  its rationale comment to the pivot semantics.
+- Add UT-AF-2817-014 (plan-review amendment): after a handback AND the turn-start
+  checkpoint clear (model reinvoking_runner.go's clearCheckpointFlags semantics:
+  clear StateKeyPhase2Blocked on this turn before the discover), the discover
+  before-callback is admitted (no errNoActiveDriver, no errCheckpointBlocked),
+  and after a successful discovery the present callback passes content (grounded
+  via the writer), closing the loop end-to-end at UT level. The UT explicitly
+  models both gate layers (driverActive from A1 + Phase2Blocked cleared at the
+  genuine user turn, exactly as the live lane's StreamingExecutor does for the
+  proven 2462-002 chain). RED-first.
+- UT-AF-2817-006 gains one line: additionally pin driverActive=true after the
+  handback (A1 behavior pinned at both gate layers).
+- Update the round-2 rationale comment at phase_guard.go:343-347.
+- Update TEST_PLAN §3 UT-008 row wording to the new semantics.
+
+### A2. Discovery timeout must not ground the handback (comment r4881549951, major)
+Problem: `HandleDiscoverWorkflows`'s timeout path returns
+`DiscoverWorkflowsResult{Workflows: []WorkflowDetail{}, Count: 0}, nil`
+(ka_tools.go:126-129) — indistinguishable from a genuine zero-workflow success. The
+phase guard treats it as success; `groundHandbackOnRediscovery` grounds the joiner on
+a timed-out (empty) discovery. Note: this same timeout is ALSO recorded as a
+successful `StateKeyDiscoverWorkflowsSucceeded` at base revision — pre-existing
+behavior CodeRabbit asks to correct within this change's scope.
+
+Fix (result-marker variant, no signature change — checked callers: the A2A ADK
+after-callback and the mcp bridge both consume the marshaled result map; an extra
+omitempty bool is additive and harmless):
+- Add `TimedOut bool \`json:"timed_out,omitempty"\`` to `DiscoverWorkflowsResult`
+  (ka_tools.go); set true only on the DeadlineExceeded/Canceled branch.
+- In `recordDiscoverWorkflowsCheckpoint` (phase_guard.go): a `timed_out` result
+  returns EARLY, before ANY checkpoint side effect (plan-review amendment: the
+  original skip-list was incomplete — recordDecisionSelectionContext must not run
+  either, else the timed-out empty response overwrites the investigate-derived
+  trusted selection context; DecisionArtifactStatus and the
+  PresentationRequired/RecoveryCount resets must not run on a timeout either).
+  Concretely: timed_out -> log + return, skipping steps (1) selection-context
+  projection, (2) Phase3Blocked, (3) DiscoverWorkflowsSucceeded, (4)
+  DiscoveryResult persistence, (5) groundHandbackOnRediscovery, (6)
+  DecisionArtifactStatus, (7) Presentation resets. A timeout is not phase
+  progress; nothing advances.
+- UT-AF-2817-015: a handback followed by a timed-out discovery stays ungrounded
+  (present blanked); a handback followed by a genuine zero-workflow success grounds
+  (zero-workflow discovery IS legitimate evidence the joiner performed the call).
+  Plan-review amendment: also pin the completion-recovery delta — pre-fix a
+  timeout persisted an EMPTY discovery that discoveryFromState would read;
+  post-fix it stays nil (the designed "no discovery" shape). State this in the
+  UT comment so a future reader does not "fix" it back.
+
+## B. Test fixes (majors + minors)
+
+### B1. E2E-AF-2817-020 local-lane target (comment r4881549960, major; also unblocks
+the linked-issues gate item for scenario 2)
+Problem (re-derived per plan-review): CodeRabbit cited the shared-lane memory-eater
+scenario, but code inspection shows that entry (shared_e2e.go:901-915) renders into
+the fullpipeline lane's mock only — the LOCAL AF lane's registry is built solely
+from test/fixtures/kubernetes/apifrontend/e2e/mock-llm.yaml (afDeployMockLLM). For
+keyword "start investigation", the local registry serves the FIXTURE entry
+(mock-llm.yaml:177-194): kubernaut_investigate on the MANAGED, DEPLOYED
+af-investigate-e2e/af-investigate-target Pod — which should pass scope. Yet the
+helios08 evidence shows a real scope refusal ("scope validation unavailable;
+refusing to create a remediation request") and NO rr_id on any event. Root cause
+is therefore NOT the fixture (plan-review item 1) — something else refuses the
+create. ACTION: pull the helios08 focused-run's consoleJourneyAFPodLog capture
+(the log-pulling instrumentation committed at 05ff74c2/840e2fc ran in the last
+focused 020 iteration) and identify the exact scope branch line (nil-checker vs
+Retryable-exhausted vs InvalidIdentity) before writing B1's fix. The dedicated
+managed-target fix direction below stands regardless (it removes keyword ambiguity
+AND per-spec contention), but the production-path question — WHY did the local
+lane's investigate refuse scope against a managed, deployed fixture — must be
+answered from the pod log, since it may be a REAL local-lane wiring gap with
+console impact, not a test fixture problem.
+
+Fix: give 020 its own managed fixture + dedicated scenario instead of contending on
+shared keywords or existing fixtures (both options CodeRabbit offered; the dedicated
+option avoids per-spec contention under --procs, the suite's established pattern):
+- e2e_suite_test.go: `EnsureManagedNamespace(k8sClient, "af-console-journey-e2e")`
+  + `EnsureTestPods(..., "af-console-journey-e2e", "console-journey-target")`.
+- test/fixtures/kubernetes/apifrontend/e2e/mock-llm.yaml: new scenario
+  "af_console_journey_investigate", keywords ["console journey start investigation"],
+  match_last_only, tool_call kubernaut_investigate {api_version: v1, namespace:
+  af-console-journey-e2e, name: console-journey-target, kind: Pod, cluster_id:
+  "__HUB_CLUSTER_ID__"}.
+- CRITICAL (plan-review item 2): the scenario MUST be placed BEFORE the generic
+  af_investigate entry in mock-llm.yaml, AND the keyword must not be a superset of
+  any existing keyword — Registry.Detect keeps the FIRST-registered entry on 1.0
+  confidence ties (scenarios/registry.go:98, document-order registration), and
+  superset keywords degrade to 1.0 ties even when they match more text
+  (documented trap: shared_e2e.go:966-972, ka_tool_call_e2e_scenario_test.go:30).
+  Use the keyword "console journey opens its investigation" — not a substring or
+  superset of "start investigation"/"investigate" — so detection is unambiguous
+  without relying on yaml ordering. Place the entry above af_investigate anyway
+  (belt and braces).
+- 020 turn-1 prompt: "console journey opens its investigation".
+- Keep the AFPodLog/event-dumping (diagnostics) — they proved the root cause.
+- Verify on helios08 focused run before declaring green (local lane, ~25 min).
+
+### B2. Fleet metadata spec hardening (three minors in one file)
+- r4881549968 (banner fields unconditional): in E2E-AF-2817-030, drop the
+  conditional; assert namespace non-empty, target non-empty, and alert_name ==
+  "FleetConsoleMetaGrounding1" unconditionally. (The lane passed with the fields
+  populated, so unconditional assertions are proven achievable.)
+- r4881549971 (confidence numeric): in 032, assert the confidence type assertion
+  succeeds (failure message "console contract: raw 0-1 decimal required") before
+  the 0-1 range checks; nil or string ("80%") must fail.
+- r4881549976 (options all objects): in 032, iterate ALL options asserting each is
+  a map and carries workflow_id/name/description (not just options[0]).
+
+### B3. Replay journey/validator strengthening
+- r4881549991 (require findings, not just the marker): E2E-AF-2817-010 gets a third
+  turn on the JOINING conversation driving the existing "fleet replay decision"
+  selector chain (reconnect handled by the handback; then discovery, then present),
+  asserting a type=decision artifact + investigation_summary grounded content for
+  the original RR on the joining stream. Keep the marker + no-fallback assertions.
+  This also end-to-end proves A1's driver-entry fix on the live lane.
+- r4881549984 (selector chain order): verify `fleetAF2817DecisionSelector`'s chain
+  advancement matches the proven `fleetAFStructuredDecisionSelector` pattern
+  (RepeatToolCall semantics; first tool call = reconnect WITH FallbackArguments,
+  $from_tool references resolve against THIS turn's investigate response only).
+  Verified NOT drifted (plan review): the selector mirrors the structured-decision
+  precedent exactly (RepeatToolCall, reconnect-first with FallbackArguments,
+  $from_tool resolution against the CURRENT turn's investigate response); the
+  redundant reconnect on the joining conversation is idempotent (KA
+  authorizeActiveDriver -> "reconnected") and needs no dedicated variant.
+  ONE FIX (plan-review item 6): the present args use
+  session_id: "$from_tool:kubernaut_investigate:rr_id" — resolves to the RR id,
+  not a session id. Point it at :session_id (the handback resp carries the
+  reconnected session id) so the join-decision artifact does not carry a
+  deliberately wrong session field.
+- r4881550003 (artifact identity in validator): `validateFleetAFLeaseGuidance`'s
+  replay gate must check each content artifact's ContextID == binding.ContextID
+  (and TaskID != binding.TaskID, the existing second-caller rule) before admitting
+  it on replaySeen — reading event.ContextID DIRECTLY (not via fleetAFStatusParts,
+  whose either/or shape would miss an artifact on a both-shape event). Add a
+  mismatched-artifact case to UT-AF-2817-011 (fleet lane unit table): marker +
+  artifact with foreign contextID -> rejected.
+  Out-of-scope note: 2462-004's own inline retirement loop has the identical
+  unbounded race r4881549996 fixes — fix that one too while in the file (it is
+  the same one-liner) but note it separately in the commit message.
+- r4881549996 (retirement race): `retireFleetAFNonTerminalRRs` polls each deleted RR
+  by name with the same client until NotFound (bounded ~30s) before returning.
+
+## C. Linked-issues gate (CodeRabbit "Failed pre-merge checks")
+1. Scenario 1 (variant b): the #2817 acceptance criteria must be amended in writing
+   to the handback+rediscovery design. Action: post the amendment comment on
+   jordigilh/kubernaut#2817 documenting the user-approved pivot (2026-12-10
+   decision), citing the live-lane evidence that closed the original data-source
+   designs, and pointing at the TEST_PLAN §1.3 record.
+2. Scenario 2: resolved by B1 making E2E-AF-2817-020 pass (turn-1 rr_id bind +
+   continuity exercised). No issue-text change needed beyond the scenario-1
+   amendment.
+
+## D. CI triage (from the earlier check failure — folded into this plan)
+- Lint (Go Services) failed on govulncheck with findings exclusively in files this
+  PR does not touch (infrastructure/, mcpclient, streaming; stdlib http2/idna
+  paths) while main's last-executed lint run passed at 19:03Z the same day. VulnDB
+  drift is the prime suspect; no action in this PR (comment reply on the failing
+  check if CodeRabbit re-flags; otherwise infra follow-up).
+- Unit Tests (apifrontend) failed with exit 2 but the identical invocation passed
+  locally (31 suites, --race, 8 procs, green). Re-check the CI log once the run
+  completes (rate-limited during triage); if a real spec failed, triage on evidence;
+  if infra flake, note and re-run.
+
+## E. Verification gates (after implementation)
+1. Local: go build/vet/lint 0, affected UT suites green (tools/agent full runs),
+  make lint-test-patterns lint-tdd-compliance (plan-review item 8).
+2. helios08 focused local lane: E2E-AF-2817-020 green (B1 proof).
+3. helios08 full fleet lane: 17/17 (15 prior + replay-journey strengthening must
+   not regress; 010's three-turn shape re-run).
+4. Implementation review subagent (adversarial, Engram-grounded) loop; plan-review
+   loop before implementation per the standing directive.
+5. Commit/push; PR watch re-arms CI; reply inline to each CodeRabbit comment with
+   the resolved action (A1/A2/B1/B2/B3 mapping), including linked-gate evidence.
