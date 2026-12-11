@@ -7539,6 +7539,16 @@ components:
         target_kind:
           type: string
           description: Kubernetes resource kind (e.g., Pod, Deployment) the tool operated on
+        resource_name:
+          type: string
+          description: Named resource the tool addressed, from AuditableInput (#2761 — e.g. the RAR whose evidence was read).
+        correlation_fingerprint:
+          type: string
+          description: sha256 fingerprint of the addressed resource identity (non-echo per the #2761/#2749 rule, the raw correlation id is never stored).
+        resolved_correlation_fingerprint:
+          type: string
+          maxLength: 128
+          description: sha256 fingerprint of the server-resolved remediation correlation for reads that resolve one post-resolution (#2808, AU-12 — the audit-lifecycle non-echo domain; the raw correlation id is never stored).
         workflow_id:
           type: string
           description: Reviewed workflow identifier for an approval decision.

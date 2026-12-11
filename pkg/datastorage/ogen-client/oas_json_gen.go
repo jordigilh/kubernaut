@@ -20702,6 +20702,24 @@ func (s *ApifrontendToolExecutedPayload) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.ResourceName.Set {
+			e.FieldStart("resource_name")
+			s.ResourceName.Encode(e)
+		}
+	}
+	{
+		if s.CorrelationFingerprint.Set {
+			e.FieldStart("correlation_fingerprint")
+			s.CorrelationFingerprint.Encode(e)
+		}
+	}
+	{
+		if s.ResolvedCorrelationFingerprint.Set {
+			e.FieldStart("resolved_correlation_fingerprint")
+			s.ResolvedCorrelationFingerprint.Encode(e)
+		}
+	}
+	{
 		if s.WorkflowID.Set {
 			e.FieldStart("workflow_id")
 			s.WorkflowID.Encode(e)
@@ -20751,7 +20769,7 @@ func (s *ApifrontendToolExecutedPayload) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfApifrontendToolExecutedPayload = [17]string{
+var jsonFieldsNameOfApifrontendToolExecutedPayload = [20]string{
 	0:  "event_type",
 	1:  "session_id",
 	2:  "tool_name",
@@ -20761,14 +20779,17 @@ var jsonFieldsNameOfApifrontendToolExecutedPayload = [17]string{
 	6:  "target_resource",
 	7:  "target_namespace",
 	8:  "target_kind",
-	9:  "workflow_id",
-	10: "approval_request",
-	11: "approval_decision",
-	12: "parameter_evidence",
-	13: "original_parameters",
-	14: "override_parameters",
-	15: "effective_parameters",
-	16: "override_rationale",
+	9:  "resource_name",
+	10: "correlation_fingerprint",
+	11: "resolved_correlation_fingerprint",
+	12: "workflow_id",
+	13: "approval_request",
+	14: "approval_decision",
+	15: "parameter_evidence",
+	16: "original_parameters",
+	17: "override_parameters",
+	18: "effective_parameters",
+	19: "override_rationale",
 }
 
 // Decode decodes ApifrontendToolExecutedPayload from json.
@@ -20875,6 +20896,36 @@ func (s *ApifrontendToolExecutedPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"target_kind\"")
+			}
+		case "resource_name":
+			if err := func() error {
+				s.ResourceName.Reset()
+				if err := s.ResourceName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"resource_name\"")
+			}
+		case "correlation_fingerprint":
+			if err := func() error {
+				s.CorrelationFingerprint.Reset()
+				if err := s.CorrelationFingerprint.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"correlation_fingerprint\"")
+			}
+		case "resolved_correlation_fingerprint":
+			if err := func() error {
+				s.ResolvedCorrelationFingerprint.Reset()
+				if err := s.ResolvedCorrelationFingerprint.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"resolved_correlation_fingerprint\"")
 			}
 		case "workflow_id":
 			if err := func() error {
@@ -26743,6 +26794,24 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.TargetKind.Set {
 					e.FieldStart("target_kind")
 					s.TargetKind.Encode(e)
+				}
+			}
+			{
+				if s.ResourceName.Set {
+					e.FieldStart("resource_name")
+					s.ResourceName.Encode(e)
+				}
+			}
+			{
+				if s.CorrelationFingerprint.Set {
+					e.FieldStart("correlation_fingerprint")
+					s.CorrelationFingerprint.Encode(e)
+				}
+			}
+			{
+				if s.ResolvedCorrelationFingerprint.Set {
+					e.FieldStart("resolved_correlation_fingerprint")
+					s.ResolvedCorrelationFingerprint.Encode(e)
 				}
 			}
 			{
@@ -33466,6 +33535,24 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.TargetKind.Set {
 					e.FieldStart("target_kind")
 					s.TargetKind.Encode(e)
+				}
+			}
+			{
+				if s.ResourceName.Set {
+					e.FieldStart("resource_name")
+					s.ResourceName.Encode(e)
+				}
+			}
+			{
+				if s.CorrelationFingerprint.Set {
+					e.FieldStart("correlation_fingerprint")
+					s.CorrelationFingerprint.Encode(e)
+				}
+			}
+			{
+				if s.ResolvedCorrelationFingerprint.Set {
+					e.FieldStart("resolved_correlation_fingerprint")
+					s.ResolvedCorrelationFingerprint.Encode(e)
 				}
 			}
 			{

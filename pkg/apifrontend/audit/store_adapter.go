@@ -1046,6 +1046,23 @@ func applyToolExecutedOptionalFields(payload *ogenclient.ApifrontendToolExecuted
 	if value := detailStr(details, "error_code"); value != "" {
 		payload.ErrorCode = ogenclient.NewOptString(value)
 	}
+	// #2761 (AU-3): AuditableInput-derived identity — the addressed resource
+	// (e.g. the RAR whose evidence was read) and its non-echo fingerprint.
+	// Without this mapping the persisted tool_executed event loses the read's
+	// subject even though the in-memory bridge event carries it.
+	if value := detailStr(details, "resource_name"); value != "" {
+		payload.ResourceName = ogenclient.NewOptString(value)
+	}
+	if value := detailStr(details, "correlation_fingerprint"); value != "" {
+		payload.CorrelationFingerprint = ogenclient.NewOptString(value)
+	}
+	// #2808 (AU-12): the post-resolution enrichment — the fingerprint of the
+	// correlation whose evidence stream was actually read. opaqueFingerprint
+	// guards the shape (sha256: prefix, bounded length) exactly like the
+	// #2749 lifecycle read payload mapping.
+	if value := detailStr(details, "resolved_correlation_fingerprint"); value != "" {
+		payload.ResolvedCorrelationFingerprint = ogenclient.NewOptString(opaqueFingerprint(value))
+	}
 }
 
 func applyToolExecutedApprovalFields(payload *ogenclient.ApifrontendToolExecutedPayload, event *Event) error {
