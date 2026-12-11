@@ -392,5 +392,95 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		persisted3, p3err := state.Get(session.StateKeyDiscoveryResult)
 		Expect(p3err).NotTo(HaveOccurred())
 		Expect(persisted3).To(Equal(matched), "a matching rediscovery writes its result normally")
+	}) // UT-AF-2817-019 (#2817 round 4, CodeRabbit r4888383104): a MISMATCHED
+	// discover_workflows is rejected BEFORE it runs in a replay-governed
+	// conversation — the model never sees the foreign RR's workflow list.
+	// Matching, injected (omitted-id) and re-targeted discoveries stay
+	// admitted; a both-mismatched-and-blocked call returns errCheckpointBlocked
+	// (the UT-014 contract has priority — plan-review F2 ordering).
+	It("UT-AF-2817-019: a mismatched discovery is short-circuited before the tool runs; matching, injected and re-targeted discovers are admitted", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		// Post-handback default: Phase2Blocked=true (recordInteractionMode).
+
+		By("Mismatched with the checkpoint flag still set: errCheckpointBlocked wins (F2 ordering)")
+		blockedRes, berr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"})
+		Expect(berr).NotTo(HaveOccurred())
+		Expect(blockedRes).To(Equal(map[string]any{"error": errCheckpointBlocked}),
+			"the checkpoint flag dominates the replay mismatch (a blocked call never executes)")
+
+		// Model the genuine user turn's checkpoint clear (clearCheckpointFlags
+		// semantics) before the admission cases.
+		Expect(state.Set(session.StateKeyPhase2Blocked, false)).To(Succeed())
+		Expect(state.Set(session.StateKeyPhase3Blocked, false)).To(Succeed())
+
+		By("Mismatched after the clear: short-circuited with errReplayDiscoveryMismatch, nil error")
+		res, rerr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"})
+		Expect(rerr).NotTo(HaveOccurred())
+		Expect(res).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"the foreign discovery never runs; the model is directed to kubernaut_investigate")
+
+		By("Matching rr_id: admitted ((nil, nil))")
+		resM, Merr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-2817-replay"})
+		Expect(Merr).NotTo(HaveOccurred())
+		Expect(resM).To(BeNil())
+
+		By("Omitted rr_id: the stored-id injection makes it matching — admitted, and grounds")
+		omitted := map[string]any{}
+		resO, Oerr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, omitted)
+		Expect(Oerr).NotTo(HaveOccurred())
+		Expect(resO).To(BeNil(), "the injected handback rr_id matches the stash")
+		Expect(omitted["rr_id"]).To(Equal("rr-2817-replay"))
+		_, gerr19 := afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, omitted, discoveryResp(), nil)
+		Expect(gerr19).NotTo(HaveOccurred())
+		grounded19, gg := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(gg).NotTo(HaveOccurred())
+		Expect(grounded19).To(BeTrue(), "the injected-id rediscovery grounds")
+
+		By("Re-targeted via a genuine investigate: the stash rewrites and the foreign discovery is admitted (guard inert)")
+		_, ierr := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, map[string]any{"rr_id": "rr-2817-replay"},
+			map[string]any{"rr_id": "rr-2817-replay", "session_id": "sess-driver-2817", "status": "investigation_started"}, nil)
+		Expect(ierr).NotTo(HaveOccurred())
+		// The genuine investigate re-armed Phase2Blocked (interactive default);
+		// model the genuine user turn's clear once more before the admission probe.
+		Expect(state.Set(session.StateKeyPhase2Blocked, false)).To(Succeed())
+		Expect(state.Set(session.StateKeyPhase3Blocked, false)).To(Succeed())
+		resF, Ferr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"})
+		Expect(Ferr).NotTo(HaveOccurred())
+		Expect(resF).To(BeNil(),
+			"a non-handback investigate rewrote the stash to empty — the model may discover any RR it investigates")
+	})
+
+	// UT-AF-2817-020 (#2817 round 4, plan-review F1c): the cross-RR reconnect
+	// corner. A bare kubernaut_reconnect(B) rewrites StateKeyActiveRRID
+	// without rewriting the handback stash — a driver-entry tool, so the
+	// after-callback carries it — and the model's next omitted-id discovery
+	// gets B injected. The before-callback must short-circuit it with
+	// errReplayDiscoveryMismatch: cross-RR reconnect is a misuse (reconnect
+	// requires the same driver session) and letting discover(B) run here is
+	// the very foreign-options leak this round closes.
+	It("UT-AF-2817-020: after a cross-RR reconnect, the injected-id mismatch discovery is short-circuited", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(state.Set(session.StateKeyPhase2Blocked, false)).To(Succeed())
+		Expect(state.Set(session.StateKeyPhase3Blocked, false)).To(Succeed())
+
+		_, rerr := afterCB(toolCtx, fakeTool{name: "kubernaut_reconnect"}, map[string]any{"rr_id": "rr-other-driver"},
+			map[string]any{"session_id": "sess-driver-2817"}, nil)
+		Expect(rerr).NotTo(HaveOccurred())
+		active, aerr := state.Get(stateKeyActiveRRID)
+		Expect(aerr).NotTo(HaveOccurred())
+		Expect(active).To(Equal("rr-other-driver"),
+			"the bare reconnect rewrote the active rr_id (the reconnect corner)")
+
+		omitted := map[string]any{}
+		res, berr := beforeCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, omitted)
+		Expect(berr).NotTo(HaveOccurred())
+		Expect(res).To(Equal(map[string]any{"error": errReplayDiscoveryMismatch}),
+			"the injected RECONNECT target mismatches the handback stash: the discovery is rejected, not leaked")
+		stash, serr := state.Get(session.StateKeyReplayReconnectedRRID)
+		Expect(serr).NotTo(HaveOccurred())
+		Expect(stash).To(Equal("rr-2817-replay"),
+			"the stash still names the handback RR — the reconnect did not rebind the replay identity")
 	})
 })

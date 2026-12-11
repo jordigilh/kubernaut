@@ -63,6 +63,19 @@ const errCheckpointBlocked = "this action requires explicit user confirmation fi
 // call discover_workflows and retry.
 const errDiscoveryRequiredBeforeDecision = "kubernaut_discover_workflows has not been called yet -- call kubernaut_discover_workflows first, then retry kubernaut_present_decision"
 
+// errReplayDiscoveryMismatch is returned by phaseGuardBefore's #2817 round-4
+// guard when kubernaut_discover_workflows targets a rr_id other than this
+// conversation's replay-bound remediation request (the handback's rr_id stash)
+// while the conversation is replay-governed (reconnection arm armed or
+// replay-grounded provenance set). Mirrors the family's const-map contract:
+// the mismatched handler never runs — a foreign RR's workflow list can never
+// reach the model in a handback conversation — and the message directs the
+// model at kubernaut_investigate, the supported re-target path, whose
+// after-callback rewrites the stash. The stashed rr_id itself is observable
+// as a structured field on the phase-guard log line (AU-3); a const cannot
+// embed a per-session id.
+const errReplayDiscoveryMismatch = "remediation request mismatch — this conversation's replay grounding is bound to another remediation; call kubernaut_investigate with the rr_id you want to investigate, then rediscover workflows"
+
 // noGroundedContentSummary is the fixed, honest payload #2047's (main clone
 // of #2023) grounding guard substitutes for present_decision's summary when
 // the most recent kubernaut_investigate produced no real content to
@@ -210,6 +223,32 @@ func phaseGuardBefore(ctx agent.Context, t tool.Tool, args map[string]any) (map[
 		if blocked, _ := state.Get(flagKey); blocked == true {
 			logger.Info("phase-guard blocked tool", "tool", t.Name(), "reason", "checkpoint_blocked")
 			return map[string]any{"error": errCheckpointBlocked}, nil
+		}
+	}
+
+	// #2817 round 4 (CodeRabbit r4888383104): reject a mismatched
+	// discover_workflows BEFORE it runs, so a foreign RR's workflow list can
+	// never reach the model in a replay-governed conversation (the round-3
+	// checkpoint guard preserves this conversation's state but the response
+	// itself was still visible, and blankReplayedOptionsWithoutDiscovery
+	// never validates option CONTENTS — echoed foreign options would pass).
+	// Placement (plan-review F2): AFTER the checkpoint gate, so a call that
+	// is both mismatched and checkpoint-blocked returns errCheckpointBlocked
+	// (the UT-014 contract) and the rejection fires only on calls that would
+	// actually execute — keeping the before/after layers aligned on the same
+	// call set. replayDiscoverMismatch carries the identity logic: the
+	// stash is the handback's rr_id (survives grounding, rewritten by the
+	// next investigate, cleared by terminal tools); the ONE injected-mismatch
+	// case is the cross-RR reconnect misuse (prompt requires the same driver
+	// session) — rejecting it is correct, and the const message points the
+	// model at kubernaut_investigate, the supported re-target path that
+	// rewrites the stash. The stashed rr_id rides the log line as a
+	// structured field (AU-3) — a const cannot embed it.
+	if t.Name() == "kubernaut_discover_workflows" {
+		if stash, mismatched := replayDiscoverMismatch(state, args); mismatched {
+			logger.Info("phase-guard blocked tool", "tool", t.Name(),
+				"reason", "replay_rr_mismatch", "stashed_rr_id", stash)
+			return map[string]any{"error": errReplayDiscoveryMismatch}, nil
 		}
 	}
 
@@ -775,6 +814,25 @@ func stateGet(state adksession.State, key string, logger logr.Logger) (any, erro
 		logger.Error(err, "phase-guard failed to read replay state", "key", key)
 	}
 	return v, err
+}
+
+// replayDiscoverMismatch reports whether a kubernaut_discover_workflows
+// call in a replay-governed conversation targets a rr_id other than the
+// conversation's handback-stashed replay RR, returning the stash for
+// observability. The call's rr_id must be read AFTER injectStoredRRID has
+// run (an omitted id is backfilled with the conversation's own RR, which
+// matches; the ONLY injected mismatch is the cross-RR reconnect misuse).
+func replayDiscoverMismatch(state adksession.State, args map[string]any) (string, bool) {
+	if !armedOrGroundedReplay(state) {
+		return "", false
+	}
+	stashV, err := state.Get(session.StateKeyReplayReconnectedRRID)
+	if err != nil || stashV == nil {
+		return "", false
+	}
+	stash, _ := stashV.(string)
+	discoverRRID, _ := args["rr_id"].(string)
+	return stash, stash != "" && discoverRRID != "" && discoverRRID != stash
 }
 
 func clearPresentationRecoveryState(ctx agent.Context) {
