@@ -300,9 +300,24 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		Expect(aerr).NotTo(HaveOccurred())
 		Expect(armed).To(BeTrue(), "the arm survives the mismatch — the genuine retry can still ground")
 
-		By("Stash: Phase3Blocked is still set (the wrong-RR discovery did write the ordinary checkpoint)")
-		blocked, _ := state.Get(session.StateKeyPhase3Blocked)
-		Expect(blocked).To(BeTrue())
+		By("The mismatched discovery writes NOTHING (round-3 checkpoint identity guard, r4882943745)")
+		// (a) DiscoverWorkflowsSucceeded exists as FALSE (recordInteractionMode
+		// pre-set it at the handback) and must STAY false.
+		succeeded, serr16 := state.Get(session.StateKeyDiscoverWorkflowsSucceeded)
+		Expect(serr16).NotTo(HaveOccurred())
+		Expect(succeeded).To(BeFalse(),
+			"the mismatched discovery must not flip the #2098 ordering flag")
+		// (b) DiscoveryResult is ABSENT — its sole writer is the checkpoint.
+		_, drErr := state.Get(session.StateKeyDiscoveryResult)
+		Expect(drErr).To(MatchError(adksession.ErrStateKeyNotExist),
+			"the mismatched discovery must not persist a DiscoveryResult")
+		// (c) Phase3Blocked is ABSENT — nothing else in this flow writes it,
+		// so its absence is the guard's PLACEMENT PROOF: the return happens
+		// before the FIRST checkpoint write (phase_guard.go :657), covering
+		// the partial-write regression UT-018's equality checks cannot catch.
+		_, p3Err := state.Get(session.StateKeyPhase3Blocked)
+		Expect(p3Err).To(MatchError(adksession.ErrStateKeyNotExist),
+			"the guard returns before the first checkpoint write")
 
 		By("The genuine rediscovery of the handback RR grounds")
 		rightArgs := map[string]any{"rr_id": "rr-2817-replay"}
@@ -333,5 +348,49 @@ var _ = Describe("Grounding gate x session_replay handback — #2817 [BR-INTERAC
 		stash, serr := state.Get(session.StateKeyReplayReconnectedRRID)
 		Expect(serr).NotTo(HaveOccurred())
 		Expect(stash).To(Equal(""), "the rr_id stash is cleared with the arm")
+	})
+
+	// UT-AF-2817-018 (#2817 round 3, CodeRabbit r4882943745): the CHECKPOINT
+	// is bound to the conversation's replay identity even AFTER the initial
+	// grounding consumed the arm. Following a grounded rediscovery of RR A, a
+	// discovery of a DIFFERENT RR B must not replace the selection context,
+	// DiscoveryResult, or phase state — B-derived options must never flow
+	// into a decision presented for A.
+	It("UT-AF-2817-018: after grounded rediscovery, a mismatched discovery leaves the checkpoint unchanged", func() {
+		_, err := afterCB(toolCtx, fakeTool{name: "kubernaut_investigate"}, nil, handbackResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		rightArgs := map[string]any{"rr_id": "rr-2817-replay"}
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, rightArgs, discoveryResp(), nil)
+		Expect(err).NotTo(HaveOccurred())
+		grounded, gerr := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(gerr).NotTo(HaveOccurred())
+		Expect(grounded).To(BeTrue(), "the matching rediscovery grounds and consumes the arm")
+		persisted, perr := state.Get(session.StateKeyDiscoveryResult)
+		Expect(perr).NotTo(HaveOccurred())
+		succeeded, serr2 := state.Get(session.StateKeyDiscoverWorkflowsSucceeded)
+		Expect(serr2).NotTo(HaveOccurred())
+		Expect(succeeded).To(BeTrue())
+
+		By("Discovering a DIFFERENT RR after grounding: every checkpoint write is skipped")
+		foreign := discoveryResp()
+		foreign["rr_id"] = "rr-someone-else"
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-someone-else"}, foreign, nil)
+		Expect(err).NotTo(HaveOccurred())
+		persisted2, p2err := state.Get(session.StateKeyDiscoveryResult)
+		Expect(p2err).NotTo(HaveOccurred())
+		Expect(persisted2).To(Equal(persisted),
+			"the foreign rediscovery must not replace the grounded conversation's DiscoveryResult")
+		grounded2, g2err := state.Get(session.StateKeyGroundedContentAvailable)
+		Expect(g2err).NotTo(HaveOccurred())
+		Expect(grounded2).To(BeTrue(), "grounding for the original RR survives the foreign discovery")
+
+		By("A repeating MATCHING rediscovery still updates the checkpoint (no lockout)")
+		matched := discoveryResp()
+		matched["count"] = int64(7)
+		_, err = afterCB(toolCtx, fakeTool{name: "kubernaut_discover_workflows"}, map[string]any{"rr_id": "rr-2817-replay"}, matched, nil)
+		Expect(err).NotTo(HaveOccurred())
+		persisted3, p3err := state.Get(session.StateKeyDiscoveryResult)
+		Expect(p3err).NotTo(HaveOccurred())
+		Expect(persisted3).To(Equal(matched), "a matching rediscovery writes its result normally")
 	})
 })

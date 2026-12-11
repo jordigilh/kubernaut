@@ -627,6 +627,31 @@ func recordDiscoverWorkflowsCheckpoint(ctx agent.Context, resp map[string]any, i
 			"#2817", "A2")
 		return
 	}
+	// #2817 round 3 (CodeRabbit r4882943745): bind the CHECKPOINT itself to the
+	// conversation's replay identity, not just the grounding writer. The
+	// grounding-bound RR is stashed (StateKeyReplayReconnectedRRID) and — unlike
+	// the reconnection arm — survives after initial grounding (
+	// groundHandbackOnRediscovery consumes the arm but keeps the stash, which is
+	// only rewritten by the next investigate or cleared by a session-terminal
+	// tool). While this conversation is a grounded-by-rediscovery conversation
+	// (arm armed OR GroundedReplay provenance set), a discovery of a DIFFERENT
+	// RR must not replace the selection context, DiscoveryResult, phase flags
+	// or presentation state: those hold the reconnected RR's decision state,
+	// and a mismatched discovery's data (options, trusted selection context)
+	// could otherwise flow into present_decision for the original RR via
+	// blankReplayedOptionsWithoutDiscovery. Skip every checkpoint write on
+	// mismatch (matching rediscovery proceeds unchanged below); the failure is
+	// observable in the log (AU-3).
+	stashV, _ := stateGet(state, session.StateKeyReplayReconnectedRRID, logger)
+	if stash, _ := stashV.(string); stash != "" {
+		if discoverRRID := discoverCallRRID(inputArgs); discoverRRID != "" && discoverRRID != stash {
+			if armedOrGroundedReplay(state) {
+				logger.Info("#2817 replay checkpoint guard: discovery rr_id does not match the conversation's replay RR; checkpoint writes skipped",
+					"replay_rr_id", stash, "discover_rr_id", discoverRRID)
+				return
+			}
+		}
+	}
 	recordDecisionSelectionContext(ctx, decodeTrustedSelectionContext(ctx, resp))
 	mode := interactionModeFromState(state)
 	blocked := mode != session.InteractionModeFullRemediationAutonomous
@@ -723,6 +748,25 @@ func discoverCallRRID(inputArgs map[string]any) string {
 	}
 	id, _ := inputArgs["rr_id"].(string)
 	return id
+}
+
+// armedOrGroundedReplay reports whether this conversation's discovery
+// checkpoint is bound to a #2817 replay identity: either the reconnection
+// arm is still armed (handback received, grounding rediscovery not yet
+// run) or the conversation has already been grounded by a rediscovery
+// (StateKeyGroundedReplay provenance).
+func armedOrGroundedReplay(state adksession.State) bool {
+	if v, err := state.Get(session.StateKeyReplayReconnected); err == nil {
+		if armed, _ := v.(bool); armed {
+			return true
+		}
+	}
+	v, err := state.Get(session.StateKeyGroundedReplay)
+	if err != nil {
+		return false
+	}
+	grounded, _ := v.(bool)
+	return grounded
 }
 
 func stateGet(state adksession.State, key string, logger logr.Logger) (any, error) {
