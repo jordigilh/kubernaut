@@ -394,3 +394,85 @@ regressed; the lane's 241-green baseline is the comparator.
    (+ streaming/session_lifecycle regression watch).
 4. #2817 scenario-3 written disposition; inline CodeRabbit replies (all
    round-1 + round-2 threads); re-arm PR watch.
+
+---
+
+## CodeRabbit review round 3 (review 6292720109 @ 0f6cf6a06) — remediation plan
+
+Triage: 1 major (r4882943745, phase_guard.go:649), plus the standing
+linked-issues gate. Facts verified against code before this section was
+written.
+
+### CR3-N1 (major, r4882943745 — after the initial grounding consumes the
+arm, a discovery of a DIFFERENT RR can still clobber the checkpoint)
+Code facts:
+- groundHandbackOnRediscovery (phase_guard.go:~665-690) consumes the
+  reconnection arm when it grounds but does NOT clear the rr_id stash
+  (StateKeyReplayReconnectedRRID is rewritten only by the next
+  kubernaut_investigate via recordHandbackReconnection, or cleared by
+  clearDriverSessionState on a session-terminal tool — verify write set).
+- recordDiscoverWorkflowsCheckpoint (phase_guard.go:~610-660) writes the
+  selection-context projection, Phase3Blocked, DiscoverWorkflowsSucceeded,
+  DiscoveryResult, DecisionArtifactStatus and the presentation resets on
+  EVERY successful non-timeout discovery, with no rr_id binding — so after
+  grounded rediscovery of A, a later discovery of B in the same driver
+  session replaces A's trusted selection context and DiscoveryResult with
+  B-derived data while the conversation remains grounded for A, and
+  blankReplayedOptionsWithoutDiscovery accepts B's non-nil result —
+  B-derived options could flow into present_decision for A. CodeRabbit's
+  own severity assessment: not unauthorized execution, but a
+  data-integrity hole. VALID.
+- Round-2 design tension (must be reconciled deliberately, not silently):
+  round 2's N2 fix bound only the GRPOUNDING WRITER; its implementation
+  review verified that "the wrong-RR discovery did write the ordinary
+  checkpoint" and UT-AF-2817-016 pins that behavior (a By-step asserts
+  Phase3Blocked is still set after the mismatched-armed discovery). Round
+  3 requires the CHECKPOINT ITSELF to be bound. The stricter semantics
+  win: while this conversation's replay identity governs (arm armed OR
+  GroundedReplay provenance set) and the stash identifies the replay RR,
+  a discovery whose rr_id mismatches skips EVERY checkpoint write.
+  UT-016's wrong-RR While-Armed paragraph asserts (a) no grounding —
+  unchanged, (b) arm kept — unchanged, and the obsolete "the wrong-RR
+  discovery did write the ordinary checkpoint" sub-assertion is REPLACED
+  by "the mismatched discovery writes nothing" (now provable by absence,
+  not by a specific flag value).
+FIX (checkpoint identity guard):
+1. In recordDiscoverWorkflowsCheckpoint, immediately after the A2
+   timed_out early-return and BEFORE recordDecisionSelectionContext:
+   read the stash; if stash != "" and the discover call's rr_id
+   (discoverCallRRID(inputArgs)) != "" and they DIFFER and
+   armedOrGroundedReplay(state) — arm (StateKeyReplayReconnected) true OR
+   StateKeyGroundedReplay provenance true — log at Info with both rr_ids
+   (AU-3 observable, a mismatch is not an error condition) and RETURN:
+   no checkpoint write of any kind. Matching rediscovery proceeds
+   unchanged (no lockout); the guard is inert for every non-replay
+   session (stash "" — recordHandbackReconnection rewrites it on every
+   investigate).
+2. New helper armedOrGroundedReplay(state) — reads the two flags; ErrState
+   (key-not-exist) is the false case for each, no error surface.
+3. UT reconciliation:
+   - UT-AF-2817-016: mismatch-while-armed paragraph now asserts NO
+     checkpoint write (e.g. DiscoverWorkflowsSucceeded/DiscoveryResult
+     keys remain unset/absent after the mismatched call) instead of the
+     Phase3Blocked-still-set assertion; the no-grounding + arm-kept
+     assertions stay.
+   - NEW UT-AF-2817-018 (the round-3 sequence proper): handback ->
+     matching rediscovery grounds (arm consumed, checkpoint written,
+     snapshot DiscoveryResult) -> mismatched discovery: DiscoveryResult
+     UNCHANGED (equal to snapshot), grounding survives -> repeating
+     MATCHING rediscovery still writes normally (count=7 differs, result
+     replaced) — no lockout.
+4. Write-set verification obligation for the review loop: enumerate every
+   writer of StateKeyReplayReconnectedRRID (recordHandbackReconnection;
+   clearDriverSessionState) and StateKeyGroundedReplay
+   (groundHandbackOnRediscovery true; clearDriverSessionState false;
+   anything else?) to confirm (a) the stash genuinely survives the
+   initial grounding, (b) a fresh non-handback investigate resets the
+   stash so the guard opens for a legitimately re-targeted conversation,
+   (c) no reader consumes GroundedReplay in a way the stricter guard
+   starves (enumerate readers too).
+Non-goals: no change to the grounding writer's mismatch-log arm-kept
+semantics (round 2, reviewed); no change to present_decision's blanking
+readers; no rr_id validation in phaseGuardBefore (the harness gate keeps
+its current scope — the checkpoint guard covers this finding's data
+integrity).
