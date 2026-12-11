@@ -49,6 +49,8 @@ KA_E2E_PROCS ?= 1
 # Override this when local CPU/memory capacity is lower than the default.
 TEST_SUITE_PROCS ?= $(words $(SERVICES))
 TEST_TIMEOUT_UNIT ?= 8m
+# apifrontend-only Ginkgo suite timeout (see test-unit-apifrontend target).
+TEST_TIMEOUT_UNIT_APIFRONTEND ?= 12m
 TEST_TIMEOUT_INTEGRATION ?= 15m
 TEST_TIMEOUT_E2E ?= 18m
 # Optional Ginkgo focus filter shared by explicit integration and E2E recipes.
@@ -247,11 +249,30 @@ test-unit-%: ginkgo ensure-coverage-dirs ## Run unit tests for specified service
 		go tool cover -func=coverage_unit_$*.out | grep total || echo "No coverage data"; \
 	fi
 
+# apifrontend unit tests: dedicated timeout override. The 879-spec
+# policyread Ginkgo suite runs at the TEST_TIMEOUT_UNIT (8m) margin under
+# --race on 4-core CI runners and intermittently aborts with "Suite
+# Timeout Elapsed" — observed identically on this branch AND on the
+# main-branch post-merge run of PR #2821 (run 48841516344, the exact
+# base commit), so it is a baseline margin problem, not a regression.
+# TEST_TIMEOUT_UNIT_APIFRONTEND keeps the generic 8m for every other
+# service while giving this suite headroom inside the 15m CI job.
+.PHONY: test-unit-apifrontend
+test-unit-apifrontend: ginkgo ensure-coverage-dirs ## Run apifrontend unit tests (dedicated suite timeout; largest Ginkgo suite)
+	@echo "════════════════════════════════════════════════════════════════════════"
+	@echo "🧪 apifrontend - Unit Tests ($(TEST_PROCS) procs)"
+	@echo "════════════════════════════════════════════════════════════════════════"
+	@$(GINKGO) -v $(RACE_FLAG) --timeout=$(TEST_TIMEOUT_UNIT_APIFRONTEND) --procs=$(TEST_PROCS) --keep-going --coverprofile=coverage_unit_apifrontend.out --covermode=atomic --coverpkg=github.com/jordigilh/kubernaut/pkg/apifrontend/...,github.com/jordigilh/kubernaut/internal/controller/apifrontend/...,github.com/jordigilh/kubernaut/cmd/apifrontend/... $(GINKGO_FOCUS_ARGS) ./pkg/apifrontend/... ./internal/controller/apifrontend/... ./cmd/apifrontend/...
+	@if [ -f coverage_unit_apifrontend.out ]; then \
+		echo ""; \
+		echo "📊 Coverage report generated: coverage_unit_apifrontend.out"; \
+		go tool cover -func=coverage_unit_apifrontend.out | grep total || echo "No coverage data"; \
+	fi
+
 # Kubernaut Agent unit tests: internal code lives at internal/kubernautagent/ (not internal/controller/).
 # cmd/kubernautagent/... is included (Issue #1756): its 20+ file Ginkgo suite
 # (main-package wiring, e.g. toolregistry.go's gatewayOverlayResolver) had no
-# make target or CI job executing it at all.
-.PHONY: test-unit-kubernautagent
+# make target or CI job executing it at all..PHONY: test-unit-kubernautagent
 test-unit-kubernautagent: ginkgo ensure-coverage-dirs ## Run kubernaut agent unit tests (coverpkg: pkg + internal/kubernautagent + cmd/kubernautagent)
 	@echo "════════════════════════════════════════════════════════════════════════"
 	@echo "🧪 kubernautagent - Unit Tests ($(TEST_PROCS) procs)"
