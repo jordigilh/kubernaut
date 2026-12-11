@@ -75,7 +75,7 @@ var _ = Describe("Console-shaped orchestrated A2A journey (#2817)", Label("e2e",
 			"A2A endpoint must be available — mock-LLM Gemini endpoint is required for E2E")
 	})
 
-	It("E2E-AF-2817-020: a console-shaped investigate request binds the conversation to its RR on the wire, and a follow-up message keeps the session on one conversation", NodeTimeout(5*time.Minute), func(_ SpecContext) {
+	It("E2E-AF-2817-020: a console-shaped investigate request binds the conversation to its RR on the wire, and a follow-up message keeps the session on one conversation", NodeTimeout(5*time.Minute), func(ctx SpecContext) {
 		const contextID = "ctx-2817-journey"
 
 		By("Turn 1: the console's opening 'start investigation' request on one SSE stream")
