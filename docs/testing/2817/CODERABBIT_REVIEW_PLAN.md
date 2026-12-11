@@ -623,3 +623,83 @@ checkpoint guard blanks the echoed options; only present-time
 options-vs-stored-discovery validation would close that. Until then the
 before-callback rejection is the single prevention surface, which is why
 the after-guard stays as defense-in-depth (item 3).
+
+---
+
+## CodeRabbit review round 5 (review 6302083720 @ 8aa66a91e) — remediation plan
+
+Triage: 1 major (r4890374714, phase_guard.go:248-251). Facts verified BEFORE
+this section was written:
+
+### CR5-N1 (major — replay-handback RACE: a concurrent discovery response for
+another RR reaches the model)
+Code facts:
+- ADK runs the tool calls of ONE model response CONCURRENTLY:
+  google.golang.org/adk internal/llminternal/base_flow.go launches each
+  FunctionCall in its own goroutine behind a sync.WaitGroup (:579, :583; the
+  surrounding code even labels the span "parallel tool calls", :568) — so a
+  kubernaut_discover_workflows(B) emitted beside a kubernaut_investigate(A)
+  genuinely overlaps it.
+- The round-4 before-callback rejection validates at CALL-START state. In
+  the race, the discovery's before-callback runs BEFORE the investigate's
+  handback is recorded (the conversation is not yet replay-governed) -> the
+  call is admitted; the discovery completes AFTER recordHandbackReconnection
+  armed the conversation; its after-callback (phaseGuardAfterTool) runs the
+  round-3 checkpoint guard, which skips ONLY the STATE WRITES and passes the
+  successful response through — B's workflow list reaches the model in A's
+  replay conversation. The race violates the guard's own stated invariant
+  (phase_guard.go:229-234 comment). VALID.
+- Response-replacement mechanism exists and is designed-for:
+  invokeAfterToolCallbacks treats a non-nil result map from an
+  AfterToolCallback as an explicit OVERRIDE of fResult that stops the
+  callback chain (phase_guard.go:300-308 documents the semantics — including
+  the accepted trade-off that a returned map skips later after-callback
+  callbacks such as afterLog for that call; the before-callback's blocked
+  result maps already produce exactly this model-visible shape).
+- Serial-ordering nuance (recorded, NOT this finding's scope): when the
+  model emits discover(B) FIRST and ADK completes it before investigate(A)'s
+  handback, B's response passes legitimately (the conversation was not
+  replay-governed at response time) and the model may later echo B's options
+  — the present-time option-CONTENT validation gap already recorded as the
+  round-4 F4 follow-up. This plan closes the RACE window only.
+FIX (after-callback revalidation + response override):
+1. In phaseGuardAfter, immediately after computing toolName/isSuccess and
+   BEFORE any other handling (the investigate-grounding recording must stay
+   first-safe: it is gated on investigateTool, no interaction): for a
+   SUCCESSFUL kubernaut_discover_workflows call, re-run
+   replayDiscoverMismatch(state, inputArgs) against the CURRENT state —
+   which may have changed since call-start (the race) — and on mismatch
+   log at Info (reason "replay_rr_mismatch_after", stashed_rr_id) and
+   RETURN (map[string]any{"error": errReplayDiscoveryMismatch}, nil): the
+   override replaces B's response with the SAME rejection shape the
+   before-callback produces, so the model-visible contract is uniform. The
+   early return also guarantees no checkpoint writes for that call
+   (subsuming the round-3 guard's skip for the after-validated case; the
+   round-3 guard remains as defense-in-depth for any state-write path the
+   override would not cover, e.g. a future after-callback ordering change).
+2. No change to replayDiscoverMismatch, the before-callback, or the round-3
+   guard's logic — the fix reuses the helper; the before/after layers now
+   assert the same invariant at both edges of the call.
+3. toolCallSucceeded gating: the revalidation only runs for successful
+   calls; a before-rejected call's after-callback (if invoked at all) sees
+   the {"error": ...} map and fails toolCallSucceeded -> no double handling.
+   The override is also nil-args-safe (nil rr_id -> no mismatch -> pass).
+4. UT-AF-2817-021 (RED-first): the race shape at unit level —
+   (a) armed path: handback, then a discover afterCB call with a mismatched
+   rr_id (bypassing beforeCB, as UT-016 already does) must now RETURN the
+   override map ({"error": errReplayDiscoveryMismatch}, nil err) IN ADDITION
+   to writing nothing;
+   (b) grounded path: after grounded matching rediscovery, the mismatched
+   afterCB (UT-018 leg-2 shape) likewise returns the override;
+   (c) matching discovery still returns (nil, nil) through afterCB.
+5. STRENGTHEN UT-016/018: their mismatched afterCB calls currently discard
+   the result map; they now capture it and assert the override (they become
+   the armed/grounded pins for the returned shape, (a)/(b) above).
+6. E2E proof obligation: the fleet 010 join-decision journey's discovery is
+   matching by construction (rr_id resolved from the handback response) —
+   unaffected; a focused fleet-2817 rerun at the new head confirms (the
+   prior full-fleet and focused lanes stay the baseline).
+Non-goals: serializing discovery with investigate (the reviewer's
+alternative — rejected: the override is the smaller, uniform-contract
+change and needs no ADK-runner surgery); present-time option-content
+validation (still the recorded round-4 F4 follow-up).
