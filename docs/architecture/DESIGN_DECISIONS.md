@@ -29,6 +29,7 @@
 | DD-HTTP-001 | HTTP Router Strategy (chi for REST APIs, stdlib for simple services) | ✅ Approved | 2025-11-22 | [DD-HTTP-001-http-router-strategy.md](decisions/DD-HTTP-001-http-router-strategy.md) |
 | DD-018 | Helm Chart Single-Install-Per-Cluster Guard (`lookup`-based fail-fast check) | ✅ Approved | 2026-07-06 | [DD-018-helm-chart-single-install-per-cluster-guard.md](decisions/DD-018-helm-chart-single-install-per-cluster-guard.md) |
 | DD-RELEASE-001 | Run-Scoped Image Promotion | ✅ Approved | 2026-10-26 | [DD-RELEASE-001-run-scoped-image-promotion.md](decisions/DD-RELEASE-001-run-scoped-image-promotion.md) |
+| DD-METRICS-002 | JSONL Log SQL Searchability (DuckDB In-Place Query) | ✅ Approved | 2026-12-10 | [DD-METRICS-002-jsonl-sql-log-search.md](decisions/DD-METRICS-002-jsonl-sql-log-search.md) |
 | ADR-001 | CRD-Based Microservices Architecture | ✅ Approved | TBD | [ADR-001-crd-microservices-architecture.md](decisions/ADR-001-crd-microservices-architecture.md) |
 | ADR-002 | Native Kubernetes Jobs for Remediation Execution | ✅ Approved | TBD | [ADR-002-native-kubernetes-jobs.md](decisions/ADR-002-native-kubernetes-jobs.md) |
 | ADR-003 | Kind Cluster as Primary Integration Environment | ✅ Approved | TBD | [ADR-003-KIND-INTEGRATION-ENVIRONMENT.md](decisions/ADR-003-KIND-INTEGRATION-ENVIRONMENT.md) |
@@ -156,6 +157,7 @@
 | DD-AF-017 | Standalone RAR Parameter Override Contract | 📋 Proposed | 2026-10-29 | [DD-AF-017-standalone-rar-parameter-override-contract.md](decisions/DD-AF-017-standalone-rar-parameter-override-contract.md) |
 | DD-AF-018 | Authenticated Console Policy and Managed-Resource Read Projection | ✅ Accepted — implementation pending | 2026-11-01 | [DD-AF-018-console-policy-scope-read-projection.md](decisions/DD-AF-018-console-policy-scope-read-projection.md) |
 | DD-AF-019 | Console Correlation-ID Lifecycle Audit Read | ✅ Accepted | 2026-12-01 | [DD-AF-019-console-audit-lifecycle-read.md](decisions/DD-AF-019-console-audit-lifecycle-read.md) |
+| DD-AF-020 | RAR-Scoped Review-Evidence Tool Read | ✅ Accepted | 2026-12-07 | [DD-AF-020-rar-scoped-review-evidence-read.md](decisions/DD-AF-020-rar-scoped-review-evidence-read.md) |
 | DD-AF-022 | Reserved Hub-Local Cluster Identity and Fail-Closed Fleet Identity Resolution | ✅ Accepted | 2026-12-06 | [DD-AF-022-reserved-hub-local-cluster-identity.md](decisions/DD-AF-022-reserved-hub-local-cluster-identity.md) |
 | ADR-075 | Multi-Pillar Data Contract Extensibility | 📋 Proposed | 2026-09-14 | [ADR-075-multi-pillar-data-contract-extensibility.md](decisions/ADR-075-multi-pillar-data-contract-extensibility.md) |
 | ADR-076 | RAR Approval Snapshot and Terminal Decision Contract | 📋 Proposed | 2026-10-29 | [ADR-076-rar-approval-snapshot-and-terminal-decision-contract.md](decisions/ADR-076-rar-approval-snapshot-and-terminal-decision-contract.md) |

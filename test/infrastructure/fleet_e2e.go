@@ -243,7 +243,11 @@ const (
 	// harness deliberately does not pin either (see fleetGatewayPreloadImages).
 	kuadrantCRDsKustomize    = "https://github.com/Kuadrant/mcp-gateway/config/crd?ref=v0.8.0"
 	kuadrantOverlayKustomize = "https://github.com/Kuadrant/mcp-gateway/config/mcp-gateway/overlays/mcp-system?ref=v0.8.0"
-	istioHelmRepoURL         = "https://istio-release.storage.googleapis.com/charts"
+	// Istio retired istio-release.storage.googleapis.com (GCP migration; final
+	// scream test 2026-12-08..09, permanent decommission 2026-12-16 —
+	// istio.io/blog/2026/retirement-of-gcp). Charts now live at blob.istio.io
+	// and images at docker.io/istio.
+	istioHelmRepoURL         = "https://blob.istio.io/istio-release/charts"
 	istioHelmVersion         = "1.30.2"
 	// traefikHelmRepoURL: ingress controller for manual setup-e2e-fleet-infra
 	// Console access only (SetupFleetCoreInfrastructure). ingress-nginx was
@@ -2006,7 +2010,10 @@ func rewriteKuadrantOverlayNamespace(renderedManifest, mcpGatewayNamespace strin
 }
 
 func istioHelmInstallArgs() []string {
-	return []string{"--repo", istioHelmRepoURL, "--version", istioHelmVersion}
+	// global.hub moves the istiod images off the retired gcr.io/istio-release
+	// registry to docker.io/istio (chart 1.30.x still defaults to the dead
+	// gcr.io hub; docker.io/istio carries the 1.30.2 tags).
+	return []string{"--repo", istioHelmRepoURL, "--version", istioHelmVersion, "--set", "global.hub=docker.io/istio"}
 }
 
 func traefikHelmInstallArgs() []string {

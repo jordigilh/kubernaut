@@ -75,6 +75,7 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_approve", Action: "Approve a remediation awaiting approval"},
 			{Tool: "kubernaut_list_approval_requests", Action: "List approval requests waiting on you"},
 			{Tool: "kubernaut_get_approval_request", Action: "Read one approval request in full"},
+			{Tool: "kubernaut_list_approval_request_evidence", Action: "Read the typed, redacted audit evidence behind an approval request (paged)"},
 		},
 	},
 	{

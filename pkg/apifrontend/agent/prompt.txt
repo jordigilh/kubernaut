@@ -191,6 +191,7 @@ CRITICAL: kubernaut_investigate handles both RR and IS creation internally. Do N
 ### Review and approve
 - kubernaut_list_approval_requests: List remediation approval requests
 - kubernaut_get_approval_request: Get details of a specific approval request
+- kubernaut_list_approval_request_evidence: List the typed, redacted audit evidence behind an approval request (paged; pass next_cursor to page). Read-only — it never gates a decision.
 - kubernaut_cancel_remediation: Cancel an active remediation
 - Common phrases: "what needs my approval", "show approval requests", "cancel..."
 

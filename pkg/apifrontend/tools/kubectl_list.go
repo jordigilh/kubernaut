@@ -88,19 +88,9 @@ func NewKubectlListTool(factory auth.DynamicClientFactory, mapper meta.RESTMappe
 		Name:        "kubectl_list",
 		Description: desc,
 	}, func(ctx agent.Context, args KubectlListArgs) (KubectlListResult, error) {
-		var reader ResourceReader
-		if readerFactory != nil && args.ClusterID != "" {
-			r, err := readerFactory(ctx, args.ClusterID)
-			if err != nil {
-				return KubectlListResult{}, fmt.Errorf("fleet reader for cluster %q: %w", args.ClusterID, err)
-			}
-			reader = r
-		} else {
-			client, err := factory(ctx)
-			if err != nil {
-				return KubectlListResult{}, fmt.Errorf("%w", ErrK8sUnavailable)
-			}
-			reader = &DynamicResourceReader{Client: client}
+		reader, err := resolveReader(ctx, readerFactory, args.ClusterID, factory)
+		if err != nil {
+			return KubectlListResult{}, err
 		}
 		return HandleKubectlList(ctx, reader, mapper, args)
 	})
