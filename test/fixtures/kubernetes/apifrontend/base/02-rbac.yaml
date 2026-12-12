@@ -84,12 +84,15 @@ rules:
     verbs: ["get", "list", "watch"]
   # #2751: Console workflow-catalog read projection — read-only access to the
   # etcd RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018 sole source of
-  # truth). The operator's trustedWorkflowCatalogGrants (kubernaut-operator
-  # internal/resources/rbac.go) already grants AF remediationworkflows
-  # get/list but NOT actiontypes yet: until the operator adds it (tracked with
-  # operator#662's console-read capability work), production AF omits
-  # action-type descriptions (logged degradation, page stays complete); this
-  # fixture grants both so the AF-only E2E path exercises the full projection.
+  # truth). Since #2827 the Console catalog read is namespace-scoped to the
+  # controller namespace (ADR-057), so the operator's
+  # trustedWorkflowCatalogGrants (kubernaut-operator
+  # internal/resources/rbac.go) — namespace-scoped Roles in kn.Namespace —
+  # are the production contract and are sufficient. This fixture keeps both
+  # grants in the ClusterRole (which its other genuinely cluster-scoped
+  # entries require anyway) so the AF-only E2E path exercises the full
+  # projection, including action-type descriptions; the namespace-scoped
+  # read itself works identically under the operator's narrower grants.
   - apiGroups: ["kubernaut.ai"]
     resources: ["remediationworkflows", "actiontypes"]
     verbs: ["get", "list", "watch"]

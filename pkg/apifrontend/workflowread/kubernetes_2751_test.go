@@ -37,7 +37,11 @@ func (*stubRESTMapper) RESTMapping(gk schema.GroupKind, versions ...string) (*me
 		return &meta.RESTMapping{
 			Resource:         schema.GroupVersionResource{Group: gvk.Group, Version: gvk.Version, Resource: remediationWorkflowsPlural},
 			GroupVersionKind: gvk,
-			Scope:            meta.RESTScopeRoot,
+			// Ground truth (internal/kubernautagent/workflowcatalog/cache.go):
+			// the RemediationWorkflow CRD is namespaced. The namespaced wire
+			// path (/apis/<gv>/namespaces/<ns>/remediationworkflows) is the
+			// shape production AF must issue after #2827.
+			Scope: meta.RESTScopeNamespace,
 		}, nil
 	}
 	return nil, &meta.NoKindMatchError{SearchedVersions: versions}
@@ -103,6 +107,7 @@ type budgetLimitReader struct {
 	overLimitAt int64
 	mu          sync.Mutex
 	requests    [][2]interface{}
+	namespaces  []string
 }
 
 func (r *budgetLimitReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -116,6 +121,7 @@ func (r *budgetLimitReader) List(_ context.Context, obj client.ObjectList, opts 
 	}
 	r.mu.Lock()
 	r.requests = append(r.requests, [2]interface{}{options.Limit, options.Continue})
+	r.namespaces = append(r.namespaces, options.Namespace)
 	r.mu.Unlock()
 	if options.Limit > r.overLimitAt {
 		return policyread.ErrResponseBodyLimitExceeded
@@ -140,7 +146,7 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 			list:        &rwv1alpha1.RemediationWorkflowList{Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a1"), budgetWorkflow("a2")}},
 			overLimitAt: 2, // any page above 2 records is over the simulated budget
 		}
-		source, err := workflowread.NewKubernetesSource(reader)
+		source, err := workflowread.NewKubernetesSource(reader, "kubernaut-system")
 		Expect(err).NotTo(HaveOccurred())
 
 		workflows, err := source.ListWorkflows(context.Background())
@@ -162,7 +168,7 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 			list:        &rwv1alpha1.RemediationWorkflowList{Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a1")}},
 			overLimitAt: 0, // even a one-record page is over budget
 		}
-		source, err := workflowread.NewKubernetesSource(reader)
+		source, err := workflowread.NewKubernetesSource(reader, "kubernaut-system")
 		Expect(err).NotTo(HaveOccurred())
 
 		_, err = source.ListWorkflows(context.Background())
@@ -172,7 +178,7 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 
 	It("UT-AF-2751-SOURCE-003 [BR-WORKFLOW-006]: unrelated list errors surface without page-size retries", func() {
 		reader := &failingReader{err: errors.New("etcd unavailable")}
-		source, err := workflowread.NewKubernetesSource(reader)
+		source, err := workflowread.NewKubernetesSource(reader, "kubernaut-system")
 		Expect(err).NotTo(HaveOccurred())
 
 		_, err = source.ListWorkflows(context.Background())
@@ -206,8 +212,10 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 		}
 		oversized.Items[0].Spec.Description.What = string(make([]byte, int(policyread.DefaultInventoryBackendResponseBytes)))
 
+		var recordedPaths sync.Map
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			defer GinkgoRecover()
+			recordedPaths.Store(r.URL.Path, true)
 			mu.Lock()
 			requests = append(requests, pageRequest{parseInt64Default(r.URL.Query().Get("limit"), 500), r.URL.Query().Get("continue")})
 			mu.Unlock()
@@ -233,7 +241,7 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 		boundedCfg := policyread.WithResponseBodyLimit(&rest.Config{Host: server.URL}, policyread.DefaultInventoryBackendResponseBytes)
 		reader, err := client.New(boundedCfg, client.Options{Scheme: scheme, Mapper: &stubRESTMapper{}})
 		Expect(err).NotTo(HaveOccurred())
-		source, err := workflowread.NewKubernetesSource(reader)
+		source, err := workflowread.NewKubernetesSource(reader, "kubernaut-system")
 		Expect(err).NotTo(HaveOccurred())
 
 		workflows, err := source.ListWorkflows(context.Background())
@@ -259,6 +267,46 @@ var _ = Describe("UT-AF-2751-SOURCE: bounded-page catalog traversal (#2752 CodeR
 			"125:first", "125:token",
 			"62:first", "62:token",
 		}), "each traversal keeps a constant limit; only whole traversals are retried smaller")
+
+		// #2827 fixture ground-truth fidelity: the traversal must issue the
+		// namespaced wire path, not the cluster-scoped one (request/response
+		// symmetry with the operator's namespaced RBAC grants).
+		_, namespacedPath := recordedPaths.Load("/apis/kubernaut.ai/v1alpha1/namespaces/kubernaut-system/remediationworkflows")
+		Expect(namespacedPath).To(BeTrue(), "the catalog read must be namespace-scoped on the wire")
+		_, clusterPath := recordedPaths.Load("/apis/kubernaut.ai/v1alpha1/remediationworkflows")
+		Expect(clusterPath).To(BeFalse(), "no cluster-scoped catalog read may be issued")
+	})
+})
+
+// --- #2827: namespace-scoped catalog reads ----------------------------------
+//
+// The operator's trustedWorkflowCatalogGrants grant the AF service account
+// only namespace-scoped Roles in the controller namespace (kubernaut-operator
+// ISSUE-610 posture, ADR-057). Catalog reads must therefore list inside that
+// namespace and never at the cluster scope, where they fail with
+// "cannot list resource remediationworkflows at the cluster scope" on every
+// operator-deployed cluster.
+var _ = Describe("UT-AF-2827-SOURCE: namespace-scoped catalog reads (#2827)", func() {
+	It("UT-AF-2827-SOURCE-001 [BR-WORKFLOW-006, AC-6]: issues every page list inside the configured namespace", func() {
+		reader := &budgetLimitReader{
+			list:        &rwv1alpha1.RemediationWorkflowList{Items: []rwv1alpha1.RemediationWorkflow{budgetWorkflow("a1")}},
+			overLimitAt: 500, // no page exceeds the simulated budget
+		}
+		source, err := workflowread.NewKubernetesSource(reader, "kubernaut-system")
+		Expect(err).NotTo(HaveOccurred())
+
+		_, err = source.ListWorkflows(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(reader.namespaces).NotTo(BeEmpty())
+		for _, ns := range reader.namespaces {
+			Expect(ns).To(Equal("kubernaut-system"), "every traversal page must be namespace-scoped, never cluster-scoped")
+		}
+	})
+
+	It("UT-AF-2827-SOURCE-002 [BR-WORKFLOW-006, AC-6]: fails closed at construction when no namespace is configured", func() {
+		source, err := workflowread.NewKubernetesSource(&budgetLimitReader{}, "")
+		Expect(err).To(MatchError(ContainSubstring("namespace")), "an absent namespace must fail closed, never fall back to a cluster-scoped list")
+		Expect(source).To(BeNil())
 	})
 })
 
