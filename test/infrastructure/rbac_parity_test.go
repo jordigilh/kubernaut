@@ -95,11 +95,12 @@ func parseClusterRoleRulesFromYAML(data []byte, name string) ([]rbacv1.PolicyRul
 
 // UT-INFRA-RBAC-001: Structural parity test for 02-rbac.yaml.
 //
-// Both AF E2E and FP E2E read the test-owned APIFrontend RBAC fixture at
-// runtime (via afDeployE2ERBAC). This test ensures the base file always
-// contains the minimum RBAC rules the API Frontend needs to operate.
-// If a rule is removed from the base file, this test catches it before
-// E2E suites fail with cryptic "forbidden" errors.
+// The AF E2E lanes read the test-owned APIFrontend RBAC fixture at runtime
+// (via afDeployE2ERBAC; #2551 moved the fixture under test ownership). The
+// full-pipeline lane deploys the real Helm chart and does not consume this
+// file. This test ensures the base file always contains the minimum RBAC
+// rules the API Frontend needs to operate; if a rule is removed, this test
+// catches it before the E2E suites fail with cryptic "forbidden" errors.
 //
 // #2827 maintainer clarification: AF must never hold cluster-scoped access
 // to kubernaut.ai resources. Every kubernaut.ai rule lives in the
@@ -169,7 +170,7 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		Entry("IS status", "kubernaut.ai", "investigationsessions/status", []string{"get", "update"}),
 		Entry("RR CRD", "kubernaut.ai", "remediationrequests", []string{"get", "list", "watch", "create", "update", "patch"}),
 		Entry("RR status", "kubernaut.ai", "remediationrequests/status", []string{"get", "update", "patch"}),
-		Entry("RAR CRD", "kubernaut.ai", "remediationapprovalrequests", []string{"get", "list", "create", "update", "patch"}),
+		Entry("RAR CRD", "kubernaut.ai", "remediationapprovalrequests", []string{"get", "list", "watch", "create", "update", "patch"}),
 		Entry("RAR status", "kubernaut.ai", "remediationapprovalrequests/status", []string{"get", "update", "patch"}),
 		Entry("aianalyses", "kubernaut.ai", "aianalyses", []string{"get", "list", "watch"}),
 		Entry("IT-AF-1460-040: EA CRD", "kubernaut.ai", "effectivenessassessments", []string{"get", "list", "watch"}),
@@ -206,12 +207,13 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 	// IT-AF-1409-008 [AC-6]: #1409's takeover-path context-reconstruction fetch
 	// (ka_investigate_mcp.go's resolveInvestigationRR) relies on a client.Get()
 	// against RemediationRequest. This regression-pins that the namespaced Role
-	// already grants "get" (least privilege — no broader verb is required for
-	// the new fetch), so a future RBAC edit that narrows this rule fails CI
-	// before it breaks the takeover-path Console banner in production.
+	// still grants "get", and never widens to "delete" (AF never deletes
+	// RemediationRequests; lifecycle cleanup is owned elsewhere), so a future
+	// RBAC edit fails CI before it breaks the takeover-path Console banner or
+	// widens AF's reach.
 	// #2827: remediationrequests is a kubernaut.ai resource, so the grant
 	// lives in the namespaced Role, not the ClusterRole.
-	It("IT-AF-1409-008: AC-6 — Role grants get (not list/watch/delete) on remediationrequests for the takeover-path fetch", func() {
+	It("IT-AF-1409-008: AC-6 — Role grants get and never delete on remediationrequests (takeover-path fetch)", func() {
 		var rrRule *rbacv1.PolicyRule
 		for i := range roleRules {
 			if slices.Contains(roleRules[i].APIGroups, "kubernaut.ai") && slices.Contains(roleRules[i].Resources, "remediationrequests") {
@@ -220,9 +222,10 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 			}
 		}
 		Expect(rrRule).NotTo(BeNil(), "02-rbac.yaml Role 'apifrontend' must contain a rule for kubernaut.ai/remediationrequests")
-		Expect(rrRule.Verbs).ToNot(BeEmpty())
 		Expect(rrRule.Verbs).To(ContainElement("get"),
 			"AC-6: least privilege — AF's takeover-path client.Get() fetch requires the 'get' verb on remediationrequests")
+		Expect(rrRule.Verbs).NotTo(ContainElement("delete"),
+			"AC-6: AF must never hold delete on remediationrequests")
 	})
 })
 

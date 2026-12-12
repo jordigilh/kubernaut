@@ -1306,12 +1306,28 @@ metadata:
 	// The Role/RoleBinding/ClusterRoleBinding-subject carry the
 	// AF_E2E_RBAC_NAMESPACE placeholder; substituting it here (the same way
 	// the ServiceAccount manifest above is templated) keeps the deployed
-	// grants in the deploy namespace. If the placeholder ever reached kubectl
-	// unsubstituted the apply fails loudly instead of granting anything.
-	rbacManifest := strings.ReplaceAll(string(rbacData), afE2ERBACNamespacePlaceholder, namespace)
-	if !strings.Contains(string(rbacData), afE2ERBACNamespacePlaceholder) {
-		return fmt.Errorf("02-rbac.yaml no longer contains the %s namespace placeholder; afDeployE2ERBAC templating must track the fixture", afE2ERBACNamespacePlaceholder)
+	// grants in the deploy namespace. Every namespaced-binding doc must carry
+	// the placeholder — a per-doc check, not a file-global one, so a future
+	// edit that hardcodes one doc's namespace while leaving the others
+	// templated fails here instead of silently deploying to the literal
+	// namespace. An unsubstituted placeholder is not a valid namespace name,
+	// so an un-templated apply also fails loudly at the API server.
+	for _, doc := range strings.Split(string(rbacData), "---") {
+		trimmed := strings.TrimSpace(doc)
+		if trimmed == "" {
+			continue
+		}
+		isNamespacedBindingDoc := strings.Contains(trimmed, "kind: Role") ||
+			strings.Contains(trimmed, "kind: RoleBinding") ||
+			strings.Contains(trimmed, "kind: ClusterRoleBinding")
+		if !isNamespacedBindingDoc {
+			continue
+		}
+		if !strings.Contains(trimmed, afE2ERBACNamespacePlaceholder) {
+			return fmt.Errorf("02-rbac.yaml: a Role/RoleBinding/ClusterRoleBinding doc lost the %s placeholder; afDeployE2ERBAC templating must track the fixture", afE2ERBACNamespacePlaceholder)
+		}
 	}
+	rbacManifest := strings.ReplaceAll(string(rbacData), afE2ERBACNamespacePlaceholder, namespace)
 	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, rbacManifest, writer); err != nil {
 		return fmt.Errorf("failed to deploy AF RBAC from base: %w", err)
 	}
