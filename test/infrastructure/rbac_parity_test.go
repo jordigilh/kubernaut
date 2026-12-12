@@ -17,6 +17,7 @@ limitations under the License.
 package infrastructure
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,6 +49,31 @@ func parseClusterRoleRules(path, name string) ([]rbacv1.PolicyRule, error) {
 	return parseClusterRoleRulesFromYAML(data, name)
 }
 
+// parseRoleRules reads a multi-document YAML file and returns the rules for
+// the named namespace-scoped Role. Returns nil if not found. Matching is on
+// the decoded TypeMeta.Kind, not a substring: a "kind: Role" substring would
+// also match "kind: RoleBinding".
+func parseRoleRules(path, name string) ([]rbacv1.PolicyRule, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: known project path
+	if err != nil {
+		return nil, err
+	}
+	for _, doc := range strings.Split(string(data), "---") {
+		doc = strings.TrimSpace(doc)
+		if doc == "" {
+			continue
+		}
+		var role rbacv1.Role
+		if err := yaml.NewYAMLOrJSONDecoder(strings.NewReader(doc), 4096).Decode(&role); err != nil {
+			return nil, err
+		}
+		if role.Kind == "Role" && role.Name == name {
+			return role.Rules, nil
+		}
+	}
+	return nil, nil
+}
+
 // parseClusterRoleRulesFromYAML is parseClusterRoleRules' shared core, split
 // out so callers already holding in-memory multi-document YAML (e.g.
 // PersonaToolClusterRolesYAML's generated output) don't need a scratch file.
@@ -70,41 +96,52 @@ func parseClusterRoleRulesFromYAML(data []byte, name string) ([]rbacv1.PolicyRul
 
 // UT-INFRA-RBAC-001: Structural parity test for 02-rbac.yaml.
 //
-// Both AF E2E and FP E2E read the test-owned APIFrontend RBAC fixture at
-// runtime (via afDeployE2ERBAC). This test ensures the base file always
-// contains the minimum RBAC rules the API Frontend needs to operate.
-// If a rule is removed from the base file, this test catches it before
-// E2E suites fail with cryptic "forbidden" errors.
+// The AF E2E lanes read the test-owned APIFrontend RBAC fixture at runtime
+// (via afDeployE2ERBAC; #2551 moved the fixture under test ownership). The
+// full-pipeline lane deploys the real Helm chart and does not consume this
+// file. This test ensures the base file always contains the minimum RBAC
+// rules the API Frontend needs to operate; if a rule is removed, this test
+// catches it before the E2E suites fail with cryptic "forbidden" errors.
+//
+// #2827 maintainer clarification: AF must never hold cluster-scoped access
+// to kubernaut.ai resources. Every kubernaut.ai rule lives in the
+// namespace-scoped Role 'apifrontend' (deployed into the AF namespace);
+// the ClusterRole carries only genuinely cluster-scoped grants (nodes,
+// namespaces, cross-namespace triage reads, SAR/TokenReview). UT-INFRA-RBAC-004
+// pins that boundary [AC-6].
 var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
-	var rules []rbacv1.PolicyRule
+	var clusterRules []rbacv1.PolicyRule
+	var roleRules []rbacv1.PolicyRule
 
 	BeforeEach(func() {
 		rbacPath := filepath.Join(getProjectRoot(), "test", "fixtures", "kubernetes", "apifrontend", "base", "02-rbac.yaml")
 		var err error
-		rules, err = parseClusterRoleRules(rbacPath, "apifrontend")
+		clusterRules, err = parseClusterRoleRules(rbacPath, "apifrontend")
 		Expect(err).NotTo(HaveOccurred(), "02-rbac.yaml must be parseable")
-		Expect(rules).NotTo(BeEmpty(), "ClusterRole 'apifrontend' must have rules")
+		Expect(clusterRules).NotTo(BeEmpty(), "ClusterRole 'apifrontend' must have rules")
+		roleRules, err = parseRoleRules(rbacPath, "apifrontend")
+		Expect(err).NotTo(HaveOccurred(), "02-rbac.yaml must be parseable")
+		Expect(roleRules).NotTo(BeEmpty(), "Role 'apifrontend' (namespaced kubernaut.ai grants) must have rules")
 	})
 
-	DescribeTable("required rule present",
-		func(apiGroup, resource string, verbs []string) {
-			for _, rule := range rules {
-				if !slices.Contains(rule.APIGroups, apiGroup) || !slices.Contains(rule.Resources, resource) {
-					continue
-				}
-				for _, v := range verbs {
-					Expect(rule.Verbs).To(ContainElement(v),
-						"rule %s/%s must include verb %q", apiGroup, resource, v)
-				}
-				return
+	assertRulePresent := func(rules []rbacv1.PolicyRule, scope, apiGroup, resource string, verbs []string) {
+		for _, rule := range rules {
+			if !slices.Contains(rule.APIGroups, apiGroup) || !slices.Contains(rule.Resources, resource) {
+				continue
 			}
-			Fail("02-rbac.yaml must contain a rule for " + apiGroup + "/" + resource)
+			for _, v := range verbs {
+				Expect(rule.Verbs).To(ContainElement(v),
+					"%s rule %s/%s must include verb %q", scope, apiGroup, resource, v)
+			}
+			return
+		}
+		Fail("02-rbac.yaml " + scope + " must contain a rule for " + apiGroup + "/" + resource)
+	}
+
+	DescribeTable("required cluster-scoped rule present",
+		func(apiGroup, resource string, verbs []string) {
+			assertRulePresent(clusterRules, "ClusterRole", apiGroup, resource, verbs)
 		},
-		Entry("IS CRD", "kubernaut.ai", "investigationsessions", []string{"get", "list", "watch", "create", "update", "delete"}),
-		Entry("IS status", "kubernaut.ai", "investigationsessions/status", []string{"get", "update"}),
-		Entry("RR CRD", "kubernaut.ai", "remediationrequests", []string{"get", "list", "watch", "create", "update", "patch"}),
-		Entry("RAR CRD", "kubernaut.ai", "remediationapprovalrequests", []string{"get", "list", "create", "update", "patch"}),
-		Entry("RAR status", "kubernaut.ai", "remediationapprovalrequests/status", []string{"get", "update", "patch"}),
 		Entry("events", "", "events", []string{"get", "list", "create", "patch"}),
 		Entry("pods", "", "pods", []string{"get", "list"}),
 		Entry("services", "", "services", []string{"get", "list"}),
@@ -115,6 +152,9 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		Entry("nodes", "", "nodes", []string{"get", "list"}),
 		Entry("pvcs", "", "persistentvolumeclaims", []string{"get", "list"}),
 		Entry("deployments", "apps", "deployments", []string{"get", "list"}),
+		Entry("replicasets", "apps", "replicasets", []string{"get", "list"}),
+		Entry("statefulsets", "apps", "statefulsets", []string{"get", "list"}),
+		Entry("daemonsets", "apps", "daemonsets", []string{"get", "list"}),
 		Entry("jobs", "batch", "jobs", []string{"get", "list"}),
 		Entry("cronjobs", "batch", "cronjobs", []string{"get", "list"}),
 		Entry("ingresses", "networking.k8s.io", "ingresses", []string{"get", "list"}),
@@ -122,6 +162,20 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		Entry("hpas", "autoscaling", "horizontalpodautoscalers", []string{"get", "list"}),
 		Entry("pdbs", "policy", "poddisruptionbudgets", []string{"get", "list"}),
 		Entry("leases", "coordination.k8s.io", "leases", []string{"get", "list", "watch"}),
+		Entry("SAR", "authorization.k8s.io", "subjectaccessreviews", []string{"create"}),
+		Entry("token reviews", "authentication.k8s.io", "tokenreviews", []string{"create"}),
+	)
+
+	DescribeTable("required namespaced kubernaut.ai rule present (Role \"apifrontend\")",
+		func(apiGroup, resource string, verbs []string) {
+			assertRulePresent(roleRules, "Role", apiGroup, resource, verbs)
+		},
+		Entry("IS CRD", "kubernaut.ai", "investigationsessions", []string{"get", "list", "watch", "create", "update", "delete"}),
+		Entry("IS status", "kubernaut.ai", "investigationsessions/status", []string{"get", "update"}),
+		Entry("RR CRD", "kubernaut.ai", "remediationrequests", []string{"get", "list", "watch", "create", "update", "patch"}),
+		Entry("RR status", "kubernaut.ai", "remediationrequests/status", []string{"get", "update", "patch"}),
+		Entry("RAR CRD", "kubernaut.ai", "remediationapprovalrequests", []string{"get", "list", "watch", "create", "update", "patch"}),
+		Entry("RAR status", "kubernaut.ai", "remediationapprovalrequests/status", []string{"get", "update", "patch"}),
 		Entry("aianalyses", "kubernaut.ai", "aianalyses", []string{"get", "list", "watch"}),
 		Entry("IT-AF-1460-040: EA CRD", "kubernaut.ai", "effectivenessassessments", []string{"get", "list", "watch"}),
 		// #2214: AgentSessionTerminalCloseReconciler watches AgentSession and
@@ -134,32 +188,118 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		// #2751/#2827: the Console workflow-catalog projection reads the
 		// RemediationWorkflow/ActionType CRDs namespace-scoped to the
 		// controller namespace. Read-only verbs only — a future edit adding a
-		// write verb here must fail review. This test pins the local fixture
-		// ClusterRole; the operator's production grants live in the
-		// kubernaut-operator repo and are documented in 02-rbac.yaml's
-		// comment (namespaced Roles with the same read-only verbs).
+		// write verb here must fail review. These grants live in the
+		// namespaced Role; the operator's production grants live in the
+		// kubernaut-operator repo (namespaced Roles with the same read-only
+		// verbs).
 		Entry("workflow catalog read (#2827)", "kubernaut.ai", "remediationworkflows", []string{"get", "list", "watch"}),
 		Entry("action-type descriptions (#2827)", "kubernaut.ai", "actiontypes", []string{"get", "list", "watch"}),
-		Entry("SAR", "authorization.k8s.io", "subjectaccessreviews", []string{"create"}),
-		Entry("token reviews", "authentication.k8s.io", "tokenreviews", []string{"create"}),
 	)
+
+	// UT-AUTH-014-001 [DD-AUTH-014]: the KA auth middleware SAR gate performs
+	// a virtual "create services/kubernaut-agent" SAR check. The grant is
+	// name-pinned (resourceNames) so it cannot be used against any other
+	// Service — a plain DescribeTable row cannot express resourceNames, and
+	// the generic "services" entry first-matches the triage get/list rule,
+	// so this grant gets its own dedicated pin. EVERY rule granting create
+	// on core services is checked, not just the first (a later unrestricted
+	// rule cannot hide), and the create grant is recognized through both the
+	// literal verb and a wildcard verbs "*" (CodeRabbit #2831); each such
+	// rule must name exactly kubernaut-agent — no additional names.
+	It("UT-AUTH-014-001 [DD-AUTH-014, AC-6]: ClusterRole grants create only on the name-pinned kubernaut-agent service", func() {
+		grantsCreate := func(rule rbacv1.PolicyRule) bool {
+			return slices.Contains(rule.Verbs, "create") || slices.Contains(rule.Verbs, "*")
+		}
+		var sarGateRules []rbacv1.PolicyRule
+		for _, rule := range clusterRules {
+			groupMatches := slices.Contains(rule.APIGroups, "") || slices.Contains(rule.APIGroups, "*")
+			resourceMatches := slices.Contains(rule.Resources, "services") || slices.Contains(rule.Resources, "*")
+			if groupMatches && resourceMatches && grantsCreate(rule) {
+				sarGateRules = append(sarGateRules, rule)
+			}
+		}
+		Expect(sarGateRules).NotTo(BeEmpty(), "02-rbac.yaml must grant the DD-AUTH-014 virtual SAR gate (create on services/kubernaut-agent)")
+		for _, rule := range sarGateRules {
+			Expect(rule.ResourceNames).To(ConsistOf("kubernaut-agent"),
+				"AC-6: every create-on-services grant must stay name-pinned to exactly the kubernaut-agent Service (no additional names, no unrestricted create)")
+		}
+	})
+
+	// UT-INFRA-RBAC-004 [AC-6]: AF must never hold cluster-scoped access to
+	// kubernaut.ai resources (#2827 maintainer clarification). All kubernaut.ai
+	// grants are namespaced via the Role; a rule re-added to the ClusterRole —
+	// including one that reaches kubernaut.ai through a wildcard apiGroups "*"
+	// or resources "*" (CodeRabbit #2831) — fails here instead of silently
+	// widening AF beyond the operator's namespace-scoped posture. An explicit
+	// kubernaut.ai group fails unconditionally (the invariant is "no
+	// kubernaut.ai resources at cluster scope", novel resources included);
+	// wildcard-group rules fail only when their resources can actually reach
+	// kubernaut.ai (resource "*" or a name AF's Role grants), per the
+	// resolved CodeRabbit thread's guidance not to reject every "*" group.
+	It("UT-INFRA-RBAC-004 [AC-6]: the ClusterRole grants no kubernaut.ai resources", func() {
+		// The kubernaut.ai resource names the Role actually grants: a
+		// wildcard-group ClusterRole rule reaching any of them (or every
+		// resource via "*") is cluster-scoped kubernaut.ai access.
+		kubernautResources := map[string]bool{}
+		for _, rule := range roleRules {
+			if !slices.Contains(rule.APIGroups, "kubernaut.ai") {
+				continue
+			}
+			for _, resource := range rule.Resources {
+				kubernautResources[resource] = true
+			}
+		}
+		for _, rule := range clusterRules {
+			if slices.Contains(rule.APIGroups, "kubernaut.ai") {
+				Fail(fmt.Sprintf(
+					"AC-6: ClusterRole rule with explicit kubernaut.ai group found (resources %v) — kubernaut.ai grants must live only in the namespaced Role", rule.Resources))
+			}
+			if !slices.Contains(rule.APIGroups, "*") {
+				continue
+			}
+			for _, resource := range rule.Resources {
+				Expect(resource == "*" || kubernautResources[resource]).To(BeFalse(),
+					"AC-6: wildcard-group ClusterRole rule reaches kubernaut.ai resources (resource %q) — kubernaut.ai grants must live only in the namespaced Role", resource)
+			}
+		}
+	})
 
 	// IT-AF-1409-008 [AC-6]: #1409's takeover-path context-reconstruction fetch
 	// (ka_investigate_mcp.go's resolveInvestigationRR) relies on a client.Get()
-	// against RemediationRequest. This regression-pins that the ClusterRole
-	// already grants "get" (least privilege — no broader verb is required for
-	// the new fetch), so a future RBAC edit that narrows this rule fails CI
-	// before it breaks the takeover-path Console banner in production.
-	It("IT-AF-1409-008: AC-6 — ClusterRole grants get (not list/watch/delete) on remediationrequests for the takeover-path fetch", func() {
-		var rrRule *rbacv1.PolicyRule
-		for i := range rules {
-			if slices.Contains(rules[i].APIGroups, "kubernaut.ai") && slices.Contains(rules[i].Resources, "remediationrequests") {
-				rrRule = &rules[i]
-				break
+	// against RemediationRequest. This regression-pins that every Role rule
+	// matching remediationrequests carries only verbs from AF's sanctioned
+	// set (get, list, watch, create, update, patch), checked across EVERY
+	// matching rule including wildcard matches. A positive allowlist is used
+	// because a literal "delete" check is bypassable by both the wildcard
+	// verb ("*") and deletecollection (DeleteAllOf) — the same exhaustiveness
+	// class CodeRabbit flagged twice (CodeRabbit #2831).
+	// #2827: remediationrequests is a kubernaut.ai resource, so the grant
+	// lives in the namespaced Role, not the ClusterRole.
+	It("IT-AF-1409-008: AC-6 — Role grants only sanctioned verbs (incl. get, never delete) on remediationrequests", func() {
+		ruleMatches := func(rule rbacv1.PolicyRule) bool {
+			groupMatches := slices.Contains(rule.APIGroups, "kubernaut.ai") || slices.Contains(rule.APIGroups, "*")
+			resourceMatches := slices.Contains(rule.Resources, "remediationrequests") || slices.Contains(rule.Resources, "*")
+			return groupMatches && resourceMatches
+		}
+		sanctionedVerbs := map[string]bool{
+			"get": true, "list": true, "watch": true, "create": true, "update": true, "patch": true,
+		}
+		found, grantsGet := false, false
+		for _, rule := range roleRules {
+			if !ruleMatches(rule) {
+				continue
+			}
+			found = true
+			for _, verb := range rule.Verbs {
+				Expect(sanctionedVerbs[verb]).To(BeTrue(),
+					"AC-6: AF holds an unsanctioned verb %q on remediationrequests (rule verbs %v) — delete, deletecollection and wildcard verbs must never appear", verb, rule.Verbs)
+			}
+			if slices.Contains(rule.Verbs, "get") {
+				grantsGet = true
 			}
 		}
-		Expect(rrRule).NotTo(BeNil(), "02-rbac.yaml must contain a rule for kubernaut.ai/remediationrequests")
-		Expect(rrRule.Verbs).To(ContainElement("get"),
+		Expect(found).To(BeTrue(), "02-rbac.yaml Role 'apifrontend' must contain a rule for kubernaut.ai/remediationrequests")
+		Expect(grantsGet).To(BeTrue(),
 			"AC-6: least privilege — AF's takeover-path client.Get() fetch requires the 'get' verb on remediationrequests")
 	})
 })

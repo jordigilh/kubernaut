@@ -368,19 +368,31 @@ var _ = Describe("NetworkPolicy manifest", func() {
 // ---------------------------------------------------------------------------
 
 var _ = Describe("Impersonation ClusterRole manifests", func() {
-	readYAMLRules := func(path string) []map[string]interface{} {
+	// #2827: the fixture is a multi-document manifest (ClusterRole, Role,
+	// bindings). The guard must see every document: an impersonation rule
+	// hiding in any one of them is equally disallowed.
+	readManifestRules := func(path string) []map[string]interface{} {
 		raw, err := os.ReadFile(path)
 		Expect(err).NotTo(HaveOccurred(), "failed to read %s", path)
-		var doc map[string]interface{}
-		Expect(yaml.Unmarshal(raw, &doc)).To(Succeed())
-		rulesRaw, ok := doc["rules"].([]interface{})
-		Expect(ok).To(BeTrue(), "rules missing from %s", path)
 		var rules []map[string]interface{}
-		for _, r := range rulesRaw {
-			rm, ok := r.(map[string]interface{})
-			Expect(ok).To(BeTrue())
-			rules = append(rules, rm)
+		for _, doc := range strings.Split(string(raw), "---") {
+			doc = strings.TrimSpace(doc)
+			if doc == "" {
+				continue
+			}
+			var parsed map[string]interface{}
+			Expect(yaml.Unmarshal([]byte(doc), &parsed)).To(Succeed(), "failed to parse a document of %s", path)
+			rulesRaw, ok := parsed["rules"].([]interface{})
+			if !ok {
+				continue // binding documents carry no rules
+			}
+			for _, r := range rulesRaw {
+				rm, ok := r.(map[string]interface{})
+				Expect(ok).To(BeTrue())
+				rules = append(rules, rm)
+			}
 		}
+		Expect(rules).NotTo(BeEmpty(), "rules missing from %s", path)
 		return rules
 	}
 
@@ -413,9 +425,9 @@ var _ = Describe("Impersonation ClusterRole manifests", func() {
 		return false
 	}
 
-	It("UT-AF-1226-031: Deploy base ClusterRole must not include serviceaccounts in impersonation", func() {
+	It("UT-AF-1226-031: AF RBAC fixture (all documents) must not include serviceaccounts in impersonation", func() {
 		path := filepath.Join(repoRoot(), "test", "fixtures", "kubernetes", "apifrontend", "base", "02-rbac.yaml")
-		rules := readYAMLRules(path)
+		rules := readManifestRules(path)
 		Expect(hasServiceAccounts(rules)).To(BeFalse(),
 			"APIFrontend RBAC fixture must not include serviceaccounts in impersonation rules")
 	})
