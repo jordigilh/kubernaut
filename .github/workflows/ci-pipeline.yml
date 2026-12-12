@@ -1786,10 +1786,10 @@ jobs:
   # ========================================
   # RBAC PARITY CONTRACT CHECKS
   # Static, no-cluster contract checks over the test-owned RBAC fixtures
-  # and generated controller roles (UT-INFRA-RBAC-001/002/003, the
+  # and generated controller roles (UT-INFRA-RBAC-001/002/004, the
   # AA/RO/2588 parity suites, IT-AF-1409-008, UT-AUTH-014-001). #2827: the
   # AF fixture keeps the operator's namespace-scoped posture, and
-  # UT-INFRA-RBAC-003 fails here if a kubernaut.ai rule is re-added to the
+  # UT-INFRA-RBAC-004 fails here if a kubernaut.ai rule is re-added to the
   # apifrontend ClusterRole — drift must fail CI before the E2E lanes
   # surface it as cryptic "forbidden" errors.
   # ========================================

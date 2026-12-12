@@ -152,7 +152,8 @@ ClusterRole/ClusterRoleBinding templates — is the generated user reference:
 [`docs/user/ROLES_AND_CAPABILITIES.md`](../../../../docs/user/ROLES_AND_CAPABILITIES.md)
 (kubernaut#2727). It is rendered from the tool contract
 (`LoadPersonaTools`) and CI-pinned against it
-(`UT-INFRA-RBAC-003`, `docs-roles-parity` job), so it cannot drift from the
+(`UT-INFRA-RBAC-003`, "Roles matrix doc parity" step inside the
+`lint-go` CI job), so it cannot drift from the
 registered tool set. Worked example compositions live in
 [`test/fixtures/demo/rbac/example-tool-roles.yaml`](../../../../test/fixtures/demo/rbac/example-tool-roles.yaml).
 
@@ -261,7 +262,7 @@ ClusterRole carries only genuinely cluster-scoped needs, while every
 namespace (ADR-057: all kubernaut CRDs live in the controller namespace).
 The repository copy at `test/fixtures/kubernetes/apifrontend/base/02-rbac.yaml` is a
 test-only parity fixture, not a production source of truth, and mirrors the
-same split (UT-INFRA-RBAC-003 — run in CI by the `rbac-parity-contract-checks`
+same split (UT-INFRA-RBAC-004 — run in CI by the `rbac-parity-contract-checks`
 job — fails the build if a `kubernaut.ai` rule is re-added to the fixture's
 ClusterRole, including via a wildcard group/resource):
 

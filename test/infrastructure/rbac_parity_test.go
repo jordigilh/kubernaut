@@ -17,6 +17,7 @@ limitations under the License.
 package infrastructure
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,7 +107,7 @@ func parseClusterRoleRulesFromYAML(data []byte, name string) ([]rbacv1.PolicyRul
 // to kubernaut.ai resources. Every kubernaut.ai rule lives in the
 // namespace-scoped Role 'apifrontend' (deployed into the AF namespace);
 // the ClusterRole carries only genuinely cluster-scoped grants (nodes,
-// namespaces, cross-namespace triage reads, SAR/TokenReview). UT-INFRA-RBAC-003
+// namespaces, cross-namespace triage reads, SAR/TokenReview). UT-INFRA-RBAC-004
 // pins that boundary [AC-6].
 var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 	var clusterRules []rbacv1.PolicyRule
@@ -220,16 +221,21 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		}
 	})
 
-	// UT-INFRA-RBAC-003 [AC-6]: AF must never hold cluster-scoped access to
+	// UT-INFRA-RBAC-004 [AC-6]: AF must never hold cluster-scoped access to
 	// kubernaut.ai resources (#2827 maintainer clarification). All kubernaut.ai
 	// grants are namespaced via the Role; a rule re-added to the ClusterRole —
 	// including one that reaches kubernaut.ai through a wildcard apiGroups "*"
 	// or resources "*" (CodeRabbit #2831) — fails here instead of silently
-	// widening AF beyond the operator's namespace-scoped posture.
-	It("UT-INFRA-RBAC-003 [AC-6]: the ClusterRole grants no kubernaut.ai resources", func() {
+	// widening AF beyond the operator's namespace-scoped posture. An explicit
+	// kubernaut.ai group fails unconditionally (the invariant is "no
+	// kubernaut.ai resources at cluster scope", novel resources included);
+	// wildcard-group rules fail only when their resources can actually reach
+	// kubernaut.ai (resource "*" or a name AF's Role grants), per the
+	// resolved CodeRabbit thread's guidance not to reject every "*" group.
+	It("UT-INFRA-RBAC-004 [AC-6]: the ClusterRole grants no kubernaut.ai resources", func() {
 		// The kubernaut.ai resource names the Role actually grants: a
-		// ClusterRole rule reaching any of them (or every resource via "*")
-		// is cluster-scoped kubernaut.ai access.
+		// wildcard-group ClusterRole rule reaching any of them (or every
+		// resource via "*") is cluster-scoped kubernaut.ai access.
 		kubernautResources := map[string]bool{}
 		for _, rule := range roleRules {
 			if !slices.Contains(rule.APIGroups, "kubernaut.ai") {
@@ -240,31 +246,39 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 			}
 		}
 		for _, rule := range clusterRules {
-			reachesKubernautGroup := slices.Contains(rule.APIGroups, "kubernaut.ai") || slices.Contains(rule.APIGroups, "*")
-			if !reachesKubernautGroup {
+			if slices.Contains(rule.APIGroups, "kubernaut.ai") {
+				Fail(fmt.Sprintf(
+					"AC-6: ClusterRole rule with explicit kubernaut.ai group found (resources %v) — kubernaut.ai grants must live only in the namespaced Role", rule.Resources))
+			}
+			if !slices.Contains(rule.APIGroups, "*") {
 				continue
 			}
 			for _, resource := range rule.Resources {
 				Expect(resource == "*" || kubernautResources[resource]).To(BeFalse(),
-					"AC-6: ClusterRole rule reaches kubernaut.ai resources (apiGroups %v, resource %q) — kubernaut.ai grants must live only in the namespaced Role", rule.APIGroups, resource)
+					"AC-6: wildcard-group ClusterRole rule reaches kubernaut.ai resources (resource %q) — kubernaut.ai grants must live only in the namespaced Role", resource)
 			}
 		}
 	})
 
 	// IT-AF-1409-008 [AC-6]: #1409's takeover-path context-reconstruction fetch
 	// (ka_investigate_mcp.go's resolveInvestigationRR) relies on a client.Get()
-	// against RemediationRequest. This regression-pins that the namespaced Role
-	// still grants "get", and never widens to "delete" (AF never deletes
-	// RemediationRequests; lifecycle cleanup is owned elsewhere) — checked
-	// across EVERY matching rule, including wildcard matches, so a second
-	// rule granting delete cannot hide behind the first (CodeRabbit #2831).
+	// against RemediationRequest. This regression-pins that every Role rule
+	// matching remediationrequests carries only verbs from AF's sanctioned
+	// set (get, list, watch, create, update, patch), checked across EVERY
+	// matching rule including wildcard matches. A positive allowlist is used
+	// because a literal "delete" check is bypassable by both the wildcard
+	// verb ("*") and deletecollection (DeleteAllOf) — the same exhaustiveness
+	// class CodeRabbit flagged twice (CodeRabbit #2831).
 	// #2827: remediationrequests is a kubernaut.ai resource, so the grant
 	// lives in the namespaced Role, not the ClusterRole.
-	It("IT-AF-1409-008: AC-6 — Role grants get and never delete on remediationrequests (takeover-path fetch)", func() {
+	It("IT-AF-1409-008: AC-6 — Role grants only sanctioned verbs (incl. get, never delete) on remediationrequests", func() {
 		ruleMatches := func(rule rbacv1.PolicyRule) bool {
 			groupMatches := slices.Contains(rule.APIGroups, "kubernaut.ai") || slices.Contains(rule.APIGroups, "*")
 			resourceMatches := slices.Contains(rule.Resources, "remediationrequests") || slices.Contains(rule.Resources, "*")
 			return groupMatches && resourceMatches
+		}
+		sanctionedVerbs := map[string]bool{
+			"get": true, "list": true, "watch": true, "create": true, "update": true, "patch": true,
 		}
 		found, grantsGet := false, false
 		for _, rule := range roleRules {
@@ -272,9 +286,11 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 				continue
 			}
 			found = true
-			Expect(rule.Verbs).NotTo(ContainElement("delete"),
-				"AC-6: AF must never hold delete on remediationrequests (rule verbs %v)", rule.Verbs)
-			if slices.Contains(rule.Verbs, "get") || slices.Contains(rule.Verbs, "*") {
+			for _, verb := range rule.Verbs {
+				Expect(sanctionedVerbs[verb]).To(BeTrue(),
+					"AC-6: AF holds an unsanctioned verb %q on remediationrequests (rule verbs %v) — delete, deletecollection and wildcard verbs must never appear", verb, rule.Verbs)
+			}
+			if slices.Contains(rule.Verbs, "get") {
 				grantsGet = true
 			}
 		}
