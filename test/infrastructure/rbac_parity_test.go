@@ -151,6 +151,9 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		Entry("nodes", "", "nodes", []string{"get", "list"}),
 		Entry("pvcs", "", "persistentvolumeclaims", []string{"get", "list"}),
 		Entry("deployments", "apps", "deployments", []string{"get", "list"}),
+		Entry("replicasets", "apps", "replicasets", []string{"get", "list"}),
+		Entry("statefulsets", "apps", "statefulsets", []string{"get", "list"}),
+		Entry("daemonsets", "apps", "daemonsets", []string{"get", "list"}),
 		Entry("jobs", "batch", "jobs", []string{"get", "list"}),
 		Entry("cronjobs", "batch", "cronjobs", []string{"get", "list"}),
 		Entry("ingresses", "networking.k8s.io", "ingresses", []string{"get", "list"}),
@@ -191,6 +194,26 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		Entry("workflow catalog read (#2827)", "kubernaut.ai", "remediationworkflows", []string{"get", "list", "watch"}),
 		Entry("action-type descriptions (#2827)", "kubernaut.ai", "actiontypes", []string{"get", "list", "watch"}),
 	)
+
+	// UT-AUTH-014-001 [DD-AUTH-014]: the KA auth middleware SAR gate performs
+	// a virtual "create services/kubernaut-agent" SAR check. The grant is
+	// name-pinned (resourceNames) so it cannot be used against any other
+	// Service — a plain DescribeTable row cannot express resourceNames, and
+	// the generic "services" entry first-matches the triage get/list rule,
+	// so this grant gets its own dedicated pin.
+	It("UT-AUTH-014-001 [DD-AUTH-014, AC-6]: ClusterRole grants create only on the name-pinned kubernaut-agent service", func() {
+		var sarGateRule *rbacv1.PolicyRule
+		for i := range clusterRules {
+			if slices.Contains(clusterRules[i].APIGroups, "") && slices.Contains(clusterRules[i].Resources, "services") &&
+				slices.Contains(clusterRules[i].Verbs, "create") {
+				sarGateRule = &clusterRules[i]
+				break
+			}
+		}
+		Expect(sarGateRule).NotTo(BeNil(), "02-rbac.yaml must grant the DD-AUTH-014 virtual SAR gate (create on services/kubernaut-agent)")
+		Expect(sarGateRule.ResourceNames).To(ConsistOf("kubernaut-agent"),
+			"AC-6: the SAR-gate create grant must stay name-pinned to the kubernaut-agent Service")
+	})
 
 	// UT-INFRA-RBAC-003 [AC-6]: AF must never hold cluster-scoped access to
 	// kubernaut.ai resources (#2827 maintainer clarification). All kubernaut.ai
