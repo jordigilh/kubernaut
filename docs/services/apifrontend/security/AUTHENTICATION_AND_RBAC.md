@@ -261,8 +261,9 @@ ClusterRole carries only genuinely cluster-scoped needs, while every
 namespace (ADR-057: all kubernaut CRDs live in the controller namespace).
 The repository copy at `test/fixtures/kubernetes/apifrontend/base/02-rbac.yaml` is a
 test-only parity fixture, not a production source of truth, and mirrors the
-same split (UT-INFRA-RBAC-003 fails CI if a `kubernaut.ai` rule is re-added
-to the fixture's ClusterRole):
+same split (UT-INFRA-RBAC-003 — run in CI by the `rbac-parity-contract-checks`
+job — fails the build if a `kubernaut.ai` rule is re-added to the fixture's
+ClusterRole, including via a wildcard group/resource):
 
 ### ClusterRole — cluster-scoped grants only
 

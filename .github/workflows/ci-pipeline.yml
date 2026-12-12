@@ -1784,11 +1784,36 @@ jobs:
           echo "No live application-chart deployment is performed by this contract job."
 
   # ========================================
+  # RBAC PARITY CONTRACT CHECKS
+  # Static, no-cluster contract checks over the test-owned RBAC fixtures
+  # and generated controller roles (UT-INFRA-RBAC-001/002/003, the
+  # AA/RO/2588 parity suites, IT-AF-1409-008, UT-AUTH-014-001). #2827: the
+  # AF fixture keeps the operator's namespace-scoped posture, and
+  # UT-INFRA-RBAC-003 fails here if a kubernaut.ai rule is re-added to the
+  # apifrontend ClusterRole — drift must fail CI before the E2E lanes
+  # surface it as cryptic "forbidden" errors.
+  # ========================================
+
+  rbac-parity-contract-checks:
+    name: RBAC parity contract checks
+    needs: [detect-changes, unit-tests]
+    if: needs.detect-changes.outputs.code_changed == 'true'
+    runs-on: ${{ 'ubuntu-26.04' }}
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run RBAC parity contract tests
+        run: |
+          set -euo pipefail
+          go test ./test/infrastructure -ginkgo.focus='RBAC' -count=1
+
+  # ========================================
   # SUMMARY
   # ========================================
   summary:
     name: Test Suite Summary
-    needs: [detect-changes, lint-go, unit-tests, build-images, build-infra-images, build-operator, integration-tests, cel-immutability-regression, e2e-tests, must-gather-e2e-test]
+    needs: [detect-changes, lint-go, unit-tests, build-images, build-infra-images, build-operator, integration-tests, cel-immutability-regression, e2e-tests, must-gather-e2e-test, rbac-parity-contract-checks]
     if: always() && needs.detect-changes.outputs.code_changed == 'true'
     runs-on: ${{ 'ubuntu-26.04' }}
     permissions:

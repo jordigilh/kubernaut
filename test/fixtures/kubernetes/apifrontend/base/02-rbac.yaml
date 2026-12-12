@@ -16,8 +16,9 @@
 #     which live in the controller namespace per ADR-057. This mirrors the
 #     operator's production posture (kubernaut-operator
 #     internal/resources/rbac.go: namespace-scoped Roles in kn.Namespace).
-# UT-INFRA-RBAC-003 in test/infrastructure/rbac_parity_test.go fails CI if a
-# kubernaut.ai rule is ever re-added to the ClusterRole [AC-6].
+# UT-INFRA-RBAC-003 in test/infrastructure/rbac_parity_test.go (run in CI by
+# the rbac-parity-contract-checks job) fails the build if a kubernaut.ai rule
+# is ever re-added to the ClusterRole [AC-6].
 #
 # The AF_E2E_RBAC_NAMESPACE placeholder is replaced with the deploy namespace
 # by afDeployE2ERBAC (test/infrastructure/apifrontend_e2e.go); applying this
