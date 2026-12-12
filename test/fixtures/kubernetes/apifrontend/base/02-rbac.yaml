@@ -2,37 +2,37 @@
 # All K8s operations (MCP bridge and A2A agent) use AF's ServiceAccount.
 # MCP RBAC (SubjectAccessReview) is the application-level access gate;
 # users do not need direct K8s RBAC for kubernaut CRDs.
+#
+# #2827 maintainer clarification: AF must never hold cluster-scoped access to
+# kubernaut.ai resources. This fixture therefore splits the grants:
+#   - ClusterRole "apifrontend": ONLY genuinely cluster-scoped needs —
+#     cross-namespace triage reads for kubectl_get/kubectl_list (core, apps,
+#     batch, networking, autoscaling, policy), namespace/node observation,
+#     events, leases, SAR (ADR-021), TokenReview (BR-INTERACTIVE-010) and the
+#     DD-AUTH-014 virtual SAR gate.
+#   - Role "apifrontend" (AF namespace, templated AF_E2E_RBAC_NAMESPACE):
+#     every kubernaut.ai grant — IS/RR/RAR lifecycle, RemediationWorkflow,
+#     ActionType, AIAnalysis, AgentSession, EffectivenessAssessment — all of
+#     which live in the controller namespace per ADR-057. This mirrors the
+#     operator's production posture (kubernaut-operator
+#     internal/resources/rbac.go: namespace-scoped Roles in kn.Namespace).
+# UT-INFRA-RBAC-003 in test/infrastructure/rbac_parity_test.go fails CI if a
+# kubernaut.ai rule is ever re-added to the ClusterRole [AC-6].
+#
+# The AF_E2E_RBAC_NAMESPACE placeholder is replaced with the deploy namespace
+# by afDeployE2ERBAC (test/infrastructure/apifrontend_e2e.go); applying this
+# file un-templated fails loudly at kubectl instead of granting anything.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: apifrontend
 rules:
-  # InvestigationSession controller (owned CRD) — AC-6 least privilege
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["investigationsessions"]
-    verbs: ["get", "list", "watch", "create", "update", "delete"]
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["investigationsessions/status"]
-    verbs: ["get", "update"]
-  # RemediationRequest management (MCP bridge + A2A agent)
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["remediationrequests"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["remediationrequests/status"]
-    verbs: ["get", "update", "patch"]
-  # RemediationApprovalRequest management (MCP kubernaut_approve + kubernaut_watch)
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["remediationapprovalrequests"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["remediationapprovalrequests/status"]
-    verbs: ["get", "update", "patch"]
   # Events for controller status reporting + kubectl_list_events
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["get", "list", "create", "patch"]
-  # Internal triage tools (kubectl_get, kubectl_list) — aligned with gvk.go static kinds
+  # Internal triage tools (kubectl_get, kubectl_list) — aligned with gvk.go static kinds.
+  # Cross-namespace by design: triage inspects workload namespaces; no kubernaut.ai kind appears here.
   - apiGroups: [""]
     resources: ["pods", "replicationcontrollers", "services", "endpoints", "configmaps", "secrets", "namespaces", "nodes", "persistentvolumeclaims"]
     verbs: ["get", "list"]
@@ -55,47 +55,6 @@ rules:
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch"]
-  # AIAnalysis read-only: kubernaut_await_session watches for KA session readiness
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["aianalyses"]
-    verbs: ["get", "list", "watch"]
-  # AgentSession (#2214 AF-owned IS terminal-close, DD-AA-KA-001 amendment):
-  # AgentSessionTerminalCloseReconciler watches AgentSession and closes the
-  # correlated InvestigationSession on terminal phase; adds/removes its own
-  # metadata-only finalizer (agentsessionv1.TerminalCloseFinalizer) to
-  # reliably observe deletion via Reconcile instead of a best-effort raw
-  # watch delete event -- no "agentsessions/status" grant, AF never writes
-  # Status, only KA does (BR-AA-KA-065.9). This base manifest (used only by
-  # the AF-only E2E deployment path, test/infrastructure/apifrontend_e2e.go's
-  # afDeployE2ERBAC -- full-pipeline E2E instead deploys the real Helm chart)
-  # had drifted from operator-managed manifests/apifrontend/apifrontend.yaml,
-  # which already carries this grant: the AgentSession informer could never
-  # complete its initial List, so AgentSessionTerminalCloseReconciler's cache
-  # sync timed out ~5 min into the run and crashed the session controller
-  # manager (CI run 32529373504, "E2E (apifrontend)": cascading "connection
-  # reset by peer" once the pod's readyz started failing).
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["agentsessions"]
-    verbs: ["get", "list", "watch", "update", "patch"]
-  # EffectivenessAssessment: fetch stabilizationWindow for progress artifacts (#1403),
-  # watch EA sub-phase transitions for status/subscribe SSE stream (#1460)
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["effectivenessassessments"]
-    verbs: ["get", "list", "watch"]
-  # #2751: Console workflow-catalog read projection — read-only access to the
-  # etcd RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018 sole source of
-  # truth). Since #2827 the Console catalog read is namespace-scoped to the
-  # controller namespace (ADR-057), so the operator's
-  # trustedWorkflowCatalogGrants (kubernaut-operator
-  # internal/resources/rbac.go) — namespace-scoped Roles in kn.Namespace —
-  # are the production contract and are sufficient. This fixture keeps both
-  # grants in the ClusterRole (which its other genuinely cluster-scoped
-  # entries require anyway) so the AF-only E2E path exercises the full
-  # projection, including action-type descriptions; the namespace-scoped
-  # read itself works identically under the operator's narrower grants.
-  - apiGroups: ["kubernaut.ai"]
-    resources: ["remediationworkflows", "actiontypes"]
-    verbs: ["get", "list", "watch"]
   # SubjectAccessReview: SAR-based tool authorization (ADR-021)
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]
@@ -111,6 +70,65 @@ rules:
     resourceNames: ["kubernaut-agent"]
     verbs: ["create"]
 ---
+# Namespaced kubernaut.ai grants — the operator-contract half of the split
+# (#2827). Every kubernaut CRD lives in the controller namespace (ADR-057),
+# so AF needs these verbs nowhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: apifrontend
+  namespace: AF_E2E_RBAC_NAMESPACE
+rules:
+  # InvestigationSession controller (owned CRD) — AC-6 least privilege
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["investigationsessions"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["investigationsessions/status"]
+    verbs: ["get", "update"]
+  # RemediationRequest management (MCP bridge + A2A agent)
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationrequests"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationrequests/status"]
+    verbs: ["get", "update", "patch"]
+  # RemediationApprovalRequest management (MCP kubernaut_approve + kubernaut_watch)
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationapprovalrequests"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationapprovalrequests/status"]
+    verbs: ["get", "update", "patch"]
+  # AIAnalysis read-only: kubernaut_await_session watches for KA session readiness
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["aianalyses"]
+    verbs: ["get", "list", "watch"]
+  # AgentSession (#2214 AF-owned IS terminal-close, DD-AA-KA-001 amendment):
+  # AgentSessionTerminalCloseReconciler watches AgentSession and closes the
+  # correlated InvestigationSession on terminal phase; adds/removes its own
+  # metadata-only finalizer (agentsessionv1.TerminalCloseFinalizer) to
+  # reliably observe deletion via Reconcile instead of a best-effort raw
+  # watch delete event -- no "agentsessions/status" grant, AF never writes
+  # Status, only KA does (BR-AA-KA-065.9).
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["agentsessions"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  # EffectivenessAssessment: fetch stabilizationWindow for progress artifacts (#1403),
+  # watch EA sub-phase transitions for status/subscribe SSE stream (#1460)
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["effectivenessassessments"]
+    verbs: ["get", "list", "watch"]
+  # #2751: Console workflow-catalog read projection — read-only access to the
+  # etcd RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018 sole source of
+  # truth). Since #2827 the Console catalog read is namespace-scoped to the
+  # controller namespace, matching the operator's namespace-scoped
+  # trustedWorkflowCatalogGrants exactly: neither this fixture nor production
+  # grants any cluster-scoped kubernaut.ai access.
+  - apiGroups: ["kubernaut.ai"]
+    resources: ["remediationworkflows", "actiontypes"]
+    verbs: ["get", "list", "watch"]
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
@@ -122,4 +140,18 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: apifrontend
-    namespace: kubernaut-system
+    namespace: AF_E2E_RBAC_NAMESPACE
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: apifrontend
+  namespace: AF_E2E_RBAC_NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: apifrontend
+subjects:
+  - kind: ServiceAccount
+    name: apifrontend
+    namespace: AF_E2E_RBAC_NAMESPACE

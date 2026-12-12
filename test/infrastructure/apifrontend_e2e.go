@@ -1277,6 +1277,12 @@ func afDeployDex(ctx context.Context, kubeconfigPath, namespace string, writer i
 	return kubectlApplyStdinAF(ctx, kubeconfigPath, string(data), writer)
 }
 
+// afE2ERBACNamespacePlaceholder is the token in
+// test/fixtures/kubernetes/apifrontend/base/02-rbac.yaml that
+// afDeployE2ERBAC replaces with the deploy namespace (#2827): the
+// namespace-scoped Role/RoleBinding and the ClusterRoleBinding subject.
+const afE2ERBACNamespacePlaceholder = "AF_E2E_RBAC_NAMESPACE"
+
 func afDeployE2ERBAC(ctx context.Context, kubeconfigPath, namespace string, writer io.Writer) error {
 	projectRoot := getProjectRoot()
 
@@ -1295,7 +1301,18 @@ metadata:
 	if err != nil {
 		return fmt.Errorf("failed to read 02-rbac.yaml: %w", err)
 	}
-	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, string(rbacData), writer); err != nil {
+	// #2827: the fixture's kubernaut.ai grants live in a namespace-scoped
+	// Role bound in the AF namespace (no cluster-scoped kubernaut.ai access).
+	// The Role/RoleBinding/ClusterRoleBinding-subject carry the
+	// AF_E2E_RBAC_NAMESPACE placeholder; substituting it here (the same way
+	// the ServiceAccount manifest above is templated) keeps the deployed
+	// grants in the deploy namespace. If the placeholder ever reached kubectl
+	// unsubstituted the apply fails loudly instead of granting anything.
+	rbacManifest := strings.ReplaceAll(string(rbacData), afE2ERBACNamespacePlaceholder, namespace)
+	if !strings.Contains(string(rbacData), afE2ERBACNamespacePlaceholder) {
+		return fmt.Errorf("02-rbac.yaml no longer contains the %s namespace placeholder; afDeployE2ERBAC templating must track the fixture", afE2ERBACNamespacePlaceholder)
+	}
+	if err := kubectlApplyStdinAF(ctx, kubeconfigPath, rbacManifest, writer); err != nil {
 		return fmt.Errorf("failed to deploy AF RBAC from base: %w", err)
 	}
 
