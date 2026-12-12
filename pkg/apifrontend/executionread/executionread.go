@@ -90,6 +90,10 @@ var ErrInvalidExecutionID = errors.New("invalid execution id")
 
 // ExecutionSource is the narrow WorkflowExecution read seam consumed by
 // the projection. The bounded policy-read client backs it in production.
+// DD-AF-023: the WFE CR status is AF's sole execution surface — this seam
+// (and the whole projection) never reads the executed object
+// (Job/PipelineRun in kubernaut-workflows); extending the visible execution
+// state means extending the WFE CR status, not this read set.
 type ExecutionSource interface {
 	// ListExecutions returns every WorkflowExecution in the namespace,
 	// unordered. A non-empty workflowID is a server-side filter hint the
