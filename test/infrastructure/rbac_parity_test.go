@@ -202,22 +202,26 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 	// Service — a plain DescribeTable row cannot express resourceNames, and
 	// the generic "services" entry first-matches the triage get/list rule,
 	// so this grant gets its own dedicated pin. EVERY rule granting create
-	// on core services is checked, not just the first: a later unrestricted
-	// create rule would otherwise pass this pin while removing the
-	// name-pinning entirely (CodeRabbit #2831).
+	// on core services is checked, not just the first (a later unrestricted
+	// rule cannot hide), and the create grant is recognized through both the
+	// literal verb and a wildcard verbs "*" (CodeRabbit #2831); each such
+	// rule must name exactly kubernaut-agent — no additional names.
 	It("UT-AUTH-014-001 [DD-AUTH-014, AC-6]: ClusterRole grants create only on the name-pinned kubernaut-agent service", func() {
+		grantsCreate := func(rule rbacv1.PolicyRule) bool {
+			return slices.Contains(rule.Verbs, "create") || slices.Contains(rule.Verbs, "*")
+		}
 		var sarGateRules []rbacv1.PolicyRule
 		for _, rule := range clusterRules {
 			groupMatches := slices.Contains(rule.APIGroups, "") || slices.Contains(rule.APIGroups, "*")
 			resourceMatches := slices.Contains(rule.Resources, "services") || slices.Contains(rule.Resources, "*")
-			if groupMatches && resourceMatches && slices.Contains(rule.Verbs, "create") {
+			if groupMatches && resourceMatches && grantsCreate(rule) {
 				sarGateRules = append(sarGateRules, rule)
 			}
 		}
 		Expect(sarGateRules).NotTo(BeEmpty(), "02-rbac.yaml must grant the DD-AUTH-014 virtual SAR gate (create on services/kubernaut-agent)")
 		for _, rule := range sarGateRules {
-			Expect(rule.ResourceNames).To(ContainElement("kubernaut-agent"),
-				"AC-6: every create-on-services grant must stay name-pinned to the kubernaut-agent Service (unrestricted create must never appear)")
+			Expect(rule.ResourceNames).To(ConsistOf("kubernaut-agent"),
+				"AC-6: every create-on-services grant must stay name-pinned to exactly the kubernaut-agent Service (no additional names, no unrestricted create)")
 		}
 	})
 

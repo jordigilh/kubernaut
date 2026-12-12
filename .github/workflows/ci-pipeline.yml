@@ -2194,7 +2194,7 @@ jobs:
     needs: [detect-changes, lint-go, license-scan, unit-tests, build-images,
             build-infra-images, build-operator,
             integration-tests, cel-immutability-regression, e2e-tests,
-            must-gather-e2e-test, summary]
+            must-gather-e2e-test, rbac-parity-contract-checks, summary]
     runs-on: ${{ 'ubuntu-26.04' }}
     steps:
       - name: Evaluate CI results
@@ -2216,6 +2216,7 @@ jobs:
           echo "  cel-immut-regression: ${{ needs.cel-immutability-regression.result }}"
           echo "  e2e-tests:            ${{ needs.e2e-tests.result }}"
           echo "  must-gather-e2e-test: ${{ needs.must-gather-e2e-test.result }}"
+          echo "  rbac-parity-contract: ${{ needs.rbac-parity-contract-checks.result }}"
           echo "  summary:              ${{ needs.summary.result }}"
           echo ""
 
