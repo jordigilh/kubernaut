@@ -28,7 +28,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -83,8 +83,8 @@ func (h *ConsoleExecutionReadHandler) ServeHTTP(w http.ResponseWriter, r *http.R
 	eventType := consoleExecutionReadEventType(r.URL.Path, executionID)
 	state := inventory.StateUnavailable
 	filters := executionread.Filters{}
-	ctx := policyread.WithAuditBoundary(r.Context())
-	ctx = policyread.WithRequestID(ctx, requestid.FromContext(r.Context()))
+	ctx := projection.WithAuditBoundary(r.Context())
+	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType != "" {

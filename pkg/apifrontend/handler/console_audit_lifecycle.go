@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/go-logr/logr"
@@ -74,12 +75,22 @@ func (h *ConsoleAuditLifecycleHandler) ServeHTTP(w http.ResponseWriter, r *http.
 }
 
 // parseAuditLifecycleQuery validates the bounded query surface (SI-10):
-// exactly correlation_id, limit and cursor are accepted, each at most once.
-// The partially parsed query is returned alongside the error so the caller
-// can audit the rejected attempt with whatever correlation identity was
-// supplied.
+// exactly correlation_id, limit and cursor are accepted, each at most once,
+// and never silently: a malformed raw query encoding is a 400 (#2825 D1) —
+// but the partially parsed pairs survive so the caller can still audit the
+// rejected attempt with whatever correlation identity was supplied. A
+// supplied-but-empty limit or cursor is a malformed request, never an
+// omitted filter (#2825 D2): only genuinely absent keys keep defaults.
 func parseAuditLifecycleQuery(r *http.Request) (auditlifecycle.Query, error) {
-	values := r.URL.Query()
+	// URL.Query() silently drops undecodable pairs; parsing the raw query
+	// rejects malformed encodings (e.g. ?cursor=%ZZ) instead of accepting a
+	// request whose real content was discarded (#2825 D1, CodeRabbit #2752).
+	// Go returns the successfully parsed pairs alongside the error, so the
+	// invalid-read audit event still carries the supplied correlation id.
+	values, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil {
+		parseErr = fmt.Errorf("%w: malformed query encoding", auditlifecycle.ErrInvalidQuery)
+	}
 	allowed := map[string]bool{"correlation_id": true, "limit": true, "cursor": true}
 	query := auditlifecycle.Query{
 		CorrelationID: values.Get("correlation_id"),
@@ -90,8 +101,20 @@ func parseAuditLifecycleQuery(r *http.Request) (auditlifecycle.Query, error) {
 			return query, fmt.Errorf("%w: unsupported or duplicated query parameter %q", auditlifecycle.ErrInvalidQuery, key)
 		}
 	}
-	if rawLimit := values.Get("limit"); rawLimit != "" {
-		limit, err := strconv.Atoi(rawLimit)
+	// A SUPPLIED key with an empty value is a malformed request, not an
+	// omitted filter (#2825 D2); only genuinely absent keys keep defaults.
+	for _, key := range []string{"correlation_id", "cursor"} {
+		if supplied, present := values[key]; present && supplied[0] == "" {
+			return query, fmt.Errorf("%w: %s must not be empty when supplied", auditlifecycle.ErrInvalidQuery, key)
+		}
+	}
+	if rawLimit, present := values["limit"]; present {
+		// Presence, not emptiness, decides: an explicitly requested empty
+		// limit (?limit=) is a malformed request, not "use the default".
+		if rawLimit[0] == "" {
+			return query, fmt.Errorf("%w: limit must be an integer", auditlifecycle.ErrInvalidQuery)
+		}
+		limit, err := strconv.Atoi(rawLimit[0])
 		if err != nil {
 			return query, fmt.Errorf("%w: limit must be an integer", auditlifecycle.ErrInvalidQuery)
 		}
@@ -102,6 +125,9 @@ func parseAuditLifecycleQuery(r *http.Request) (auditlifecycle.Query, error) {
 			return query, fmt.Errorf("%w: limit must be between 1 and %d", auditlifecycle.ErrInvalidQuery, auditlifecycle.MaxPageLimit)
 		}
 		query.Limit = limit
+	}
+	if parseErr != nil {
+		return query, parseErr
 	}
 	// Full validation (bounds, charset, cursor form) lives in the service so
 	// every caller shares one contract.

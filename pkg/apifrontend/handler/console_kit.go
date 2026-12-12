@@ -26,7 +26,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -85,7 +85,7 @@ func consoleProjectionResponse(state inventory.State, notFoundMessage string) (i
 // (the former unavailableState / unavailableClusterState /
 // remediationCaseState triples).
 func consoleStateOf(err error) inventory.State {
-	state := policyread.StateOf(err)
+	state := projection.StateOf(err)
 	if state == "" {
 		return inventory.StateUnavailable
 	}

@@ -25,7 +25,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/clusterread"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -62,8 +62,8 @@ func (h *ConsoleClusterReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Req
 	eventType := clusterReadEventType(r.URL.Path)
 	clusterID := r.PathValue("clusterID")
 	state := inventory.StateUnavailable
-	ctx := policyread.WithAuditBoundary(r.Context())
-	ctx = policyread.WithRequestID(ctx, requestid.FromContext(r.Context()))
+	ctx := projection.WithAuditBoundary(r.Context())
+	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType != "" {

@@ -48,7 +48,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -176,9 +176,9 @@ func NewService(deps Dependencies) (*Service, error) {
 }
 
 // StateOf returns the bounded read state for handler classification
-// (policyread.StateError vocabulary).
+// (projection.StateError vocabulary).
 func StateOf(err error) inventory.State {
-	return policyread.StateOf(err)
+	return projection.StateOf(err)
 }
 
 // Filters are the validated v1 server-side list filters.
@@ -392,7 +392,7 @@ type VerificationDetail struct {
 func (s *Service) ListExecutions(ctx context.Context, user *auth.UserIdentity, filters Filters) (page ExecutionListPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleExecutionListRead, state, filterFingerprint(filters), "")
 		}
 	}()
@@ -404,13 +404,13 @@ func (s *Service) ListExecutions(ctx context.Context, user *auth.UserIdentity, f
 		return stateOnlyList(inventory.StateUnavailable), err
 	}
 	if err := s.authorize(ctx, user, ListCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 
 	executions, err := s.listExecutions(ctx, filters.WorkflowID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 
@@ -430,7 +430,7 @@ func (s *Service) ListExecutions(ctx context.Context, user *auth.UserIdentity, f
 
 	page, err = s.slicePage(rows, skipped, filters)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 	state = page.State
@@ -498,13 +498,13 @@ func (s *Service) slicePage(rows []ExecutionSummary, skipped int, filters Filter
 func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, executionID string) (detail ExecutionDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleExecutionGetRead, state, "", resourceFingerprint(executionID))
 		}
 	}()
 
 	if err := s.authorize(ctx, user, GetCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 	if err := ValidateExecutionID(executionID); err != nil {
@@ -517,14 +517,14 @@ func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, exe
 
 	execution, err := s.getExecution(ctx, executionID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 	if execution == nil || execution.Name != executionID {
 		// Exact-identity binding: the resolved record must be the
 		// requested reference, never a substitution.
 		state = inventory.StateNotFound
-		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	if execution.Spec.WorkflowRef.WorkflowID == "" {
 		// Identity qualification: an execution without a recorded
@@ -532,7 +532,7 @@ func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, exe
 		// schema — the list path skips it, and the exact read must not
 		// serve it as a complete record either (CodeRabbit #2776).
 		state = inventory.StateNotFound
-		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 
 	observedAt := time.Now().UTC()
@@ -558,13 +558,13 @@ func (s *Service) GetExecution(ctx context.Context, user *auth.UserIdentity, exe
 func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, executionID string) (detail VerificationDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleExecutionVerificationRead, state, "", resourceFingerprint(executionID))
 		}
 	}()
 
 	if err := s.authorize(ctx, user, GetCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyVerification(state), err
 	}
 	if err := ValidateExecutionID(executionID); err != nil {
@@ -577,7 +577,7 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 
 	execution, err := s.getExecution(ctx, executionID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyVerification(state), err
 	}
 	if execution != nil && execution.Name == executionID && execution.Spec.WorkflowRef.WorkflowID == "" {
@@ -585,11 +585,11 @@ func (s *Service) GetVerification(ctx context.Context, user *auth.UserIdentity, 
 		// routes: an execution without a recorded workflow snapshot id is
 		// not qualified to serve any projection (CodeRabbit #2776).
 		state = inventory.StateNotFound
-		return stateOnlyVerification(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyVerification(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	rr, ea, err := s.resolveVerificationChain(ctx, execution, executionID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		if state == "" {
 			state = inventory.StateUnavailable
 		}
@@ -651,14 +651,14 @@ func (s *Service) chainRefScope(namespace string) (string, error) {
 		return s.dependencies.Namespace, nil
 	}
 	if namespace != s.dependencies.Namespace {
-		return "", &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return "", &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	return namespace, nil
 }
 
 func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1alpha1.WorkflowExecution, executionID string) (*rrv1alpha1.RemediationRequest, *eav1alpha1.EffectivenessAssessment, error) {
 	notFound := func() error {
-		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	if execution == nil || execution.Name != executionID {
 		return nil, nil, notFound()
@@ -721,20 +721,20 @@ func (s *Service) resolveVerificationChain(ctx context.Context, execution *wev1a
 // ownerReference UID — CodeRabbit #2776).
 func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName string, rr *rrv1alpha1.RemediationRequest) error {
 	if ea == nil || ea.Name != eaRefName {
-		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	if ea.Status.Phase == "" {
 		// The EA exists but the Effectiveness Monitor has not yet recorded
 		// a lifecycle phase; an empty phase is outside the published enum
 		// (CodeRabbit #2776).
-		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	if ea.Spec.CorrelationID != "" && ea.Spec.CorrelationID != rr.Name {
 		// The linked assessment records a different remediation
 		// correlation than the resolved parent case (CodeRabbit #2776).
 		// An empty legacy correlation stays accepted and falls back to
 		// the RR name at the DS query.
-		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	controller := metav1.GetControllerOf(ea)
 	if controller == nil || controller.UID != rr.UID {
@@ -744,7 +744,7 @@ func verifyAssessmentChainLink(ea *eav1alpha1.EffectivenessAssessment, eaRefName
 		// same-name incarnation) EA — unqualified for this read. Fail
 		// closed, never attribute another incarnation's assessment
 		// (CodeRabbit #2776).
-		return &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	return nil
 }
@@ -961,53 +961,53 @@ func sortExecutions(rows []ExecutionSummary) {
 
 func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capability string) error {
 	if user == nil || user.Username == "" {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
 	}
 	if user.IsServiceAccount {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
 	}
 	if s.dependencies.Authorizer == nil {
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
 	}
 	allowed, err := s.dependencies.Authorizer.Check(ctx, user.Username, user.Groups, capability)
 	if err != nil {
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: err}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: err}
 	}
 	if !allowed {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
 	}
 	return nil
 }
 
 func (s *Service) listExecutions(ctx context.Context, workflowID string) ([]wev1alpha1.WorkflowExecution, error) {
 	if s.dependencies.Executions == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	executions, err := s.dependencies.Executions.ListExecutions(operationCtx, s.dependencies.Namespace, workflowID)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list workflow executions: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list workflow executions: %w", err)}
 	}
 	return executions, nil
 }
 
 func (s *Service) getExecution(ctx context.Context, name string) (*wev1alpha1.WorkflowExecution, error) {
 	if s.dependencies.Executions == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	execution, err := s.dependencies.Executions.GetExecution(operationCtx, s.dependencies.Namespace, name)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get workflow execution: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get workflow execution: %w", err)}
 	}
 	return execution, nil
 }
 
 func (s *Service) getRequest(ctx context.Context, namespace, name string) (*rrv1alpha1.RemediationRequest, error) {
 	if s.dependencies.Cases == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation case source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation case source unavailable")}
 	}
 	if namespace == "" {
 		namespace = s.dependencies.Namespace
@@ -1016,14 +1016,14 @@ func (s *Service) getRequest(ctx context.Context, namespace, name string) (*rrv1
 	defer cancel()
 	rr, err := s.dependencies.Cases.GetRequest(operationCtx, namespace, name)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get remediation request: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get remediation request: %w", err)}
 	}
 	return rr, nil
 }
 
 func (s *Service) getAssessment(ctx context.Context, namespace, name string) (*eav1alpha1.EffectivenessAssessment, error) {
 	if s.dependencies.Assessments == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("effectiveness assessment source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("effectiveness assessment source unavailable")}
 	}
 	if namespace == "" {
 		namespace = s.dependencies.Namespace
@@ -1032,7 +1032,7 @@ func (s *Service) getAssessment(ctx context.Context, namespace, name string) (*e
 	defer cancel()
 	ea, err := s.dependencies.Assessments.GetAssessment(operationCtx, namespace, name)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get effectiveness assessment: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get effectiveness assessment: %w", err)}
 	}
 	return ea, nil
 }
@@ -1186,7 +1186,7 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 	if resourceHash != "" {
 		detail["resource_fingerprint"] = resourceHash
 	}
-	requestID := policyread.RequestIDFromContext(ctx)
+	requestID := projection.RequestIDFromContext(ctx)
 	event := &audit.Event{Type: eventType, RequestID: requestID, CorrelationID: requestID, Detail: detail}
 	if user != nil {
 		event.UserID = user.Username

@@ -486,8 +486,11 @@ var _ = Describe("BR-AI-085 / BR-AI-088: policy scope projection", func() {
 		Expect(second.Items[0].ID).NotTo(Equal(first.Items[0].ID))
 		Expect(second.NextCursor).To(BeEmpty())
 
+		// #2825 ratified contract (D2): hub-local links carry no cluster_id
+		// parameter — the server-issued link must be followable under the
+		// strict parser (omit-for-hub, never supplied-but-empty).
 		Expect(first.Items[0].InventoryLink).To(Equal(
-			"/api/v1/console/inventory/managed-resources/" + first.Items[0].ID + "?cluster_id="))
+			"/api/v1/console/inventory/managed-resources/" + first.Items[0].ID))
 	})
 
 	It("UT-AF-2584-009 [BR-SECURITY-016, FedRAMP SI-10]: the policy-scope projection exposes only allowlisted fields", func() {

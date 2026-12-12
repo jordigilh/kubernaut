@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
+	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
 // BR-API-021 / SI-10 / AU-3: the Unified Console Read Contract ratified in
@@ -84,12 +87,30 @@ var _ = Describe("BR-API-021: Unified Console read contract (#2825)", func() {
 	})
 
 	It("UT-AF-2825-D3 [BR-API-021, AU-3]: the budget-rejection fallback body carries the request id for correlation", func() {
-		// The oversized projection proves the fallback on the budget path,
-		// the same fail-safe 503 shape as the encoding path. Under the
-		// unified contract every Console family's fallback body is
-		// ConsoleStateEnvelope with state, request_id and message.
+		// The oversized projection reaches the budget path with a projection
+		// that PASSES service validation: identity fields are re-anchored by
+		// recomputing the canonical ID over the oversized Kind (kindPattern
+		// has no length cap, unlike Name's DNS-1123 253-char bound), so
+		// page.Validate() and validateResource accept the item and the
+		// serialized body exceeds the budget guard inside
+		// writeConsoleProjectionJSON. The fallback is the shared fail-safe
+		// 503 envelope: state, request_id and message (AU-3 correlation).
+		const oversizedKindBytes = 3 << 20
+		oversizedKind := "K" + strings.Repeat("k", oversizedKindBytes)
+		identity := scope.ResourceIdentity{
+			Group: "apps", Version: "v1", Kind: oversizedKind, Namespace: "payments", Name: "checkout",
+		}
+		oversizedID, err := inventory.CanonicalResourceIDChecked(identity)
+		Expect(err).NotTo(HaveOccurred())
+		oversizedResource := inventory.Resource{
+			ClusterID: "", Group: identity.Group, Version: identity.Version, Kind: identity.Kind,
+			Namespace: identity.Namespace, Name: identity.Name, Scope: inventory.Scope{Included: true},
+		}
+		oversizedResource.ID = oversizedID
+		Expect(oversizedResource.Validate()).To(Succeed(), "the fixture must pass canonical identity validation so the 503 comes from the budget guard, not a service rejection")
 		page := successfulPage()
-		page.Items[0].Name = "oversized-" + strings.Repeat("x", int(policyread.DefaultInventoryResponseBytes))
+		page.Items[0] = oversizedResource
+		Expect(page.Validate()).To(Succeed(), "the fixture must pass page validation so the 503 comes from the budget guard, not a service rejection")
 		service, err := policyread.NewService(policyread.Config{}, policyread.Dependencies{
 			LocalInventory:  &consoleInventoryStub{page: page},
 			CurrentPolicies: &consoleCurrentPolicyStub{},
@@ -107,8 +128,43 @@ var _ = Describe("BR-API-021: Unified Console read contract (#2825)", func() {
 		restHandler.ServeHTTP(recorder, req)
 
 		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(recorder.Body.String()).NotTo(ContainSubstring("checkout"), "a rejected oversized projection leaks no rows")
 		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
 		Expect(recorder.Body.String()).To(ContainSubstring(`"request_id":"`+requestID+`"`), "the fallback body must let the Console client correlate the 503 to its request (AU-3)")
 		Expect(recorder.Body.String()).To(ContainSubstring(`"message":"Console projection unavailable"`))
+	})
+
+	It("IT-AF-2825-LINK-001 [BR-API-021, BR-SCOPE-001]: a server-issued hub-local inventory link is followable under the ratified contract", func() {
+		// Producer-and-consumer guard: the link the policy-scope projection
+		// emits must survive the strict exact-read parser. The History
+		// dependency is mandatory (readHistory errors on nil); the exact-read
+		// handler reads r.PathValue("resourceID"), which only the real mux
+		// sets — hence SetPathValue.
+		resource := successfulPage().Items[0]
+		service, err := policyread.NewService(policyread.Config{BasePath: "/api/v1/console"}, policyread.Dependencies{
+			LocalInventory:  &consoleInventoryStub{page: successfulPage(), resource: resource},
+			CurrentPolicies: &consoleCurrentPolicyStub{},
+			Authorizer:      &consoleAuthorizer{allow: true},
+			History:         &consoleOpenAPIHistoryStub{},
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		scopePage, err := service.ListPolicyScope(context.Background(), &auth.UserIdentity{Username: "alice"}, inventory.Filters{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(scopePage.Items).NotTo(BeEmpty())
+		link := scopePage.Items[0].InventoryLink
+		Expect(link).To(HavePrefix("/api/v1/console/inventory/managed-resources/"), "the link targets the exact-read route")
+
+		resourceID := strings.TrimPrefix(link, "/api/v1/console/inventory/managed-resources/")
+		restHandler := handler.NewConsolePolicyReadHandler(service, logr.Discard())
+		req := httptest.NewRequest(http.MethodGet, link, http.NoBody)
+		req.SetPathValue("resourceID", resourceID)
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
+		recorder := httptest.NewRecorder()
+
+		restHandler.ServeHTTP(recorder, req)
+
+		Expect(recorder.Code).To(Equal(http.StatusOK), "the server-issued hub-local link must be followable against the strict parser")
+		Expect(recorder.Body.String()).To(ContainSubstring(resource.ID))
 	})
 })

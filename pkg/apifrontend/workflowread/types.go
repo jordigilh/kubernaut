@@ -15,7 +15,7 @@ import (
 	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -137,13 +137,13 @@ type Filters struct {
 // StateError carries a safe wire state while retaining an internal cause.
 // StateError carries a safe wire state while retaining an internal cause
 // for tests and handler classification. Aliased to the shared
-// policyread.StateError (#2825): one concrete type lets the Console
+// projection.StateError (#2825): one concrete type lets the Console
 // handler kit's consoleStateOf classify every read family uniformly.
-type StateError = policyread.StateError
+type StateError = projection.StateError
 
 // StateOf returns a bounded read state for handler classification.
 func StateOf(err error) inventory.State {
-	return policyread.StateOf(err)
+	return projection.StateOf(err)
 }
 
 func stateError(state inventory.State, err error) error {

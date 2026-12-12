@@ -5,12 +5,15 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"k8s.io/client-go/rest"
 )
 
 // ErrResponseBodyLimitExceeded indicates that a trusted HTTPS response was
-// larger than the configured client-side decode budget.
-var ErrResponseBodyLimitExceeded = errors.New("response body exceeds configured limit")
+// larger than the configured client-side decode budget. Re-exported from
+// the shared projection package (#2825) so existing callers keep one
+// errors.Is identity across every family.
+var ErrResponseBodyLimitExceeded = projection.ErrResponseBodyLimitExceeded
 
 // NewResponseLimitedTransport wraps an existing HTTP transport without
 // changing its scheme, TLS settings, authentication, or proxy behavior. The

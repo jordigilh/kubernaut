@@ -16,6 +16,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -158,35 +159,17 @@ type Page struct {
 }
 
 // StateError carries a safe wire state while retaining an internal cause for
-// tests and handler classification (policyread pattern). NOTE: it must stay
-// a distinct type here — policyread imports this package (policy_context),
-// so aliasing to policyread.StateError would create an import cycle.
-type StateError struct {
-	State inventory.State
-	Err   error
-}
-
-func (e *StateError) Error() string {
-	if e == nil || e.Err == nil {
-		return string(e.State)
-	}
-	return fmt.Sprintf("%s: %v", e.State, e.Err)
-}
-
-func (e *StateError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
+// tests and handler classification. Aliased to the shared
+// projection.StateError (#2825): the historic reason this stayed a distinct
+// type (policyread imports this package via policy_context, so aliasing to
+// policyread.StateError would cycle) is gone — projection imports neither
+// family — and one concrete type lets the Console handler kit classify
+// every read family uniformly.
+type StateError = projection.StateError
 
 // StateOf returns the bounded read state for handler classification.
 func StateOf(err error) inventory.State {
-	var stateErr *StateError
-	if errors.As(err, &stateErr) && stateErr != nil {
-		return stateErr.State
-	}
-	return inventory.StateUnavailable
+	return projection.StateOf(err)
 }
 
 func stateError(state inventory.State, err error) error {

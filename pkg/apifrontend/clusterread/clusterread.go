@@ -33,7 +33,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 )
@@ -147,18 +147,18 @@ type ClusterDetail struct {
 func (s *Service) ListClusters(ctx context.Context, user *auth.UserIdentity) (page ClusterPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleClusterListRead, "", state)
 		}
 	}()
 
 	if err = s.authorize(ctx, user, ListCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyPage(state), err
 	}
 	registryReady, err := s.registryReady()
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyPage(state), err
 	}
 
@@ -191,7 +191,7 @@ func (s *Service) ListClusters(ctx context.Context, user *auth.UserIdentity) (pa
 func (s *Service) GetCluster(ctx context.Context, user *auth.UserIdentity, clusterID string) (detail ClusterDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleClusterGetRead, clusterID, state)
 		}
 	}()
@@ -200,19 +200,19 @@ func (s *Service) GetCluster(ctx context.Context, user *auth.UserIdentity, clust
 		return stateOnlyDetail(inventory.StateUnavailable), err
 	}
 	if err = s.authorize(ctx, user, GetCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 	registryReady, err := s.registryReady()
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 
 	info, found := registryReady.Get(clusterID)
 	if !found {
 		state = inventory.StateNotFound
-		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 
 	observedAt := time.Now().UTC()
@@ -238,20 +238,20 @@ func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, ev
 
 func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capability string) error {
 	if user == nil || user.Username == "" {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
 	}
 	if user.IsServiceAccount {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
 	}
 	if s.dependencies.Authorizer == nil {
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
 	}
 	allowed, err := s.dependencies.Authorizer.Check(ctx, user.Username, user.Groups, capability)
 	if err != nil {
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("console capability check: %w", err)}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("console capability check: %w", err)}
 	}
 	if !allowed {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
 	}
 	return nil
 }
@@ -261,10 +261,10 @@ func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capabi
 // unavailable and never degrades to a local or empty answer.
 func (s *Service) registryReady() (RegistrySource, error) {
 	if s.dependencies.Registry == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("fleet cluster registry unavailable (fleet topology required)")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("fleet cluster registry unavailable (fleet topology required)")}
 	}
 	if !s.dependencies.Registry.Ready() {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("fleet cluster registry not ready")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("fleet cluster registry not ready")}
 	}
 	return s.dependencies.Registry, nil
 }
@@ -340,5 +340,5 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 }
 
 func requestIDFromContext(ctx context.Context) string {
-	return policyread.RequestIDFromContext(ctx)
+	return projection.RequestIDFromContext(ctx)
 }

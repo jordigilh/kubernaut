@@ -11,6 +11,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
@@ -51,8 +52,8 @@ func (h *ConsoleWorkflowReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Re
 	eventType := consoleWorkflowReadEventType(workflowID != "")
 	state := inventory.StateUnavailable
 	filters := workflowread.Filters{}
-	ctx := workflowread.WithAuditBoundary(r.Context())
-	ctx = workflowread.WithRequestID(ctx, requestid.FromContext(r.Context()))
+	ctx := projection.WithAuditBoundary(r.Context())
+	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType != "" {
@@ -112,13 +113,28 @@ func parseWorkflowListFilters(r *http.Request) (workflowread.Filters, error) {
 			return workflowread.Filters{}, fmt.Errorf("%w: unsupported or duplicated query parameter", workflowread.ErrInvalidFilter)
 		}
 	}
+	// A SUPPLIED key with an empty value is a malformed request, not an
+	// omitted filter (#2825 D2 ratified contract); only genuinely absent
+	// keys keep their defaults.
+	for _, key := range []string{"status", "actionType", "cursor"} {
+		if supplied, present := values[key]; present && supplied[0] == "" {
+			return workflowread.Filters{}, fmt.Errorf("%w: %s must not be empty when supplied", workflowread.ErrInvalidFilter, key)
+		}
+	}
 	filters := workflowread.Filters{
 		Status:     values.Get("status"),
 		ActionType: values.Get("actionType"),
 		Cursor:     values.Get("cursor"),
 	}
-	if rawLimit := values.Get("limit"); rawLimit != "" {
-		limit, err := strconv.Atoi(rawLimit)
+	if rawLimit, present := values["limit"]; present {
+		// Presence, not emptiness, decides: an explicitly requested empty
+		// limit (?limit=) is a malformed request, not "use the default"
+		// (#2825 D2). Duplicated values were already rejected by the closed
+		// query-parameter set above.
+		if rawLimit[0] == "" {
+			return workflowread.Filters{}, fmt.Errorf("%w: limit must be an integer", workflowread.ErrInvalidFilter)
+		}
+		limit, err := strconv.Atoi(rawLimit[0])
 		if err != nil {
 			return workflowread.Filters{}, fmt.Errorf("%w: limit must be an integer", workflowread.ErrInvalidFilter)
 		}

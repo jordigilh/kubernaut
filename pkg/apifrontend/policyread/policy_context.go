@@ -14,6 +14,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -30,7 +31,7 @@ const policyContextCapability = "kubernaut_read_policy_context"
 func (s *Service) ListPolicyContext(ctx context.Context, user *auth.UserIdentity) (page PolicyContextPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			// #2793: the policy-context read has no cluster dimension in its
 			// contract, so the audit event records no cluster identity.
 			s.emitRead(ctx, user, audit.EventConsolePolicyContextRead, "", state, "", "")

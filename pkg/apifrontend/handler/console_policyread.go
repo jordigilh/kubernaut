@@ -14,6 +14,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -54,8 +55,8 @@ func (h *ConsolePolicyReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Requ
 	filters := inventory.Filters{}
 	resourceID := r.PathValue("resourceID")
 	state := inventory.StateUnavailable
-	ctx := policyread.WithAuditBoundary(r.Context())
-	ctx = policyread.WithRequestID(ctx, requestid.FromContext(r.Context()))
+	ctx := projection.WithAuditBoundary(r.Context())
+	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType == "" {
