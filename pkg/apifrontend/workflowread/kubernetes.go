@@ -7,7 +7,7 @@ import (
 
 	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -16,11 +16,11 @@ import (
 // page limit or a catalog total cap.
 //
 // Response-budget guarantee: the bounded policy-read client caps each
-// decrypted response at 16 MiB (policyread.DefaultInventoryBackendBytes),
+// decrypted response at 16 MiB (policyread.DefaultInventoryBackendResponseBytes),
 // and the CRD description fields have no per-record byte bound, so an
 // item-count hint alone cannot keep a page under that budget. When the
 // client rejects an oversized response with
-// policyread.ErrResponseBodyLimitExceeded, collectPaged restarts the whole
+// projection.ErrResponseBodyLimitExceeded, collectPaged restarts the whole
 // traversal with a halved, constant page size (the Kubernetes ListOptions
 // contract forbids changing limit while reusing a continuation token), down
 // to a single record. A single record larger than the response budget fails
@@ -90,7 +90,7 @@ func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, policyread.ErrResponseBodyLimitExceeded) || limit <= 1 {
+		if !errors.Is(err, projection.ErrResponseBodyLimitExceeded) || limit <= 1 {
 			return err
 		}
 		limit /= 2

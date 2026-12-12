@@ -17,6 +17,7 @@ import (
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -51,7 +52,7 @@ func NewService(cfg Config, deps Dependencies) (*Service, error) {
 func (s *Service) ListWorkflows(ctx context.Context, user *auth.UserIdentity, filters Filters) (page WorkflowListPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleWorkflowListRead, state, filterFingerprint(filters), "")
 		}
 	}()
@@ -151,7 +152,7 @@ func firstPage(cursor string) bool {
 func (s *Service) GetWorkflow(ctx context.Context, user *auth.UserIdentity, id string) (page WorkflowDetailPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleWorkflowGetRead, state, "", resourceFingerprint(id))
 		}
 	}()
@@ -448,7 +449,7 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 	if resourceHash != "" {
 		detail["resource_fingerprint"] = resourceHash
 	}
-	requestID := requestIDFromContext(ctx)
+	requestID := projection.RequestIDFromContext(ctx)
 	event := &audit.Event{Type: eventType, RequestID: requestID, CorrelationID: requestID, Detail: detail}
 	if user != nil {
 		event.UserID = user.Username
@@ -468,35 +469,4 @@ func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, ev
 		filterHash = filterFingerprint(filters)
 	}
 	s.emitRead(ctx, user, eventType, state, filterHash, resourceHash)
-}
-
-func requestIDFromContext(ctx context.Context) string {
-	if value, ok := ctx.Value(requestIDContextKey{}).(string); ok {
-		return value
-	}
-	return ""
-}
-
-// WithRequestID carries the authenticated HTTP request ID into projection
-// audit events without coupling this package to the HTTP request type.
-func WithRequestID(ctx context.Context, requestID string) context.Context {
-	if requestID == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, requestIDContextKey{}, requestID)
-}
-
-type requestIDContextKey struct{}
-
-type auditBoundaryContextKey struct{}
-
-// WithAuditBoundary marks a request as handler-audited. Service methods skip
-// their deferred emission so each read produces exactly one typed event.
-func WithAuditBoundary(ctx context.Context) context.Context {
-	return context.WithValue(ctx, auditBoundaryContextKey{}, true)
-}
-
-func auditBoundaryRequested(ctx context.Context) bool {
-	requested, _ := ctx.Value(auditBoundaryContextKey{}).(bool)
-	return requested
 }

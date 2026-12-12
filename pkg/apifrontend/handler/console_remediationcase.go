@@ -17,7 +17,6 @@ limitations under the License.
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -28,8 +27,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/remediationcase"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
@@ -38,12 +36,6 @@ import (
 const (
 	// consoleRemediationCaseListPath is the list route.
 	consoleRemediationCaseListPath = "/api/v1/console/remediation-cases"
-	// consoleRemediationCaseResponseBytes is the provisional serialized-
-	// response safety guard, matching the workflowread budget.
-	consoleRemediationCaseResponseBytes = 2 << 20
-	// consoleProjectionUnavailableMessage is the shared fail-safe wire
-	// message for Console projection reads.
-	consoleProjectionUnavailableMessage = "Console projection unavailable"
 )
 
 // ConsoleRemediationCaseHandler serves the authenticated, same-origin
@@ -82,8 +74,8 @@ func (h *ConsoleRemediationCaseHandler) ServeHTTP(w http.ResponseWriter, r *http
 	rrID := r.PathValue("rrID")
 	eventType := consoleRemediationCaseEventType(r.URL.Path, rrID)
 	state := inventory.StateUnavailable
-	ctx := policyread.WithAuditBoundary(r.Context())
-	ctx = policyread.WithRequestID(ctx, requestid.FromContext(r.Context()))
+	ctx := projection.WithAuditBoundary(r.Context())
+	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
 		if eventType != "" {
@@ -120,7 +112,7 @@ func (h *ConsoleRemediationCaseHandler) serveCaseList(w http.ResponseWriter, r *
 	result, err := h.service.ListCases(r.Context(), user, filters)
 	if err != nil {
 		h.writeServiceError(w, r, err)
-		return remediationCaseState(err)
+		return consoleStateOf(err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -133,7 +125,7 @@ func (h *ConsoleRemediationCaseHandler) serveCaseGet(w http.ResponseWriter, r *h
 			return inventory.StateUnavailable
 		}
 		h.writeServiceError(w, r, err)
-		return remediationCaseState(err)
+		return consoleStateOf(err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -146,7 +138,7 @@ func (h *ConsoleRemediationCaseHandler) serveCaseWorkspace(w http.ResponseWriter
 			return inventory.StateUnavailable
 		}
 		h.writeServiceError(w, r, err)
-		return remediationCaseState(err)
+		return consoleStateOf(err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
@@ -205,122 +197,44 @@ func parseRemediationCaseListFilters(r *http.Request) (remediationcase.Filters, 
 }
 
 // rejectAnyQueryParam enforces the exact-read routes' closed, empty query
-// parameter set.
+// parameter set (shared #2825 kit).
 func rejectAnyQueryParam(r *http.Request) error {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return fmt.Errorf("%w: malformed query encoding", remediationcase.ErrInvalidQuery)
-	}
-	for key := range values {
-		return fmt.Errorf("%w: exact remediation case reads accept no query parameters (unknown %q)", remediationcase.ErrInvalidQuery, key)
-	}
-	return nil
+	return rejectAnyConsoleQueryParam(r.URL.RawQuery, remediationcase.ErrInvalidQuery, "exact remediation case")
 }
 
 func (h *ConsoleRemediationCaseHandler) writeServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, remediationcase.ErrInvalidQuery) {
-		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console remediation case query")
+		writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console remediation case query")
 		return
 	}
-	state := policyread.StateOf(err)
-	if state == "" {
-		state = inventory.StateUnavailable
-	}
+	state := consoleStateOf(err)
 	h.writeState(w, r, state)
-	if status := remediationCaseStatus(state); status >= http.StatusInternalServerError {
+	if status, _ := consoleProjectionResponse(state, "remediation case not found"); status >= http.StatusInternalServerError {
 		h.logger.Error(err, "Console remediation case projection read failed", "state", state)
 	}
 }
 
 func (h *ConsoleRemediationCaseHandler) writeInvalidQuery(w http.ResponseWriter, r *http.Request) inventory.State {
-	h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console remediation case query")
+	writeConsoleProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid Console remediation case query")
 	return inventory.StateUnavailable
 }
 
 func (h *ConsoleRemediationCaseHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
-	httpProblem := &httputil.ProblemDetail{
-		Type:      "about:blank",
-		Title:     title,
-		Status:    status,
-		Detail:    detail,
-		RequestID: requestid.FromContext(r.Context()),
-	}
-	httputil.WriteProblemFull(w, httpProblem)
+	writeConsoleProblem(w, r, status, title, detail)
 }
 
 func (h *ConsoleRemediationCaseHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
-	_ = h.writeJSON(w, r, remediationCaseStatus(state), consoleStateEnvelope{
-		State: state, RequestID: requestid.FromContext(r.Context()), Message: remediationCaseMessage(state),
+	status, message := consoleProjectionResponse(state, "remediation case not found")
+	_ = h.writeJSON(w, r, status, consoleStateEnvelope{
+		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
 	}, state)
 }
 
 func (h *ConsoleRemediationCaseHandler) writeJSON(w http.ResponseWriter, request *http.Request, status int, value any, state inventory.State) inventory.State {
 	return writeConsoleProjectionJSON(consoleProjectionJSONParams{
 		logger: h.logger, w: w, status: status, value: value, state: state,
-		budget: consoleRemediationCaseResponseBytes, label: "remediation case", requestID: requestid.FromContext(request.Context()),
+		budget: consoleProjectionResponseBytes, label: "remediation case", requestID: requestid.FromContext(request.Context()),
 	})
-}
-
-// consoleProjectionJSONParams bundles the shared Console projection
-// response-writer inputs (revive argument-limit).
-type consoleProjectionJSONParams struct {
-	logger    logr.Logger
-	w         http.ResponseWriter
-	status    int
-	value     any
-	state     inventory.State
-	budget    int64
-	label     string
-	requestID string
-}
-
-// writeConsoleProjectionJSON marshals and writes one bounded Console
-// projection response. Extracted from the per-handler copies during the
-// #2766 refactor: every Console read handler serializes its response with
-// the same encoding-failure fallback, serialized-response budget guard
-// (checked before the first write so an oversized projection cannot become
-// a partial success response) and write-failure observation. The two
-// fail-safe 503 bodies carry the request id so the Console client can
-// correlate the failure to its request (#2766 review round 1).
-func writeConsoleProjectionJSON(p consoleProjectionJSONParams) inventory.State {
-	body, err := json.Marshal(p.value)
-	if err != nil {
-		p.logger.Error(err, "encode Console "+p.label+" response")
-		writeConsoleProjectionFallback(p.logger, p.w, p.label, "encoding failure", p.requestID)
-		return inventory.StateUnavailable
-	}
-	if int64(len(body)) > p.budget {
-		p.logger.Error(errors.New("serialized Console "+p.label+" projection exceeds provisional response budget"), "reject Console "+p.label+" response", "bytes", len(body), "budget", p.budget)
-		writeConsoleProjectionFallback(p.logger, p.w, p.label, "budget rejection", p.requestID)
-		return inventory.StateUnavailable
-	}
-	p.w.Header().Set("Content-Type", "application/json")
-	p.w.WriteHeader(p.status)
-	if _, err := p.w.Write(body); err != nil {
-		p.logger.Error(err, "write Console "+p.label+" response")
-		return inventory.StateUnavailable
-	}
-	return p.state
-}
-
-// writeConsoleProjectionFallback writes the state-only unavailable
-// envelope shared by the encoding-failure and budget-rejection paths.
-func writeConsoleProjectionFallback(logger logr.Logger, w http.ResponseWriter, label, cause, requestID string) {
-	envelope := consoleStateEnvelope{
-		State:     inventory.StateUnavailable,
-		RequestID: requestID,
-		Message:   consoleProjectionUnavailableMessage,
-	}
-	body, err := json.Marshal(envelope)
-	if err != nil {
-		logger.Error(err, "encode Console "+label+" "+cause+" fallback envelope")
-		body = []byte(`{"state":"unavailable","message":"` + consoleProjectionUnavailableMessage + `"}`)
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusServiceUnavailable)
-	if _, err := w.Write(body); err != nil {
-		logger.Error(err, "write Console "+label+" "+cause+" fallback")
-	}
 }
 
 // consoleRemediationCaseEventType resolves the audit event type from the
@@ -345,38 +259,4 @@ func consoleRemediationCaseEventType(path, rrID string) audit.EventType {
 // review finding).
 func isWorkspaceRoute(path, rrID string) bool {
 	return rrID != "" && path == consoleRemediationCaseListPath+"/"+rrID+"/workspace"
-}
-
-func remediationCaseState(err error) inventory.State {
-	state := policyread.StateOf(err)
-	if state == "" {
-		return inventory.StateUnavailable
-	}
-	return state
-}
-
-// remediationCaseStatus maps projection states to wire responses. Unlisted
-// states keep the fail-safe default (503 / unavailable).
-func remediationCaseStatus(state inventory.State) int {
-	switch state {
-	case inventory.StateForbidden:
-		return http.StatusForbidden
-	case inventory.StateNotFound:
-		return http.StatusNotFound
-	case inventory.StateSuccess, inventory.StateEmpty, inventory.StatePartial:
-		return http.StatusOK
-	default:
-		return http.StatusServiceUnavailable
-	}
-}
-
-func remediationCaseMessage(state inventory.State) string {
-	switch state {
-	case inventory.StateForbidden:
-		return "access forbidden"
-	case inventory.StateNotFound:
-		return "remediation case not found"
-	default:
-		return consoleProjectionUnavailableMessage
-	}
 }

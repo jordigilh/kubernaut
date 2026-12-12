@@ -8,7 +8,6 @@ package workflowread
 import (
 	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -16,6 +15,7 @@ import (
 	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -135,32 +135,15 @@ type Filters struct {
 }
 
 // StateError carries a safe wire state while retaining an internal cause.
-type StateError struct {
-	State inventory.State
-	Err   error
-}
-
-func (e *StateError) Error() string {
-	if e == nil || e.Err == nil {
-		return string(e.State)
-	}
-	return fmt.Sprintf("%s: %v", e.State, e.Err)
-}
-
-func (e *StateError) Unwrap() error {
-	if e == nil {
-		return nil
-	}
-	return e.Err
-}
+// StateError carries a safe wire state while retaining an internal cause
+// for tests and handler classification. Aliased to the shared
+// projection.StateError (#2825): one concrete type lets the Console
+// handler kit's consoleStateOf classify every read family uniformly.
+type StateError = projection.StateError
 
 // StateOf returns a bounded read state for handler classification.
 func StateOf(err error) inventory.State {
-	var stateErr *StateError
-	if errors.As(err, &stateErr) && stateErr != nil {
-		return stateErr.State
-	}
-	return inventory.StateUnavailable
+	return projection.StateOf(err)
 }
 
 func stateError(state inventory.State, err error) error {

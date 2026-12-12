@@ -31,8 +31,8 @@ var _ = Describe("BR-AI-085 / BR-SECURITY-016: Console read router wiring", func
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, path := range []string{
-			"/api/v1/console/policies/scope?cluster_id=",
-			"/api/v1/console/inventory/managed-resources?cluster_id=",
+			"/api/v1/console/policies/scope",
+			"/api/v1/console/inventory/managed-resources",
 			"/api/v1/console/inventory/managed-resources/r-opaque?cluster_id=",
 		} {
 			recorder := httptest.NewRecorder()
@@ -63,7 +63,7 @@ var _ = Describe("BR-AI-085 / BR-SECURITY-016: Console read router wiring", func
 		Expect(err).NotTo(HaveOccurred())
 
 		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusOK))
 		Expect(authCalls).To(Equal(1))
 	})

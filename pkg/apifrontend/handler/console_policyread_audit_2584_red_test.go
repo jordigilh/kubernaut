@@ -51,7 +51,7 @@ var _ = Describe("BR-AUDIT-005: final Console read outcomes", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		restHandler := handler.NewConsolePolicyReadHandler(service, logr.Discard())
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		restRecorder := httptest.NewRecorder()
 

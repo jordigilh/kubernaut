@@ -28,7 +28,7 @@ import (
 	eav1alpha1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	rrv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	wev1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 )
 
 // backendListPageLimit is the initial Kubernetes API-server item-count hint
@@ -36,9 +36,9 @@ import (
 // Console page limit.
 //
 // Response-budget guarantee: the bounded policy-read client caps each
-// decrypted response (policyread.DefaultInventoryBackendBytes); when the
+// decrypted response (policyread.DefaultInventoryBackendResponseBytes); when the
 // client rejects an oversized response with
-// policyread.ErrResponseBodyLimitExceeded, collectPaged restarts the whole
+// projection.ErrResponseBodyLimitExceeded, collectPaged restarts the whole
 // traversal with a halved, constant page size (the Kubernetes ListOptions
 // contract forbids changing limit while reusing a continuation token),
 // down to a single record. A single record larger than the response budget
@@ -143,7 +143,7 @@ func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader
 		if err == nil {
 			return nil
 		}
-		if !errors.Is(err, policyread.ErrResponseBodyLimitExceeded) || limit <= 1 {
+		if !errors.Is(err, projection.ErrResponseBodyLimitExceeded) || limit <= 1 {
 			return err
 		}
 		limit /= 2

@@ -41,7 +41,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/policyread"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -379,7 +379,7 @@ type WorkspaceDetail struct {
 func (s *Service) ListCases(ctx context.Context, user *auth.UserIdentity, filters Filters) (page CaseListPage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleRemediationCaseListRead, "", state)
 		}
 	}()
@@ -391,13 +391,13 @@ func (s *Service) ListCases(ctx context.Context, user *auth.UserIdentity, filter
 		return stateOnlyList(inventory.StateUnavailable), err
 	}
 	if err := s.authorize(ctx, user, ListCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 
 	requests, err := s.listRequests(ctx)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 
@@ -415,7 +415,7 @@ func (s *Service) ListCases(ctx context.Context, user *auth.UserIdentity, filter
 
 	page, err = s.slicePage(rows, filters)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyList(state), err
 	}
 	state = page.State
@@ -475,7 +475,7 @@ func (s *Service) slicePage(rows []CaseSummary, filters Filters) (CaseListPage, 
 func (s *Service) GetCase(ctx context.Context, user *auth.UserIdentity, rrID string) (detail CaseDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleRemediationCaseGetRead, rrID, state)
 		}
 	}()
@@ -484,24 +484,24 @@ func (s *Service) GetCase(ctx context.Context, user *auth.UserIdentity, rrID str
 		return stateOnlyDetail(inventory.StateUnavailable), err
 	}
 	if err := s.authorize(ctx, user, GetCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 
 	rr, err := s.getRequest(ctx, rrID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyDetail(state), err
 	}
 	if rr == nil {
 		state = inventory.StateNotFound
-		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 	// Exact-identity binding: the resolved record must be the requested
 	// reference, never a substitution (consumer requirement).
 	if rr.Name != rrID {
 		state = inventory.StateNotFound
-		return stateOnlyDetail(state), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 
 	observedAt := time.Now().UTC()
@@ -612,7 +612,7 @@ func (s *Service) enrichAttribution(ctx context.Context, rr *rrv1alpha1.Remediat
 func (s *Service) GetWorkspace(ctx context.Context, user *auth.UserIdentity, rrID string) (detail WorkspaceDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !policyread.AuditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleRemediationCaseWorkspaceRead, rrID, state)
 		}
 	}()
@@ -621,24 +621,24 @@ func (s *Service) GetWorkspace(ctx context.Context, user *auth.UserIdentity, rrI
 		return stateOnlyWorkspace(inventory.StateUnavailable, rrID), err
 	}
 	if err := s.authorize(ctx, user, GetCapability); err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyWorkspace(state, rrID), err
 	}
 
 	rr, err := s.getRequest(ctx, rrID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyWorkspace(state, rrID), err
 	}
 	if rr == nil || rr.Name != rrID {
 		// Fail closed not_found, never another record's data.
 		state = inventory.StateNotFound
-		return stateOnlyWorkspace(state, rrID), &policyread.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return stateOnlyWorkspace(state, rrID), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 	}
 
 	sessions, err := s.listSessions(ctx, rrID)
 	if err != nil {
-		state = policyread.StateOf(err)
+		state = projection.StateOf(err)
 		return stateOnlyWorkspace(state, rrID), err
 	}
 
@@ -751,64 +751,64 @@ func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, ev
 
 func (s *Service) authorize(ctx context.Context, user *auth.UserIdentity, capability string) error {
 	if user == nil || user.Username == "" {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("authentication required")}
 	}
 	if user.IsServiceAccount {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("service account is not permitted on Console reads")}
 	}
 	if s.dependencies.Authorizer == nil {
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("console authorizer unavailable")}
 	}
 	allowed, err := s.dependencies.Authorizer.Check(ctx, user.Username, user.Groups, capability)
 	if err != nil {
 		// Fail closed on authorizer errors: an authorization infrastructure
 		// failure must never degrade into an allowed read (AC-6).
-		return &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("console capability check: %w", err)}
+		return &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("console capability check: %w", err)}
 	}
 	if !allowed {
-		return &policyread.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
+		return &projection.StateError{State: inventory.StateForbidden, Err: errors.New("console capability denied")}
 	}
 	return nil
 }
 
 func (s *Service) listRequests(ctx context.Context) ([]rrv1alpha1.RemediationRequest, error) {
 	if s.dependencies.Requests == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request source unavailable")}
 	}
 	if s.dependencies.Namespace == "" {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	requests, err := s.dependencies.Requests.ListRequests(operationCtx, s.dependencies.Namespace)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list remediation requests: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list remediation requests: %w", err)}
 	}
 	return requests, nil
 }
 
 func (s *Service) getRequest(ctx context.Context, rrID string) (*rrv1alpha1.RemediationRequest, error) {
 	if s.dependencies.Requests == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request source unavailable")}
 	}
 	if s.dependencies.Namespace == "" {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("remediation request namespace unconfigured")}
 	}
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	rr, err := s.dependencies.Requests.GetRequest(operationCtx, s.dependencies.Namespace, rrID)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get remediation request: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("get remediation request: %w", err)}
 	}
 	return rr, nil
 }
 
 func (s *Service) listSessions(ctx context.Context, rrName string) ([]isv1alpha1.InvestigationSession, error) {
 	if s.dependencies.Sessions == nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session source unavailable")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session source unavailable")}
 	}
 	if s.dependencies.Namespace == "" {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session namespace unconfigured")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session namespace unconfigured")}
 	}
 	// The readiness gate's fresh WaitForCacheSync attempt shares the
 	// operation deadline: a stalled cache sync fails the read closed
@@ -816,11 +816,11 @@ func (s *Service) listSessions(ctx context.Context, rrName string) ([]isv1alpha1
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	if !s.dependencies.Sessions.Ready(operationCtx) {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session cache not ready")}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("investigation session cache not ready")}
 	}
 	sessions, err := s.dependencies.Sessions.ListSessions(operationCtx, s.dependencies.Namespace, rrName)
 	if err != nil {
-		return nil, &policyread.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list investigation sessions: %w", err)}
+		return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list investigation sessions: %w", err)}
 	}
 	return sessions, nil
 }
@@ -1113,7 +1113,7 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 	// their own read events. Console-read reconstruction by remediation_id
 	// is therefore served by the typed payload's rr_name detail field
 	// (BR-AUDIT-005 forensic join), not the correlation_id column.
-	event := &audit.Event{Type: eventType, RequestID: policyread.RequestIDFromContext(ctx), CorrelationID: policyread.RequestIDFromContext(ctx), Detail: detail}
+	event := &audit.Event{Type: eventType, RequestID: projection.RequestIDFromContext(ctx), CorrelationID: projection.RequestIDFromContext(ctx), Detail: detail}
 	if user != nil {
 		event.UserID = user.Username
 	}

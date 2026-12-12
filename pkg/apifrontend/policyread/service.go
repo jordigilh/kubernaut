@@ -16,6 +16,7 @@ import (
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -67,7 +68,7 @@ func NewService(cfg Config, deps Dependencies) (*Service, error) {
 func (s *Service) ListInventory(ctx context.Context, user *auth.UserIdentity, filters inventory.Filters) (page inventory.Page, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleManagedResourceListRead, filters.ClusterID, state, filterFingerprint(filters), "")
 		}
 	}()
@@ -97,7 +98,7 @@ func (s *Service) ListInventory(ctx context.Context, user *auth.UserIdentity, fi
 func (s *Service) GetInventory(ctx context.Context, user *auth.UserIdentity, filters inventory.Filters, resourceID string) (resource inventory.Resource, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsoleManagedResourceGetRead, filters.ClusterID, state, "", resourceFingerprint(resourceID))
 		}
 	}()
@@ -148,7 +149,7 @@ func (s *Service) GetInventory(ctx context.Context, user *auth.UserIdentity, fil
 func (s *Service) ListPolicyScope(ctx context.Context, user *auth.UserIdentity, filters inventory.Filters) (result PolicyScopePage, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
-		if !auditBoundaryRequested(ctx) {
+		if !projection.AuditBoundaryRequested(ctx) {
 			s.emitRead(ctx, user, audit.EventConsolePolicyScopeRead, filters.ClusterID, state, filterFingerprint(filters), "")
 		}
 	}()
@@ -598,7 +599,15 @@ func historyKey(identity scope.ResourceIdentity) string {
 }
 
 func (s *Service) inventoryLink(resource inventory.Resource) string {
-	return strings.TrimRight(s.config.BasePath, "/") + "/inventory/managed-resources/" + url.PathEscape(resource.ID) + "?cluster_id=" + url.QueryEscape(resource.ClusterID)
+	// #2825 ratified contract: a hub-local link omits cluster_id entirely —
+	// the strict handler rejects a supplied-but-empty value with 400, so the
+	// server-issued link must use the omit-for-hub form (OAS
+	// ConsoleClusterID). Only fleet targets carry the parameter.
+	link := strings.TrimRight(s.config.BasePath, "/") + "/inventory/managed-resources/" + url.PathEscape(resource.ID)
+	if resource.ClusterID != "" {
+		link += "?cluster_id=" + url.QueryEscape(resource.ClusterID)
+	}
+	return link
 }
 
 func clonePolicies(policies []PolicyMetadata) []PolicyMetadata {
@@ -665,7 +674,7 @@ func (s *Service) emitRead(ctx context.Context, user *auth.UserIdentity, eventTy
 	if resourceHash != "" {
 		detail["resource_fingerprint"] = resourceHash
 	}
-	requestID := requestIDFromContext(ctx)
+	requestID := projection.RequestIDFromContext(ctx)
 	event := &audit.Event{Type: eventType, RequestID: requestID, CorrelationID: requestID, ClusterID: clusterID, Detail: detail}
 	if user != nil {
 		event.UserID = user.Username
@@ -687,51 +696,3 @@ func (s *Service) EmitReadAudit(ctx context.Context, user *auth.UserIdentity, ev
 	}
 	s.emitRead(ctx, user, eventType, filters.ClusterID, state, filterHash, resourceHash)
 }
-
-func requestIDFromContext(ctx context.Context) string {
-	// Avoid importing the HTTP request package into the projection core. The
-	// handler passes the request ID through this private context key adapter in
-	// future wiring; direct service tests remain valid with an empty ID.
-	if value, ok := ctx.Value(requestIDContextKey{}).(string); ok {
-		return value
-	}
-	return ""
-}
-
-// WithRequestID carries the authenticated HTTP request ID into projection
-// audit events without coupling this package to the HTTP request type.
-func WithRequestID(ctx context.Context, requestID string) context.Context {
-	if requestID == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, requestIDContextKey{}, requestID)
-}
-
-// RequestIDFromContext returns the request ID carried by WithRequestID, or
-// "". Clusterread shares the same request-attribution seam (AU-3).
-func RequestIDFromContext(ctx context.Context) string {
-	return requestIDFromContext(ctx)
-}
-
-// AuditBoundaryRequested reports whether WithAuditBoundary marked the
-// context handler-audited. Clusterread shares the same single-event
-// boundary discipline.
-func AuditBoundaryRequested(ctx context.Context) bool {
-	return auditBoundaryRequested(ctx)
-}
-
-type auditBoundaryContextKey struct{}
-
-// WithAuditBoundary marks a request as handler-audited. Service methods skip
-// their internal deferred event so the handler can emit exactly one event for
-// the final HTTP outcome.
-func WithAuditBoundary(ctx context.Context) context.Context {
-	return context.WithValue(ctx, auditBoundaryContextKey{}, true)
-}
-
-func auditBoundaryRequested(ctx context.Context) bool {
-	requested, _ := ctx.Value(auditBoundaryContextKey{}).(bool)
-	return requested
-}
-
-type requestIDContextKey struct{}

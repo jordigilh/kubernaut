@@ -11,15 +11,17 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"time"
+
 	atv1alpha1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	rwv1alpha1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/workflowread"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"time"
 )
 
 // rwv1alpha1CatalogStatus mirrors the shared catalog status type without
@@ -457,7 +459,7 @@ var _ = Describe("BR-AUDIT-005 / AU-2 / AU-3: typed audit for every authenticate
 		svc, err := workflowread.NewService(workflowread.Config{}, workflowread.Dependencies{Source: source, Authorizer: &capabilityAuthorizer{allowed: true}, Auditor: recorder})
 		Expect(err).NotTo(HaveOccurred())
 
-		ctx := workflowread.WithAuditBoundary(context.Background())
+		ctx := projection.WithAuditBoundary(context.Background())
 		_, _ = svc.ListWorkflows(ctx, user("alice", false), workflowread.Filters{})
 		Expect(recorder.events).To(BeEmpty(), "handler-level EmitReadAudit owns the single event")
 

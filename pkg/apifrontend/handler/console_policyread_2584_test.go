@@ -116,7 +116,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 	})
 	It("IT-AF-2593-PUBLIC-METADATA-001 [BR-API-001]: returns observed time and backend freshness metadata", func() {
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: successfulPage()})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -134,7 +134,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 		page := successfulPage()
 		page.Freshness.State = inventory.FreshnessStale
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: page})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -153,7 +153,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 			Completeness: inventory.CompletenessComplete,
 		}
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: page})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -181,7 +181,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 
 	It("IT-AF-2584-002 [BR-API-001]: serializes a successful authenticated inventory page", func() {
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: successfulPage()})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -199,7 +199,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 		const marker = "oversized-console-projection-"
 		page.Items[0].Name = marker + strings.Repeat("x", int(policyread.DefaultInventoryResponseBytes))
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, &consoleInventoryStub{page: page})
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -214,7 +214,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 	It("IT-AF-2584-004 [BR-SECURITY-016]: rejects service accounts without reading inventory", func() {
 		reader := &consoleInventoryStub{page: successfulPage()}
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, reader)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "system:serviceaccount:ns:af", IsServiceAccount: true}))
 		recorder := httptest.NewRecorder()
 
@@ -230,7 +230,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 		resource.Name = "sensitive-target"
 		reader := &consoleInventoryStub{page: successfulPage(), resource: resource}
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: false, capabilityAllow: true}, reader)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources/"+resource.ID+"?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources/"+resource.ID, http.NoBody)
 		req.SetPathValue("resourceID", resource.ID)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
@@ -245,7 +245,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 	It("UT-AF-2584-010 [BR-SECURITY-016, FedRAMP AC-6]: rejects a request without a verified identity before reading inventory", func() {
 		reader := &consoleInventoryStub{page: successfulPage()}
 		readHandler := newConsoleReadHandler(&consoleAuthorizer{allow: true}, reader)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		recorder := httptest.NewRecorder()
 
 		readHandler.ServeHTTP(recorder, req)
@@ -259,7 +259,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 	It("IT-AF-2584-004 [BR-SECURITY-016, FedRAMP AC-4/AC-6]: returns a state-only denial when the endpoint capability is missing", func() {
 		reader := &consoleInventoryStub{page: successfulPage()}
 		readHandler := newConsoleReadHandler(capabilityDeniedAuthorizer{}, reader)
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources", http.NoBody)
 		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice"}))
 		recorder := httptest.NewRecorder()
 
@@ -305,7 +305,7 @@ var _ = Describe("BR-SCOPE-001 / BR-SECURITY-016: Console inventory list (local 
 
 		// A guessed opaque ID returns not_found without existence detail.
 		guessedID := "r-" + strings.Repeat("0", 64)
-		guessed := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources/"+guessedID+"?cluster_id=", http.NoBody)
+		guessed := httptest.NewRequest(http.MethodGet, "/api/v1/console/inventory/managed-resources/"+guessedID, http.NoBody)
 		guessed.SetPathValue("resourceID", guessedID)
 		guessed = guessed.WithContext(auth.WithUserIdentity(guessed.Context(), &auth.UserIdentity{Username: "alice"}))
 		guessedRecorder := httptest.NewRecorder()

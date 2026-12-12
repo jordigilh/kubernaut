@@ -207,6 +207,19 @@ var _ = Describe("BR-SECURITY-016 / BR-WORKFLOW-006: Console workflow read route
 		recorder = httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?limit=501", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "limit above the documented maximum of 500 must be rejected")
+
+		// #2825 ratified contract (D2): a supplied-but-empty value is a
+		// malformed request, never an omitted filter.
+		for _, query := range []string{
+			"limit=",
+			"status=",
+			"actionType=",
+			"cursor=",
+		} {
+			recorder = httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/workflows?"+query, http.NoBody))
+			Expect(recorder.Code).To(Equal(http.StatusBadRequest), "supplied-but-empty %q must be rejected", query)
+		}
 	})
 
 	It("IT-AF-2751-HTTP-007 [BR-WORKFLOW-006]: exact reads reject every query parameter, including legacy version links", func() {

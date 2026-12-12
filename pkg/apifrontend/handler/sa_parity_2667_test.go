@@ -183,7 +183,7 @@ var _ = Describe("BR-INTERACTIVE-010: service-account parity across A2A/MCP and 
 	})
 
 	It("IT-AF-2584-009 [BR-SECURITY-016, FedRAMP AC-4/AC-6]: still rejects the same service-account token on the Console read route", func() {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope?cluster_id=", http.NoBody)
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/console/policies/scope", http.NoBody)
 		req.Header.Set("Authorization", "Bearer "+saToken)
 		recorder := httptest.NewRecorder()
 

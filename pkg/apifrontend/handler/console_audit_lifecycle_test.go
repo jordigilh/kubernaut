@@ -151,6 +151,45 @@ var _ = Describe("IT-AF-2749: Console audit lifecycle read route", func() {
 		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(HaveLen(71), "the fingerprint is fixed-length regardless of the raw input")
 	})
 
+	It("UT-AF-2825-AUDIT-D1-001 [BR-AUDIT-005, SI-10, AU-3, CC7.2]: rejects a malformed cursor encoding and still audits the supplied correlation id", func() {
+		// #2825 ratified contract (D1): a malformed raw query encoding is a
+		// 400, never silently decoded into an accepted request. The partially
+		// parsed pairs must survive so the invalid-read audit event still
+		// carries the SUPPLIED correlation identity (correlation fingerprint
+		// in Detail; the event's own CorrelationID stays the request id so
+		// read events never join the business correlation's audit stream).
+		req := auditLifecycleGet("/api/v1/console/audit/lifecycle?correlation_id=rr-1&cursor=%ZZ")
+		req.Header.Set("X-Request-ID", "req-2825-audit-d1")
+		recorder := httptest.NewRecorder()
+
+		read.ServeHTTP(recorder, req)
+
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest))
+		Expect(recorder.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
+		Expect(auditor.events).To(HaveLen(1), "the rejected attempt is audited exactly once")
+		event := auditor.events[0]
+		Expect(event.Type).To(Equal(audit.EventConsoleAuditLifecycleRead))
+		Expect(event.Detail["correlation_fingerprint"]).To(Equal(auditlifecycle.CorrelationFingerprint("rr-1")), "the supplied correlation id must survive the malformed-encoding rejection")
+		Expect(event.Detail["result_state"]).To(Equal("unavailable"))
+		Expect(event.CorrelationID).To(Equal("req-2825-audit-d1"), "the read event carries the request id, never the business correlation")
+	})
+
+	It("UT-AF-2825-AUDIT-D2-001 [SI-10]: rejects a supplied-but-empty limit while keeping the default for an absent one", func() {
+		recorder := httptest.NewRecorder()
+		read.ServeHTTP(recorder, auditLifecycleGet("/api/v1/console/audit/lifecycle?correlation_id=rr-1&limit="))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "presence decides: ?limit= is a malformed request, not an omitted filter")
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(Equal(auditlifecycle.CorrelationFingerprint("rr-1")))
+	})
+
+	It("UT-AF-2825-AUDIT-D2-002 [SI-10]: rejects a supplied-but-empty cursor while keeping the default for an absent one", func() {
+		recorder := httptest.NewRecorder()
+		read.ServeHTTP(recorder, auditLifecycleGet("/api/v1/console/audit/lifecycle?correlation_id=rr-1&cursor="))
+		Expect(recorder.Code).To(Equal(http.StatusBadRequest), "presence decides: ?cursor= is a malformed request, not an omitted cursor")
+		Expect(auditor.events).To(HaveLen(1))
+		Expect(auditor.events[0].Detail["correlation_fingerprint"]).To(Equal(auditlifecycle.CorrelationFingerprint("rr-1")))
+	})
+
 	It("IT-AF-2749-004 [BR-API-001, SI-10]: the served page satisfies the versioned OpenAPI schema and rejects undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
 		source.page = auditLifecycleSuccessPage()

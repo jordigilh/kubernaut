@@ -335,7 +335,8 @@ paths:
         configured policy identity/revision metadata, the operator-supplied
         AIAnalysis approval threshold, and bounded historical evaluations.
         Policy source, secrets, arbitrary labels, and full Kubernetes objects are
-        never returned. The hub cluster (an absent or empty `cluster_id`) is
+        never returned. The hub cluster (an absent `cluster_id`; a
+        supplied-but-empty `cluster_id` is rejected with 400) is
         the only supported list target for
         this release; non-local policy-scope listing remains unsupported
         (state-only `unavailable`), while a denied non-local namespace-list SAR
@@ -362,7 +363,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/PolicyScopePage"
         "400":
-          description: Invalid, duplicated, unsupported, or contradictory filter
+          description: Invalid, duplicated, unsupported, supplied-but-empty, or malformed query parameter or filter
           content:
             application/problem+json:
               schema:
@@ -489,7 +490,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ManagedResourcePage"
         "400":
-          description: Invalid, duplicated, unsupported, or contradictory filter
+          description: Invalid, duplicated, unsupported, supplied-but-empty, or malformed query parameter or filter
           content:
             application/problem+json:
               schema:
@@ -544,7 +545,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ManagedResource"
         "400":
-          description: Invalid or contradictory exact-read filter
+          description: Invalid or contradictory exact-read filter, or a supplied-but-empty cluster_id
           content:
             application/problem+json:
               schema:
@@ -606,7 +607,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/WorkflowCatalogPage"
         "400":
-          description: Invalid, duplicated, or unsupported query parameter
+          description: Invalid, duplicated, unsupported, supplied-but-empty, or malformed query parameter
           content:
             application/problem+json:
               schema:
@@ -764,7 +765,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/AuditLifecyclePage"
         "400":
-          description: Invalid, duplicated or unsupported query parameter, including an invalid forward cursor
+          description: Invalid, duplicated or unsupported query parameter, including an invalid forward cursor, a supplied-but-empty value, or a malformed query encoding
           content:
             application/problem+json:
               schema:
@@ -1441,24 +1442,27 @@ components:
       name: cluster_id
       in: query
       required: false
-      description: Cluster identity, optional — when absent (or empty) the
-        read targets the hub cluster — the hub has no name and no token.
-        Every non-empty value must be a gateway-MCP-CRD-derived fleet
+      description: Cluster identity, optional — when the parameter is absent
+        the read targets the hub cluster — the hub has no name and no token.
+        Under the issue-2825 ratified contract a supplied-but-empty value is
+        rejected with 400 (omit the parameter for hub-local reads).
+        Every value must be a gateway-MCP-CRD-derived fleet
         cluster name, served for exact reads and — with a granted non-local
         namespace-list SAR — for managed-resource lists dispatched to FMC.
         A non-empty identity that cannot be routed fails closed (never a
         hub fallback)
       schema:
         type: string
-        minLength: 0
+        minLength: 1
         maxLength: 253
-        pattern: "^[A-Za-z0-9._:/-]*$"
+        pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleNamespace:
       name: namespace
       in: query
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleGroup:
@@ -1467,6 +1471,7 @@ components:
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleVersion:
@@ -1475,6 +1480,7 @@ components:
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleKind:
@@ -1483,6 +1489,7 @@ components:
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleName:
@@ -1491,6 +1498,7 @@ components:
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._:/-]+$"
     ConsoleResourceID:
@@ -1499,13 +1507,17 @@ components:
       required: false
       schema:
         type: string
+        minLength: 1
         maxLength: 253
         pattern: "^[A-Za-z0-9._~-]+$"
     ConsoleLimit:
       name: limit
       in: query
       required: false
-      description: Bounded page size; defaults to 50 and cannot exceed 100
+      description: Bounded page size; defaults to 50 and cannot exceed 100.
+        Presence decides — an explicitly supplied empty value (?limit=) or a
+        value outside 1..100 is rejected with 400, not defaulted (issue-2825
+        ratified contract).
       schema:
         type: integer
         minimum: 1
@@ -1518,6 +1530,7 @@ components:
       description: Opaque continuation token returned by a previous list page
       schema:
         type: string
+        minLength: 1
         maxLength: 512
         pattern: "^[A-Za-z0-9._~-]+$"
     ConsoleWorkflowStatus:
@@ -1535,6 +1548,7 @@ components:
       description: Opaque continuation token exactly as returned by a previous catalog page (nextCursor)
       schema:
         type: string
+        minLength: 1
         maxLength: 32
         pattern: "^v1:[0-9]+$"
     ConsoleWorkflowActionType:
@@ -1544,13 +1558,17 @@ components:
       description: PascalCase action type name matching the CRD contract (spec.actionType)
       schema:
         type: string
+        minLength: 1
         maxLength: 255
         pattern: "^[A-Z][A-Za-z0-9]*$"
     ConsoleWorkflowLimit:
       name: limit
       in: query
       required: false
-      description: Bounded catalog page size; defaults to 100 and cannot exceed 500
+      description: Bounded catalog page size; defaults to 100 and cannot
+        exceed 500. Presence decides — an explicitly supplied empty value
+        (?limit=) or a value outside 1..500 is rejected with 400, not
+        defaulted (issue-2825 ratified contract).
       schema:
         type: integer
         minimum: 1
@@ -1802,6 +1820,10 @@ components:
           type: integer
           minimum: 1
           maximum: 200
+          description: Effective page size used to build this page, including
+            the server default (50) when the limit parameter was omitted
+            (issue-2825 ratified contract — echo of the applied limit, not of
+            the requested one)
         offset:
           type: integer
           minimum: 0
@@ -2056,6 +2078,10 @@ components:
           type: integer
           minimum: 1
           maximum: 200
+          description: Effective page size used to build this page, including
+            the server default (50) when the limit parameter was omitted
+            (issue-2825 ratified contract — echo of the applied limit, not of
+            the requested one)
         next_cursor:
           type: string
           pattern: "^v1:[1-9][0-9]*$"
@@ -2548,6 +2574,10 @@ components:
           type: integer
           minimum: 1
           maximum: 500
+          description: Effective page size used to build this page, including
+            the server default (100) when the limit parameter was omitted
+            (issue-2825 ratified contract — echo of the applied limit, not of
+            the requested one)
         next_cursor:
           type: string
           pattern: "^v1:[1-9][0-9]*$"
