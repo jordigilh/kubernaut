@@ -53,12 +53,20 @@ implementation:
 3. **RBAC corollary.** When the kubernaut-operator grants AF access to
    `workflowexecutions` for this projection, the grant must be **read-only
    (`get`/`list`/`watch`) via the namespace-scoped Role** in the AF
-   namespace — never a ClusterRole and never a wider verb set. This is
-   enforced structurally: `UT-INFRA-RBAC-004` (test/infrastructure/
+   namespace — never a ClusterRole and never a wider verb set. Enforcement
+   scope, stated precisely: `UT-INFRA-RBAC-004` (test/infrastructure/
    rbac_parity_test.go, run in CI by the `rbac-parity-contract-checks` job)
-   fails the build if any `kubernaut.ai` rule — `workflowexecutions` included
-   — appears in the `apifrontend` ClusterRole, including via wildcard
-   groups/resources.
+   fails unconditionally on any ClusterRole rule naming the explicit
+   `kubernaut.ai` group, and fails wildcard-group (`apiGroups: ["*"]`) rules
+   whose resources include `"*"` or any resource AF's namespaced Role
+   actually grants. Today the fixture Role does not yet grant
+   `workflowexecutions`, so a hypothetical wildcard-group,
+   `workflowexecutions`-named ClusterRole rule would not be caught by that
+   second clause until the Role grant lands — at which point the wildcard
+   clause covers it automatically and the read-only verb set is pinned by the
+   parity entry that lands together with the grant (this DD's requirement).
+   Until then, this DD itself is the review-time rule; a reviewer receiving
+   such a rule should reject it under this decision.
 4. **The cluster-scoped triage grants are a different, explicitly gated
    surface.** AF's ClusterRole retains cluster-scoped `get`/`list` on core
    workload kinds (including `jobs`) for the `kubectl_get`/`kubectl_list`
