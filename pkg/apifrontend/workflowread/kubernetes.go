@@ -30,26 +30,36 @@ const backendListPageLimit int64 = 500
 
 // KubernetesSource reads the workflow catalog from the etcd
 // RemediationWorkflow/ActionType CRDs (DD-WORKFLOW-018) through AF's bounded
-// typed Kubernetes client. It lists across all namespaces because the
-// catalog's identity (status.workflowId + spec.version) is cluster-global.
+// typed Kubernetes client. It is namespace-scoped to the controller
+// namespace (#2827): the catalog records live there per ADR-057, and the
+// operator's trustedWorkflowCatalogGrants grant AF only namespace-scoped
+// Roles, so a cluster-scoped list fails with an RBAC denial on every
+// operator-deployed cluster.
 type KubernetesSource struct {
-	reader client.Reader
+	reader    client.Reader
+	namespace string
 }
 
-// NewKubernetesSource constructs the CRD catalog source.
-func NewKubernetesSource(reader client.Reader) (*KubernetesSource, error) {
+// NewKubernetesSource constructs the CRD catalog source bound to one
+// namespace. An empty namespace fails closed here (nil source), so callers
+// degrade to unavailable reads instead of issuing a cluster-scoped list the
+// operator's RBAC never grants (#2827).
+func NewKubernetesSource(reader client.Reader, namespace string) (*KubernetesSource, error) {
 	if reader == nil {
 		return nil, fmt.Errorf("workflow catalog kubernetes reader is nil")
 	}
-	return &KubernetesSource{reader: reader}, nil
+	if namespace == "" {
+		return nil, fmt.Errorf("workflow catalog namespace is empty")
+	}
+	return &KubernetesSource{reader: reader, namespace: namespace}, nil
 }
 
-// ListWorkflows lists every RemediationWorkflow across all namespaces,
+// ListWorkflows lists every RemediationWorkflow in the controller namespace,
 // traversing the collection in bounded pages via the API-server continue
 // token so no single response can exceed the client's response budget.
 func (s *KubernetesSource) ListWorkflows(ctx context.Context) ([]rwv1alpha1.RemediationWorkflow, error) {
 	var collected []rwv1alpha1.RemediationWorkflow
-	err := collectPaged(ctx, s.reader,
+	err := collectPaged(ctx, s.reader, s.namespace,
 		func() *rwv1alpha1.RemediationWorkflowList { return &rwv1alpha1.RemediationWorkflowList{} },
 		func(page *rwv1alpha1.RemediationWorkflowList) { collected = append(collected, page.Items...) },
 		func() { collected = collected[:0] },
@@ -60,11 +70,11 @@ func (s *KubernetesSource) ListWorkflows(ctx context.Context) ([]rwv1alpha1.Reme
 	return collected, nil
 }
 
-// ListActionTypes lists every ActionType across all namespaces using the
-// same bounded-page traversal.
+// ListActionTypes lists every ActionType in the controller namespace using
+// the same bounded-page traversal.
 func (s *KubernetesSource) ListActionTypes(ctx context.Context) ([]atv1alpha1.ActionType, error) {
 	var collected []atv1alpha1.ActionType
-	err := collectPaged(ctx, s.reader,
+	err := collectPaged(ctx, s.reader, s.namespace,
 		func() *atv1alpha1.ActionTypeList { return &atv1alpha1.ActionTypeList{} },
 		func(page *atv1alpha1.ActionTypeList) { collected = append(collected, page.Items...) },
 		func() { collected = collected[:0] },
@@ -83,10 +93,10 @@ func (s *KubernetesSource) ListActionTypes(ctx context.Context) ([]atv1alpha1.Ac
 // token (except continue itself), so halving the limit while holding a token
 // is outside the contract and a server may reject it (CodeRabbit #2752). At
 // a page size of one, an oversized record fails the traversal closed.
-func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), reset func()) error {
+func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader, namespace string, newList func() T, collect func(T), reset func()) error {
 	limit := backendListPageLimit
 	for {
-		err := traverseOnce(ctx, reader, newList, collect, limit)
+		err := traverseOnce(ctx, reader, namespace, newList, collect, limit)
 		if err == nil {
 			return nil
 		}
@@ -99,11 +109,11 @@ func collectPaged[T client.ObjectList](ctx context.Context, reader client.Reader
 }
 
 // traverseOnce is one full pass over the collection at a constant page size.
-func traverseOnce[T client.ObjectList](ctx context.Context, reader client.Reader, newList func() T, collect func(T), limit int64) error {
+func traverseOnce[T client.ObjectList](ctx context.Context, reader client.Reader, namespace string, newList func() T, collect func(T), limit int64) error {
 	continueToken := ""
 	for {
 		page := newList()
-		if err := reader.List(ctx, page, &client.ListOptions{Limit: limit, Continue: continueToken}); err != nil {
+		if err := reader.List(ctx, page, &client.ListOptions{Namespace: namespace, Limit: limit, Continue: continueToken}); err != nil {
 			return err
 		}
 		collect(page)

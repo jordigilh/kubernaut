@@ -52,12 +52,16 @@ type Dependencies struct {
 
 // Source is the sanitized catalog source contract. Implementations must
 // return only RemediationWorkflow and ActionType CRD records and must not
-// expose arbitrary Kubernetes objects.
+// expose arbitrary Kubernetes objects. Reads are namespace-scoped to the
+// controller namespace at construction (#2827, ADR-057); the interface
+// stays namespace-free because the scope is a property of the wired source,
+// not of individual reads.
 type Source interface {
-	// ListWorkflows returns every RemediationWorkflow record across all
-	// namespaces, unordered.
+	// ListWorkflows returns every RemediationWorkflow record stored in the
+	// controller namespace, unordered.
 	ListWorkflows(ctx context.Context) ([]rwv1alpha1.RemediationWorkflow, error)
-	// ListActionTypes returns every ActionType record across all namespaces.
+	// ListActionTypes returns every ActionType record stored in the
+	// controller namespace.
 	ListActionTypes(ctx context.Context) ([]atv1alpha1.ActionType, error)
 }
 

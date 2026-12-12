@@ -230,7 +230,7 @@ func buildBackendDeps(ctx context.Context, cfg *config.Config, metricsReg *metri
 		return nil, fmt.Errorf("policy-read dependency wiring: %w", err)
 	}
 
-	buildWorkflowReadDeps(deps, logger)
+	buildWorkflowReadDeps(cfg, deps, logger)
 
 	buildRemediationCaseDeps(deps, logger)
 
@@ -305,21 +305,30 @@ func buildPolicyReadDeps(cfg *config.Config, deps *backendDeps, logger logr.Logg
 // buildWorkflowReadDeps wires the #2751 Console workflow-catalog source.
 // It reads the RemediationWorkflow/ActionType CRDs through a bounded typed
 // Kubernetes client (DD-WORKFLOW-018 sole source of truth; the retired DS
-// workflow REST API is never consulted). Construction failure degrades to a
-// nil source so the Console catalog routes fail closed unavailable rather
-// than blocking AF startup, mirroring every other console read dependency.
-func buildWorkflowReadDeps(deps *backendDeps, logger logr.Logger) {
+// workflow REST API is never consulted), namespace-scoped to the controller
+// namespace #2827: the operator's RBAC grants AF only namespace-scoped
+// Roles, and the catalog records live in that namespace (ADR-057).
+// Construction failure — including an unconfigured namespace — degrades to
+// a nil source so the Console catalog routes fail closed unavailable rather
+// than blocking AF startup or widening to a cluster-scoped list, mirroring
+// every other console read dependency.
+func buildWorkflowReadDeps(cfg *config.Config, deps *backendDeps, logger logr.Logger) {
 	if deps.k8sPolicyClient == nil {
 		logger.Error(nil, "bounded K8s policy-read client unavailable — Console workflow catalog reads will be unavailable (#2751)")
 		return
 	}
-	source, err := workflowread.NewKubernetesSource(deps.k8sPolicyClient)
+	namespace := ""
+	if cfg != nil {
+		namespace = cfg.Session.Namespace
+	}
+	source, err := workflowread.NewKubernetesSource(deps.k8sPolicyClient, namespace)
 	if err != nil {
-		logger.Error(err, "Console workflow catalog source creation failed — Console workflow catalog reads will be unavailable (#2751)")
+		logger.Error(err, "Console workflow catalog source creation failed — Console workflow catalog reads will be unavailable (#2751, #2827)")
 		return
 	}
 	deps.WorkflowCatalogSource = source
-	logger.Info("Console workflow catalog source initialized over RemediationWorkflow/ActionType CRDs (#2751)")
+	logger.Info("Console workflow catalog source initialized over namespace-scoped RemediationWorkflow/ActionType CRDs (#2751, #2827)",
+		"namespace", namespace)
 }
 
 // buildRemediationCaseDeps wires the #2757 Console remediation-case RR read
