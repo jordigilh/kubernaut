@@ -464,11 +464,13 @@ paths:
       summary: List sanitized managed-resource inventory
       description: |
         Returns bounded, cursor-paginated managed-resource identity metadata.
-        `local` reads project the hub; non-local lists dispatch to the FMC
+        Hub inventory is selected by OMITTING the cluster_id parameter
+        (supplied-but-empty is rejected with 400, #2825 ratified contract);
+        non-local lists dispatch to the FMC
         inventory endpoint (`fleet.fmc.endpoint`), gated by the non-local
         namespace-list SAR (a denial returns `403 forbidden` state-only), and
         fail closed state-only `unavailable` when that endpoint is not
-        configured — they never fall back to the local reader.
+        configured — they never fall back to the hub reader.
       tags: [console]
       security:
         - bearerAuth: []
@@ -752,11 +754,9 @@ paths:
         - name: cursor
           in: query
           required: false
-          description: Opaque forward continuation token returned by a previous page
+          description: Opaque forward continuation token returned by a previous page; pass a previous page's next_cursor back unchanged
           schema:
-            type: string
-            maxLength: 32
-            pattern: "^[0-9]+$"
+            $ref: "#/components/schemas/AuditLifecycleCursor"
       responses:
         "200":
           description: One bounded lifecycle page, including an empty page when the offset is past the end of a resolvable correlation
@@ -1431,6 +1431,7 @@ components:
         pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
     BackendIncarnationConditional429:
       description: Present only when the authenticated post-authentication limiter rejects the request; absent when the pre-authentication IP limiter rejects it.
+      required: false
       schema:
         type: string
         minLength: 36
@@ -1659,6 +1660,10 @@ components:
           type: string
         params:
           type: object
+          # Explicit so generated clients keep open members instead of an
+          # empty record (console#315 CodeRabbit finding 6); members are
+          # method-dependent by JSON-RPC design.
+          additionalProperties: true
 
     JsonRpcResponse:
       type: object
@@ -1673,6 +1678,10 @@ components:
             - type: integer
         result:
           type: object
+          # Explicit so generated clients keep open members instead of an
+          # empty record (console#315 CodeRabbit finding 6); members are
+          # method-dependent by JSON-RPC design.
+          additionalProperties: true
         error:
           type: object
           properties:
@@ -1807,6 +1816,18 @@ components:
           type: boolean
           description: Any event on the returned page is under legal hold
 
+    AuditLifecycleCursor:
+      type: string
+      minLength: 1
+      maxLength: 32
+      pattern: "^[0-9]+$"
+      example: "50"
+      description: |
+        Opaque server-issued forward continuation token — the bare decimal
+        next-page offset (e.g. "50"). Pass a previous page's next_cursor
+        back unchanged; tokens are never prefixed (console#315 CodeRabbit
+        finding 3).
+
     AuditLifecyclePaging:
       type: object
       required: [total, limit, offset, has_more]
@@ -1832,8 +1853,21 @@ components:
           type: boolean
           description: More pages exist beyond this one
         next_cursor:
-          type: string
-          description: Opaque forward continuation token; empty on the last page
+          $ref: "#/components/schemas/AuditLifecycleCursor"
+      # has_more=true requires a present, token-shaped next_cursor
+      # (console#315 CodeRabbit finding 5); terminal pages keep next_cursor
+      # absent/optional. Enforced by the 2020-12 validator — the legacy
+      # validator ignores if/then (UT-AF-2825-SCHEMA-002).
+      if:
+        properties:
+          has_more:
+            const: true
+        required: [has_more]
+      then:
+        properties:
+          next_cursor:
+            $ref: "#/components/schemas/AuditLifecycleCursor"
+        required: [next_cursor]
 
     AuditLifecyclePage:
       type: object
@@ -3046,7 +3080,11 @@ components:
 
     WorkflowDetailPage:
       type: object
-      required: [state, observedAt]
+      description: |
+        The HTTP 200 body always carries the stored workflow record: the
+        only success path sets it, and absent records are the separate 404
+        state envelope (console#315 CodeRabbit finding 2).
+      required: [state, observedAt, workflow]
       additionalProperties: false
       properties:
         state:
@@ -3206,6 +3244,22 @@ components:
           maxItems: 2
           items:
             $ref: "#/components/schemas/PolicyEngineContext"
+          # Exactly one entry per engine, either order (console#315 CodeRabbit
+          # finding 1): each contains clause defaults to minContains=1 and
+          # maxContains=1, so duplicate or missing engine types fail schema
+          # validation. Enforced by the 2020-12 validator — the legacy
+          # validator ignores contains (UT-AF-2825-SCHEMA-001).
+          allOf:
+            - contains:
+                properties:
+                  type:
+                    const: aiAnalysis
+                required: [type]
+            - contains:
+                properties:
+                  type:
+                    const: signalProcessing
+                required: [type]
 
     ConsoleFreshness:
       type: object
