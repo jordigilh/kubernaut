@@ -134,8 +134,10 @@ var _ = Describe("AF RBAC parity (UT-INFRA-RBAC-001)", func() {
 		// #2751/#2827: the Console workflow-catalog projection reads the
 		// RemediationWorkflow/ActionType CRDs namespace-scoped to the
 		// controller namespace. Read-only verbs only — a future edit adding a
-		// write verb here must fail review; the operator's production grants
-		// are namespaced Roles with exactly these verbs.
+		// write verb here must fail review. This test pins the local fixture
+		// ClusterRole; the operator's production grants live in the
+		// kubernaut-operator repo and are documented in 02-rbac.yaml's
+		// comment (namespaced Roles with the same read-only verbs).
 		Entry("workflow catalog read (#2827)", "kubernaut.ai", "remediationworkflows", []string{"get", "list", "watch"}),
 		Entry("action-type descriptions (#2827)", "kubernaut.ai", "actiontypes", []string{"get", "list", "watch"}),
 		Entry("SAR", "authorization.k8s.io", "subjectaccessreviews", []string{"create"}),

@@ -36,6 +36,13 @@ func catalogWorkflow(namespace, name, id string) *remediationworkflowv1.Remediat
 	}
 }
 
+func catalogActionType(namespace, name string) *atv1alpha1.ActionType {
+	return &atv1alpha1.ActionType{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+		Spec:       atv1alpha1.ActionTypeSpec{Name: name},
+	}
+}
+
 var _ = Describe("BR-WORKFLOW-006: workflow-catalog dependency wiring (#2751)", func() {
 	It("IT-AF-2751-WIRING-001 [BR-WORKFLOW-006]: builds the catalog source from the bounded typed client", func() {
 		client := crfake.NewClientBuilder().WithScheme(catalogScheme()).Build()
@@ -80,6 +87,8 @@ var _ = Describe("BR-WORKFLOW-006: namespace-scoped catalog wiring (#2827)", fun
 			WithObjects(
 				catalogWorkflow("kubernaut-system", "restart-pod", "id-hub"),
 				catalogWorkflow("tenant-a", "foreign", "id-foreign"),
+				catalogActionType("kubernaut-system", "RestartPod"),
+				catalogActionType("tenant-a", "TenantAction"),
 			).
 			Build()
 		deps := &backendDeps{k8sPolicyClient: client}
@@ -92,6 +101,13 @@ var _ = Describe("BR-WORKFLOW-006: namespace-scoped catalog wiring (#2827)", fun
 		Expect(workflows).To(HaveLen(1))
 		Expect(workflows[0].Status.WorkflowID).To(Equal("id-hub"))
 		Expect(workflows[0].Namespace).To(Equal("kubernaut-system"))
+
+		// The ActionType dimension shares the namespaced traversal: catalog
+		// descriptions resolve only from the controller namespace too.
+		actionTypes, err := deps.WorkflowCatalogSource.ListActionTypes(context.Background())
+		Expect(err).NotTo(HaveOccurred())
+		Expect(actionTypes).To(HaveLen(1))
+		Expect(actionTypes[0].Spec.Name).To(Equal("RestartPod"))
 	})
 
 	It("IT-AF-2827-WIRING-002 [BR-WORKFLOW-006, AC-6]: fails closed (nil source) when the controller namespace is not configured", func() {
