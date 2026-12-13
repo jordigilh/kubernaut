@@ -179,11 +179,11 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// be qualified so they never assert a false absence (AU-3, #2833 R2).
 	existenceUncertain := len(chain.Skipped) > 0 || chain.Truncated
 
-	lifecycle := buildLifecycleEvidence(ordered)
+	lifecycle, eaContradiction := buildLifecycleEvidence(ordered)
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 	if len(groups) == 0 {
-		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt, existenceUncertain)
+		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt, existenceUncertain, eaContradiction)
 		applySelectionIdentity(&row, identityEvents)
 		applyUndecodableMarkers(&row, chain)
 		return []ogenclient.ExecutionHistoryProjection{row}
@@ -191,7 +191,7 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 
 	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(groups))
 	for _, group := range groups {
-		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain)
+		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain, eaContradiction)
 		applyUndecodableMarkers(&row, chain)
 		rows = append(rows, row)
 	}
@@ -299,9 +299,12 @@ func newLifeEvidence() *lifeEvidence {
 	return &lifeEvidence{components: make(map[string]ogenclient.ExecutionHistoryComponentAssessment, 3)}
 }
 
-// buildLifecycleEvidence folds all RO/EM events of the correlation (in order)
+// buildLifecycleEvidence folds one evidence set's RO/EM events (in order)
 // into the shared verification evidence. Later events win for scalar dims.
-func buildLifecycleEvidence(events []ExecutionChainEvent) *lifeEvidence {
+// A contradictory EA transition chain (D1 f2/f3, #4905414509) returns a
+// non-empty contradiction description: the row(s) fed by this evidence set
+// must fail closed instead of projecting a trajectory nobody recorded.
+func buildLifecycleEvidence(events []ExecutionChainEvent) (*lifeEvidence, string) {
 	ev := newLifeEvidence()
 
 	for _, event := range events {
@@ -309,10 +312,12 @@ func buildLifecycleEvidence(events []ExecutionChainEvent) *lifeEvidence {
 		case event.RO != nil:
 			applyROEvent(ev, event.RO, event.EventType)
 		case event.EM != nil:
-			applyEMEvent(ev, event.EM, event.EventType)
+			if contradiction := applyEMEvent(ev, event.EM, event.EventType); contradiction != "" {
+				return ev, contradiction
+			}
 		}
 	}
-	return ev
+	return ev, ""
 }
 
 func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string) {
@@ -345,11 +350,30 @@ func isROLifecycleEvent(eventType string) bool {
 	return false
 }
 
-func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) {
+func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) string {
 	switch eventType {
 	case evtEMPhaseTransitioned:
+		// D1 f2/f3 (#4905414509): the same contradiction discipline the WFE
+		// trajectory enforces, applied to the EA chain within this evidence
+		// set. No recorded EA phase yet means any first-visible transition
+		// is accepted (an honest late-window entry — its predecessor lives
+		// outside the read window); a transition whose previous_phase
+		// contradicts the already-recorded EA phase is a malformed chain.
+		if p.PreviousPhase.IsSet() && ev.ea.phase != "" &&
+			string(p.PreviousPhase.Value) != ev.ea.phase {
+			return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
+				" does not match the recorded EA phase " + ev.ea.phase
+		}
 		if p.Phase.IsSet() {
 			ev.ea.phase = string(p.Phase.Value)
+		}
+		// D1 f1 (#4905414509): the EM cancellation path records the
+		// completion time on the phase.transitioned payload — fold it in
+		// addition to assessment.completed so cancelled rows carry their
+		// recorded completion (AU-3).
+		if p.CompletedAt.IsSet() {
+			ev.ea.completionAt = p.CompletedAt.Value
+			ev.ea.completionSet = true
 		}
 	case evtEMAssessmentCompleted:
 		applyAssessmentCompleted(ev, p)
@@ -363,6 +387,7 @@ func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPa
 	case evtEMHealthAssessed, evtEMAlertAssessed, evtEMMetricsAssessed:
 		foldComponentEvent(ev, p, eventType)
 	}
+	return ""
 }
 
 func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) {
@@ -487,14 +512,20 @@ func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []Exe
 
 // buildMarkerOnlyRow produces the honest single row for a correlation that
 // has lifecycle evidence but no WorkflowExecution events at all: identity
-// dimensions are marked missing rather than fabricated (CC7.2).
-func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool) ogenclient.ExecutionHistoryProjection {
+// dimensions are marked missing rather than fabricated (CC7.2). A
+// contradictory EA transition chain fails the row closed (D1 f2/f3).
+func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string) ogenclient.ExecutionHistoryProjection {
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
 		CorrelationID: correlationID,
 		MissingFields: []ogenclient.ExecutionHistoryMissingField{},
 		Completeness:  ogenclient.ExecutionHistoryProjectionCompletenessPartial,
+	}
+
+	if eaContradiction != "" {
+		failRowClosed(&row, eaContradiction, lifecycle, existenceUncertain)
+		return row
 	}
 
 	missing := &row.MissingFields
@@ -509,7 +540,7 @@ func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedA
 // defensive correlation-level WFE identity evidence (payloads without an
 // execution name — see groupExecutionEvents) shared by every row of the
 // correlation.
-func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool) ogenclient.ExecutionHistoryProjection {
+func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string) ogenclient.ExecutionHistoryProjection {
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
@@ -540,8 +571,14 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	applySelectionIdentity(&row, identityEvents)
 
 	// Reconstruct the phase trajectory; a contradictory chain fails the row
-	// closed before any state is published.
+	// closed before any state is published. A contradictory EA transition
+	// chain in the row's evidence set fails the row closed too (D1 f2/f3,
+	// #4905414509) — the trajectory-contradiction detail wins when both are
+	// contradictory.
 	entries, contradiction := reconstructTrajectory(group.events)
+	if contradiction == "" {
+		contradiction = eaContradiction
+	}
 	if contradiction != "" {
 		failRowClosed(&row, contradiction, lifecycle, existenceUncertain)
 		return row
@@ -643,6 +680,13 @@ func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.Execution
 			}
 			entries = append(entries, entry)
 			latest = string(p.Phase)
+			// D2 (#4905414523): Cancelled is a terminal state. Applying a
+			// Cancelled transition marks the trajectory terminal, so a later
+			// workflow.started fails the row closed instead of flipping the
+			// phase back to Running (a fabricated resurrection).
+			if p.Phase == ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled {
+				terminal = true
+			}
 
 		case evtWFCompleted, evtWFFailed:
 			if terminal {
@@ -684,6 +728,15 @@ func applyTerminalEvidence(row *ogenclient.ExecutionHistoryProjection, events []
 		switch event.EventType {
 		case evtWFExecutionStarted, evtWFStarted:
 			foldStartTime(row, p)
+		case evtWFPhaseTransitioned:
+			// D3 (#4905414529): the transition-into-Cancelled payload is
+			// terminal timing evidence — fold its recorded started_at/
+			// completed_at, but never invent a duration or a failure
+			// classification (only workflow.failed records a failure).
+			if p.Phase == ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled {
+				foldCancelledTransitionTiming(row, p)
+				terminalSeen = true
+			}
 		case evtWFCompleted, evtWFFailed:
 			terminalSeen = foldTerminalEvidence(row, event, p) || terminalSeen
 		}
@@ -698,6 +751,19 @@ func applyTerminalEvidence(row *ogenclient.ExecutionHistoryProjection, events []
 func foldStartTime(row *ogenclient.ExecutionHistoryProjection, p *ogenclient.WorkflowExecutionAuditPayload) {
 	if !row.StartedAt.IsSet() && p.StartedAt.IsSet() {
 		row.StartedAt = p.StartedAt
+	}
+}
+
+// foldCancelledTransitionTiming folds ONLY the recorded start/completion
+// times from a transition-into-Cancelled payload (first wins). No duration
+// and no failure classification is derived or invented — cancellation is
+// not a failure and no recorded duration accompanies it (D3, #4905414529).
+func foldCancelledTransitionTiming(row *ogenclient.ExecutionHistoryProjection, p *ogenclient.WorkflowExecutionAuditPayload) {
+	if !row.StartedAt.IsSet() && p.StartedAt.IsSet() {
+		row.StartedAt = p.StartedAt
+	}
+	if !row.CompletedAt.IsSet() && p.CompletedAt.IsSet() {
+		row.CompletedAt = p.CompletedAt
 	}
 }
 

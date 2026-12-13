@@ -36,6 +36,11 @@ limitations under the License.
 //	UT-DS-2833-011 started event recorded after a terminal event fails the row closed [R1]
 //	UT-DS-2833-012 identity-only chain (selection event alone) yields one honest identity row [R2]
 //	UT-DS-2833-013 generic no-event reasons qualify when chain events may be dropped [R2]
+//	UT-DS-2833-014 cancelled EA row gains its recorded completion from effectiveness.phase.transitioned [CR D1-f1]
+//	UT-DS-2833-015 contradictory EA transition pair fails the row closed [CRITICAL, CR D1-f2/f3]
+//	UT-DS-2833-016 first-visible late-window EA transition is accepted (honest late entry) [CR D1-f2/f3]
+//	UT-DS-2833-017 a Cancelled transition marks the trajectory terminal: a later workflow.started fails the row closed [CRITICAL, CR D2]
+//	UT-DS-2833-018 the transition-into-Cancelled payload folds recorded started_at/completed_at, never an invented duration or failure [CR D3]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -679,5 +684,171 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		cleanMF, cleanOK := missingField(cleanRows[0], "ea_phase")
 		Expect(cleanOK).To(BeTrue())
 		Expect(cleanMF.Reason).To(Equal("no effectiveness audit event recorded"))
+	})
+
+	It("UT-DS-2833-014 [BR-AUDIT-005, AU-3, CR-D1-f1]: a cancelled EA records its completion time on the phase.transitioned payload — the row folds it", func() {
+		const execName = "wfe-ea-cancel-001"
+		cancelledAt := baseTimestamp.Add(3 * time.Minute)
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// EM cancellation path: the effectiveness.phase.transitioned
+			// payload carries the recorded completed_at (Milestone A field)
+			// and NO assessment.completed event follows.
+			emEvent("effectiveness.phase.transitioned", cancelledAt, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+				p.CompletedAt = ogenclient.NewOptDateTime(cancelledAt)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.Verification.IsSet()).To(BeTrue())
+		v := row.Verification.Value
+		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCancelled))
+		Expect(v.AssessmentCompletedAt.IsSet()).To(BeTrue(), "the cancelled EA's recorded completion must reconstruct from the transition payload")
+		Expect(v.AssessmentCompletedAt.Value).To(Equal(cancelledAt))
+	})
+
+	It("UT-DS-2833-015 [BR-AUDIT-005, CC7.2, CR-D1-f2/f3]: a contradictory EA transition pair fails the row closed", func() {
+		const execName = "wfe-ea-contradiction-001"
+		events := []reconstruction.ExecutionChainEvent{
+			// Recorded EA chain: Stabilizing -> Assessing.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			// A second transition claims previous_phase=Stabilizing, but the
+			// recorded EA phase is Assessing — a malformed chain.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			executionStarted(baseTimestamp.Add(2*time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The row fails closed with the explicit per-row error state")
+		Expect(row.Error.IsSet()).To(BeTrue())
+		Expect(row.Error.Value.Code).To(Equal(ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+		Expect(row.Error.Value.Detail).To(ContainSubstring("EA previous_phase"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("The trajectory is withheld, never a best-effort projection")
+		Expect(row.LatestPhase.IsSet()).To(BeFalse())
+		Expect(row.PhaseHistory).To(BeEmpty())
+	})
+
+	It("UT-DS-2833-016 [BR-AUDIT-005, AU-3, CR-D1-f2/f3]: a first-visible late-window EA transition is accepted (honest late-window entry)", func() {
+		const execName = "wfe-ea-late-001"
+		events := []reconstruction.ExecutionChainEvent{
+			// The window opened mid-lifecycle: the first visible transition
+			// carries a predecessor that was never read. Its previous_phase
+			// cannot be checked against anything — accepting it is the
+			// honest reconstruction (the predecessor lives outside the
+			// window), rejecting it would fabricate a contradiction.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.Error.IsSet()).To(BeFalse(), "a late-window entry is honest, not contradictory")
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
+		Expect(row.Verification.Value.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
+	})
+
+	It("UT-DS-2833-017 [BR-AUDIT-005, CC7.2, CR-D2]: applying a Cancelled transition marks the trajectory terminal — a later workflow.started fails the row closed", func() {
+		const execName = "wfe-cancel-terminal-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(baseTimestamp.Add(time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+			phaseTransitioned(baseTimestamp.Add(2*time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled),
+			// A started event after the cancelled transition: previously the
+			// mapper flipped the phase back to Running; now the malformed
+			// chain fails the row closed (no fabricated resurrection).
+			executionStarted(baseTimestamp.Add(3*time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.Error.IsSet()).To(BeTrue(), "[started, Cancelled transition, started] is a contradictory chain")
+		Expect(row.Error.Value.Code).To(Equal(ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+		Expect(row.Error.Value.Detail).To(ContainSubstring("after a terminal"))
+		Expect(row.LatestPhase.IsSet()).To(BeFalse())
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("Regression guard: a Cancelling (non-terminal) transition followed by a start stays a legal cancel-abort")
+		aborted := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(baseTimestamp.Add(time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+			phaseTransitioned(baseTimestamp.Add(2*time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+		abortedRows := buildRows(aborted, nil)
+		Expect(abortedRows[0].Error.IsSet()).To(BeFalse())
+		Expect(abortedRows[0].LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
+	})
+
+	It("UT-DS-2833-018 [BR-AUDIT-005, AU-3, CR-D3]: the transition-into-Cancelled payload folds recorded started_at/completed_at, never an invented duration or failure", func() {
+		const execName = "wfe-cancel-timing-001"
+		cancelledAt := baseTimestamp.Add(5 * time.Minute)
+		startedAt := baseTimestamp.Add(time.Minute)
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(startedAt, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(baseTimestamp.Add(2*time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+			func() reconstruction.ExecutionChainEvent {
+				// Real producer shape: the cancellation path records
+				// started_at/completed_at on the transition payload; no
+				// duration and no failure classification ride it.
+				return wfeEvent("workflowexecution.phase.transitioned", cancelledAt, ogenclient.WorkflowExecutionAuditPayload{
+					ExecutionName: execName,
+					Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled,
+					PreviousPhase: ogenclient.NewOptWorkflowExecutionAuditPayloadPreviousPhase(
+						ogenclient.WorkflowExecutionAuditPayloadPreviousPhaseCancelling),
+					StartedAt:   ogenclient.NewOptDateTime(startedAt),
+					CompletedAt: ogenclient.NewOptDateTime(cancelledAt),
+				})
+			}(),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The recorded terminal timing reconstructs from the cancellation transition")
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseCancelled))
+		Expect(row.StartedAt.IsSet()).To(BeTrue())
+		Expect(row.StartedAt.Value).To(Equal(startedAt))
+		Expect(row.CompletedAt.IsSet()).To(BeTrue())
+		Expect(row.CompletedAt.Value).To(Equal(cancelledAt))
+
+		By("No duration or failure classification is invented for a cancellation")
+		Expect(row.Duration.IsSet()).To(BeFalse())
+		Expect(row.Failure.IsSet()).To(BeFalse(), "cancellation is not a failure; no event recorded one")
 	})
 })
