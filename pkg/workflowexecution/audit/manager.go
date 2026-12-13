@@ -270,6 +270,13 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexec
 // This entry point performs NO status or condition write of any kind: the
 // caller remains the sole owner of status commits (DD-PERF-001 atomic-update
 // discipline).
+//
+// AU-3 timing contract (review round 1, finding 4): the payload's status
+// timing (started_at/completed_at/duration) is read verbatim from the passed
+// WFE. Because the flush runs while the in-memory WFE may already hold the
+// NEW transition's timing, the caller MUST pass a snapshot whose status
+// timing matches the pending pair's commit era (see
+// flushPendingTransitionAudit) — the event then stays pair-consistent.
 func (m *Manager) RecordPhaseTransitionedFor(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, previous, current string) error {
 	return m.recordPhaseTransition(ctx, wfe, previous, current)
 }

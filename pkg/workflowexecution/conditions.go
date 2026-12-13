@@ -100,8 +100,9 @@ const (
 	// ConditionTransitionAuditRecorded indicates the mandatory
 	// workflowexecution.phase.transitioned audit event was written to Data
 	// Storage (Issue #2833, BR-AUDIT-005). The failing state is recoverable:
-	// a later reconcile re-emits the same deterministic event (DS dedups on
-	// event_id+fingerprint) until the condition turns true — unlike a silent
+	// a later reconcile re-emits the same deterministic event (the DS
+	// idempotency registry dedups on event_id ALONE — its primary key —
+	// without double-storing) until the condition turns true — unlike a silent
 	// drop, which the ADR-032 mandatory pattern forbids.
 	ConditionTransitionAuditRecorded = "PhaseTransitionAuditRecorded"
 )

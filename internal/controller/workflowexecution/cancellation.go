@@ -483,7 +483,17 @@ func (r *WorkflowExecutionReconciler) flushPendingTransitionAudit(
 		return fmt.Errorf("AuditManager is nil: cannot flush pending phase-transition audit (%q -> %s) before committing %s",
 			cond.Message, before.Phase, wfe.Status.Phase)
 	}
-	if err := r.AuditManager.RecordPhaseTransitionedFor(ctx, wfe, cond.Message, before.Phase); err != nil {
+	// AU-3 pair fidelity (review round 1, finding 4): the in-memory WFE may
+	// already carry the NEW transition's status timing (e.g. CompletionTime
+	// set by applyStopVerification for the not-yet-committed Cancelled
+	// transition). The pending-pair event must carry the predecessor-era
+	// timing recorded when that pair committed, so the emission is built from
+	// a snapshot whose status timing is the durable before-state.
+	flushSubject := wfe.DeepCopy()
+	flushSubject.Status.StartTime = before.StartTime
+	flushSubject.Status.CompletionTime = before.CompletionTime
+	flushSubject.Status.Duration = before.Duration
+	if err := r.AuditManager.RecordPhaseTransitionedFor(ctx, flushSubject, cond.Message, before.Phase); err != nil {
 		return fmt.Errorf("flush pending phase-transition audit (%q -> %s) before committing %s: %w",
 			cond.Message, before.Phase, wfe.Status.Phase, err)
 	}
@@ -499,8 +509,10 @@ func (r *WorkflowExecutionReconciler) flushPendingTransitionAudit(
 // On emission failure it errors out WITHOUT further writes — the durable
 // pending record guarantees a later reconcile re-emits the SAME
 // deterministic event (workflowExecutionTransitionEventID keys on the phase
-// pair; DS dedups on event_id+fingerprint without double-storing) until the
-// condition turns true. This mirrors the ADR-032/ConditionAuditRecorded
+// pair; the DS idempotency registry dedups on event_id ALONE — its primary
+// key, see migrations/020_audit_events_idempotency_registry.sql — without
+// double-storing) until the condition turns true. This mirrors the
+// ADR-032/ConditionAuditRecorded
 // recovery pattern: a transient DS outage during one cancel transition must
 // never permanently drop a mandatory event (Issue #2833 review finding #3),
 // but also never silently skip (fail-observable discipline).

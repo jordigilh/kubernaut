@@ -25,7 +25,8 @@ package workflowexecution
 //     the SAME status write that commits the phase — a simulated
 //     status-commit+audit double failure still leaves the predecessor
 //     durably recoverable; the retry re-emits the SAME deterministic event
-//     (DS dedups on event_id+fingerprint) and flips the condition true.
+//     (the DS idempotency registry dedups on event_id ALONE — its primary
+//     key — without double-storing) and flips the condition true.
 //   - A2 (UT-WFE-2833-103a/103b): the terminal Unrecoverable alarm applies
 //     ONLY to an absent condition (mid-flight upgrade); an empty-message
 //     Failed condition is a RECORDED empty predecessor and is retried.
@@ -136,6 +137,21 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, fetched)).To(Succeed())
 		before := fetched.DeepCopy().Status
 		fetched.Status.Phase = phase
+		return reconciler.updateCancellationStatus(ctx, fetched, before)
+	}
+
+	// commitTransitionToWithCompletion simulates the reachable double-failure
+	// window: applyStopVerification has ALREADY set the NEW transition's
+	// CompletionTime in memory (for an about-to-commit Cancelled) when the
+	// pending flush runs — the flush emission must still carry predecessor-era
+	// timing (review round 1, finding 4).
+	commitTransitionToWithCompletion := func(phase string) error {
+		fetched := wfe.DeepCopy()
+		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, fetched)).To(Succeed())
+		before := fetched.DeepCopy().Status
+		fetched.Status.Phase = phase
+		now := metav1.Now()
+		fetched.Status.CompletionTime = &now
 		return reconciler.updateCancellationStatus(ctx, fetched, before)
 	}
 
@@ -263,7 +279,7 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 		// NEW transition Cancelling→Cancelled while the pending condition is
 		// False: the flush of the pending pair must fail observably and the
 		// new commit must be HELD (fatal error, ADR-032).
-		err := commitTransitionTo(workflowexecutionv1alpha1.PhaseCancelled)
+		err := commitTransitionToWithCompletion(workflowexecutionv1alpha1.PhaseCancelled)
 		Expect(err).NotTo(Succeed(),
 			"a failed pending flush must hold the new commit — overwriting the single condition slot would permanently drop the pending pair")
 
@@ -288,6 +304,8 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 			"explicit-phase emission: the flush pair is (Running→Cancelling), never (Running→Cancelled)")
 		Expect(flushPayload.PreviousPhase.IsSet()).To(BeTrue())
 		Expect(string(flushPayload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseRunning))
+		Expect(flushPayload.CompletedAt.IsSet()).To(BeFalse(),
+			"AU-3 pair fidelity (finding 4): the pending-pair event carries predecessor-era timing — the in-memory CompletionTime of the not-yet-committed Cancelled transition must not leak into it")
 	})
 
 	It("UT-WFE-2833-106: successful flush lets the new commit proceed and the pending record is REPLACED with the new transition's pair", func() {
@@ -298,7 +316,7 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 		Expect(commitCancellingTransition()).NotTo(Succeed())
 		Expect(store.events).To(HaveLen(1))
 
-		err2 := commitTransitionTo(workflowexecutionv1alpha1.PhaseCancelled)
+		err2 := commitTransitionToWithCompletion(workflowexecutionv1alpha1.PhaseCancelled)
 		Expect(err2).NotTo(Succeed(),
 			"the new transition's own audit failure is still fatal (first-attempt discipline)")
 
@@ -308,9 +326,13 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 		Expect(store.events[1].EventID).To(Equal(store.events[0].EventID))
 		flushPayload := transitionEventPayload(store.events[1])
 		Expect(string(flushPayload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelling))
+		Expect(flushPayload.CompletedAt.IsSet()).To(BeFalse(),
+			"AU-3 pair fidelity: the flushed pending pair keeps predecessor-era timing")
 		newPayload := transitionEventPayload(store.events[2])
 		Expect(string(newPayload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseCancelling))
 		Expect(string(newPayload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelled))
+		Expect(newPayload.CompletedAt.IsSet()).To(BeTrue(),
+			"the NEW pair's own event carries the new transition's timing — the snapshot correction is scoped to the flush emission alone")
 
 		// The Cancelled commit landed; the atomic pending write replaced the
 		// old pending record with the NEW transition's predecessor.
