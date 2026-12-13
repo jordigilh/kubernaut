@@ -276,9 +276,22 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}
 
 		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history/we-gone").Code).To(Equal(http.StatusNotFound))
-		notFound := erBody(erGet(mux, "/api/v1/console/executions/history/we-gone"))
+
+		By("A non-truncated window keeps the exact-identity not_found; a truncated window fails closed unavailable (CR-F7)")
+		cleanWindow := erHistoryWindowFixture()
+		cleanWindow.EventsTruncated = false
+		cleanSource := &erHistorySourceStub{pages: []ds.ExecutionHistoryPage{{
+			Rows:   []ds.ExecutionHistoryRow{erHistoryRowFixture()},
+			Window: cleanWindow,
+		}}}
+		cleanMux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, cleanSource, nil))
+		Expect(erGet(cleanMux, "/api/v1/console/executions/history/we-gone").Code).To(Equal(http.StatusNotFound))
+		notFound := erBody(erGet(cleanMux, "/api/v1/console/executions/history/we-gone"))
 		Expect(notFound).To(HaveKeyWithValue("state", "not_found"))
+
+		truncatedGone := erGet(mux, "/api/v1/console/executions/history/we-gone")
+		Expect(truncatedGone.Code).To(Equal(http.StatusServiceUnavailable),
+			"a truncated scan cannot prove absence — unavailable, never a fabricated 404")
 	})
 
 	It("IT-AF-2833-107 [BR-AUDIT-005]: a contradictory-chain reconstruction is served as an explicit row error with state partial (never a best-effort row)", func() {
