@@ -61,6 +61,11 @@ limitations under the License.
 //	                  const (AC 1, BR-API-021)
 //	IT-RECON-2833-020 cancelled journey reconstructs the exact phase
 //	                  trajectory including the Cancelling/Cancelled pair
+//	IT-RECON-2833-022 the REAL start-then-cancel shape (started recorded
+//	                  at Pending; cancel claims previous=Running — no
+//	                  bridging audit) reconstructs partial with the
+//	                  phase_gap marker, never contradictory (H1,
+//	                  #4906316305)
 //	IT-RECON-2833-030 failed journey reconstructs the failure classification
 //	                  verbatim; was_execution_failure=false is a recorded
 //	                  classification, never an unknown (AU-3)
@@ -735,6 +740,72 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 				HaveKeyWithValue("signal_target", "no audit event carries it"),
 			))
 			Expect(row.Error.IsSet()).To(BeFalse(), "a clean cancellation is no contradiction")
+		})
+
+		It("IT-RECON-2833-022 [BR-AUDIT-005, CC7.2, AU-3, CR-H1-6305]: the REAL start-then-cancel shape reconstructs partial with an explicit phase_gap marker, never contradictory", func() {
+			GinkgoHelper()
+			ctx := context.Background()
+			testID := generateTestID()
+			correlation := track("rr-recon-" + testID[len("test-"):])
+			execName := "wfe-recon-" + testID[len("test-"):]
+			base := h.orderedBase()
+
+			// THE REAL PRODUCTION SHAPE (H1, #4906316305) — minus the
+			// Running pre-seed the older journeys use. Fixture-infidelity
+			// finding recorded per the C3 plan: the pre-existing journeys
+			// (seedRecon2833SuccessJourney's started step below at the
+			// :409-era seed, and IT-020/IT-030 at :696/:750) pre-seed
+			// Status.Phase=Running BEFORE RecordExecutionWorkflowStarted,
+			// which is NOT what production does — the pending lane emits
+			// the audit at workflowexecution_pending.go:1104 while the WFE
+			// is still Pending, before the Running commit at :1120-1125,
+			// and no audit event bridges Pending→Running
+			// (emitPhaseTransition is a K8s-event breadcrumb only). Under
+			// the pre-H1 binary previous-mismatch rule every real
+			// start-then-cancel WFE failed closed; those journeys stayed
+			// green only because of the pre-seed. They are left as-is (they
+			// pin the seams they pin); THIS spec pins the true shape.
+			const targetResource2833 = "prod/apps/v1/Deployment/payment-api"
+			target := targetResource2833
+			wfe := recon2833WFE(execName, correlation, "prod", "cluster-a", target, base)
+			Expect(h.wfe.RecordWorkflowSelectionCompleted(ctx, wfe, wfe.Spec.WorkflowRef.WorkflowName)).To(Succeed())
+
+			// Started while Pending: the real producer's empty-phase default
+			// lands the payload phase Pending (audit/manager.go
+			// buildExecutionStartedPayloadChecked) — no ExecutionRef or
+			// StartTime yet, exactly the pending lane's state.
+			Expect(h.wfe.RecordExecutionWorkflowStarted(ctx, wfe, "pipelinerun-"+execName, "kubernaut-exec")).To(Succeed())
+
+			// The cancel lane commits Cancelling and records previous=Running
+			// (the CRD's durable phase — cancellation.go:532), so the mapper
+			// sees recorded Pending vs claimed previous Running.
+			wfe.Status.Phase = wfev1.PhaseCancelling
+			Expect(h.wfe.RecordPhaseTransitioned(ctx, wfe, wfev1.PhaseRunning)).To(Succeed())
+
+			body := h.historyRowsFor(correlation)
+			Expect(body.Rows).To(HaveLen(1))
+			row := body.Rows[0]
+
+			By("The row reconstructs — degraded, not destroyed")
+			Expect(row.Error.IsSet()).To(BeFalse(),
+				"a normal start-then-cancel is an explainable discontinuity (legal Pending→Running path + legal Running→Cancelling edge), not a contradiction")
+			Expect(string(row.LatestPhase.Value)).To(Equal(wfev1.PhaseCancelling))
+			Expect(row.PhaseHistory).To(HaveLen(2))
+			Expect(string(row.PhaseHistory[0].Phase)).To(Equal(wfev1.PhasePending),
+				"the real producer emits the started payload at Pending")
+			Expect(string(row.PhaseHistory[1].Phase)).To(Equal(wfev1.PhaseCancelling))
+			Expect(string(row.PhaseHistory[1].PreviousPhase.Value)).To(Equal(wfev1.PhaseRunning),
+				"the cancel commit's recorded previous_phase travels verbatim")
+
+			By("The gap is explicit and additive; completeness is partial (AU-3)")
+			gap := ""
+			for _, mf := range row.MissingFields {
+				if mf.Dimension == "phase_gap" {
+					gap = mf.Reason
+				}
+			}
+			Expect(gap).To(Equal("intervening Pending→Running transition(s) absent from the audit trail"))
+			Expect(string(row.Completeness)).To(Equal("partial"))
 		})
 
 		It("IT-RECON-2833-030 [BR-AUDIT-005, CC7.2, AU-3]: the failed journey reconstructs the failure classification verbatim; was_execution_failure=false is recorded, never unknown", func() {

@@ -23,10 +23,13 @@ limitations under the License.
 // present lands in the row's missing_fields with an honest reason, never as
 // a zero value. Absent-by-design dimensions (current_spec_hash requires a
 // live assessment; signal_target when no event carries it) are always
-// marked and never degrade completeness. A contradictory event chain fails
-// the row closed with an explicit per-row error state. Events that were
-// present in the trail but failed strict decoding pin the chain as partial
-// (#2833 round 1, Major 1).
+// marked and never degrade completeness. A contradictory (impossible)
+// event chain fails the row closed with an explicit per-row error state,
+// while an explainable discontinuity (H1: a previous_phase mismatch with a
+// legal path and a legal claimed edge) degrades the row to partial with an
+// additive phase_gap marker naming the absent intervening transition.
+// Events that were present in the trail but failed strict decoding pin
+// the chain as partial (#2833 round 1, Major 1).
 package reconstruction
 
 import (
@@ -34,7 +37,9 @@ import (
 	"sort"
 	"time"
 
+	eaphase "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/phase"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	wfephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
 
 // Audit event types consumed by the execution-history projection. Shared by
@@ -113,6 +118,160 @@ const (
 	missingDimVerificationProvenance = "verification_provenance"
 	reasonLegacyUnqualifiedEvidence   = "part of the verification evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
 )
+
+// Association-count taint (I1, #4906316296): in a multi-group chain an
+// event whose recorded provenance matches MORE THAN ONE execution group is
+// ambiguous even when it is partially qualified (e.g. namespace-only on a
+// shared-namespace fleet chain) — its dimensions may derive from either
+// execution. The fully-unqualified legacy wildcard above is the narrow
+// case of this rule.
+const reasonMultiMatchEvidence = "part of the verification evidence derives from an event whose recorded cluster/namespace provenance matches more than one execution in this chain — another execution's same-name evidence cannot be excluded"
+
+// Explainable phase-gap marker (H1, #4906316300/#4906316305): a
+// previous_phase mismatch with a legal path AND a legal claimed edge is an
+// explainable discontinuity — intervening transition(s) were dropped or
+// never emitted — not an impossible lifecycle. The event folds and the row
+// degrades to partial with this additive marker; the trajectory dimension
+// itself is never overwritten (the trajectory IS present, with the gap
+// named).
+const (
+	missingDimPhaseGap = "phase_gap"
+)
+
+// Multi-identity marker-row withholding (I2, #4906316292): a marker-only
+// row whose lifecycle evidence spans multiple qualified cluster/namespace
+// identities folds EA state that may belong to either identity; the
+// EA-derived dimensions are withheld with this reason instead of published
+// as one identity's state.
+const reasonMultiIdentityEvidence = "lifecycle evidence spans multiple cluster/namespace identities; EA dimensions withheld"
+
+// fmtPhaseGap renders the class-2 gap reason naming the recorded/claimed
+// pair (AU-3 honesty: the gap is explicit, the pair is named).
+func fmtPhaseGap(recorded, claimed string) string {
+	return "intervening " + recorded + "→" + claimed + " transition(s) absent from the audit trail"
+}
+
+// ============================================================
+// H1: CRD transition-graph imports + three-way classification
+// ============================================================
+
+// The real CRD state machines, imported from their single sources of truth
+// (H1, #4906316300/#4906316305): WFE pkg/workflowexecution/phase/types.go
+// and EA pkg/effectivenessmonitor/phase/types.go. The graphs are only
+// consulted on the MISMATCH path — exact-match events' own edges are never
+// validated (the aborted cancel-abort control pins a Cancelling→Running
+// chain that stays legal to reconstruct).
+func graphAsStringMap[T ~string](transitions map[T][]T) map[string][]string {
+	graph := make(map[string][]string, len(transitions))
+	for from, targets := range transitions {
+		copyTargets := make([]string, 0, len(targets))
+		for _, target := range targets {
+			copyTargets = append(copyTargets, string(target))
+		}
+		graph[string(from)] = copyTargets
+	}
+	return graph
+}
+
+var (
+	wfePhaseGraph = graphAsStringMap(wfephase.ValidTransitions)
+	eaPhaseGraph  = graphAsStringMap(eaphase.ValidTransitions)
+
+	// Package-level reachability memos: BFS transitive closures over the
+	// two graphs (≤9 nodes each), computed once. A memo is a fine
+	// optimization per the approved plan.
+	wfePhaseReach = newPhaseGraphReachability(wfePhaseGraph)
+	eaPhaseReach  = newPhaseGraphReachability(eaPhaseGraph)
+)
+
+// legalEdge reports whether the graph allows the direct edge from→to.
+func legalEdge(graph map[string][]string, from, to string) bool {
+	for _, target := range graph[from] {
+		if target == to {
+			return true
+		}
+	}
+	return false
+}
+
+// phaseGraphReachability memoizes the BFS transitive closure of one
+// transition graph: which target phases are reachable from each source
+// phase through one or more legal edges (O(V+E) per source).
+type phaseGraphReachability struct {
+	reachable map[string]map[string]bool
+}
+
+func newPhaseGraphReachability(graph map[string][]string) *phaseGraphReachability {
+	r := &phaseGraphReachability{reachable: make(map[string]map[string]bool, len(graph))}
+	for source := range graph {
+		seen := make(map[string]bool, len(graph))
+		queue := append([]string(nil), graph[source]...)
+		for len(queue) > 0 {
+			target := queue[0]
+			queue = queue[1:]
+			if seen[target] {
+				continue
+			}
+			seen[target] = true
+			queue = append(queue, graph[target]...)
+		}
+		r.reachable[source] = seen
+	}
+	return r
+}
+
+// fromTo reports whether target is reachable from source through one or
+// more legal edges. Unknown sources are unreachable (defensive: an unknown
+// recorded phase can never explain a mismatch).
+func (r *phaseGraphReachability) fromTo(source, target string) bool {
+	targets, ok := r.reachable[source]
+	if !ok {
+		return false
+	}
+	return targets[target]
+}
+
+// classifyWFEPreviousMismatch classifies a WFE previous_phase mismatch
+// against the real CRD graph (H1): impossible when (a) no legal path
+// exists from the recorded latest phase to the claimed previous phase, or
+// (b) the claimed previous cannot legally transition to the event's new
+// phase (a fabricated edge — e.g. claimed Failed with an incoming
+// Cancelling: Pending→Failed is a legal path but ValidTransitions[Failed]
+// is empty, so no producer could emit Failed→Cancelling). Explainable
+// (legal path AND legal edge) returns a non-empty gap reason instead.
+func classifyWFEPreviousMismatch(recorded, claimed, newPhase string) (contradiction, gap string) {
+	if !wfePhaseReach.fromTo(recorded, claimed) {
+		return "recorded previous_phase " + claimed +
+			" does not match the known latest phase " + recorded +
+			" and no legal " + recorded + "→" + claimed +
+			" transition path exists in the WorkflowExecution phase graph", ""
+	}
+	if newPhase != "" && !legalEdge(wfePhaseGraph, claimed, newPhase) {
+		return "recorded previous_phase " + claimed +
+			" does not match the known latest phase " + recorded +
+			" and the claimed " + claimed + "→" + newPhase +
+			" transition is not a legal WorkflowExecution phase transition", ""
+	}
+	return "", fmtPhaseGap(recorded, claimed)
+}
+
+// classifyEAPreviousMismatch is the EA-lane twin of
+// classifyWFEPreviousMismatch over the EffectivenessAssessment graph.
+func classifyEAPreviousMismatch(recorded, claimed, newPhase string) (contradiction, gap string) {
+	if !eaPhaseReach.fromTo(recorded, claimed) {
+		return "recorded EA previous_phase " + claimed +
+			" does not match the recorded EA phase " + recorded +
+			" and no legal " + recorded + "→" + claimed +
+			" transition path exists in the EffectivenessAssessment phase graph", ""
+	}
+	if newPhase != "" && !legalEdge(eaPhaseGraph, claimed, newPhase) {
+		return "recorded EA previous_phase " + claimed +
+			" does not match the recorded EA phase " + recorded +
+			" and the claimed " + claimed + "→" + newPhase +
+			" transition is not a legal EffectivenessAssessment phase transition", ""
+	}
+	return "", fmtPhaseGap(recorded, claimed)
+}
 
 // reasonPair couples a certain no-event reason with its window/page-uncertain
 // variant (picked when the chain has skips or truncation).
@@ -195,15 +354,40 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 
+	// I1 (#4906316296): count each lifecycle event's group associations
+	// across the whole chain — in a multi-group chain an event matching
+	// more than one group taints its contributions with the explicit
+	// provenance-uncertainty marker (the fully-unqualified legacy wildcard
+	// is the narrow case: it matches every group).
+	groupAssociations := make([]int, len(ordered))
+	for i, event := range ordered {
+		if event.RO == nil && event.EM == nil {
+			continue
+		}
+		for _, group := range groups {
+			if group.key.matches(event.ClusterID, event.Namespace) {
+				groupAssociations[i]++
+			}
+		}
+	}
+
 	if len(groups) == 0 {
 		// No execution identity anywhere: all correlation-level evidence
-		// belongs to the one honest marker row.
-		lifecycle, eaContradiction := buildLifecycleEvidence(ordered)
+		// belongs to the one honest marker row. I2 (#4906316292): qualified
+		// lifecycle evidence spanning more than one (cluster, namespace)
+		// identity cannot fold into one EA state — EA-derived dimensions
+		// are withheld with the multi-identity reason instead of colliding
+		// (and the EA transition chain is not run chain-globally, so
+		// cross-identity transitions cannot read as contradictions).
+		eaWithheld := lifecycleSpansMultipleIdentities(ordered)
+		lifecycle, eaContradiction := buildLifecycleEvidence(
+			wrapUnassociatedLifecycleEvents(ordered), eaWithheld)
 		row := buildMarkerOnlyRow(correlationID, rowBuildContext{
 			lifecycle:          lifecycle,
 			observedAt:         observedAt,
 			existenceUncertain: existenceUncertain,
 			eaContradiction:    eaContradiction,
+			eaWithheld:         eaWithheld,
 		})
 		applySelectionIdentity(&row, identityEvents)
 		applyUndecodableMarkers(&row, chain)
@@ -225,7 +409,8 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		// the D1 f2/f3 EA-transition discipline apply inside the set, so a
 		// same-name request on another cluster neither pollutes this row's
 		// verification dimensions nor can contradict its EA chain.
-		lifecycle, eaContradiction := buildLifecycleEvidence(lifecycleEventsForGroup(ordered, group))
+		lifecycle, eaContradiction := buildLifecycleEvidence(
+			lifecycleEventsForGroup(ordered, groupAssociations, group), false)
 		row := buildExecutionRow(correlationID, group, identityEvents, rowBuildContext{
 			lifecycle:          lifecycle,
 			observedAt:         observedAt,
@@ -247,19 +432,70 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	return rows
 }
 
+// lifecycleEvidenceEvent couples one RO/EM lifecycle event with its
+// association-based provenance ambiguity (I1, #4906316296): ambiguous
+// reports that the event matched more than one execution group in its
+// chain, so any dimension it writes cannot be attributed to a single
+// execution.
+type lifecycleEvidenceEvent struct {
+	event     ExecutionChainEvent
+	ambiguous bool
+}
+
+// wrapUnassociatedLifecycleEvents wraps every RO/EM event of a chain that
+// has no execution groups (marker-only row): with no groups there is
+// nothing to be ambiguous across.
+func wrapUnassociatedLifecycleEvents(events []ExecutionChainEvent) []lifecycleEvidenceEvent {
+	wrapped := make([]lifecycleEvidenceEvent, 0, len(events))
+	for _, event := range events {
+		if event.RO == nil && event.EM == nil {
+			continue
+		}
+		wrapped = append(wrapped, lifecycleEvidenceEvent{event: event})
+	}
+	return wrapped
+}
+
+// lifecycleSpansMultipleIdentities (I2, #4906316292) partitions the
+// lifecycle evidence by its distinct QUALIFIED (cluster, namespace)
+// tuples: qualified events (recorded cluster and/or namespace) each
+// identify the identity their evidence belongs to; unqualified leftovers
+// are already covered by I1's taint and never create a partition. More
+// than one qualified partition means the marker row's single folded EA
+// state would mix identities.
+func lifecycleSpansMultipleIdentities(events []ExecutionChainEvent) bool {
+	partitions := make(map[string]bool, 2)
+	for _, event := range events {
+		if event.RO == nil && event.EM == nil {
+			continue
+		}
+		if event.ClusterID == "" && event.Namespace == "" {
+			continue
+		}
+		partitions[event.ClusterID+"\x00"+event.Namespace] = true
+	}
+	return len(partitions) > 1
+}
+
 // lifecycleEventsForGroup selects the correlation-level RO/EM events that
 // associate with one execution group's composite identity (D6, #4905414516):
 // qualified events (recorded cluster and/or namespace) associate only with
 // their exact provenance; fully-unqualified events associate with every
 // group (legacy payloads whose identity was never recorded).
-func lifecycleEventsForGroup(events []ExecutionChainEvent, group executionGroup) []ExecutionChainEvent {
-	associated := make([]ExecutionChainEvent, 0, len(events))
-	for _, event := range events {
+// groupAssociations is aligned with events and carries each event's
+// chain-wide group association count (I1): >1 marks the association
+// ambiguous.
+func lifecycleEventsForGroup(events []ExecutionChainEvent, groupAssociations []int, group executionGroup) []lifecycleEvidenceEvent {
+	associated := make([]lifecycleEvidenceEvent, 0, len(events))
+	for i, event := range events {
 		if event.RO == nil && event.EM == nil {
 			continue
 		}
 		if group.key.matches(event.ClusterID, event.Namespace) {
-			associated = append(associated, event)
+			associated = append(associated, lifecycleEvidenceEvent{
+				event:     event,
+				ambiguous: groupAssociations[i] > 1,
+			})
 		}
 	}
 	return associated
@@ -327,6 +563,16 @@ type lifeEvidence struct {
 	// (#4905414516): on a multi-cluster chain such an event's dimensions
 	// cannot be attributed to THIS cluster, so the row must say so.
 	legacyTainted bool
+	// ambiguousTainted reports that at least one value this evidence set
+	// carries was written by an event whose provenance matched more than
+	// one execution group in the chain (I1, #4906316296) — e.g. a
+	// namespace-only event on a shared-namespace fleet chain.
+	ambiguousTainted bool
+	// phaseGaps collects the H1 class-2 explainable-discontinuity reasons
+	// (a legal-but-absent intervening EA transition): each becomes an
+	// additive phase_gap missing_fields marker on the fed row, which is
+	// forced partial while never overwriting the trajectory dimension.
+	phaseGaps []string
 }
 
 // rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
@@ -376,18 +622,26 @@ func newLifeEvidence() *lifeEvidence {
 // non-empty contradiction description: the row(s) fed by this evidence set
 // must fail closed instead of projecting a trajectory nobody recorded.
 // Contributions from fully-unqualified legacy events (no recorded cluster
-// or namespace) mark the evidence legacy-tainted so multi-cluster rows can
-// carry the explicit provenance-uncertainty marker (review R1 on D6).
-func buildLifecycleEvidence(events []ExecutionChainEvent) (*lifeEvidence, string) {
+// or namespace) mark the evidence legacy-tainted, and contributions from
+// events matching more than one group (I1) mark it ambiguous-tainted, so
+// multi-cluster rows can carry the explicit provenance-uncertainty marker
+// (review R1 on D6). skipEAPhaseTransitions (I2) suppresses the EA
+// transition chain discipline entirely — used for marker-only rows whose
+// qualified lifecycle evidence spans multiple cluster/namespace identities,
+// where one folded EA state would mix identities and cross-identity
+// transitions would read as contradictions.
+func buildLifecycleEvidence(events []lifecycleEvidenceEvent, skipEAPhaseTransitions bool) (*lifeEvidence, string) {
 	ev := newLifeEvidence()
 
-	for _, event := range events {
+	for _, associated := range events {
+		event := associated.event
 		legacy := event.ClusterID == "" && event.Namespace == ""
+		ambiguous := associated.ambiguous
 		switch {
 		case event.RO != nil:
-			applyROEvent(ev, event.RO, event.EventType, legacy)
+			applyROEvent(ev, event.RO, event.EventType, legacy, ambiguous)
 		case event.EM != nil:
-			if contradiction := applyEMEvent(ev, event.EM, event.EventType, legacy); contradiction != "" {
+			if contradiction := applyEMEvent(ev, event.EM, event.EventType, legacy, ambiguous, skipEAPhaseTransitions); contradiction != "" {
 				return ev, contradiction
 			}
 		}
@@ -395,7 +649,7 @@ func buildLifecycleEvidence(events []ExecutionChainEvent) (*lifeEvidence, string
 	return ev, ""
 }
 
-func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string, legacy bool) {
+func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string, legacy, ambiguous bool) {
 	wrote := false
 	if isROLifecycleEvent(eventType) {
 		ev.rr.lifecycleSeen = true
@@ -416,9 +670,7 @@ func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPa
 			wrote = true
 		}
 	}
-	if legacy && wrote {
-		ev.legacyTainted = true
-	}
+	markProvenanceContribution(ev, legacy, ambiguous, wrote)
 }
 
 // isROLifecycleEvent reports whether the event type belongs to the
@@ -446,16 +698,23 @@ func isTerminalEAPhase(phase string) bool {
 }
 
 // applyEAPhaseTransition validates and folds one effectiveness.phase.
-// transitioned payload (D1 f2/f3, #4905414509, + review-round-1 MAJOR): the
-// same contradiction discipline the WFE trajectory enforces — including its
-// terminal rule. No recorded EA phase yet means any first-visible
-// transition with a non-terminal predecessor is accepted (an honest
-// late-window entry — its predecessor lives outside the read window); the
-// chain fails closed when (a) a transition arrives after the EA already
-// reached a terminal phase (Completed/Failed/Cancelled), or (b) a
+// transitioned payload (D1 f2/f3, #4905414509, + review-round-1 MAJOR, +
+// H1 #4906316300): the same three-way classification the WFE trajectory
+// enforces — including its terminal rule. No recorded EA phase yet means
+// any first-visible transition with a non-terminal predecessor is accepted
+// (an honest late-window entry — its predecessor lives outside the read
+// window); the chain fails closed when (a) a transition arrives after the
+// EA already reached a terminal phase (Completed/Failed/Cancelled), (b) a
 // first-visible transition claims a TERMINAL predecessor — an
 // out-of-terminal transition (e.g. Completed→Assessing) never has a legal
-// producer, inside or outside the window. Returns a non-empty contradiction
+// producer, inside or outside the window, or (c) a previous_phase mismatch
+// is IMPOSSIBLE: no legal path from the recorded phase to the claimed
+// previous through the EA CRD graph, or a fabricated claimed edge (H1
+// class 1). A mismatch with a legal path AND a legal claimed edge is an
+// explainable discontinuity (H1 class 2, #4906316300: a dropped
+// intervening transition): the event folds, the gap is collected on the
+// evidence (ev.phaseGaps — additive phase_gap markers + forced-partial
+// row, never a destroyed one). Returns a non-empty contradiction
 // description on failure.
 func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) string {
 	if ev.ea.phase != "" && isTerminalEAPhase(ev.ea.phase) {
@@ -467,8 +726,15 @@ func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessm
 	}
 	if p.PreviousPhase.IsSet() && ev.ea.phase != "" &&
 		string(p.PreviousPhase.Value) != ev.ea.phase {
-		return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
-			" does not match the recorded EA phase " + ev.ea.phase
+		newPhase := ""
+		if p.Phase.IsSet() {
+			newPhase = string(p.Phase.Value)
+		}
+		contradiction, gap := classifyEAPreviousMismatch(ev.ea.phase, string(p.PreviousPhase.Value), newPhase)
+		if contradiction != "" {
+			return contradiction
+		}
+		ev.phaseGaps = append(ev.phaseGaps, gap)
 	}
 	if p.Phase.IsSet() {
 		ev.ea.phase = string(p.Phase.Value)
@@ -484,44 +750,61 @@ func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessm
 	return ""
 }
 
-func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy bool) string {
+func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy, ambiguous bool, skipEAPhaseTransitions bool) string {
 	switch eventType {
 	case evtEMPhaseTransitioned:
+		// I2 multi-identity marker rows skip the EA transition chain: one
+		// folded EA state cannot represent several identities, and the
+		// EA-derived dimensions are withheld (attachLifecycleEvidence) —
+		// so there is nothing to validate and nothing to taint here.
+		if skipEAPhaseTransitions {
+			return ""
+		}
 		if contradiction := applyEAPhaseTransition(ev, p); contradiction != "" {
 			return contradiction
 		}
-		markLegacyContribution(ev, legacy, p.Phase.IsSet() || p.CompletedAt.IsSet())
+		markProvenanceContribution(ev, legacy, ambiguous, p.Phase.IsSet() || p.CompletedAt.IsSet())
 	case evtEMAssessmentCompleted:
 		applyAssessmentCompleted(ev, p)
-		markLegacyContribution(ev, legacy,
+		markProvenanceContribution(ev, legacy, ambiguous,
 			p.Reason.IsSet() || p.CompletedAt.IsSet() || p.SignalName.IsSet())
 	case evtEMAssessmentScheduled:
 		if p.ValidityDeadline.IsSet() {
 			ev.ea.validityUntil = p.ValidityDeadline.Value
 			ev.ea.validitySet = true
-			markLegacyContribution(ev, legacy, true)
+			markProvenanceContribution(ev, legacy, ambiguous, true)
 		}
 	case evtEMHashComputed:
 		wrote := p.PreRemediationSpecHash.IsSet() || p.PostRemediationSpecHash.IsSet() || p.HashMatch.IsSet()
 		if wrote {
 			ev.hash = foldHashEvent(ev.hash, p)
-			markLegacyContribution(ev, legacy, true)
+			markProvenanceContribution(ev, legacy, ambiguous, true)
 		}
 	case evtEMHealthAssessed, evtEMAlertAssessed, evtEMMetricsAssessed:
 		// A component event always creates (or overwrites) a component
 		// entry, so it always contributes.
 		foldComponentEvent(ev, p, eventType)
-		markLegacyContribution(ev, legacy, true)
+		markProvenanceContribution(ev, legacy, ambiguous, true)
 	}
 	return ""
 }
 
-// markLegacyContribution taints the evidence set when a contribution came
-// from a fully-unqualified legacy event (review R1 on D6, #4905414516):
-// on a multi-cluster chain the value cannot be attributed to THIS cluster.
-func markLegacyContribution(ev *lifeEvidence, legacy, wrote bool) {
-	if legacy && wrote {
+// markProvenanceContribution taints the evidence set when a contribution
+// came from an event whose attribution is ambiguous (review R1 on D6,
+// #4905414516 + I1 #4906316296): a fully-unqualified legacy event (no
+// recorded cluster or namespace — the wildcard narrow case) legacy-taints;
+// an event matching more than one execution group in the chain
+// ambiguous-taints. On a multi-execution chain such values cannot be
+// attributed to THIS execution.
+func markProvenanceContribution(ev *lifeEvidence, legacy, ambiguous, wrote bool) {
+	if !wrote {
+		return
+	}
+	if legacy {
 		ev.legacyTainted = true
+	}
+	if ambiguous {
+		ev.ambiguousTainted = true
 	}
 }
 
@@ -691,10 +974,16 @@ func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []Exe
 // buildMarkerOnlyRow produces the honest single row for a correlation that
 // has lifecycle evidence but no WorkflowExecution events at all: identity
 // dimensions are marked missing rather than fabricated (CC7.2). A
-// contradictory EA transition chain fails the row closed (D1 f2/f3).
+// contradictory EA transition chain fails the row closed (D1 f2/f3). When
+// the qualified lifecycle evidence spans multiple cluster/namespace
+// identities (I2, #4906316292), the EA-derived dimensions are withheld
+// with the multi-identity reason instead of published as one identity's
+// state. Single-identity marker rows inherit H1's degradation: any
+// explainable EA gap collected during folding lands as an additive
+// phase_gap marker on this partial row.
 func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.ExecutionHistoryProjection {
 	lifecycle, observedAt := ctx.lifecycle, ctx.observedAt
-	existenceUncertain, eaContradiction := ctx.existenceUncertain, ctx.eaContradiction
+	existenceUncertain, eaContradiction, eaWithheld := ctx.existenceUncertain, ctx.eaContradiction, ctx.eaWithheld
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
@@ -710,7 +999,13 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 
 	missing := &row.MissingFields
 	addMissing(missing, missingDimExecutionName, pairNoWFEStarted.qualified(existenceUncertain))
-	attachLifecycleEvidence(&row, lifecycle, missing, "", existenceUncertain)
+	if !eaWithheld {
+		// H1 class-2 gaps name the missing intervening EA transition(s);
+		// multi-identity rows withhold the EA dims entirely instead (no
+		// gap-marker interplay — I2).
+		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
+	}
+	attachLifecycleEvidence(&row, lifecycle, missing, "", eaWithholdReason(eaWithheld), existenceUncertain)
 	appendAbsentByDesign(missing)
 	return row
 }
@@ -723,11 +1018,35 @@ type rowBuildContext struct {
 	observedAt         time.Time
 	existenceUncertain bool
 	eaContradiction    string
+	// eaWithheld reports that the marker row's qualified lifecycle evidence
+	// spans multiple cluster/namespace identities (I2, #4906316292): the
+	// EA-derived dimensions are withheld with the multi-identity reason.
+	eaWithheld bool
 	// multiGroup reports that the chain carries more than one execution:
-	// only then can a fully-unqualified legacy evidence event be ambiguous
-	// across same-name executions, so only then does its taint mark the
-	// row (review R1 on D6, #4905414516).
+	// only then can an ambiguous (I1) or fully-unqualified legacy evidence
+	// event be unattributable across same-name executions, so only then
+	// does its taint mark the row (review R1 on D6, #4905414516).
 	multiGroup bool
+}
+
+// eaWithholdReason picks the I2 multi-identity withhold reason for the
+// EA-derived marker dimensions, or none.
+func eaWithholdReason(eaWithheld bool) string {
+	if eaWithheld {
+		return reasonMultiIdentityEvidence
+	}
+	return ""
+}
+
+// applyPhaseGapMarkers adds one additive phase_gap marker per collected H1
+// class-2 explainable-discontinuity reason (H1, #4906316300/6305). The
+// markers make the row partial via the shared missing-fields completeness
+// rule; the trajectory/EA-phase dimensions themselves are never
+// overwritten (the row keeps its reconstructed state, with the gap named).
+func applyPhaseGapMarkers(missing *[]ogenclient.ExecutionHistoryMissingField, gaps []string) {
+	for _, gap := range gaps {
+		addMissing(missing, missingDimPhaseGap, gap)
+	}
 }
 
 // buildExecutionRow reconstructs one execution's trajectory and merges the
@@ -747,32 +1066,17 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	}
 	missing := &row.MissingFields
 
-	// Derive identity from all WFE events of the group; first recorded value
-	// wins (execution identity is created once and is immutable).
-	for _, event := range group.events {
-		p := event.WFE
-		if !row.ExecutionName.IsSet() && p.ExecutionName != "" {
-			row.ExecutionName = ogenclient.NewOptString(p.ExecutionName)
-		}
-		if !row.Namespace.IsSet() && event.Namespace != "" {
-			row.Namespace = ogenclient.NewOptString(event.Namespace)
-		}
-		if !row.ClusterID.IsSet() && event.ClusterID != "" {
-			row.ClusterID = ogenclient.NewOptString(event.ClusterID)
-		}
-		if !row.CreatedAt.IsSet() && p.CreatedAt.IsSet() {
-			row.CreatedAt = p.CreatedAt
-		}
-	}
+	deriveExecutionIdentity(&row, group.events)
 	applySelectionIdentity(&row, group.events)
 	applySelectionIdentity(&row, identityEvents)
 
-	// Reconstruct the phase trajectory; a contradictory chain fails the row
-	// closed before any state is published. A contradictory EA transition
-	// chain in the row's evidence set fails the row closed too (D1 f2/f3,
-	// #4905414509) — the trajectory-contradiction detail wins when both are
-	// contradictory.
-	entries, contradiction := reconstructTrajectory(group.events)
+	// Reconstruct the phase trajectory; a contradictory (class-1) chain
+	// fails the row closed before any state is published, while H1 class-2
+	// explainable gaps degrade the row with additive phase_gap markers. A
+	// contradictory EA transition chain in the row's evidence set fails
+	// the row closed too (D1 f2/f3, #4905414509) — the
+	// trajectory-contradiction detail wins when both are contradictory.
+	entries, contradiction, trajectoryGaps := reconstructTrajectory(group.events)
 	if contradiction == "" {
 		contradiction = eaContradiction
 	}
@@ -792,18 +1096,61 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	}
 	row.PhaseHistory = entries
 
+	// H1 class-2 degradation: every explainable discontinuity — in the WFE
+	// trajectory or the evidence set's EA chain — lands as an additive
+	// phase_gap marker; missing_fields non-empty forces partial via the
+	// shared completeness rule. Never overwrite the phase_trajectory
+	// dimension (the trajectory IS present, with the gap named).
+	applyPhaseGapMarkers(missing, trajectoryGaps)
+	applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
+
 	applyTerminalEvidence(&row, group.events, missing, existenceUncertain)
-	if multiGroup && lifecycle.legacyTainted {
-		// Review R1 on D6: the row's evidence set mixed qualified provenance
-		// with at least one fully-unqualified legacy contribution — on a
-		// multi-cluster chain that value may belong to another cluster's
-		// same-name execution. The uncertainty is explicit (and the row can
-		// never be complete while it stands).
-		addMissing(missing, missingDimVerificationProvenance, reasonLegacyUnqualifiedEvidence)
-	}
-	attachLifecycleEvidence(&row, lifecycle, missing, "", existenceUncertain)
+	applyProvenanceTaintMarker(missing, lifecycle, multiGroup)
+	attachLifecycleEvidence(&row, lifecycle, missing, "", "", existenceUncertain)
 	appendAbsentByDesign(missing)
 	return row
+}
+
+// deriveExecutionIdentity derives the execution identity dimensions from
+// all WFE events of the group; first recorded value wins (execution
+// identity is created once and is immutable).
+func deriveExecutionIdentity(row *ogenclient.ExecutionHistoryProjection, events []ExecutionChainEvent) {
+	for _, event := range events {
+		p := event.WFE
+		if !row.ExecutionName.IsSet() && p.ExecutionName != "" {
+			row.ExecutionName = ogenclient.NewOptString(p.ExecutionName)
+		}
+		if !row.Namespace.IsSet() && event.Namespace != "" {
+			row.Namespace = ogenclient.NewOptString(event.Namespace)
+		}
+		if !row.ClusterID.IsSet() && event.ClusterID != "" {
+			row.ClusterID = ogenclient.NewOptString(event.ClusterID)
+		}
+		if !row.CreatedAt.IsSet() && p.CreatedAt.IsSet() {
+			row.CreatedAt = p.CreatedAt
+		}
+	}
+}
+
+// applyProvenanceTaintMarker publishes the explicit provenance-uncertainty
+// marker for multi-execution rows whose evidence set mixed qualified
+// provenance with at least one unattributable contribution (review R1 on
+// D6, #4905414516 + I1, #4906316296): a fully-unqualified legacy event
+// (wildcard narrow case) or an event matching more than one group in the
+// chain. Only multi-group chains can be tainted (single-group gate
+// unchanged — UT-001's world).
+func applyProvenanceTaintMarker(missing *[]ogenclient.ExecutionHistoryMissingField, lifecycle *lifeEvidence, multiGroup bool) {
+	if !multiGroup || (!lifecycle.legacyTainted && !lifecycle.ambiguousTainted) {
+		return
+	}
+	// The row's evidence may carry another execution's same-name value. The
+	// uncertainty is explicit (and the row can never be complete while it
+	// stands).
+	reason := reasonLegacyUnqualifiedEvidence
+	if !lifecycle.legacyTainted {
+		reason = reasonMultiMatchEvidence
+	}
+	addMissing(missing, missingDimVerificationProvenance, reason)
 }
 
 // failRowClosed publishes the explicit per-row error state for a
@@ -820,7 +1167,7 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 	missing := &row.MissingFields
 	addMissing(missing, missingDimPhaseTraj, contradiction)
 	addMissing(missing, missingDimFailure, contradiction)
-	attachLifecycleEvidence(row, lifecycle, missing, contradiction, existenceUncertain)
+	attachLifecycleEvidence(row, lifecycle, missing, contradiction, "", existenceUncertain)
 	appendAbsentByDesign(missing)
 }
 
@@ -845,60 +1192,96 @@ func applySelectionIdentity(row *ogenclient.ExecutionHistoryProjection, events [
 	}
 }
 
+// trajectoryFold is the mutable replay state of reconstructTrajectory
+// (extracted to keep the replayer under the cognitive-complexity budget).
+type trajectoryFold struct {
+	entries  []ogenclient.ExecutionHistoryPhaseEntry
+	gaps     []string
+	latest   string
+	terminal bool
+}
+
+// foldTransition folds one phase.transitioned event: the H1 three-way
+// continuity classification, then the entry append, the latest-phase
+// update and the D2 terminal mark. Returns a non-empty contradiction for
+// class-1 failures.
+func (f *trajectoryFold) foldTransition(p *ogenclient.WorkflowExecutionAuditPayload, at time.Time) string {
+	if f.terminal {
+		return "phase transition recorded after a terminal workflow event"
+	}
+	contradiction, gap := checkTransitionContinuity(p, f.latest)
+	if contradiction != "" {
+		return contradiction
+	}
+	if gap != "" {
+		f.gaps = append(f.gaps, gap)
+	}
+	f.entries = append(f.entries, buildPhaseTrajectoryEntry(p, at))
+	f.latest = string(p.Phase)
+	// D2 (#4905414523): Cancelled is a terminal state. Applying a
+	// Cancelled transition marks the trajectory terminal, so a later
+	// workflow.started fails the row closed instead of flipping the
+	// phase back to Running (a fabricated resurrection).
+	if p.Phase == ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled {
+		f.terminal = true
+	}
+	return ""
+}
+
+// foldTerminalEvent folds one terminal workflow.completed/failed event.
+// Returns a non-empty contradiction when a terminal was already recorded.
+func (f *trajectoryFold) foldTerminalEvent(p *ogenclient.WorkflowExecutionAuditPayload, at time.Time) string {
+	if f.terminal {
+		return "more than one terminal workflow event recorded"
+	}
+	f.entries = append(f.entries, ogenclient.ExecutionHistoryPhaseEntry{
+		Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
+		Timestamp: at,
+	})
+	f.latest = string(p.Phase)
+	f.terminal = true
+	return ""
+}
+
 // reconstructTrajectory replays the execution's WFE phase-bearing events in
-// order and returns the trajectory entries. Contradictions (second terminal
-// event, any event after a terminal, transition whose recorded previous_phase
-// disagrees with known state) return a non-empty contradiction description.
-func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.ExecutionHistoryPhaseEntry, string) {
-	entries := make([]ogenclient.ExecutionHistoryPhaseEntry, 0, 4)
-	latest := ""
-	terminal := false
+// order and returns the trajectory entries. Class-1 contradictions (second
+// terminal event, any event after a terminal, impossible previous_phase
+// mismatch — H1) return a non-empty contradiction description; class-2
+// explainable mismatches (H1, #4906316305: a legal-but-absent intervening
+// transition, e.g. the production start-then-cancel shape where started
+// records Pending and the cancel commit claims previous=Running) are
+// returned as gap reasons instead — the event folds and the row degrades
+// to partial with an explicit phase_gap marker.
+func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.ExecutionHistoryPhaseEntry, string, []string) {
+	fold := trajectoryFold{entries: make([]ogenclient.ExecutionHistoryPhaseEntry, 0, 4)}
 
 	for _, event := range events {
 		p := event.WFE
 
 		switch event.EventType {
 		case evtWFExecutionStarted, evtWFStarted:
-			if terminal {
-				return entries, "workflow started event recorded after a terminal workflow event"
+			if fold.terminal {
+				return fold.entries, "workflow started event recorded after a terminal workflow event", fold.gaps
 			}
-			entries = append(entries, ogenclient.ExecutionHistoryPhaseEntry{
+			fold.entries = append(fold.entries, ogenclient.ExecutionHistoryPhaseEntry{
 				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
 				Timestamp: event.Timestamp,
 			})
-			latest = string(p.Phase)
+			fold.latest = string(p.Phase)
 
 		case evtWFPhaseTransitioned:
-			if terminal {
-				return entries, "phase transition recorded after a terminal workflow event"
-			}
-			if mismatch := checkTransitionContinuity(p, latest); mismatch != "" {
-				return entries, mismatch
-			}
-			entries = append(entries, buildPhaseTrajectoryEntry(p, event.Timestamp))
-			latest = string(p.Phase)
-			// D2 (#4905414523): Cancelled is a terminal state. Applying a
-			// Cancelled transition marks the trajectory terminal, so a later
-			// workflow.started fails the row closed instead of flipping the
-			// phase back to Running (a fabricated resurrection).
-			if p.Phase == ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled {
-				terminal = true
+			if contradiction := fold.foldTransition(p, event.Timestamp); contradiction != "" {
+				return fold.entries, contradiction, fold.gaps
 			}
 
 		case evtWFCompleted, evtWFFailed:
-			if terminal {
-				return entries, "more than one terminal workflow event recorded"
+			if contradiction := fold.foldTerminalEvent(p, event.Timestamp); contradiction != "" {
+				return fold.entries, contradiction, fold.gaps
 			}
-			entries = append(entries, ogenclient.ExecutionHistoryPhaseEntry{
-				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
-				Timestamp: event.Timestamp,
-			})
-			latest = string(p.Phase)
-			terminal = true
 		}
 	}
 
-	return entries, ""
+	return fold.entries, "", fold.gaps
 }
 
 // buildPhaseTrajectoryEntry builds one trajectory entry from a
@@ -916,18 +1299,25 @@ func buildPhaseTrajectoryEntry(p *ogenclient.WorkflowExecutionAuditPayload, at t
 	return entry
 }
 
-// checkTransitionContinuity verifies that a phase.transitioned event's
-// recorded previous_phase agrees with the known latest phase, returning a
-// contradiction description when it does not.
-func checkTransitionContinuity(p *ogenclient.WorkflowExecutionAuditPayload, latest string) string {
+// checkTransitionContinuity classifies a phase.transitioned event's recorded
+// previous_phase against the known latest phase (H1, #4906316305): an exact
+// match is never graph-validated (the CRD graph only arbitrates MISMATCHES
+// — an exact-match pair was recorded by a real producer commit and the
+// aborted Cancelling→Running control pins that discipline); a mismatch is
+// either impossible (contradiction — no legal path from the recorded phase
+// to the claimed previous, or a fabricated claimed edge) or an explainable
+// discontinuity (gap reason — a legal intervening transition absent from
+// the audit trail, e.g. production start-then-cancel: started records
+// Pending, the cancel commit claims previous=Running with no bridging
+// audit because the Running transition is a K8s-event breadcrumb only).
+func checkTransitionContinuity(p *ogenclient.WorkflowExecutionAuditPayload, latest string) (contradiction, gap string) {
 	if !p.PreviousPhase.IsSet() || latest == "" {
-		return ""
+		return "", ""
 	}
 	if string(p.PreviousPhase.Value) == latest {
-		return ""
+		return "", ""
 	}
-	return "recorded previous_phase " + string(p.PreviousPhase.Value) +
-		" does not match the known latest phase " + latest
+	return classifyWFEPreviousMismatch(latest, string(p.PreviousPhase.Value), string(p.Phase))
 }
 
 // applyTerminalEvidence copies the recorded terminal timing and failure
@@ -1024,16 +1414,23 @@ func buildFailure(p *ogenclient.WorkflowExecutionAuditPayload) ogenclient.Execut
 // attachLifecycleEvidence merges the correlation-level verification evidence
 // into the row, turning each absent dimension into an explicit missing_fields
 // marker. When withholdReason is non-empty (contradictory row), the evidence
-// is withheld and every dimension is marked with that reason.
-func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string, existenceUncertain bool) {
+// is withheld and every dimension is marked with that reason. When
+// eaWithholdReason is non-empty (I2 multi-identity marker row), only the
+// EA-derived dimensions are withheld with that reason — the RO application
+// evidence still attaches.
+func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason, eaWithholdReason string, existenceUncertain bool) {
 	verification := ogenclient.ExecutionHistoryVerification{}
 	anySet := false
+	eaReason := withholdReason
+	if eaReason == "" {
+		eaReason = eaWithholdReason
+	}
 
-	anySet = attachEAEvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
-	anySet = attachComponentEvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
-	anySet = attachHashEvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
+	anySet = attachEAEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
+	anySet = attachComponentEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
+	anySet = attachHashEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 	anySet = attachRREvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
-	anySet = attachSignalEvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
+	anySet = attachSignalEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 
 	if anySet {
 		row.Verification = ogenclient.NewOptExecutionHistoryVerification(verification)
