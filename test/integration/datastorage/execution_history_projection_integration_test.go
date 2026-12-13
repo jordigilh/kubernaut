@@ -39,6 +39,7 @@ limitations under the License.
 //	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
 //	IT-DS-2833-080 corrupt event_data flows through the skip path to honest rows (R2)
 //	IT-DS-2833-090 identity-bearing zero-time cursor pages without a 400 (R3)
+//	IT-DS-2833-100 fleet: two clusters sharing RR+WFE names return two rows; correlation+cluster filters one (CR D5/D6)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -714,7 +715,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 			// A timed row sorts first; marker-only chains have zero recorded
 			// execution times and sort last — the page boundary can fall on
-			// them, and the minted cursor must remain decodable.
+			// them, and the minted cursor must remain decodable. CR-D6
+			// (#4905414516): the cursor identity now carries the composite
+			// (cluster, namespace, executionName) key; marker rows record no
+			// cluster/execution identity, so their zero-time key still
+			// separates by correlation alone.
 			timed := newLifecycle()
 			seedFullChain(timed, executionName(timed, ""), now.Add(-10*time.Minute))
 
@@ -854,8 +859,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// the tracked identity row is guaranteed NOT to be the last row
 			// (R4 Major: with the identity row last, pageExecutionHistoryRows
 			// never mints its cursor and the regression guard was vacuous —
-			// the reviewer mutation-proved it). All seeds share namespace
-			// "prod"; the zero-time tie-break is execution name, so
+			// the reviewer mutation-proved it). CR-D6 (#4905414516): the
+			// zero-time tie-break is now the composite key (cluster, then
+			// namespace, then execution name); all seeds share cluster
+			// "cluster-a" and namespace "prod", so the deterministic
+			// execution names remain the operative tie-break —
 			// "...-aaa-ident" sorts before "...-zzz-trailing".
 			identityOnly := newLifecycle()
 			identityExecName := "wfe-2833-90-aaa-ident"
@@ -920,5 +928,65 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 			Expect(servedIdentityRow).To(Equal(1), "the identity-bearing zero-time row must be reachable exactly once via its own cursor")
 			Expect(servedTrailingRow).To(Equal(1), "the trailing zero-time row must also be served exactly once (cursor path exercised past the identity row)")
+		})
+
+		It("IT-DS-2833-100 [BR-AUDIT-005, CC7.2, CR-D5/D6]: fleet — two clusters sharing RR+WFE names return two independent rows; correlation+cluster scopes to one", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// ONE correlation whose remediation ran on TWO clusters with the
+			// SAME WFE name (fleet shape, #4905414516): the composite
+			// (cluster, namespace, executionName) identity keys two rows;
+			// under the execution-name-only grouping this seed was ONE
+			// merged, contradictory chain.
+			lc := newLifecycle()
+			const fleetExecName = "wfe-2833-fleet-same-name"
+			seedFullChain(lc, fleetExecName, now.Add(-10*time.Minute))
+
+			onClusterB := lc
+			onClusterB.clusterID = "cluster-b"
+			seedFullChain(onClusterB, fleetExecName, now.Add(-9*time.Minute))
+
+			By("Correlation mode: both cluster copies appear as two independent, error-free rows")
+			resp := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+
+			ownedRows := []ogenclient.ExecutionHistoryProjection{}
+			for _, row := range body.Rows {
+				if row.CorrelationID == lc.correlationID {
+					ownedRows = append(ownedRows, row)
+				}
+			}
+			Expect(ownedRows).To(HaveLen(2), "two clusters x same execution name = two rows")
+			byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+			for _, row := range ownedRows {
+				Expect(row.Error.IsSet()).To(BeFalse(), "distinct clusters are distinct executions, never one contradictory chain")
+				Expect(row.ExecutionName.Value).To(Equal(fleetExecName))
+				Expect(string(row.LatestPhase.Value)).To(Equal("Completed"))
+				byCluster[row.ClusterID.Value] = row
+			}
+			Expect(byCluster).To(HaveLen(2))
+			Expect(byCluster).To(HaveKey("cluster-a"))
+			Expect(byCluster).To(HaveKey("cluster-b"))
+
+			By("CR-D5: correlation mode applies the clusterId predicate — exact+cluster scopes to the one copy")
+			scoped := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID + "&clusterId=cluster-b")
+			defer scoped.Body.Close()
+			Expect(scoped.StatusCode).To(Equal(http.StatusOK))
+
+			var scopedBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(scoped.Body).Decode(&scopedBody)).To(Succeed())
+			scopedOwned := []ogenclient.ExecutionHistoryProjection{}
+			for _, row := range scopedBody.Rows {
+				if row.CorrelationID == lc.correlationID {
+					scopedOwned = append(scopedOwned, row)
+				}
+			}
+			Expect(scopedOwned).To(HaveLen(1), "the clusterId predicate filters the same-name cluster-a copy out")
+			Expect(scopedOwned[0].ClusterID.Value).To(Equal("cluster-b"))
 		})
 	})

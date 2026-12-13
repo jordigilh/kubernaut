@@ -76,13 +76,16 @@ type executionHistoryRequest struct {
 
 // executionHistoryCursor is the decoded opaque pagination cursor: the sort
 // key of the last row served on the previous page (rows are ordered newest
-// first by recorded execution time, tie-broken by namespace, execution name,
-// then correlation id — the correlation tie-break separates zero-time marker
-// rows that share no other key). Marker rows have no recorded execution time
-// (zero key); the zero flag marks such cursors as server-minted so decode
-// can still reject garbage (#2833 round 1 Major 3).
+// first by recorded execution time, tie-broken by cluster id, namespace,
+// execution name, then correlation id — the composite identity tie-break
+// separates fleet clusters sharing the same RR+WFE names, D6 #4905414516;
+// the correlation tie-break separates zero-time marker rows that share no
+// other key). Marker rows have no recorded execution time (zero key); the
+// zero flag marks such cursors as server-minted so decode can still reject
+// garbage (#2833 round 1 Major 3).
 type executionHistoryCursor struct {
 	Time         time.Time `json:"t"`
+	ClusterID    string    `json:"cl,omitempty"`
 	Namespace    string    `json:"n"`
 	ExecutionKey string    `json:"e"`
 	Correlation  string    `json:"c"`
@@ -127,6 +130,9 @@ func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 // with different monotonic/location internals (#2833 R2 Finding 5).
 func cursorKeysEqual(a, b executionHistoryCursor) bool {
 	if !a.Time.Equal(b.Time) {
+		return false
+	}
+	if a.ClusterID != b.ClusterID {
 		return false
 	}
 	if a.Namespace != b.Namespace || a.ExecutionKey != b.ExecutionKey || a.Correlation != b.Correlation {
@@ -273,12 +279,15 @@ func (h *Handler) projectExecutionRows(chains map[string]reconstruction.Executio
 // executionHistorySortKey derives the deterministic sort key of a row from
 // the row's own recorded data: the earliest recorded execution time
 // (created_at, then started_at, then the first phase-trajectory entry),
-// falling back to the zero time. Tie-break on namespace, execution name,
-// then correlation id (zero-time marker rows differ only by correlation).
-// Zero flags on both minted cursors and built keys so decoded cursors
-// compare equal to the row keys they were minted from.
+// falling back to the zero time. Tie-break on the row's composite identity
+// (cluster id, namespace, execution name — D6, #4905414516: same-name
+// executions on different fleet clusters are distinct rows), then
+// correlation id (zero-time marker rows differ only by correlation). Zero
+// flags on both minted cursors and built keys so decoded cursors compare
+// equal to the row keys they were minted from.
 func executionHistorySortKey(row ogenclient.ExecutionHistoryProjection) executionHistoryCursor {
 	key := executionHistoryCursor{
+		ClusterID:    row.ClusterID.Value,
 		Namespace:    row.Namespace.Value,
 		ExecutionKey: row.ExecutionName.Value,
 		Correlation:  row.CorrelationID,
@@ -297,10 +306,14 @@ func executionHistorySortKey(row ogenclient.ExecutionHistoryProjection) executio
 
 // rowSortLess implements the newest-first ordering used both for the page
 // and for opaque-cursor resumption. Zero-time rows (no recorded execution
-// time) sort last; ties break on namespace, execution name, then correlation.
+// time) sort last; ties break on cluster id, namespace, execution name, then
+// correlation.
 func rowSortLess(a, b executionHistoryCursor) bool {
 	if !a.Time.Equal(b.Time) {
 		return a.Time.After(b.Time)
+	}
+	if a.ClusterID != b.ClusterID {
+		return a.ClusterID < b.ClusterID
 	}
 	if a.Namespace != b.Namespace {
 		return a.Namespace < b.Namespace

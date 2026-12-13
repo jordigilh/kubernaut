@@ -154,9 +154,12 @@ type ExecutionChainEvent struct {
 // BuildExecutionHistoryRows reconstructs sanitized execution-history
 // projection rows for one remediation lifecycle (correlation) from its audit
 // events. Events are processed in timestamp order; WFE events are grouped by
-// execution_name, and correlation-level RO/EM evidence (verification
-// dimensions) is shared by every row of the correlation. A correlation with
-// no WFE events still yields one honest marker row.
+// their composite identity (cluster, namespace, executionName — D6,
+// #4905414516), and correlation-level RO/EM evidence (verification
+// dimensions) associates to each execution by its recorded provenance, so
+// fleet clusters sharing the same RR+WFE names project as independent rows
+// carrying their own evidence. A correlation with no WFE events still yields
+// one honest marker row.
 //
 // Events that were present in the trail but failed strict decoding are
 // counted per type on chain.Skipped: every row of such a chain carries a
@@ -179,25 +182,64 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// be qualified so they never assert a false absence (AU-3, #2833 R2).
 	existenceUncertain := len(chain.Skipped) > 0 || chain.Truncated
 
-	lifecycle, eaContradiction := buildLifecycleEvidence(ordered)
-
 	groups, identityEvents := groupExecutionEvents(ordered)
+
 	if len(groups) == 0 {
+		// No execution identity anywhere: all correlation-level evidence
+		// belongs to the one honest marker row.
+		lifecycle, eaContradiction := buildLifecycleEvidence(ordered)
 		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt, existenceUncertain, eaContradiction)
 		applySelectionIdentity(&row, identityEvents)
 		applyUndecodableMarkers(&row, chain)
 		return []ogenclient.ExecutionHistoryProjection{row}
 	}
 
-	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(groups))
+	// Row and its group's sort key travel together so the newest-first
+	// order stays keyed on the composite group identity (D6).
+	type rowWithKey struct {
+		row  ogenclient.ExecutionHistoryProjection
+		key  executionKey
+		at   time.Time
+	}
+	keyed := make([]rowWithKey, 0, len(groups))
 	for _, group := range groups {
+		// Each execution's evidence set is its own (cluster, namespace)
+		// slice of the correlation's RO/EM events: the ev.ea singleton and
+		// the D1 f2/f3 EA-transition discipline apply inside the set, so a
+		// same-name request on another cluster neither pollutes this row's
+		// verification dimensions nor can contradict its EA chain.
+		lifecycle, eaContradiction := buildLifecycleEvidence(lifecycleEventsForGroup(ordered, group))
 		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain, eaContradiction)
 		applyUndecodableMarkers(&row, chain)
-		rows = append(rows, row)
+		keyed = append(keyed, rowWithKey{row: row, key: group.key, at: group.firstEventAt})
 	}
 
-	sortRowsNewestFirst(rows, groups)
+	sort.SliceStable(keyed, func(i, j int) bool {
+		return keyed[i].at.After(keyed[j].at)
+	})
+	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(keyed))
+	for _, entry := range keyed {
+		rows = append(rows, entry.row)
+	}
 	return rows
+}
+
+// lifecycleEventsForGroup selects the correlation-level RO/EM events that
+// associate with one execution group's composite identity (D6, #4905414516):
+// qualified events (recorded cluster and/or namespace) associate only with
+// their exact provenance; fully-unqualified events associate with every
+// group (legacy payloads whose identity was never recorded).
+func lifecycleEventsForGroup(events []ExecutionChainEvent, group executionGroup) []ExecutionChainEvent {
+	associated := make([]ExecutionChainEvent, 0, len(events))
+	for _, event := range events {
+		if event.RO == nil && event.EM == nil {
+			continue
+		}
+		if group.key.matches(event.ClusterID, event.Namespace) {
+			associated = append(associated, event)
+		}
+	}
+	return associated
 }
 
 // applyUndecodableMarkers pins the honesty contract for chains that had
@@ -462,26 +504,59 @@ func EMComponentForEventType(eventType string) string {
 	return ""
 }
 
+// executionKey is the composite execution identity of an execution group:
+// (cluster, namespace, executionName) — the same RR/WFE names may exist on
+// several fleet clusters, and events that differ in provenance can never
+// be one execution's chain (D6, #4905414516).
+type executionKey struct {
+	clusterID     string
+	namespace     string
+	executionName string
+}
+
+// wire is the deterministic map/buffer key form of the composite identity.
+func (k executionKey) wire() string {
+	return k.clusterID + "\x00" + k.namespace + "\x00" + k.executionName
+}
+
+// matches reports whether one correlation-level RO/EM evidence event
+// belongs to this execution's evidence set. A fully-unqualified evidence
+// event (no recorded cluster or namespace — legacy/pre-migration payloads)
+// associates with every group; a qualified event associates only with its
+// exact provenance (D6, #4905414516).
+func (k executionKey) matches(eventClusterID, eventNamespace string) bool {
+	if eventClusterID != "" && eventClusterID != k.clusterID {
+		return false
+	}
+	if eventNamespace != "" && eventNamespace != k.namespace {
+		return false
+	}
+	return true
+}
+
 // executionGroup is the set of WFE events belonging to one WorkflowExecution
-// (grouped by execution_name), plus the group's first event timestamp for
-// ordering.
+// (grouped by its composite identity), plus the group's first event
+// timestamp for ordering.
 type executionGroup struct {
-	name         string
+	key          executionKey
 	firstEventAt time.Time
 	events       []ExecutionChainEvent
 }
 
-// groupExecutionEvents partitions WFE family events by execution name,
-// preserving timestamp order inside each group, and returns the groups in
-// first-event order. The current producer sets ExecutionName on every WFE
-// payload — including workflowexecution.selection.completed
+// groupExecutionEvents partitions WFE family events by the composite
+// execution identity (cluster, namespace, executionName — D6, #4905414516:
+// two fleet clusters sharing the same RR+WFE names produce two independent
+// executions, never one merged and contradictory chain), preserving
+// timestamp order inside each group, and returns the groups in first-event
+// order. The current producer sets ExecutionName on every WFE payload —
+// including workflowexecution.selection.completed
 // (pkg/workflowexecution/audit/manager.go:348) — so production chains group
 // every WFE event. WFE events WITHOUT an execution name are returned
 // separately as identityEvents: a defensive path for corrupted or
 // pre-migration payloads whose workflow identity is still real signal (#2833
 // round 2 Finding 1).
 func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []ExecutionChainEvent) {
-	var order []string
+	var order []executionKey
 	var identityEvents []ExecutionChainEvent
 	groups := make(map[string]*executionGroup, 2)
 
@@ -489,23 +564,27 @@ func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []Exe
 		if event.WFE == nil {
 			continue
 		}
-		name := event.WFE.ExecutionName
-		if name == "" {
+		if event.WFE.ExecutionName == "" {
 			identityEvents = append(identityEvents, event)
 			continue
 		}
-		group, ok := groups[name]
+		key := executionKey{
+			clusterID:     event.ClusterID,
+			namespace:     event.Namespace,
+			executionName: event.WFE.ExecutionName,
+		}
+		group, ok := groups[key.wire()]
 		if !ok {
-			group = &executionGroup{name: name, firstEventAt: event.Timestamp}
-			groups[name] = group
-			order = append(order, name)
+			group = &executionGroup{key: key, firstEventAt: event.Timestamp}
+			groups[key.wire()] = group
+			order = append(order, key)
 		}
 		group.events = append(group.events, event)
 	}
 
 	result := make([]executionGroup, 0, len(order))
-	for _, name := range order {
-		result = append(result, *groups[name])
+	for _, key := range order {
+		result = append(result, *groups[key.wire()])
 	}
 	return result, identityEvents
 }
@@ -986,28 +1065,5 @@ func addMissing(missing *[]ogenclient.ExecutionHistoryMissingField, dimension, r
 	*missing = append(*missing, ogenclient.ExecutionHistoryMissingField{
 		Dimension: dimension,
 		Reason:    reason,
-	})
-}
-
-// sortRowsNewestFirst orders rows by their execution group's first event
-// timestamp, descending, so pagination is deterministic.
-func sortRowsNewestFirst(rows []ogenclient.ExecutionHistoryProjection, groups []executionGroup) {
-	firstByExec := make(map[string]time.Time, len(groups))
-	for _, group := range groups {
-		firstByExec[group.name] = group.firstEventAt
-	}
-	sort.SliceStable(rows, func(i, j int) bool {
-		ti, oki := firstByExec[rows[i].ExecutionName.Value]
-		tj, okj := firstByExec[rows[j].ExecutionName.Value]
-		switch {
-		case oki && okj:
-			return ti.After(tj)
-		case oki && !okj:
-			return true
-		case !oki && okj:
-			return false
-		default:
-			return false
-		}
 	})
 }

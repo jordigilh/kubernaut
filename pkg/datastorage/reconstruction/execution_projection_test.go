@@ -41,6 +41,9 @@ limitations under the License.
 //	UT-DS-2833-016 first-visible late-window EA transition is accepted (honest late entry) [CR D1-f2/f3]
 //	UT-DS-2833-017 a Cancelled transition marks the trajectory terminal: a later workflow.started fails the row closed [CRITICAL, CR D2]
 //	UT-DS-2833-018 the transition-into-Cancelled payload folds recorded started_at/completed_at, never an invented duration or failure [CR D3]
+//	UT-DS-2833-019 a payload that decodes but fails Validate() routes the skip-and-count path [CR D4, internal]
+//	UT-DS-2833-020 correlation mode applies the clusterId predicate with aligned binds [CR D5, internal]
+//	UT-DS-2833-021 two fleet clusters sharing RR+WFE names project as two independent rows with their own evidence [CRITICAL, CR D6]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -850,5 +853,91 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		By("No duration or failure classification is invented for a cancellation")
 		Expect(row.Duration.IsSet()).To(BeFalse())
 		Expect(row.Failure.IsSet()).To(BeFalse(), "cancellation is not a failure; no event recorded one")
+	})
+
+	It("UT-DS-2833-021 [BR-AUDIT-005, CC7.2, CR-D6]: two fleet clusters sharing the same RR+WFE names project as two independent rows with their own evidence", func() {
+		// Fleet shape (#4905414516): the same remediation runs on two
+		// clusters, so the same correlation_id AND the same WFE name appear
+		// twice with different cluster provenance. Execution grouping is
+		// keyed on (cluster, namespace, executionName): two rows, each
+		// carrying only its own cluster's chain and evidence — never one
+		// merged, contradictory trajectory and never cross-cluster evidence
+		// pollution.
+		execName := "wfe-fleet-001"
+		clusterAWFE := func(ts time.Time, payload ogenclient.WorkflowExecutionAuditPayload) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{EventType: "workflowexecution.execution.started", Timestamp: ts, Namespace: "prod", ClusterID: "cluster-a", WFE: &payload}
+		}
+		clusterBWFE := func(ts time.Time, payload ogenclient.WorkflowExecutionAuditPayload) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{EventType: "workflowexecution.execution.started", Timestamp: ts, Namespace: "prod", ClusterID: "cluster-b", WFE: &payload}
+		}
+
+		startedA := clusterAWFE(baseTimestamp, ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+		})
+		startedB := clusterBWFE(baseTimestamp.Add(time.Minute), ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+		})
+		completedA := clusterAWFE(baseTimestamp.Add(2*time.Minute), ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
+			CompletedAt:   ogenclient.NewOptDateTime(baseTimestamp.Add(2 * time.Minute)),
+		})
+		completedA.EventType = "workflowexecution.workflow.completed"
+		completedB := clusterBWFE(baseTimestamp.Add(3*time.Minute), ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
+			CompletedAt:   ogenclient.NewOptDateTime(baseTimestamp.Add(3 * time.Minute)),
+		})
+		completedB.EventType = "workflowexecution.workflow.completed"
+
+		// Per-cluster EM evidence, qualified by cluster provenance. Under
+		// the correlation-global evidence fold each row would see BOTH
+		// clusters' events; the composite association keeps them separate.
+		clusterAEM := func(ts time.Time, mutate func(*ogenclient.EffectivenessAssessmentAuditPayload)) reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.hash.computed", ts, mutate)
+			ev.ClusterID = "cluster-a"
+			ev.Namespace = "prod"
+			return ev
+		}
+		clusterBEM := func(ts time.Time, mutate func(*ogenclient.EffectivenessAssessmentAuditPayload)) reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.hash.computed", ts, mutate)
+			ev.ClusterID = "cluster-b"
+			ev.Namespace = "prod"
+			return ev
+		}
+
+		events := []reconstruction.ExecutionChainEvent{
+			startedA, startedB,
+			clusterAEM(baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.PostRemediationSpecHash = ogenclient.NewOptString("sha256:post-a")
+			}),
+			clusterBEM(baseTimestamp.Add(5*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.PostRemediationSpecHash = ogenclient.NewOptString("sha256:post-b")
+			}),
+			completedA, completedB,
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(2), "two clusters x one execution = two rows, never one merged chain")
+
+		byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			Expect(row.Error.IsSet()).To(BeFalse(), "same-name events from different clusters must never be treated as one contradictory chain")
+			byCluster[row.ClusterID.Value] = row
+		}
+		rowA, okA := byCluster["cluster-a"]
+		rowB, okB := byCluster["cluster-b"]
+		Expect(okA).To(BeTrue())
+		Expect(okB).To(BeTrue())
+
+		By("Each row reconstructs only its own cluster's trajectory")
+		Expect(rowA.ExecutionName.Value).To(Equal(execName))
+		Expect(rowB.ExecutionName.Value).To(Equal(execName))
+		Expect(rowA.PhaseHistory).To(HaveLen(2))
+		Expect(rowB.PhaseHistory).To(HaveLen(2))
+		Expect(rowA.CompletedAt.Value).To(Equal(baseTimestamp.Add(2 * time.Minute)))
+		Expect(rowB.CompletedAt.Value).To(Equal(baseTimestamp.Add(3 * time.Minute)))
+
+		By("Each row carries only its own cluster's evidence — no cross-cluster pollution")
+		Expect(rowA.Verification.Value.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-a"))
+		Expect(rowB.Verification.Value.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-b"))
 	})
 })
