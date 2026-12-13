@@ -103,6 +103,17 @@ const (
 	reasonNoStartTimeUncertain  = "no decodable WFE event read that recorded the execution start time"
 )
 
+// Provenance-uncertainty marker for legacy unqualified evidence on
+// multi-cluster chains (review R1 on D6, #4905414516): a fully-unqualified
+// legacy event (no recorded cluster or namespace) associated with every
+// execution group, so a dimension it wrote may derive from another
+// cluster's same-name execution — the row says so instead of publishing
+// the value as confidently scoped.
+const (
+	missingDimVerificationProvenance = "verification_provenance"
+	reasonLegacyUnqualifiedEvidence   = "part of the verification evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
+)
+
 // reasonPair couples a certain no-event reason with its window/page-uncertain
 // variant (picked when the chain has skips or truncation).
 type reasonPair struct {
@@ -202,6 +213,7 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		at   time.Time
 	}
 	keyed := make([]rowWithKey, 0, len(groups))
+	multiGroup := len(groups) > 1
 	for _, group := range groups {
 		// Each execution's evidence set is its own (cluster, namespace)
 		// slice of the correlation's RO/EM events: the ev.ea singleton and
@@ -209,7 +221,7 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		// same-name request on another cluster neither pollutes this row's
 		// verification dimensions nor can contradict its EA chain.
 		lifecycle, eaContradiction := buildLifecycleEvidence(lifecycleEventsForGroup(ordered, group))
-		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain, eaContradiction)
+		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain, eaContradiction, multiGroup)
 		applyUndecodableMarkers(&row, chain)
 		keyed = append(keyed, rowWithKey{row: row, key: group.key, at: group.firstEventAt})
 	}
@@ -298,6 +310,12 @@ type lifeEvidence struct {
 	components map[string]ogenclient.ExecutionHistoryComponentAssessment
 	hash       hashEvidence
 	signal     signalEvidence
+	// legacyTainted reports that at least one value this evidence set
+	// carries was written by a fully-unqualified legacy event (no recorded
+	// cluster AND no recorded namespace) — review-round-1 minor on D6
+	// (#4905414516): on a multi-cluster chain such an event's dimensions
+	// cannot be attributed to THIS cluster, so the row must say so.
+	legacyTainted bool
 }
 
 // rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
@@ -346,15 +364,19 @@ func newLifeEvidence() *lifeEvidence {
 // A contradictory EA transition chain (D1 f2/f3, #4905414509) returns a
 // non-empty contradiction description: the row(s) fed by this evidence set
 // must fail closed instead of projecting a trajectory nobody recorded.
+// Contributions from fully-unqualified legacy events (no recorded cluster
+// or namespace) mark the evidence legacy-tainted so multi-cluster rows can
+// carry the explicit provenance-uncertainty marker (review R1 on D6).
 func buildLifecycleEvidence(events []ExecutionChainEvent) (*lifeEvidence, string) {
 	ev := newLifeEvidence()
 
 	for _, event := range events {
+		legacy := event.ClusterID == "" && event.Namespace == ""
 		switch {
 		case event.RO != nil:
-			applyROEvent(ev, event.RO, event.EventType)
+			applyROEvent(ev, event.RO, event.EventType, legacy)
 		case event.EM != nil:
-			if contradiction := applyEMEvent(ev, event.EM, event.EventType); contradiction != "" {
+			if contradiction := applyEMEvent(ev, event.EM, event.EventType, legacy); contradiction != "" {
 				return ev, contradiction
 			}
 		}
@@ -362,14 +384,17 @@ func buildLifecycleEvidence(events []ExecutionChainEvent) (*lifeEvidence, string
 	return ev, ""
 }
 
-func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string) {
+func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string, legacy bool) {
+	wrote := false
 	if isROLifecycleEvent(eventType) {
 		ev.rr.lifecycleSeen = true
+		wrote = true
 	}
 	switch eventType {
 	case evtROLifecycleTransitioned:
 		if p.ToPhase.IsSet() {
 			ev.rr.overallPhase = p.ToPhase.Value
+			wrote = true
 		}
 	case evtROLifecycleCompleted, evtROLifecycleFailed, evtROLifecycleVerifyCompleted, evtROLifecycleVerifyTimedOut:
 		// Only the lifecycle.completed success path carries crd_outcome in
@@ -377,7 +402,11 @@ func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPa
 		// reading it from the other types must not imply they ever supply it.
 		if p.CrdOutcome.IsSet() {
 			ev.rr.crdOutcome = p.CrdOutcome.Value
+			wrote = true
 		}
+	}
+	if legacy && wrote {
+		ev.legacyTainted = true
 	}
 }
 
@@ -444,23 +473,45 @@ func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessm
 	return ""
 }
 
-func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) string {
+func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy bool) string {
 	switch eventType {
 	case evtEMPhaseTransitioned:
-		return applyEAPhaseTransition(ev, p)
+		if contradiction := applyEAPhaseTransition(ev, p); contradiction != "" {
+			return contradiction
+		}
+		markLegacyContribution(ev, legacy, p.Phase.IsSet() || p.CompletedAt.IsSet())
 	case evtEMAssessmentCompleted:
 		applyAssessmentCompleted(ev, p)
+		markLegacyContribution(ev, legacy,
+			p.Reason.IsSet() || p.CompletedAt.IsSet() || p.SignalName.IsSet())
 	case evtEMAssessmentScheduled:
 		if p.ValidityDeadline.IsSet() {
 			ev.ea.validityUntil = p.ValidityDeadline.Value
 			ev.ea.validitySet = true
+			markLegacyContribution(ev, legacy, true)
 		}
 	case evtEMHashComputed:
-		ev.hash = foldHashEvent(ev.hash, p)
+		wrote := p.PreRemediationSpecHash.IsSet() || p.PostRemediationSpecHash.IsSet() || p.HashMatch.IsSet()
+		if wrote {
+			ev.hash = foldHashEvent(ev.hash, p)
+			markLegacyContribution(ev, legacy, true)
+		}
 	case evtEMHealthAssessed, evtEMAlertAssessed, evtEMMetricsAssessed:
+		// A component event always creates (or overwrites) a component
+		// entry, so it always contributes.
 		foldComponentEvent(ev, p, eventType)
+		markLegacyContribution(ev, legacy, true)
 	}
 	return ""
+}
+
+// markLegacyContribution taints the evidence set when a contribution came
+// from a fully-unqualified legacy event (review R1 on D6, #4905414516):
+// on a multi-cluster chain the value cannot be attributed to THIS cluster.
+func markLegacyContribution(ev *lifeEvidence, legacy, wrote bool) {
+	if legacy && wrote {
+		ev.legacyTainted = true
+	}
 }
 
 func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) {
@@ -554,7 +605,13 @@ func (k executionKey) wire() string {
 // belongs to this execution's evidence set. A fully-unqualified evidence
 // event (no recorded cluster or namespace — legacy/pre-migration payloads)
 // associates with every group; a qualified event associates only with its
-// exact provenance (D6, #4905414516).
+// exact provenance (D6, #4905414516). Review R1 (minor): the wildcard
+// association was adjudicated the best of three options, and its residual
+// ambiguity is mitigated, not hidden — every contribution an unqualified
+// event writes taints the evidence set (buildLifecycleEvidence), and any
+// multi-group row built from tainted evidence carries the explicit
+// verification_provenance missing_fields marker so the unattributable
+// dimensions are never published as confidently cluster-scoped.
 func (k executionKey) matches(eventClusterID, eventNamespace string) bool {
 	if eventClusterID != "" && eventClusterID != k.clusterID {
 		return false
@@ -649,8 +706,11 @@ func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedA
 // shared lifecycle evidence into a projection row. identityEvents is the
 // defensive correlation-level WFE identity evidence (payloads without an
 // execution name — see groupExecutionEvents) shared by every row of the
-// correlation.
-func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string) ogenclient.ExecutionHistoryProjection {
+// correlation. multiGroup reports that the chain carries more than one
+// execution: only then can a fully-unqualified legacy evidence event be
+// ambiguous across same-name executions, so only then does its taint mark
+// the row (review R1 on D6, #4905414516).
+func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string, multiGroup bool) ogenclient.ExecutionHistoryProjection {
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
@@ -706,6 +766,14 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	row.PhaseHistory = entries
 
 	applyTerminalEvidence(&row, group.events, missing, existenceUncertain)
+	if multiGroup && lifecycle.legacyTainted {
+		// Review R1 on D6: the row's evidence set mixed qualified provenance
+		// with at least one fully-unqualified legacy contribution — on a
+		// multi-cluster chain that value may belong to another cluster's
+		// same-name execution. The uncertainty is explicit (and the row can
+		// never be complete while it stands).
+		addMissing(missing, missingDimVerificationProvenance, reasonLegacyUnqualifiedEvidence)
+	}
 	attachLifecycleEvidence(&row, lifecycle, missing, "", existenceUncertain)
 	appendAbsentByDesign(missing)
 	return row

@@ -47,6 +47,7 @@ limitations under the License.
 //	UT-DS-2833-022 malformed percent-encoding is a 400 problem+json before scope selection [CR D7, server]
 //	UT-DS-2833-023 an out-of-terminal EA transition (after a terminal phase, or claiming a terminal predecessor) fails the row closed [CRITICAL, CR review R1]
 //	UT-DS-2833-024 a terminal-entering EA transition with no further lifecycle event is a valid row [CR review R1]
+//	UT-DS-2833-025 legacy unqualified evidence on a multi-cluster chain marks the rows' provenance uncertainty [CR review R1, D6]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -1029,5 +1030,67 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		lateRows := buildRows(late, nil)
 		Expect(lateRows[0].Error.IsSet()).To(BeFalse())
 		Expect(lateRows[0].Verification.Value.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseAssessing))
+	})
+
+	It("UT-DS-2833-025 [BR-AUDIT-005, AU-3, CR-R1-D6]: legacy unqualified evidence on a multi-cluster chain marks the rows' provenance uncertainty", func() {
+		// The D6 wildcard association routes a fully-unqualified legacy EM
+		// event (no recorded cluster or namespace) to EVERY group. Its
+		// dimensions cannot be attributed to either cluster, so each row
+		// must carry the explicit verification_provenance marker and can
+		// never be complete — never a confidently-scoped foreign dimension.
+		execName := "wfe-fleet-legacy-001"
+		qualifiedWFE := func(cluster string, ts time.Time, payload ogenclient.WorkflowExecutionAuditPayload) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "workflowexecution.execution.started", Timestamp: ts,
+				Namespace: "prod", ClusterID: cluster, WFE: &payload,
+			}
+		}
+		qualifiedEM := func(cluster, hash string, ts time.Time) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "effectiveness.hash.computed", Timestamp: ts,
+				Namespace: "prod", ClusterID: cluster,
+				EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+					PostRemediationSpecHash: ogenclient.NewOptString(hash),
+				},
+			}
+		}
+
+		events := []reconstruction.ExecutionChainEvent{
+			qualifiedWFE("cluster-a", baseTimestamp, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning}),
+			qualifiedWFE("cluster-b", baseTimestamp.Add(time.Minute), ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning}),
+			qualifiedEM("cluster-a", "sha256:post-a", baseTimestamp.Add(2*time.Minute)),
+			qualifiedEM("cluster-b", "sha256:post-b", baseTimestamp.Add(3*time.Minute)),
+			// The legacy event: no ClusterID and no Namespace anywhere —
+			// associates with BOTH groups under the wildcard rule.
+			emEvent("effectiveness.hash.computed", baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.PreRemediationSpecHash = ogenclient.NewOptString("sha256:pre-legacy-unqualified")
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			Expect(row.Error.IsSet()).To(BeFalse())
+			mf, ok := missingField(row, "verification_provenance")
+			Expect(ok).To(BeTrue(), "row %s: the legacy unqualified contribution must be explicitly flagged", row.ClusterID.Value)
+			Expect(mf.Reason).To(ContainSubstring("legacy event without recorded cluster/namespace provenance"))
+			Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial),
+				"provenance uncertainty can never stand on a complete row")
+		}
+
+		By("Regression guard: the same legacy event on a SINGLE-group chain stays unmarked (the attribution is unambiguous — UT-001 keeps a complete row)")
+		single := []reconstruction.ExecutionChainEvent{
+			qualifiedWFE("cluster-a", baseTimestamp, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning}),
+			emEvent("effectiveness.hash.computed", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.PostRemediationSpecHash = ogenclient.NewOptString("sha256:post-legacy")
+			}),
+		}
+		singleRows := buildRows(single, nil)
+		Expect(singleRows).To(HaveLen(1))
+		_, marked := missingField(singleRows[0], "verification_provenance")
+		Expect(marked).To(BeFalse(), "single-group: only one execution exists, the legacy event is not ambiguous")
 	})
 })
