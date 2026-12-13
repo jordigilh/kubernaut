@@ -38,6 +38,7 @@ limitations under the License.
 //	IT-DS-2833-060 retrieval-cap truncation signals events_truncated (AU-11, R1)
 //	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
 //	IT-DS-2833-080 corrupt event_data flows through the skip path to honest rows (R2)
+//	IT-DS-2833-090 identity-bearing zero-time cursor pages without a 400 (R3)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -831,5 +832,64 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(skipDims).To(HaveKeyWithValue("execution_name",
 				"no decodable workflowexecution.execution.started event read for this window/page"))
 			Expect(string(markerRow.Completeness)).To(Equal("partial"))
+		})
+
+		It("IT-DS-2833-090 [BR-AUDIT-005, R3-Major]: the server's own identity-bearing zero-time cursor re-requests 200, never 400", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// A timed full chain sorts first; a selection-only chain yields
+			// the UT-DS-2833-012 row shape: ExecutionName+Namespace set, no
+			// recorded time (the real producer's selection payload carries no
+			// created_at) — its zero-time sort key carries identity.
+			timed := newLifecycle()
+			seedFullChain(timed, executionName(timed, ""), now.Add(-10*time.Minute))
+
+			identityOnly := newLifecycle()
+			insertExecutionEvent("workflowexecution.selection.completed", "workflowexecution", identityOnly.correlationID, identityOnly.namespace, identityOnly.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.selection.completed",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"workflow_name":    "Restart Deployment",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Pending",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   executionName(identityOnly, ""),
+				}, now.Add(-5*time.Minute))
+
+			// The boundary row can be the identity-bearing zero-time row; its
+			// cursor must stay decodable (page across it with limit=1).
+			servedIdentityRow := 0
+			nextCursor := ""
+			for page := 0; page < 20; page++ {
+				path := "/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&limit=1"
+				if nextCursor != "" {
+					path += "&cursor=" + nextCursor
+				}
+				resp := authedGet(path)
+				Expect(resp.StatusCode).To(Equal(http.StatusOK),
+					"page %d: the server's own minted cursor must never 400 (R3 Major)", page)
+
+				var body ogenclient.ExecutionHistoryResponse
+				Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+				Expect(resp.Body.Close()).To(Succeed())
+
+				for _, row := range body.Rows {
+					if row.CorrelationID == identityOnly.correlationID {
+						servedIdentityRow++
+						Expect(row.ExecutionName.Value).To(Equal(executionName(identityOnly, "")))
+						Expect(row.Namespace.Value).To(Equal(identityOnly.namespace))
+						Expect(row.LatestPhase.IsSet()).To(BeFalse(), "identity-only row: no recorded execution state")
+					}
+				}
+
+				if !body.NextCursor.IsSet() {
+					break
+				}
+				nextCursor = body.NextCursor.Value
+			}
+
+			Expect(servedIdentityRow).To(Equal(1), "the identity-bearing zero-time row must be reachable exactly once via its own cursor")
 		})
 	})

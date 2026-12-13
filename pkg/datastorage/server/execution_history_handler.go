@@ -101,9 +101,11 @@ func (c executionHistoryCursor) encode() string {
 
 // decodeExecutionHistoryCursor parses an opaque cursor, rejecting any token
 // that is not a well-formed server-minted cursor (SI-10). A zero-time key is
-// legitimate ONLY when the server minted it with the zero flag AND the rest
-// of the shape matches a minted zero key (empty namespace/execution name) —
-// any other bare zero-time payload is garbage (#2833 R2 Finding 4).
+// legitimate ONLY when the server minted it with the zero flag — the minted
+// key may still carry namespace/execution identity (an identity-bearing row
+// with no recorded execution time, e.g. a selection-only chain; #2833 round 3
+// Major: rejecting identity-bearing zero keys 400'd the server's own
+// cursors). A bare zero-time payload without the flag is garbage.
 func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
@@ -114,9 +116,6 @@ func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
 	}
 	if cursor.Time.IsZero() && !cursor.Zero {
-		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
-	}
-	if cursor.Zero && (cursor.Namespace != "" || cursor.ExecutionKey != "") {
 		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
 	}
 	return cursor, nil

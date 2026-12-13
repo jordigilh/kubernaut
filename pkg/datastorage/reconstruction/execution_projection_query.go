@@ -80,9 +80,12 @@ var executionHistoryEventTypes = []string{
 // decoded audit events, the per-type count of events that were present in
 // the trail but failed strict payload decoding (undecodable), and whether
 // the request's retrieval cap may have dropped older in-window events.
-// Skipped>0 or Truncated chains must never project a complete row and their
-// generic no-event markers are qualified — the mapper enforces both
-// (CC7.2/AU-3 honesty, #2833 rounds 1-2).
+// Skipped>0 chains must never project a complete row — the mapper enforces
+// that. Truncated does NOT force partiality: a truncated request may still
+// have read every event of THIS chain, so truncation is surfaced through the
+// response-level events_truncated flag and the qualified (no-decodable-read)
+// marker reasons instead of a completeness claim (CC7.2/AU-3 honesty, #2833
+// rounds 1-3).
 type ExecutionChain struct {
 	Events []ExecutionChainEvent
 	// Skipped maps event_type -> number of events of that type that were
@@ -90,8 +93,9 @@ type ExecutionChain struct {
 	// strict decoding (or was empty).
 	Skipped map[string]int
 	// Truncated reports that the audit-event query reached its retrieval
-	// cap: older in-window events for this chain may have been dropped, so
-	// claims that "no event exists" must be weakened to "no event read".
+	// cap: older in-window events may have been dropped, so claims that
+	// "no event exists" are weakened to "no event read" (reason pairs) and
+	// the response's window.events_truncated flag reports the cut (AU-11).
 	Truncated bool
 }
 
