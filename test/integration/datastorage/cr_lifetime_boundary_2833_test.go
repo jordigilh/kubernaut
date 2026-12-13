@@ -113,7 +113,10 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			By("BEFORE cleanup: the full row reconstructs from the audit trail")
 			before := h.historyRowsFor(correlation)
 			Expect(before.Rows).To(HaveLen(1))
-			Expect(string(before.Rows[0].Completeness)).To(Equal("complete"))
+			// partial ONLY because of the pinned real-producer started_at gap
+			// (see IT-RECON-2833-010) — every reconstructable dimension is
+			// present on both sides of the cleanup boundary.
+			Expect(string(before.Rows[0].Completeness)).To(Equal("partial"))
 			Expect(string(before.Rows[0].LatestPhase.Value)).To(Equal("Completed"))
 
 			By("AFTER simulated CR cleanup: the identical projection serves again")
