@@ -405,45 +405,49 @@ func isTerminalEAPhase(phase string) bool {
 	return false
 }
 
+// applyEAPhaseTransition validates and folds one effectiveness.phase.
+// transitioned payload (D1 f2/f3, #4905414509, + review-round-1 MAJOR): the
+// same contradiction discipline the WFE trajectory enforces — including its
+// terminal rule. No recorded EA phase yet means any first-visible
+// transition with a non-terminal predecessor is accepted (an honest
+// late-window entry — its predecessor lives outside the read window); the
+// chain fails closed when (a) a transition arrives after the EA already
+// reached a terminal phase (Completed/Failed/Cancelled), or (b) a
+// first-visible transition claims a TERMINAL predecessor — an
+// out-of-terminal transition (e.g. Completed→Assessing) never has a legal
+// producer, inside or outside the window. Returns a non-empty contradiction
+// description on failure.
+func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) string {
+	if ev.ea.phase != "" && isTerminalEAPhase(ev.ea.phase) {
+		return "EA phase transition recorded after the terminal EA phase " + ev.ea.phase
+	}
+	if p.PreviousPhase.IsSet() && isTerminalEAPhase(string(p.PreviousPhase.Value)) {
+		return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
+			" is a terminal phase — an out-of-terminal EA transition is a malformed chain"
+	}
+	if p.PreviousPhase.IsSet() && ev.ea.phase != "" &&
+		string(p.PreviousPhase.Value) != ev.ea.phase {
+		return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
+			" does not match the recorded EA phase " + ev.ea.phase
+	}
+	if p.Phase.IsSet() {
+		ev.ea.phase = string(p.Phase.Value)
+	}
+	// D1 f1 (#4905414509): the EM cancellation path records the completion
+	// time on the phase.transitioned payload — fold it in addition to
+	// assessment.completed so cancelled rows carry their recorded
+	// completion (AU-3).
+	if p.CompletedAt.IsSet() {
+		ev.ea.completionAt = p.CompletedAt.Value
+		ev.ea.completionSet = true
+	}
+	return ""
+}
+
 func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) string {
 	switch eventType {
 	case evtEMPhaseTransitioned:
-		// D1 f2/f3 (#4905414509) + review-round-1 MAJOR: the same
-		// contradiction discipline the WFE trajectory enforces, applied to
-		// the EA chain within this evidence set — INCLUDING its terminal
-		// rule (reconstructTrajectory rejects any transition after a
-		// terminal WFE phase). No recorded EA phase yet means any
-		// first-visible transition with a non-terminal predecessor is
-		// accepted (an honest late-window entry — its predecessor lives
-		// outside the read window); but the chain fails closed when (a) a
-		// transition arrives after the EA already reached a terminal phase
-		// (Completed/Failed/Cancelled), or (b) any first-visible transition
-		// claims a TERMINAL predecessor — an out-of-terminal transition
-		// (e.g. Completed→Assessing) never has a legal producer, inside or
-		// outside the window.
-		if ev.ea.phase != "" && isTerminalEAPhase(ev.ea.phase) {
-			return "EA phase transition recorded after the terminal EA phase " + ev.ea.phase
-		}
-		if p.PreviousPhase.IsSet() && isTerminalEAPhase(string(p.PreviousPhase.Value)) {
-			return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
-				" is a terminal phase — an out-of-terminal EA transition is a malformed chain"
-		}
-		if p.PreviousPhase.IsSet() && ev.ea.phase != "" &&
-			string(p.PreviousPhase.Value) != ev.ea.phase {
-			return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
-				" does not match the recorded EA phase " + ev.ea.phase
-		}
-		if p.Phase.IsSet() {
-			ev.ea.phase = string(p.Phase.Value)
-		}
-		// D1 f1 (#4905414509): the EM cancellation path records the
-		// completion time on the phase.transitioned payload — fold it in
-		// addition to assessment.completed so cancelled rows carry their
-		// recorded completion (AU-3).
-		if p.CompletedAt.IsSet() {
-			ev.ea.completionAt = p.CompletedAt.Value
-			ev.ea.completionSet = true
-		}
+		return applyEAPhaseTransition(ev, p)
 	case evtEMAssessmentCompleted:
 		applyAssessmentCompleted(ev, p)
 	case evtEMAssessmentScheduled:
