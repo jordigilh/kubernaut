@@ -246,7 +246,16 @@ func classifyWFEPreviousMismatch(recorded, claimed, newPhase string) (contradict
 			" and no legal " + recorded + "→" + claimed +
 			" transition path exists in the WorkflowExecution phase graph", ""
 	}
-	if newPhase != "" && !legalEdge(wfePhaseGraph, claimed, newPhase) {
+	// C3 review round-1 finding F2: an empty new phase on the mismatch path
+	// cannot be edge-checked, so it cannot earn the degrade class — fail
+	// closed. Not producible by the real producers (buildPhaseTransitionedPayload
+	// always sets Phase) — defensive hardening.
+	if newPhase == "" {
+		return "phase.transitioned payload carries previous_phase=" + claimed +
+			" against the known latest phase " + recorded +
+			" without recording its new phase — impossible to verify a legal transition", ""
+	}
+	if !legalEdge(wfePhaseGraph, claimed, newPhase) {
 		return "recorded previous_phase " + claimed +
 			" does not match the known latest phase " + recorded +
 			" and the claimed " + claimed + "→" + newPhase +
@@ -264,7 +273,15 @@ func classifyEAPreviousMismatch(recorded, claimed, newPhase string) (contradicti
 			" and no legal " + recorded + "→" + claimed +
 			" transition path exists in the EffectivenessAssessment phase graph", ""
 	}
-	if newPhase != "" && !legalEdge(eaPhaseGraph, claimed, newPhase) {
+	// C3 review round-1 finding F2: an empty new phase fails closed —
+	// cannot be edge-checked, cannot earn the degrade class. Defensive
+	// hardening (the real EM producer always sets Phase).
+	if newPhase == "" {
+		return "EA phase.transitioned payload carries previous_phase=" + claimed +
+			" against the recorded EA phase " + recorded +
+			" without recording its new phase — impossible to verify a legal transition", ""
+	}
+	if !legalEdge(eaPhaseGraph, claimed, newPhase) {
 		return "recorded EA previous_phase " + claimed +
 			" does not match the recorded EA phase " + recorded +
 			" and the claimed " + claimed + "→" + newPhase +
@@ -460,9 +477,13 @@ func wrapUnassociatedLifecycleEvents(events []ExecutionChainEvent) []lifecycleEv
 // lifecycle evidence by its distinct QUALIFIED (cluster, namespace)
 // tuples: qualified events (recorded cluster and/or namespace) each
 // identify the identity their evidence belongs to; unqualified leftovers
-// are already covered by I1's taint and never create a partition. More
-// than one qualified partition means the marker row's single folded EA
-// state would mix identities.
+// never create a partition, and the marker row publishes no identity
+// dimensions (execution_name is explicitly marked missing), so there is
+// no attributable identity for their evidence to pollute — I1's taint
+// only asserts on multi-group execution rows, which this lane has none
+// of (C3 review round-1 finding F1: the prior citation was inaccurate).
+// More than one qualified partition means the marker row's single folded
+// EA state would mix identities.
 func lifecycleSpansMultipleIdentities(events []ExecutionChainEvent) bool {
 	partitions := make(map[string]bool, 2)
 	for _, event := range events {
