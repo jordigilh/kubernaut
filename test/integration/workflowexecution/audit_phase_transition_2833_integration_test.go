@@ -53,7 +53,8 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 	var workflowID string
 	BeforeEach(func() { workflowID = trustedWorkflowFixture("Phase transition audit fixture", "tekton") })
 
-	dataStorageURL := fmt.Sprintf("https://127.0.0.1:%d", infrastructure.WEIntegrationDataStoragePort)
+	// Data Storage health URL from WE integration infrastructure (DD-TEST-002);
+	// the authenticated API client comes from dsClients (DD-AUTH-014).
 	dataStorageHealthURL := fmt.Sprintf("http://127.0.0.1:%d", infrastructure.WEIntegrationHealthPort)
 
 	var dsClient *ogenclient.Client
@@ -66,8 +67,11 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		}
 		_ = resp.Body.Close()
 
-		dsClient, err = ogenclient.NewClient(dataStorageURL)
-		Expect(err).NotTo(HaveOccurred(), "OpenAPI client per DD-API-001 is mandatory")
+		// DD-AUTH-014: the suite's authenticated OpenAPI client (created in
+		// SynchronizedBeforeSuite with the ServiceAccount token and the
+		// integration CA) — a bare NewClient here fails TLS verification
+		// against the self-signed DS cert (found in the first IT run).
+		dsClient = dsClients.OpenAPIClient
 	})
 
 	It("IT-WFE-2833-001: emits workflowexecution.phase.transitioned with the verbatim Cancelling phase when the parent is deleted (orphaned cancellation path)", func() {
