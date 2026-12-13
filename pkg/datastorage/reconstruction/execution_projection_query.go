@@ -239,6 +239,12 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 	`
 	if query.CorrelationID != "" {
 		sql += ` AND correlation_id = $2`
+		// D5 (#4905419880): correlation mode honors the clusterId fleet
+		// predicate when supplied (the $3 bind alignment); an absent
+		// clusterId stays the unfiltered exact-correlation read.
+		if query.ClusterID != "" {
+			sql += ` AND cluster_id = $3`
+		}
 	} else {
 		sql += ` AND event_timestamp >= $2 AND event_timestamp < $3`
 		if query.ClusterID != "" {
@@ -254,6 +260,9 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 func executionHistorySQLArgs(query ExecutionHistoryQuery) []interface{} {
 	args := []interface{}{executionHistoryEventTypes}
 	if query.CorrelationID != "" {
+		if query.ClusterID != "" {
+			return append(args, query.CorrelationID, query.ClusterID)
+		}
 		return append(args, query.CorrelationID)
 	}
 	args = append(args, query.Since, query.Until)
@@ -337,15 +346,15 @@ func decodeExecutionHistoryEvent(
 	switch family {
 	case eventFamilyWFE:
 		var payload ogenclient.WorkflowExecutionAuditPayload
-		err = json.Unmarshal(eventDataJSON, &payload)
+		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
 		event.WFE = &payload
 	case eventFamilyRO:
 		var payload ogenclient.RemediationOrchestratorAuditPayload
-		err = json.Unmarshal(eventDataJSON, &payload)
+		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
 		event.RO = &payload
 	case eventFamilyEM:
 		var payload ogenclient.EffectivenessAssessmentAuditPayload
-		err = json.Unmarshal(eventDataJSON, &payload)
+		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
 		event.EM = &payload
 	case eventFamilyNone:
 		// Unreachable (familyForEventType already filtered); defensive
@@ -357,6 +366,29 @@ func decodeExecutionHistoryEvent(
 		return ExecutionChainEvent{}, false, err
 	}
 	return event, true, nil
+}
+
+// validatedPayload is the constraint every decoded audit payload family
+// satisfies: the ogen-generated Validate() method (D4, #4905414506).
+type validatedPayload interface {
+	Validate() error
+}
+
+// decodeAndValidateExecutionHistoryPayload strictly decodes one event_data
+// blob into its typed family AND validates the decoded payload before
+// acceptance (D4, #4905414506): the strict decoder enforces the required
+// fields, Validate() detects enum violations a struct decode accepts (e.g.
+// an out-of-vocabulary phase). A validation failure routes through the
+// family-agnostic skip-and-count path exactly like a decode failure —
+// partial reconstruction with a per-type marker, never a poisoned page.
+func decodeAndValidateExecutionHistoryPayload(eventDataJSON []byte, payload validatedPayload) error {
+	if err := json.Unmarshal(eventDataJSON, payload); err != nil {
+		return err
+	}
+	if err := payload.Validate(); err != nil {
+		return fmt.Errorf("payload validation failed: %w", err)
+	}
+	return nil
 }
 
 // eventFamily identifies which typed payload family an audit event type
