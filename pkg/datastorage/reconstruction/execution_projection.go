@@ -24,10 +24,13 @@ limitations under the License.
 // a zero value. Absent-by-design dimensions (current_spec_hash requires a
 // live assessment; signal_target when no event carries it) are always
 // marked and never degrade completeness. A contradictory event chain fails
-// the row closed with an explicit per-row error state.
+// the row closed with an explicit per-row error state. Events that were
+// present in the trail but failed strict decoding pin the chain as partial
+// (#2833 round 1, Major 1).
 package reconstruction
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -89,6 +92,19 @@ const (
 	reasonNoLifecycle  = "no orchestrator lifecycle event recorded"
 )
 
+// crd_outcome honesty (Major 4, #2833 round 1): the RO producer emits
+// crd_outcome ONLY on the lifecycle.completed success path (outcome != ”,
+// pkg/remediationorchestrator/audit/manager.go:535). The failure path and
+// the verification events carry no crd_outcome, so the marker must say the
+// FIELD was not carried on the recorded path — not that no lifecycle event
+// exists.
+const (
+	missingDimCrdOutcome   = "crd_outcome"
+	reasonNoCrdOutcome     = "no lifecycle event carries crd_outcome for the recorded path (RO producer under-emission, see #2833)"
+	missingDimOverallPhase = "overall_phase"
+	reasonNoROTransition   = "no orchestrator lifecycle transition event recorded"
+)
+
 // ExecutionChainEvent is one audit event relevant to execution-history
 // reconstruction, already decoded into its typed payload family. Exactly one
 // of WFE/RO/EM is non-nil, selected by the event family of EventType.
@@ -109,12 +125,18 @@ type ExecutionChainEvent struct {
 // dimensions) is shared by every row of the correlation. A correlation with
 // no WFE events still yields one honest marker row.
 //
+// Events that were present in the trail but failed strict decoding are
+// counted per type on chain.Skipped: every row of such a chain carries a
+// missing_fields marker per skipped type and is never complete (CC7.2 — a
+// partially readable trail must never project as fully reconstructed,
+// #2833 round 1 Major 1).
+//
 // The returned rows are ordered newest-execution-first (by the first event
 // timestamp of each execution, descending) so the caller can paginate with a
 // stable order.
-func BuildExecutionHistoryRows(correlationID string, events []ExecutionChainEvent, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
-	ordered := make([]ExecutionChainEvent, len(events))
-	copy(ordered, events)
+func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
+	ordered := make([]ExecutionChainEvent, len(chain.Events))
+	copy(ordered, chain.Events)
 	sort.SliceStable(ordered, func(i, j int) bool {
 		return ordered[i].Timestamp.Before(ordered[j].Timestamp)
 	})
@@ -125,16 +147,67 @@ func BuildExecutionHistoryRows(correlationID string, events []ExecutionChainEven
 	if len(groups) == 0 {
 		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt)
 		applySelectionIdentity(&row, identityEvents)
+		applyUndecodableMarkers(&row, chain)
 		return []ogenclient.ExecutionHistoryProjection{row}
 	}
 
 	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(groups))
 	for _, group := range groups {
-		rows = append(rows, buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt))
+		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt)
+		applyUndecodableMarkers(&row, chain)
+		rows = append(rows, row)
 	}
 
 	sortRowsNewestFirst(rows, groups)
 	return rows
+}
+
+// applyUndecodableMarkers pins the honesty contract for chains that had
+// present-but-undecodable audit events: one missing_fields marker per
+// skipped event type (reason carries the count), and the row can never be
+// complete (#2833 round 1 Major 1, CC7.2).
+func applyUndecodableMarkers(row *ogenclient.ExecutionHistoryProjection, chain ExecutionChain) {
+	if len(chain.Skipped) == 0 {
+		return
+	}
+	row.Completeness = ogenclient.ExecutionHistoryProjectionCompletenessPartial
+	missing := &row.MissingFields
+	// Deterministic order: iterate the closed event-type set first, then any
+	// unknown extras.
+	for _, eventType := range sortedSkippedTypes(chain.Skipped) {
+		addMissing(missing, eventType, fmtUndecodableReason(chain.Skipped[eventType]))
+	}
+}
+
+// sortedSkippedTypes returns the skipped event types in deterministic order
+// (closed-set order first, then unknown extras sorted).
+func sortedSkippedTypes(skipped map[string]int) []string {
+	ordered := make([]string, 0, len(skipped))
+	for _, eventType := range executionHistoryEventTypes {
+		if _, ok := skipped[eventType]; ok {
+			ordered = append(ordered, eventType)
+		}
+	}
+	extras := make([]string, 0, len(skipped))
+	known := make(map[string]bool, len(executionHistoryEventTypes))
+	for _, eventType := range executionHistoryEventTypes {
+		known[eventType] = true
+	}
+	for eventType := range skipped {
+		if !known[eventType] {
+			extras = append(extras, eventType)
+		}
+	}
+	sort.Strings(extras)
+	return append(ordered, extras...)
+}
+
+func fmtUndecodableReason(count int) string {
+	unit := "events"
+	if count == 1 {
+		unit = "event"
+	}
+	return fmt.Sprintf("%d undecodable audit %s of this type present in the chain", count, unit)
 }
 
 // lifeEvidence holds correlation-level verification evidence reconstructed
@@ -151,9 +224,13 @@ type lifeEvidence struct {
 }
 
 // rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
+// lifecycleSeen distinguishes "no lifecycle events recorded" from "lifecycle
+// events recorded but crd_outcome not emitted on this path" — distinct TRUE
+// marker reasons (AU-3 honesty, #2833 round 1 Major 4).
 type rrApplicationEvidence struct {
-	overallPhase string
-	crdOutcome   string
+	overallPhase  string
+	crdOutcome    string
+	lifecycleSeen bool
 }
 
 // eaLifecycleEvidence is the EffectivenessAssessment lifecycle evidence.
@@ -204,16 +281,33 @@ func buildLifecycleEvidence(events []ExecutionChainEvent) *lifeEvidence {
 }
 
 func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string) {
+	if isROLifecycleEvent(eventType) {
+		ev.rr.lifecycleSeen = true
+	}
 	switch eventType {
 	case evtROLifecycleTransitioned:
 		if p.ToPhase.IsSet() {
 			ev.rr.overallPhase = p.ToPhase.Value
 		}
 	case evtROLifecycleCompleted, evtROLifecycleFailed, evtROLifecycleVerifyCompleted, evtROLifecycleVerifyTimedOut:
+		// Only the lifecycle.completed success path carries crd_outcome in
+		// production (pkg/remediationorchestrator/audit/manager.go:535);
+		// reading it from the other types must not imply they ever supply it.
 		if p.CrdOutcome.IsSet() {
 			ev.rr.crdOutcome = p.CrdOutcome.Value
 		}
 	}
+}
+
+// isROLifecycleEvent reports whether the event type belongs to the
+// orchestrator lifecycle chain (as opposed to e.g. remediation.workflow_created).
+func isROLifecycleEvent(eventType string) bool {
+	switch eventType {
+	case evtROLifecycleTransitioned, evtROLifecycleCompleted, evtROLifecycleFailed,
+		evtROLifecycleVerifyCompleted, evtROLifecycleVerifyTimedOut:
+		return true
+	}
+	return false
 }
 
 func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) {
@@ -410,7 +504,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	// closed before any state is published.
 	entries, contradiction := reconstructTrajectory(group.events)
 	if contradiction != "" {
-		failRowClosed(&row, group, entries, contradiction, lifecycle)
+		failRowClosed(&row, contradiction, lifecycle)
 		return row
 	}
 
@@ -431,8 +525,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 // fields, failure) stays withheld; lifecycle evidence would be misleading
 // next to an unusable execution state, so it is withheld too and every
 // dimension is marked missing with the contradiction reason.
-func failRowClosed(row *ogenclient.ExecutionHistoryProjection, group executionGroup, entries []ogenclient.ExecutionHistoryPhaseEntry, contradiction string, lifecycle *lifeEvidence) {
-	_ = entries // trajectory intentionally withheld, not partially published
+func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction string, lifecycle *lifeEvidence) {
 	row.Error = ogenclient.NewOptExecutionHistoryRowError(ogenclient.ExecutionHistoryRowError{
 		Code:   ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents,
 		Detail: contradiction,
@@ -443,7 +536,6 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, group executionGr
 	addMissing(missing, missingDimFailure, contradiction)
 	attachLifecycleEvidence(row, lifecycle, missing, contradiction)
 	appendAbsentByDesign(missing)
-	_ = group
 }
 
 // applySelectionIdentity fills workflow identity and target resource from any
@@ -469,7 +561,7 @@ func applySelectionIdentity(row *ogenclient.ExecutionHistoryProjection, events [
 
 // reconstructTrajectory replays the execution's WFE phase-bearing events in
 // order and returns the trajectory entries. Contradictions (second terminal
-// event, event after a terminal, transition whose recorded previous_phase
+// event, any event after a terminal, transition whose recorded previous_phase
 // disagrees with known state) return a non-empty contradiction description.
 func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.ExecutionHistoryPhaseEntry, string) {
 	entries := make([]ogenclient.ExecutionHistoryPhaseEntry, 0, 4)
@@ -481,6 +573,9 @@ func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.Execution
 
 		switch event.EventType {
 		case evtWFExecutionStarted, evtWFStarted:
+			if terminal {
+				return entries, "workflow started event recorded after a terminal workflow event"
+			}
 			entries = append(entries, ogenclient.ExecutionHistoryPhaseEntry{
 				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
 				Timestamp: event.Timestamp,
@@ -622,9 +717,9 @@ func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lif
 
 // attachOrMark is the shared derive-or-mark helper for lifecycle dimensions:
 // attach() runs when the dimension was recorded; otherwise the row records
-// an explicit missing_fields marker (withholdReason overrides both for
-// contradictory rows).
-func attachOrMark(recorded bool, withholdReason string, attach func(), missing *[]ogenclient.ExecutionHistoryMissingField, dimension, reason string) bool {
+// an explicit missing_fields marker with the no-EM-event reason
+// (withholdReason overrides both for contradictory rows).
+func attachOrMark(recorded bool, withholdReason string, attach func(), missing *[]ogenclient.ExecutionHistoryMissingField, dimension string) bool {
 	if withholdReason != "" {
 		addMissing(missing, dimension, withholdReason)
 		return false
@@ -633,7 +728,7 @@ func attachOrMark(recorded bool, withholdReason string, attach func(), missing *
 		attach()
 		return true
 	}
-	addMissing(missing, dimension, reason)
+	addMissing(missing, dimension, reasonNoEMEvent)
 	return false
 }
 
@@ -642,19 +737,19 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 	anySet := attachOrMark(ev.ea.phase != "", withholdReason, func() {
 		v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
 			ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
-	}, missing, missingDimEAPhase, reasonNoEMEvent)
+	}, missing, missingDimEAPhase)
 
 	anySet = attachOrMark(ev.ea.completionRsn != "", withholdReason, func() {
 		v.AssessmentReason = ogenclient.NewOptString(ev.ea.completionRsn)
-	}, missing, missingDimAssessment, reasonNoEMEvent) || anySet
+	}, missing, missingDimAssessment) || anySet
 
 	anySet = attachOrMark(ev.ea.completionSet, withholdReason, func() {
 		v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
-	}, missing, missingDimAssessmentAt, reasonNoEMEvent) || anySet
+	}, missing, missingDimAssessmentAt) || anySet
 
 	anySet = attachOrMark(ev.ea.validitySet, withholdReason, func() {
 		v.ValidityDeadline = ogenclient.NewOptDateTime(ev.ea.validityUntil)
-	}, missing, missingDimDeadline, reasonNoEMEvent) || anySet
+	}, missing, missingDimDeadline) || anySet
 
 	return anySet
 }
@@ -670,7 +765,7 @@ func attachComponentEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lif
 			}
 		}
 		v.ComponentAssessments = components
-	}, missing, missingDimComponents, reasonNoEMEvent)
+	}, missing, missingDimComponents)
 }
 
 // attachHashEvidence derives the recorded hash-computation evidence.
@@ -688,14 +783,23 @@ func attachHashEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvid
 			hash.HashMatch = ogenclient.NewOptBool(ev.hash.match)
 		}
 		v.Hash = ogenclient.NewOptExecutionHistoryHashComparison(hash)
-	}, missing, missingDimHash, reasonNoEMEvent)
+	}, missing, missingDimHash)
 }
 
 // attachRREvidence derives the RemediationOrchestrator application-state
-// evidence (overall phase + CRD outcome).
+// evidence (overall phase + CRD outcome) with distinct, TRUE marker reasons:
+// when lifecycle events exist but none carries crd_outcome (the real RO
+// producer's failure/verification paths), the marker says the FIELD was not
+// carried — never that events are missing when they are not (AU-3, #2833
+// round 1 Major 4).
 func attachRREvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	if withholdReason != "" {
+		addMissing(missing, missingDimRRApplication, withholdReason)
+		return false
+	}
+
 	recorded := ev.rr.overallPhase != "" || ev.rr.crdOutcome != ""
-	return attachOrMark(recorded, withholdReason, func() {
+	if recorded {
 		rrApp := ogenclient.ExecutionHistoryRRApplication{}
 		if ev.rr.overallPhase != "" {
 			rrApp.OverallPhase = ogenclient.NewOptString(ev.rr.overallPhase)
@@ -704,7 +808,19 @@ func attachRREvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 			rrApp.CrdOutcome = ogenclient.NewOptString(ev.rr.crdOutcome)
 		}
 		v.RrApplication = ogenclient.NewOptExecutionHistoryRRApplication(rrApp)
-	}, missing, missingDimRRApplication, reasonNoLifecycle)
+	}
+
+	switch {
+	case !ev.rr.lifecycleSeen:
+		addMissing(missing, missingDimRRApplication, reasonNoLifecycle)
+	case ev.rr.crdOutcome == "":
+		addMissing(missing, missingDimCrdOutcome, reasonNoCrdOutcome)
+	}
+	if ev.rr.lifecycleSeen && ev.rr.overallPhase == "" {
+		addMissing(missing, missingDimOverallPhase, reasonNoROTransition)
+	}
+
+	return recorded
 }
 
 // attachSignalEvidence derives the recorded signal-state evidence.
@@ -722,7 +838,7 @@ func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEv
 			signal.ActiveCount = ogenclient.NewOptInt32(ev.signal.activeCount)
 		}
 		v.Signal = ogenclient.NewOptExecutionHistorySignal(signal)
-	}, missing, missingDimSignal, reasonNoEMEvent)
+	}, missing, missingDimSignal)
 }
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest

@@ -20,8 +20,9 @@ limitations under the License.
 //
 // BR-AUDIT-005 v2.0: reconstruction from immutable audit events only.
 // SOC2 CC7.2 (reconstruction completeness), FedRAMP AU-3 (record content),
-// AU-11 (window honesty: echo the bounds actually served, never imply a
-// total), SI-10 (invalid parameters fail closed with 400 problem+json).
+// AU-11 (window honesty: echo the bounds actually served, surface retrieval-
+// cap truncation, never imply a total), SI-10 (invalid parameters fail
+// closed with 400 problem+json).
 //
 // Query modes:
 //   - exact-identity: correlationId present — reconstruct every execution
@@ -75,15 +76,22 @@ type executionHistoryRequest struct {
 
 // executionHistoryCursor is the decoded opaque pagination cursor: the sort
 // key of the last row served on the previous page (rows are ordered newest
-// first by recorded execution time, tie-broken by namespace/execution name).
+// first by recorded execution time, tie-broken by namespace, execution name,
+// then correlation id — the correlation tie-break separates zero-time marker
+// rows that share no other key). Marker rows have no recorded execution time
+// (zero key); the zero flag marks such cursors as server-minted so decode
+// can still reject garbage (#2833 round 1 Major 3).
 type executionHistoryCursor struct {
 	Time         time.Time `json:"t"`
 	Namespace    string    `json:"n"`
 	ExecutionKey string    `json:"e"`
+	Correlation  string    `json:"c"`
+	Zero         bool      `json:"z,omitempty"`
 }
 
 // encodeCursor renders the cursor as an opaque base64url token.
 func (c executionHistoryCursor) encode() string {
+	c.Zero = c.Time.IsZero()
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return ""
@@ -92,7 +100,9 @@ func (c executionHistoryCursor) encode() string {
 }
 
 // decodeExecutionHistoryCursor parses an opaque cursor, rejecting any token
-// that is not a well-formed cursor (SI-10).
+// that is not a well-formed server-minted cursor (SI-10). A zero-time key is
+// legitimate ONLY when the server minted it with the zero flag — a bare
+// zero-time payload is garbage.
 func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
@@ -102,7 +112,7 @@ func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 	if err := json.Unmarshal(decoded, &cursor); err != nil {
 		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
 	}
-	if cursor.Time.IsZero() {
+	if cursor.Time.IsZero() && !cursor.Zero {
 		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
 	}
 	return cursor, nil
@@ -126,7 +136,7 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 	now := time.Now().UTC()
 	ctx := r.Context()
 
-	chains, ok := h.queryExecutionHistoryChains(w, ctx, req, now)
+	chains, eventsTruncated, ok := h.queryExecutionHistoryChains(w, ctx, req, now)
 	if !ok {
 		return
 	}
@@ -137,7 +147,7 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 
 	page, nextCursor := pageExecutionHistoryRows(allRows, req)
 
-	h.writeExecutionHistoryResponse(w, req, page, nextCursor, now)
+	h.writeExecutionHistoryResponse(w, req, page, nextCursor, now, eventsTruncated)
 }
 
 // parseExecutionHistoryRequest parses and validates the query parameters,
@@ -201,8 +211,10 @@ func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Re
 }
 
 // queryExecutionHistoryChains executes the audit-event query for the
-// requested mode, writing the RFC 7807 error response on failure.
-func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context.Context, req executionHistoryRequest, now time.Time) (map[string][]reconstruction.ExecutionChainEvent, bool) {
+// requested mode, writing the RFC 7807 error response on failure. The
+// eventsTruncated return value reports whether the audit-event query reached
+// its retrieval cap (AU-11 signal threaded to the response window).
+func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context.Context, req executionHistoryRequest, now time.Time) (map[string]reconstruction.ExecutionChain, bool, bool) {
 	params := reconstruction.ExecutionHistoryQuery{
 		ClusterID: req.clusterID,
 	}
@@ -213,7 +225,7 @@ func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context
 		params.Until = now
 	}
 
-	chains, err := reconstruction.QueryExecutionHistoryEvents(ctx, h.sqlDB, h.logger, params)
+	chains, eventsTruncated, err := reconstruction.QueryExecutionHistoryEvents(ctx, h.sqlDB, h.logger, params)
 	if err != nil {
 		h.logger.Error(err, "Failed to query audit events for execution history",
 			"correlation_id", params.CorrelationID,
@@ -221,13 +233,13 @@ func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context
 		response.WriteRFC7807Error(w, http.StatusInternalServerError,
 			"query-error", "Internal Server Error",
 			"Failed to query execution history", h.logger)
-		return nil, false
+		return nil, false, false
 	}
-	return chains, true
+	return chains, eventsTruncated, true
 }
 
 // projectExecutionRows builds projection rows for every correlation chain.
-func (h *Handler) projectExecutionRows(chains map[string][]reconstruction.ExecutionChainEvent, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
+func (h *Handler) projectExecutionRows(chains map[string]reconstruction.ExecutionChain, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
 	correlationIDs := make([]string, 0, len(chains))
 	for correlationID := range chains {
 		correlationIDs = append(correlationIDs, correlationID)
@@ -244,11 +256,15 @@ func (h *Handler) projectExecutionRows(chains map[string][]reconstruction.Execut
 // executionHistorySortKey derives the deterministic sort key of a row from
 // the row's own recorded data: the earliest recorded execution time
 // (created_at, then started_at, then the first phase-trajectory entry),
-// falling back to the zero time. Tie-break on namespace + execution name.
+// falling back to the zero time. Tie-break on namespace, execution name,
+// then correlation id (zero-time marker rows differ only by correlation).
+// Zero flags on both minted cursors and built keys so decoded cursors
+// compare equal to the row keys they were minted from.
 func executionHistorySortKey(row ogenclient.ExecutionHistoryProjection) executionHistoryCursor {
 	key := executionHistoryCursor{
 		Namespace:    row.Namespace.Value,
 		ExecutionKey: row.ExecutionName.Value,
+		Correlation:  row.CorrelationID,
 	}
 	switch {
 	case row.CreatedAt.IsSet():
@@ -258,12 +274,13 @@ func executionHistorySortKey(row ogenclient.ExecutionHistoryProjection) executio
 	case len(row.PhaseHistory) > 0:
 		key.Time = row.PhaseHistory[0].Timestamp
 	}
+	key.Zero = key.Time.IsZero()
 	return key
 }
 
 // rowSortLess implements the newest-first ordering used both for the page
 // and for opaque-cursor resumption. Zero-time rows (no recorded execution
-// time) sort last; ties break on namespace then execution name.
+// time) sort last; ties break on namespace, execution name, then correlation.
 func rowSortLess(a, b executionHistoryCursor) bool {
 	if !a.Time.Equal(b.Time) {
 		return a.Time.After(b.Time)
@@ -271,7 +288,10 @@ func rowSortLess(a, b executionHistoryCursor) bool {
 	if a.Namespace != b.Namespace {
 		return a.Namespace < b.Namespace
 	}
-	return a.ExecutionKey < b.ExecutionKey
+	if a.ExecutionKey != b.ExecutionKey {
+		return a.ExecutionKey < b.ExecutionKey
+	}
+	return a.Correlation < b.Correlation
 }
 
 func sortExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection) {
@@ -283,16 +303,17 @@ func sortExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection) {
 // pageExecutionHistoryRows applies opaque-cursor resumption and the page
 // limit, returning the served page and the next cursor (empty string means
 // no next page). Rows are ordered newest first, so resumption skips every
-// row that sorts at or above the cursor key (already served: strictly newer
-// rows, then the cursor's own row), and the page starts at the first row
-// strictly below it.
+// row whose sort key is newer than, or equal to, the cursor key (already
+// served — including ALL rows sharing the cursor key, so tied keys cannot
+// loop), and the page starts at the first row strictly below it.
 func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req executionHistoryRequest) ([]ogenclient.ExecutionHistoryProjection, string) {
 	start := 0
-	if !req.cursor.Time.IsZero() {
-		for start < len(rows) && rowSortLess(executionHistorySortKey(rows[start]), req.cursor) {
-			start++
-		}
-		if start < len(rows) && executionHistorySortKey(rows[start]) == req.cursor {
+	if !req.cursor.Time.IsZero() || req.cursor.Zero {
+		for start < len(rows) {
+			key := executionHistorySortKey(rows[start])
+			if !rowSortLess(key, req.cursor) && key != req.cursor {
+				break
+			}
 			start++
 		}
 	}
@@ -317,12 +338,14 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 // generated type is serialized with its jx encoder, the same serializer the
 // ogen HTTP layer uses (unset Opt fields are omitted; encoding/json would
 // fail on unset Opt fields). AU-11: the window object echoes the bounds
-// actually served and the response never carries a total row count.
-func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, now time.Time) {
+// actually served, the retrieval-cap truncation signal, and the response
+// never carries a total row count.
+func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, now time.Time, eventsTruncated bool) {
 	window := ogenclient.ExecutionHistoryWindow{
 		Tier1Window:     req.tier1Window.String(),
 		Tier2Window:     req.tier2Window.String(),
 		EffectiveWindow: req.tier2Window.String(),
+		EventsTruncated: eventsTruncated,
 	}
 	if req.correlationID == "" {
 		window.Applied = true

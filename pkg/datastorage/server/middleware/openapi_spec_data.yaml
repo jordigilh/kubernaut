@@ -1323,10 +1323,13 @@ paths:
         dimension that could not be reconstructed from the events present.
         Absent-by-design dimensions are marked, never fabricated with zero
         values: `current_spec_hash` always reports "requires live assessment"
-        and `signal_target` reports "no audit event carries it" unless an
-        event supplies the value. A contradictory event chain (e.g. both
-        workflow.completed and workflow.failed present) fails the row closed
-        with an explicit per-row `error` state instead of a best-effort row.
+        and `signal_target` is always marked "no audit event carries it" —
+        no recorded event type supplies that dimension today. Rows also mark
+        audit events that were present in the trail but failed strict payload
+        decoding (dimension = the event type): such a row is never `complete`.
+        A contradictory event chain (e.g. both workflow.completed and
+        workflow.failed present) fails the row closed with an explicit
+        per-row `error` state instead of a best-effort row.
 
         **Effectiveness score**: NOT computed by this route. Rows carry the
         recorded per-component assessed/score pairs (health/alert/metrics) so
@@ -1336,7 +1339,10 @@ paths:
 
         **Window honesty (AU-11)**: the response echoes the window bounds
         actually served and never implies a total row count. Rows are returned
-        newest-first; `nextCursor` is present when more rows exist.
+        newest-first; `nextCursor` is present when more rows exist. When the
+        audit-event query reached its retrieval cap, `window.events_truncated`
+        is `true` — the page was built from the NEWEST retained events and
+        must not be read as the complete in-window population.
 
         **Authentication**: Protected by OAuth-proxy in production/E2E.
         Integration tests use mock Bearer tokens.
@@ -2250,6 +2256,8 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionGetReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
             - $ref: '#/components/schemas/DatastorageRatelimitDeniedPayload'
             - $ref: '#/components/schemas/GatewayConfigReloadedPayload'
             - $ref: '#/components/schemas/GatewayConfigRejectedPayload'
@@ -2442,6 +2450,8 @@ components:
               'apifrontend.console.execution_list_read': '#/components/schemas/ApifrontendConsoleExecutionListReadPayload'
               'apifrontend.console.execution_get_read': '#/components/schemas/ApifrontendConsoleExecutionGetReadPayload'
               'apifrontend.console.execution_verification_read': '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
+              'apifrontend.console.execution_history_list_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
+              'apifrontend.console.execution_history_get_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
               # Issue #2285: CA hot-reload audit-trail parity (GAP-11 onReload
               # callback wired into the 8 remaining StartCAFileWatcher callers;
               # gateway.config.{reloaded,rejected} and
@@ -6716,6 +6726,7 @@ components:
         - tier2_window
         - effective_window
         - applied
+        - events_truncated
       properties:
         tier1_window:
           type: string
@@ -6736,6 +6747,13 @@ components:
           description: |
             Whether the window filter was applied. False in exact-identity
             (correlationId) mode, true in windowed LIST mode.
+        events_truncated:
+          type: boolean
+          description: |
+            True when the audit-event query reached its retrieval cap
+            (the newest events are retained; older in-window audit events
+            were not read). The page must not be read as the complete
+            in-window population (AU-11 paging honesty, #2833 R1).
         since:
           type: string
           format: date-time
@@ -9274,6 +9292,68 @@ components:
             Bounded Console result state; loading is client-only. not_found
             covers unresolvable, out-of-scope and broken-chain fail-closed
             outcomes (never another record's verification data).
+        resource_fingerprint:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Opaque exact execution reference fingerprint, never a returned object or raw target
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleExecutionHistoryListReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, cluster_id, result_state]
+      description: Authenticated Console audit-reconstructed execution-history list read result (BR-API-021, BR-AUDIT-005 v2.0, AU-2/AU-3, Issue #2833 Milestone C). Distinct from the live CR read event so a reconstruction is never conflated with a live read in the CC7.2 trail.
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.execution_history_list_read']
+          description: Event type for discriminator (matches parent event_type)
+        cluster_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Cluster identity for the read; the clusterId request filter is echoed here when supplied, null otherwise (fleet-scoped windowed history reads are cluster-qualified, Issue #1802)
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: Bounded Console result state; loading is client-only
+        filter_fingerprint:
+          type: string
+          maxLength: 128
+          description: Opaque normalized filter fingerprint, never raw query values
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleExecutionHistoryGetReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, cluster_id, result_state, resource_fingerprint]
+      description: Authenticated Console audit-reconstructed execution-history exact read result (BR-API-021, BR-AUDIT-005 v2.0, AU-2/AU-3, Issue #2833 Milestone C). Distinct from the live CR read event so a reconstruction is never conflated with a live read in the CC7.2 trail.
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.execution_history_get_read']
+          description: Event type for discriminator (matches parent event_type)
+        cluster_id:
+          type: string
+          nullable: true
+          minLength: 1
+          maxLength: 253
+          description: Cluster identity for the read; dimension-less exact reconstruction reads record no cluster identity
+        result_state:
+          type: string
+          enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
+          description: >-
+            Bounded Console result state; loading is client-only. not_found
+            covers unknown references and references outside the effective
+            DS reconstruction window (fail closed, never a substitution).
         resource_fingerprint:
           type: string
           minLength: 1

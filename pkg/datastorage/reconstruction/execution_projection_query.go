@@ -76,35 +76,61 @@ var executionHistoryEventTypes = []string{
 	evtEMPhaseTransitioned,
 }
 
-// executionHistoryEventTypeSet is the lookup form of
-// executionHistoryEventTypes (used by the SQL IN list builder).
-func executionHistoryEventTypeSet() map[string]bool {
-	set := make(map[string]bool, len(executionHistoryEventTypes))
-	for _, t := range executionHistoryEventTypes {
-		set[t] = true
+// ExecutionChain is the projection input for one remediation lifecycle: the
+// decoded audit events, plus the per-type count of events that were present
+// in the trail but failed strict payload decoding (undecodable). Skipped>0
+// chains must never project a complete row — the mapper enforces that
+// (CC7.2 honesty, #2833 round 1 Major 1).
+type ExecutionChain struct {
+	Events []ExecutionChainEvent
+	// Skipped maps event_type -> number of events of that type that were
+	// present in the trail but excluded because their event_data failed
+	// strict decoding (or was empty).
+	Skipped map[string]int
+}
+
+// recordSkip adds one undecodable event of eventType to the chain's count.
+func (c *ExecutionChain) recordSkip(eventType string) {
+	if c.Skipped == nil {
+		c.Skipped = make(map[string]int, 1)
 	}
-	return set
+	c.Skipped[eventType]++
+}
+
+// skippedTotal returns the total number of undecodable events in the chain.
+func (c *ExecutionChain) skippedTotal() int {
+	total := 0
+	for _, count := range c.Skipped {
+		total += count
+	}
+	return total
 }
 
 // QueryExecutionHistoryEvents fetches the projection-relevant audit events
-// and decodes them into per-correlation ordered chains. Events whose
-// event_data fails to decode are logged and skipped: partial reconstruction
-// is acceptable, fabricated rows are not.
+// and decodes them into per-correlation chains. Events whose event_data
+// fails to decode are skipped with an Error-level log AND counted on the
+// chain: partial reconstruction is acceptable, but it must never be served
+// as complete (CC7.2, #2833 round 1 Major 1).
+//
+// When the query reaches executionHistoryEventsCap, the response pages are
+// built from the NEWEST retained events (the SQL orders newest-first) and
+// the returned truncated flag is true — the caller must surface it (AU-11,
+// #2833 round 1 Major 2).
 func QueryExecutionHistoryEvents(
 	ctx context.Context,
 	db *sql.DB,
 	logger logr.Logger,
 	query ExecutionHistoryQuery,
-) (map[string][]ExecutionChainEvent, error) {
+) (map[string]ExecutionChain, bool, error) {
 	if db == nil {
-		return nil, fmt.Errorf("database connection is nil")
+		return nil, false, fmt.Errorf("database connection is nil")
 	}
 
 	rows, err := db.QueryContext(ctx, executionHistorySQL(query), executionHistorySQLArgs(query)...)
 	if err != nil {
 		logger.Error(err, "Failed to query audit events for execution history",
 			"correlation_id", query.CorrelationID)
-		return nil, fmt.Errorf("failed to query audit events: %w", err)
+		return nil, false, fmt.Errorf("failed to query audit events: %w", err)
 	}
 	defer func() {
 		if err := rows.Close(); err != nil {
@@ -112,38 +138,74 @@ func QueryExecutionHistoryEvents(
 		}
 	}()
 
-	chains := make(map[string][]ExecutionChainEvent)
-	skipped := 0
+	chains := make(map[string]*ExecutionChain)
+	scannedCount := 0
 	for rows.Next() {
-		correlationID, event, decoded, err := scanExecutionHistoryEvent(rows)
+		scannedCount++
+		scanned, err := scanExecutionHistoryEvent(rows)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		if !decoded {
-			skipped++
+		if !scanned.decoded {
+			if scanned.decodeErr == nil {
+				// Out-of-closed-set type (defense-in-depth; the SQL already
+				// filters). Not an incident, nothing to attribute.
+				continue
+			}
+			// The event exists in the immutable trail but cannot contribute:
+			// log at Error (fail-open safety — never a silent drop) and pin
+			// the honesty marker material the mapper needs (#2833 R1).
+			logger.Error(scanned.decodeErr,
+				"Undecodable audit event excluded from execution-history reconstruction",
+				"correlation_id", scanned.correlationID,
+				"event_type", scanned.eventType)
+			chainFor(chains, scanned.correlationID).recordSkip(scanned.eventType)
 			continue
 		}
-		chains[correlationID] = append(chains[correlationID], event)
+		chain := chainFor(chains, scanned.correlationID)
+		chain.Events = append(chain.Events, scanned.event)
 	}
 	if err := rows.Err(); err != nil {
 		logger.Error(err, "Error iterating execution history rows",
 			"correlation_id", query.CorrelationID)
-		return nil, fmt.Errorf("failed to iterate audit events: %w", err)
+		return nil, false, fmt.Errorf("failed to iterate audit events: %w", err)
 	}
 
-	if skipped > 0 {
-		logger.V(1).Info("Skipped undecodable audit events for execution history",
-			"skipped_events", skipped,
-			"correlation_id", query.CorrelationID)
+	result := make(map[string]ExecutionChain, len(chains))
+	undecodableTotal := 0
+	for correlationID, chain := range chains {
+		undecodableTotal += chain.skippedTotal()
+		result[correlationID] = *chain
+	}
+	if undecodableTotal > 0 {
+		logger.Error(fmt.Errorf("%d undecodable audit events excluded from execution-history reconstruction", undecodableTotal),
+			"Execution-history reconstruction is partial: rows will be marked incomplete",
+			"correlation_id", query.CorrelationID,
+			"undecodable_events", undecodableTotal)
 	}
 
-	return chains, nil
+	// ORDER BY event_timestamp DESC keeps the newest events under the cap
+	// (the console history list needs the recent ones); the mapper sorts each
+	// chain by timestamp itself, so no per-correlation reversal is needed.
+	truncated := scannedCount >= executionHistoryEventsCap
+	return result, truncated, nil
+}
+
+// chainFor returns (creating if needed) the mutable chain for correlationID.
+func chainFor(chains map[string]*ExecutionChain, correlationID string) *ExecutionChain {
+	chain, ok := chains[correlationID]
+	if !ok {
+		chain = &ExecutionChain{}
+		chains[correlationID] = chain
+	}
+	return chain
 }
 
 // executionHistorySQL builds the parameterized audit_events query for the
 // requested mode. Keep exact-identity and LIST in one statement so both use
 // the same event-type filter and ordering; only the MATCHING predicate binds
-// different arguments.
+// different arguments. Newest-first ordering keeps the newest events when the
+// retrieval cap truncates (AU-11; the truncated flag reports it).
 func executionHistorySQL(query ExecutionHistoryQuery) string {
 	sql := `
 		SELECT
@@ -161,7 +223,7 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		}
 	}
 	sql += `
-		ORDER BY event_timestamp ASC, event_id ASC
+		ORDER BY event_timestamp DESC, event_id DESC
 		LIMIT ` + fmt.Sprint(executionHistoryEventsCap)
 	return sql
 }
@@ -178,11 +240,24 @@ func executionHistorySQLArgs(query ExecutionHistoryQuery) []interface{} {
 	return args
 }
 
+// scannedExecutionEvent is one scanned row's outcome: the decoded chain
+// event, or — when decoded is false — the correlation/event_type needed to
+// log and count the exclusion, with decodeErr explaining why the payload
+// could not be read.
+type scannedExecutionEvent struct {
+	correlationID string
+	eventType     string
+	event         ExecutionChainEvent
+	decoded       bool
+	decodeErr     error
+}
+
 // scanExecutionHistoryEvent scans one row and decodes its event_data into the
 // typed payload family for the row's event_type. decoded=false means the
-// row's event type is irrelevant or its payload failed to decode (caller
-// skips it: partial reconstruction is acceptable, fabricated rows are not).
-func scanExecutionHistoryEvent(rows *sql.Rows) (string, ExecutionChainEvent, bool, error) {
+// row's event type is out of the projection's closed set (decodeErr nil —
+// by-design filtering) or its payload failed strict decoding (decodeErr
+// explains the failure — caller must log + count it).
+func scanExecutionHistoryEvent(rows *sql.Rows) (scannedExecutionEvent, error) {
 	var (
 		eventID       sql.NullString
 		eventType     string
@@ -194,29 +269,37 @@ func scanExecutionHistoryEvent(rows *sql.Rows) (string, ExecutionChainEvent, boo
 	)
 
 	if err := rows.Scan(&eventID, &eventType, &correlationID, &timestamp, &namespace, &clusterID, &eventDataJSON); err != nil {
-		return "", ExecutionChainEvent{}, false, fmt.Errorf("failed to scan audit event row: %w", err)
+		return scannedExecutionEvent{}, fmt.Errorf("failed to scan audit event row: %w", err)
 	}
 
-	chainEvent, decoded := decodeExecutionHistoryEvent(eventType, timestamp, namespace, clusterID, eventDataJSON)
-	return correlationID, chainEvent, decoded, nil
+	event, decoded, decodeErr := decodeExecutionHistoryEvent(eventType, timestamp, namespace, clusterID, eventDataJSON)
+	return scannedExecutionEvent{
+		correlationID: correlationID,
+		eventType:     eventType,
+		event:         event,
+		decoded:       decoded,
+		decodeErr:     decodeErr,
+	}, nil
 }
 
 // decodeExecutionHistoryEvent decodes one event_data blob into the typed
-// payload family for eventType. decoded=false means the event type is not
-// part of the projection's closed set, the payload is empty, or the payload
-// failed strict decoding — in all three cases the caller skips the event
-// (partial reconstruction is acceptable, fabricated rows are not).
+// payload family for eventType (#2833 round 1, Minor 9: the payload-family
+// switch is the single relevance check — no per-row map allocations).
+// decoded false with a non-nil error means the event is in the projection's
+// closed set but its payload failed strict decoding (caller must log +
+// count); decoded false with a nil error means the type is out of the set.
 func decodeExecutionHistoryEvent(
 	eventType string,
 	timestamp time.Time,
 	namespace, clusterID sql.NullString,
 	eventDataJSON []byte,
-) (ExecutionChainEvent, bool) {
-	if !executionHistoryEventTypeSet()[eventType] {
-		return ExecutionChainEvent{}, false
+) (ExecutionChainEvent, bool, error) {
+	family := familyForEventType(eventType)
+	if family == eventFamilyNone {
+		return ExecutionChainEvent{}, false, nil
 	}
 	if len(eventDataJSON) == 0 {
-		return ExecutionChainEvent{}, false
+		return ExecutionChainEvent{}, false, fmt.Errorf("event_data is empty")
 	}
 
 	event := ExecutionChainEvent{EventType: eventType, Timestamp: timestamp}
@@ -228,27 +311,54 @@ func decodeExecutionHistoryEvent(
 	}
 
 	var err error
-	switch {
-	case isWFEPayloadEvent(eventType):
+	switch family {
+	case eventFamilyWFE:
 		var payload ogenclient.WorkflowExecutionAuditPayload
 		err = json.Unmarshal(eventDataJSON, &payload)
 		event.WFE = &payload
-	case isROPayloadEvent(eventType):
+	case eventFamilyRO:
 		var payload ogenclient.RemediationOrchestratorAuditPayload
 		err = json.Unmarshal(eventDataJSON, &payload)
 		event.RO = &payload
-	case isEMPayloadEvent(eventType):
+	case eventFamilyEM:
 		var payload ogenclient.EffectivenessAssessmentAuditPayload
 		err = json.Unmarshal(eventDataJSON, &payload)
 		event.EM = &payload
-	default:
-		return ExecutionChainEvent{}, false
+	case eventFamilyNone:
+		// Unreachable (familyForEventType already filtered); defensive
+		// default keeps the switch exhaustive.
+		return ExecutionChainEvent{}, false, nil
 	}
 
 	if err != nil {
-		return ExecutionChainEvent{}, false //nolint:nilerr // skip-event policy: decode failure skips one event, it must not abort the whole reconstruction
+		return ExecutionChainEvent{}, false, err
 	}
-	return event, true
+	return event, true, nil
+}
+
+// eventFamily identifies which typed payload family an audit event type
+// decodes into.
+type eventFamily int
+
+const (
+	eventFamilyNone eventFamily = iota
+	eventFamilyWFE
+	eventFamilyRO
+	eventFamilyEM
+)
+
+// familyForEventType is the check-free relevance test on the hot per-row
+// path (#2833 round 1, Minor 9: replaces the per-row map allocation).
+func familyForEventType(eventType string) eventFamily {
+	switch {
+	case isWFEPayloadEvent(eventType):
+		return eventFamilyWFE
+	case isROPayloadEvent(eventType):
+		return eventFamilyRO
+	case isEMPayloadEvent(eventType):
+		return eventFamilyEM
+	}
+	return eventFamilyNone
 }
 
 func isWFEPayloadEvent(eventType string) bool {

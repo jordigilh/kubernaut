@@ -8172,6 +8172,365 @@ func (s *ApifrontendConsoleExecutionGetReadPayloadResultState) UnmarshalText(dat
 	}
 }
 
+// Authenticated Console audit-reconstructed execution-history exact read result (BR-API-021,
+// BR-AUDIT-005 v2.0, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload
+type ApifrontendConsoleExecutionHistoryGetReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleExecutionHistoryGetReadPayloadEventType `json:"event_type"`
+	// Cluster identity for the read; dimension-less exact reconstruction reads record no cluster identity.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only. not_found covers unknown references and
+	// references outside the effective DS reconstruction window (fail closed, never a substitution).
+	ResultState ApifrontendConsoleExecutionHistoryGetReadPayloadResultState `json:"result_state"`
+	// Opaque exact execution reference fingerprint, never a returned object or raw target.
+	ResourceFingerprint string `json:"resource_fingerprint"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) GetEventType() ApifrontendConsoleExecutionHistoryGetReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) GetResultState() ApifrontendConsoleExecutionHistoryGetReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetResourceFingerprint returns the value of ResourceFingerprint.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) GetResourceFingerprint() string {
+	return s.ResourceFingerprint
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) SetEventType(val ApifrontendConsoleExecutionHistoryGetReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) SetResultState(val ApifrontendConsoleExecutionHistoryGetReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetResourceFingerprint sets the value of ResourceFingerprint.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) SetResourceFingerprint(val string) {
+	s.ResourceFingerprint = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleExecutionHistoryGetReadPayloadEventType string
+
+const (
+	ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead ApifrontendConsoleExecutionHistoryGetReadPayloadEventType = "apifrontend.console.execution_history_get_read"
+)
+
+// AllValues returns all ApifrontendConsoleExecutionHistoryGetReadPayloadEventType values.
+func (ApifrontendConsoleExecutionHistoryGetReadPayloadEventType) AllValues() []ApifrontendConsoleExecutionHistoryGetReadPayloadEventType {
+	return []ApifrontendConsoleExecutionHistoryGetReadPayloadEventType{
+		ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleExecutionHistoryGetReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleExecutionHistoryGetReadPayloadEventType(data) {
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only. not_found covers unknown references and
+// references outside the effective DS reconstruction window (fail closed, never a substitution).
+type ApifrontendConsoleExecutionHistoryGetReadPayloadResultState string
+
+const (
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateSuccess     ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "success"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateEmpty       ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "empty"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStatePartial     ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "partial"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateStale       ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "stale"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateUnavailable ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "unavailable"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateForbidden   ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "forbidden"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateNotFound    ApifrontendConsoleExecutionHistoryGetReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleExecutionHistoryGetReadPayloadResultState values.
+func (ApifrontendConsoleExecutionHistoryGetReadPayloadResultState) AllValues() []ApifrontendConsoleExecutionHistoryGetReadPayloadResultState {
+	return []ApifrontendConsoleExecutionHistoryGetReadPayloadResultState{
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateSuccess,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateEmpty,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStatePartial,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateStale,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateUnavailable,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateForbidden,
+		ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleExecutionHistoryGetReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleExecutionHistoryGetReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleExecutionHistoryGetReadPayloadResultState(data) {
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateStale:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleExecutionHistoryGetReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Authenticated Console audit-reconstructed execution-history list read result (BR-API-021,
+// BR-AUDIT-005 v2.0, AU-2/AU-3, Issue.
+// Ref: #/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload
+type ApifrontendConsoleExecutionHistoryListReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleExecutionHistoryListReadPayloadEventType `json:"event_type"`
+	// Cluster identity for the read; the clusterId request filter is echoed here when supplied, null
+	// otherwise (fleet-scoped windowed history reads are cluster-qualified, Issue.
+	ClusterID NilString `json:"cluster_id"`
+	// Bounded Console result state; loading is client-only.
+	ResultState ApifrontendConsoleExecutionHistoryListReadPayloadResultState `json:"result_state"`
+	// Opaque normalized filter fingerprint, never raw query values.
+	FilterFingerprint OptString `json:"filter_fingerprint"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) GetEventType() ApifrontendConsoleExecutionHistoryListReadPayloadEventType {
+	return s.EventType
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) GetClusterID() NilString {
+	return s.ClusterID
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) GetResultState() ApifrontendConsoleExecutionHistoryListReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetFilterFingerprint returns the value of FilterFingerprint.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) GetFilterFingerprint() OptString {
+	return s.FilterFingerprint
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) SetEventType(val ApifrontendConsoleExecutionHistoryListReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) SetClusterID(val NilString) {
+	s.ClusterID = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) SetResultState(val ApifrontendConsoleExecutionHistoryListReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetFilterFingerprint sets the value of FilterFingerprint.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) SetFilterFingerprint(val OptString) {
+	s.FilterFingerprint = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleExecutionHistoryListReadPayloadEventType string
+
+const (
+	ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead ApifrontendConsoleExecutionHistoryListReadPayloadEventType = "apifrontend.console.execution_history_list_read"
+)
+
+// AllValues returns all ApifrontendConsoleExecutionHistoryListReadPayloadEventType values.
+func (ApifrontendConsoleExecutionHistoryListReadPayloadEventType) AllValues() []ApifrontendConsoleExecutionHistoryListReadPayloadEventType {
+	return []ApifrontendConsoleExecutionHistoryListReadPayloadEventType{
+		ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleExecutionHistoryListReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleExecutionHistoryListReadPayloadEventType(data) {
+	case ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only.
+type ApifrontendConsoleExecutionHistoryListReadPayloadResultState string
+
+const (
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateSuccess     ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "success"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateEmpty       ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "empty"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStatePartial     ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "partial"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateStale       ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "stale"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateUnavailable ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "unavailable"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateForbidden   ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "forbidden"
+	ApifrontendConsoleExecutionHistoryListReadPayloadResultStateNotFound    ApifrontendConsoleExecutionHistoryListReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleExecutionHistoryListReadPayloadResultState values.
+func (ApifrontendConsoleExecutionHistoryListReadPayloadResultState) AllValues() []ApifrontendConsoleExecutionHistoryListReadPayloadResultState {
+	return []ApifrontendConsoleExecutionHistoryListReadPayloadResultState{
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateSuccess,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateEmpty,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStatePartial,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateStale,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateUnavailable,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateForbidden,
+		ApifrontendConsoleExecutionHistoryListReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleExecutionHistoryListReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStatePartial:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateStale:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleExecutionHistoryListReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleExecutionHistoryListReadPayloadResultState(data) {
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStatePartial:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStatePartial
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateStale:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateStale
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleExecutionHistoryListReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleExecutionHistoryListReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Authenticated Console execution-history list read result (BR-API-021, BR-CRD-001, BR-AUDIT-005,
 // AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsoleExecutionListReadPayload
@@ -13943,6 +14302,8 @@ type AuditEventEventData struct {
 	ApifrontendConsoleExecutionListReadPayload            ApifrontendConsoleExecutionListReadPayload
 	ApifrontendConsoleExecutionGetReadPayload             ApifrontendConsoleExecutionGetReadPayload
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
+	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
+	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
 	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
@@ -14133,6 +14494,8 @@ const (
 	ApifrontendConsoleExecutionListReadPayloadAuditEventEventData                    AuditEventEventDataType = "apifrontend.console.execution_list_read"
 	ApifrontendConsoleExecutionGetReadPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.console.execution_get_read"
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData            AuditEventEventDataType = "apifrontend.console.execution_verification_read"
+	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData             AuditEventEventDataType = "apifrontend.console.execution_history_list_read"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.execution_history_get_read"
 	DatastorageRatelimitDeniedPayloadAuditEventEventData                             AuditEventEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.rejected"
@@ -14779,6 +15142,16 @@ func (s AuditEventEventData) IsApifrontendConsoleExecutionGetReadPayload() bool 
 // IsApifrontendConsoleExecutionVerificationReadPayload reports whether AuditEventEventData is ApifrontendConsoleExecutionVerificationReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleExecutionVerificationReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleExecutionHistoryListReadPayload reports whether AuditEventEventData is ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryListReadPayload() bool {
+	return s.Type == ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventEventData is DatastorageRatelimitDeniedPayload.
@@ -17650,6 +18023,48 @@ func NewApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData(v 
 	return s
 }
 
+// SetApifrontendConsoleExecutionHistoryListReadPayload sets AuditEventEventData to ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleExecutionHistoryListReadPayload(v ApifrontendConsoleExecutionHistoryListReadPayload) {
+	s.Type = ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData
+	s.ApifrontendConsoleExecutionHistoryListReadPayload = v
+}
+
+// GetApifrontendConsoleExecutionHistoryListReadPayload returns ApifrontendConsoleExecutionHistoryListReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleExecutionHistoryListReadPayload() (v ApifrontendConsoleExecutionHistoryListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleExecutionHistoryListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleExecutionHistoryListReadPayload, true
+}
+
+// NewApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleExecutionHistoryListReadPayload.
+func NewApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData(v ApifrontendConsoleExecutionHistoryListReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleExecutionHistoryListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleExecutionHistoryGetReadPayload sets AuditEventEventData to ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleExecutionHistoryGetReadPayload(v ApifrontendConsoleExecutionHistoryGetReadPayload) {
+	s.Type = ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
+	s.ApifrontendConsoleExecutionHistoryGetReadPayload = v
+}
+
+// GetApifrontendConsoleExecutionHistoryGetReadPayload returns ApifrontendConsoleExecutionHistoryGetReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleExecutionHistoryGetReadPayload() (v ApifrontendConsoleExecutionHistoryGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleExecutionHistoryGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleExecutionHistoryGetReadPayload, true
+}
+
+// NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleExecutionHistoryGetReadPayload.
+func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData(v ApifrontendConsoleExecutionHistoryGetReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleExecutionHistoryGetReadPayload(v)
+	return s
+}
+
 // SetDatastorageRatelimitDeniedPayload sets AuditEventEventData to DatastorageRatelimitDeniedPayload.
 func (s *AuditEventEventData) SetDatastorageRatelimitDeniedPayload(v DatastorageRatelimitDeniedPayload) {
 	s.Type = DatastorageRatelimitDeniedPayloadAuditEventEventData
@@ -18712,6 +19127,8 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsoleExecutionListReadPayload            ApifrontendConsoleExecutionListReadPayload
 	ApifrontendConsoleExecutionGetReadPayload             ApifrontendConsoleExecutionGetReadPayload
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
+	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
+	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
 	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
@@ -18902,6 +19319,8 @@ const (
 	ApifrontendConsoleExecutionListReadPayloadAuditEventRequestEventData                           AuditEventRequestEventDataType = "apifrontend.console.execution_list_read"
 	ApifrontendConsoleExecutionGetReadPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.console.execution_get_read"
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData                   AuditEventRequestEventDataType = "apifrontend.console.execution_verification_read"
+	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData                    AuditEventRequestEventDataType = "apifrontend.console.execution_history_list_read"
+	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.execution_history_get_read"
 	DatastorageRatelimitDeniedPayloadAuditEventRequestEventData                                    AuditEventRequestEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.rejected"
@@ -19548,6 +19967,16 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionGetReadPayload(
 // IsApifrontendConsoleExecutionVerificationReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleExecutionVerificationReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionVerificationReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleExecutionHistoryListReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryListReadPayload() bool {
+	return s.Type == ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
+	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventRequestEventData is DatastorageRatelimitDeniedPayload.
@@ -22416,6 +22845,48 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionVerificationRe
 func NewApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionVerificationReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleExecutionVerificationReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleExecutionHistoryListReadPayload sets AuditEventRequestEventData to ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleExecutionHistoryListReadPayload(v ApifrontendConsoleExecutionHistoryListReadPayload) {
+	s.Type = ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleExecutionHistoryListReadPayload = v
+}
+
+// GetApifrontendConsoleExecutionHistoryListReadPayload returns ApifrontendConsoleExecutionHistoryListReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryListReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionHistoryListReadPayload() (v ApifrontendConsoleExecutionHistoryListReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleExecutionHistoryListReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleExecutionHistoryListReadPayload, true
+}
+
+// NewApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleExecutionHistoryListReadPayload.
+func NewApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionHistoryListReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleExecutionHistoryListReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleExecutionHistoryGetReadPayload sets AuditEventRequestEventData to ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleExecutionHistoryGetReadPayload(v ApifrontendConsoleExecutionHistoryGetReadPayload) {
+	s.Type = ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleExecutionHistoryGetReadPayload = v
+}
+
+// GetApifrontendConsoleExecutionHistoryGetReadPayload returns ApifrontendConsoleExecutionHistoryGetReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionHistoryGetReadPayload() (v ApifrontendConsoleExecutionHistoryGetReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleExecutionHistoryGetReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleExecutionHistoryGetReadPayload, true
+}
+
+// NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleExecutionHistoryGetReadPayload.
+func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionHistoryGetReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleExecutionHistoryGetReadPayload(v)
 	return s
 }
 
@@ -27785,6 +28256,11 @@ type ExecutionHistoryWindow struct {
 	// Whether the window filter was applied. False in exact-identity
 	// (correlationId) mode, true in windowed LIST mode.
 	Applied bool `json:"applied"`
+	// True when the audit-event query reached its retrieval cap
+	// (the newest events are retained; older in-window audit events
+	// were not read). The page must not be read as the complete
+	// in-window population (AU-11 paging honesty, #2833 R1).
+	EventsTruncated bool `json:"events_truncated"`
 	// Lower bound (inclusive) of the applied window; absent in correlation mode.
 	Since OptDateTime `json:"since"`
 	// Upper bound (exclusive) of the applied window (now at query time); absent in correlation mode.
@@ -27809,6 +28285,11 @@ func (s *ExecutionHistoryWindow) GetEffectiveWindow() string {
 // GetApplied returns the value of Applied.
 func (s *ExecutionHistoryWindow) GetApplied() bool {
 	return s.Applied
+}
+
+// GetEventsTruncated returns the value of EventsTruncated.
+func (s *ExecutionHistoryWindow) GetEventsTruncated() bool {
+	return s.EventsTruncated
 }
 
 // GetSince returns the value of Since.
@@ -27839,6 +28320,11 @@ func (s *ExecutionHistoryWindow) SetEffectiveWindow(val string) {
 // SetApplied sets the value of Applied.
 func (s *ExecutionHistoryWindow) SetApplied(val bool) {
 	s.Applied = val
+}
+
+// SetEventsTruncated sets the value of EventsTruncated.
+func (s *ExecutionHistoryWindow) SetEventsTruncated(val bool) {
+	s.EventsTruncated = val
 }
 
 // SetSince sets the value of Since.

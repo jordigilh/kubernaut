@@ -35,6 +35,15 @@ limitations under the License.
 //	IT-DS-2833-030 invalid parameters fail closed with 400 problem+json (SI-10)
 //	IT-DS-2833-040 clusterId fleet filter scopes rows (Issue #1802)
 //	IT-DS-2833-050 opaque-cursor pagination pages rows without a total
+//	IT-DS-2833-060 retrieval-cap truncation signals events_truncated (AU-11, R1)
+//	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
+//
+// Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 1): the
+// WFE selection.completed seed carries NO execution identity (real producer
+// shape, pkg/workflowexecution/audit/manager.go), and RO crd_outcome seeds
+// use the real orchestrator.lifecycle.completed success payload shape
+// (pkg/remediationorchestrator/audit/manager.go) — verification_* events
+// never carry crd_outcome in production.
 //
 // Infrastructure: real PostgreSQL from suite_test.go (db, logger) plus an
 // in-process DataStorage server over httptest (the production dispatch path:
@@ -226,6 +235,9 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			GinkgoHelper()
 			insertExecutionEvent("workflowexecution.selection.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
+					// Real producer shape (R1 Major 5): selection.completed
+					// carries workflow identity WITHOUT execution identity;
+					// execution_name is present-but-empty, never the WFE name.
 					"event_type":       "workflowexecution.selection.completed",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
@@ -233,7 +245,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"target_resource":  "prod/Deployment/payment-api",
 					"phase":            "Pending",
 					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
-					"execution_name":   execName,
+					"execution_name":   "",
 				}, base)
 			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
@@ -286,11 +298,15 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"namespace":  lc.namespace,
 					"to_phase":   "Remediated",
 				}, base.Add(4*time.Minute))
-			insertExecutionEvent("orchestrator.lifecycle.verification_completed", "remediation", lc.correlationID, lc.namespace, lc.clusterID,
+			// Real producer shape (R1 Major 4): crd_outcome rides the
+			// orchestrator.lifecycle.completed SUCCESS payload
+			// (manager.go:526-538); verification_* events never carry it.
+			insertExecutionEvent("orchestrator.lifecycle.completed", "remediation", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
-					"event_type":  "orchestrator.lifecycle.verification_completed",
+					"event_type":  "orchestrator.lifecycle.completed",
 					"rr_name":     lc.correlationID,
 					"namespace":   lc.namespace,
+					"outcome":     "Success",
 					"crd_outcome": "Remediated",
 				}, base.Add(5*time.Minute))
 
@@ -364,6 +380,59 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}, base.Add(7*time.Minute))
 		}
 
+		// seedEMOnlyChain writes lifecycle evidence with NO WorkflowExecution
+		// events — the honest marker-row shape (zero recorded execution time).
+		seedEMOnlyChain := func(lc seedLifecycle, ts time.Time) {
+			GinkgoHelper()
+			insertExecutionEvent("effectiveness.assessment.completed", "effectiveness", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":     "effectiveness.assessment.completed",
+					"correlation_id": lc.correlationID,
+					"namespace":      lc.namespace,
+					"component":      "completed",
+					"reason":         "cancelled",
+				}, ts)
+		}
+
+		// insertBulkAssessmentEvents seeds many identical decodable
+		// effectiveness.assessment.completed rows in one statement (unnest
+		// batch insert), used to push the audit-event query past its
+		// retrieval cap (R1 Major 2).
+		insertBulkAssessmentEvents := func(lc seedLifecycle, count int, newest time.Time) {
+			GinkgoHelper()
+			payloadJSON, err := json.Marshal(map[string]interface{}{
+				"event_type":     "effectiveness.assessment.completed",
+				"correlation_id": lc.correlationID,
+				"namespace":      lc.namespace,
+				"component":      "completed",
+				"reason":         "full",
+			})
+			Expect(err).ToNot(HaveOccurred())
+
+			ids := make([]string, count)
+			dates := make([]string, count)
+			stamps := make([]time.Time, count)
+			for i := 0; i < count; i++ {
+				ids[i] = uuid.New().String()
+				stamps[i] = newest.Add(-time.Duration(i) * 700 * time.Millisecond)
+				dates[i] = stamps[i].Format("2006-01-02")
+			}
+
+			_, err = db.ExecContext(testCtx, `INSERT INTO audit_events (
+					event_id, event_date, event_timestamp, event_type, event_version,
+					event_category, event_action, event_outcome, correlation_id,
+					resource_type, resource_id, actor_id, actor_type,
+					retention_days, is_sensitive, event_data, namespace, cluster_id
+				)
+				SELECT s.id::uuid, s.d::date, s.ts, 'effectiveness.assessment.completed', '1.0',
+					'effectiveness', 'assess', 'success', $1,
+					'test', 'test', 'system', 'service',
+					2555, false, $2::jsonb, $3, $4
+				FROM unnest($5::text[], $6::text[], $7::timestamptz[]) AS s(id, d, ts)`,
+				lc.correlationID, payloadJSON, lc.namespace, lc.clusterID, ids, dates, stamps)
+			Expect(err).ToNot(HaveOccurred(), "bulk insert of %d audit events failed", count)
+		}
+
 		It("IT-DS-2833-010 [BR-AUDIT-005, CC7.2, AU-3]: exact-identity mode serves a fully reconstructed row from audit events alone", func() {
 			GinkgoHelper()
 			lc := newLifecycle()
@@ -425,6 +494,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 			// Correlation mode applies no window (AU-11 honesty).
 			Expect(body.Window.Applied).To(BeFalse())
+			Expect(body.Window.EventsTruncated).To(BeFalse(), "a single small lifecycle cannot hit the retrieval cap")
 			Expect(body.NextCursor.IsSet()).To(BeFalse())
 		})
 
@@ -592,5 +662,89 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 			Expect(seenExecutions).To(HaveLen(3), "all three executions must be reachable via cursor pagination")
 			Expect(pages).To(BeNumerically(">=", 2), "three executions at limit=2 require more than one page")
+		})
+
+		It("IT-DS-2833-060 [BR-AUDIT-005, AU-11, R1-Major-2]: retrieval-cap truncation keeps the NEWEST events and signals events_truncated", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// A real chain that must still reconstruct from the newest events.
+			keep := newLifecycle()
+			seedFullChain(keep, executionName(keep, ""), now.Add(-10*time.Minute))
+
+			// Bulk in-window events that exceed the audit-event retrieval cap.
+			bulk := newLifecycle()
+			insertBulkAssessmentEvents(bulk, 5000, now.Add(-2*time.Second))
+
+			resp := authedGet("/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h")
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+
+			By("AU-11: the window echoes the truncation instead of implying completeness")
+			Expect(body.Window.EventsTruncated).To(BeTrue(), "more in-window events than the retrieval cap must surface events_truncated")
+
+			By("The NEWEST events were retained: the recent chain still reconstructs")
+			kept := 0
+			for _, row := range body.Rows {
+				if row.CorrelationID == keep.correlationID {
+					kept++
+					Expect(string(row.LatestPhase.Value)).To(Equal("Completed"),
+						"the retained newest events must still reconstruct the terminal phase")
+				}
+			}
+			Expect(kept).To(Equal(1))
+		})
+
+		It("IT-DS-2833-070 [BR-AUDIT-005, R1-Major-3]: pagination reaches zero-time marker rows without a 400 cursor", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// A timed row sorts first; marker-only chains have zero recorded
+			// execution times and sort last — the page boundary can fall on
+			// them, and the minted cursor must remain decodable.
+			timed := newLifecycle()
+			seedFullChain(timed, executionName(timed, ""), now.Add(-10*time.Minute))
+
+			markerA := newLifecycle()
+			seedEMOnlyChain(markerA, now.Add(-5*time.Minute))
+
+			markerB := newLifecycle()
+			seedEMOnlyChain(markerB, now.Add(-4*time.Minute))
+
+			reached := map[string]int{}
+			nextCursor := ""
+			for page := 0; page < 20; page++ {
+				path := "/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&limit=1"
+				if nextCursor != "" {
+					path += "&cursor=" + nextCursor
+				}
+				resp := authedGet(path)
+				Expect(resp.StatusCode).To(Equal(http.StatusOK), "page %d: a server-minted cursor must never 400", page)
+
+				var body ogenclient.ExecutionHistoryResponse
+				Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+				Expect(resp.Body.Close()).To(Succeed())
+
+				for _, row := range body.Rows {
+					switch row.CorrelationID {
+					case markerA.correlationID, markerB.correlationID:
+						reached[row.CorrelationID]++
+						Expect(row.ExecutionName.IsSet()).To(BeFalse(), "marker rows carry no execution identity")
+					}
+				}
+
+				if !body.NextCursor.IsSet() {
+					break
+				}
+				nextCursor = body.NextCursor.Value
+			}
+
+			Expect(reached).To(HaveLen(2), "both zero-time marker rows must be reachable via cursor pagination")
+			for _, count := range reached {
+				Expect(count).To(Equal(1), "a marker row must be served exactly once across pages")
+			}
 		})
 	})

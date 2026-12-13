@@ -159,10 +159,13 @@ type Invoker interface {
 	// dimension that could not be reconstructed from the events present.
 	// Absent-by-design dimensions are marked, never fabricated with zero
 	// values: `current_spec_hash` always reports "requires live assessment"
-	// and `signal_target` reports "no audit event carries it" unless an
-	// event supplies the value. A contradictory event chain (e.g. both
-	// workflow.completed and workflow.failed present) fails the row closed
-	// with an explicit per-row `error` state instead of a best-effort row.
+	// and `signal_target` is always marked "no audit event carries it" —
+	// no recorded event type supplies that dimension today. Rows also mark
+	// audit events that were present in the trail but failed strict payload
+	// decoding (dimension = the event type): such a row is never `complete`.
+	// A contradictory event chain (e.g. both workflow.completed and
+	// workflow.failed present) fails the row closed with an explicit
+	// per-row `error` state instead of a best-effort row.
 	// **Effectiveness score**: NOT computed by this route. Rows carry the
 	// recorded per-component assessed/score pairs (health/alert/metrics) so
 	// the consumer (ActionFrontend console) can render a score; on-demand
@@ -170,7 +173,10 @@ type Invoker interface {
 	// `GET /api/v1/effectiveness/{correlation_id}`.
 	// **Window honesty (AU-11)**: the response echoes the window bounds
 	// actually served and never implies a total row count. Rows are returned
-	// newest-first; `nextCursor` is present when more rows exist.
+	// newest-first; `nextCursor` is present when more rows exist. When the
+	// audit-event query reached its retrieval cap, `window.events_truncated`
+	// is `true` — the page was built from the NEWEST retained events and
+	// must not be read as the complete in-window population.
 	// **Authentication**: Protected by OAuth-proxy in production/E2E.
 	// Integration tests use mock Bearer tokens.
 	//
@@ -1178,10 +1184,13 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 // dimension that could not be reconstructed from the events present.
 // Absent-by-design dimensions are marked, never fabricated with zero
 // values: `current_spec_hash` always reports "requires live assessment"
-// and `signal_target` reports "no audit event carries it" unless an
-// event supplies the value. A contradictory event chain (e.g. both
-// workflow.completed and workflow.failed present) fails the row closed
-// with an explicit per-row `error` state instead of a best-effort row.
+// and `signal_target` is always marked "no audit event carries it" —
+// no recorded event type supplies that dimension today. Rows also mark
+// audit events that were present in the trail but failed strict payload
+// decoding (dimension = the event type): such a row is never `complete`.
+// A contradictory event chain (e.g. both workflow.completed and
+// workflow.failed present) fails the row closed with an explicit
+// per-row `error` state instead of a best-effort row.
 // **Effectiveness score**: NOT computed by this route. Rows carry the
 // recorded per-component assessed/score pairs (health/alert/metrics) so
 // the consumer (ActionFrontend console) can render a score; on-demand
@@ -1189,7 +1198,10 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 // `GET /api/v1/effectiveness/{correlation_id}`.
 // **Window honesty (AU-11)**: the response echoes the window bounds
 // actually served and never implies a total row count. Rows are returned
-// newest-first; `nextCursor` is present when more rows exist.
+// newest-first; `nextCursor` is present when more rows exist. When the
+// audit-event query reached its retrieval cap, `window.events_truncated`
+// is `true` — the page was built from the NEWEST retained events and
+// must not be read as the complete in-window population.
 // **Authentication**: Protected by OAuth-proxy in production/E2E.
 // Integration tests use mock Bearer tokens.
 //
