@@ -245,8 +245,40 @@ func buildPhaseTransitionedPayload(wfe *workflowexecutionv1alpha1.WorkflowExecut
 // phase trajectory is reconstructable after CR cleanup (BR-AUDIT-005,
 // SOC2 CC7.2 reconstruction completeness; AU-3 record-content fidelity).
 // Per the #1597 dedup discipline the caller MUST invoke this exactly once
-// per committed transition, after the status update durably lands.
+// per committed transition, after the status update durably lands. The
+// current phase of the pair is wfe.Status.Phase (the just-committed value).
 func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, previous string) error {
+	return m.recordPhaseTransition(ctx, wfe, previous, wfe.Status.Phase)
+}
+
+// RecordPhaseTransitionedFor records a workflowexecution.phase.transitioned
+// audit event for an EXPLICIT (previous, current) phase pair, decoupled from
+// wfe.Status.Phase (Issue #2833 remediation A3/F-03, CodeRabbit #4905414488).
+//
+// The WFE controller's pending-flush rule calls this at the moment a NEW
+// Cancelling/Cancelled commit is about to replace a still-failed pending
+// PhaseTransitionAuditRecorded condition: the flush must re-emit the PENDING
+// pair — previous = the predecessor recorded in the condition message,
+// current = the phase that pending transition durably committed — while the
+// in-memory wfe.Status.Phase already holds the NEW (not yet committed) phase,
+// so RecordPhaseTransitioned would key the event on the WRONG pair and its
+// condition write would prematurely commit the new phase. The event ID uses
+// the same workflowExecutionTransitionEventID(previous, current) as the
+// original commit's emission, so DS dedups a flush-vs-retry collision
+// harmlessly.
+//
+// This entry point performs NO status or condition write of any kind: the
+// caller remains the sole owner of status commits (DD-PERF-001 atomic-update
+// discipline).
+func (m *Manager) RecordPhaseTransitionedFor(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, previous, current string) error {
+	return m.recordPhaseTransition(ctx, wfe, previous, current)
+}
+
+// recordPhaseTransition is the shared emitter for the transition-audit entry
+// points: typed payload with the verbatim (previous, current) CRD pair,
+// deterministic event ID keyed on that pair, mandatory store+flush
+// (ADR-032).
+func (m *Manager) recordPhaseTransition(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, previous, current string) error {
 	if m.store == nil {
 		err := fmt.Errorf("AuditStore is nil - audit is MANDATORY per ADR-032")
 		m.logger.Error(err, "CRITICAL: Cannot record audit event - manager misconfigured",
@@ -257,10 +289,14 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexec
 	}
 
 	payload := buildPhaseTransitionedPayload(wfe, previous)
+	// An explicit current (RecordPhaseTransitionedFor) overrides the
+	// in-memory wfe.Status.Phase, which at flush time already holds the NEW
+	// (uncommitted) destination of a later transition.
+	payload.Phase = api.WorkflowExecutionAuditPayloadPhase(current)
 
 	event := audit.NewAuditEventRequest()
 	audit.SetEventType(event, EventTypePhaseTransitioned)
-	audit.SetEventID(event, workflowExecutionTransitionEventID(wfe, previous, wfe.Status.Phase))
+	audit.SetEventID(event, workflowExecutionTransitionEventID(wfe, previous, current))
 	audit.SetEventCategory(event, CategoryWorkflowExecution)
 	audit.SetEventAction(event, "transitioned") // "workflowexecution.phase.transitioned" → "transitioned"
 	audit.SetEventOutcome(event, audit.OutcomeSuccess)
@@ -279,7 +315,7 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexec
 			"action", EventTypePhaseTransitioned,
 			"wfe", wfe.Name,
 			"previous", previous,
-			"phase", wfe.Status.Phase,
+			"phase", current,
 		)
 		return fmt.Errorf("mandatory audit write failed per ADR-032: %w", err)
 	}
@@ -288,7 +324,7 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexec
 		"action", EventTypePhaseTransitioned,
 		"wfe", wfe.Name,
 		"previous", previous,
-		"phase", wfe.Status.Phase,
+		"phase", current,
 	)
 	return nil
 }

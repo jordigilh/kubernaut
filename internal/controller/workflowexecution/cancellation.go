@@ -411,82 +411,144 @@ func (r *WorkflowExecutionReconciler) updateCancellationStatus(
 	if apiequality.Semantic.DeepEqual(before, wfe.Status) {
 		return nil
 	}
+	transitionCommitted := before.Phase != wfe.Status.Phase &&
+		(wfe.Status.Phase == workflowexecutionv1.PhaseCancelling ||
+			wfe.Status.Phase == workflowexecutionv1.PhaseCancelled)
+	if transitionCommitted {
+		// Issue #2833 remediation A3 (CodeRabbit #4905414488, plan F-03):
+		// flush any still-failed pending record BEFORE the single condition
+		// slot is replaced by this commit; a failed flush holds the commit.
+		if err := r.flushPendingTransitionAudit(ctx, wfe, before); err != nil {
+			return err
+		}
+		// Issue #2833 remediation A1 (CodeRabbit #4905414477): the pending
+		// recovery record (False, ReasonTransitionAuditFailed, message =
+		// pre-transition phase) is part of the SAME status write that
+		// commits the phase — if the audit emission or the follow-up
+		// condition write then fails, the predecessor is ALREADY durably
+		// recoverable. After A1, a nil condition can only mean "no
+		// transition ever committed" (pre-upgrade objects); a False
+		// condition with an empty message is a RECORDED empty predecessor,
+		// not a loss.
+		weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionFalse, weconditions.ReasonTransitionAuditFailed, before.Phase)
+	}
 	if err := r.Status().Update(ctx, wfe); err != nil {
 		return err
 	}
 
-	// Issue #2833 (BR-AUDIT-005, SOC2 CC7.2): the Cancelling/Cancelled
-	// transitions previously had no audit events, so the verification and
-	// execution projections were unreconstructable after CR cleanup for
-	// compensating-cancelled executions. Emitted exactly once per committed
-	// transition, AFTER the status update durably lands (#1597 discipline);
-	// only for the phases that lack dedicated terminal/start events.
-	if before.Phase != wfe.Status.Phase &&
-		(wfe.Status.Phase == workflowexecutionv1.PhaseCancelling ||
-			wfe.Status.Phase == workflowexecutionv1.PhaseCancelled) {
-		return r.recordTransitionAuditRecoverably(ctx, wfe, before.Phase)
+	// Emitted exactly once per committed transition, AFTER the status update
+	// durably lands (#1597 discipline); only for the phases that lack
+	// dedicated terminal/start events (see the Issue #2833 note above).
+	if !transitionCommitted {
+		return nil
+	}
+	return r.recordTransitionAuditRecoverably(ctx, wfe, before.Phase)
+}
+
+// flushPendingTransitionAudit implements the A3/F-03 pending-flush rule
+// (CodeRabbit #4905414488): the single PhaseTransitionAuditRecorded condition
+// slot is lossy across consecutive transitions, so before a NEW
+// Cancelling/Cancelled commit replaces a still-failed pending record, the
+// pending pair is flushed — previous = the predecessor recorded in the
+// condition message, current = before.Phase (the phase the pending transition
+// durably committed — NOT the in-memory new phase). The flush is an
+// explicit-phase emission via RecordPhaseTransitionedFor with NO
+// status/condition write. On flush failure the NEW commit is held (fatal
+// error, ADR-032 first-attempt discipline) and the pending record survives
+// untouched.
+func (r *WorkflowExecutionReconciler) flushPendingTransitionAudit(
+	ctx context.Context,
+	wfe *workflowexecutionv1.WorkflowExecution,
+	before workflowexecutionv1.WorkflowExecutionStatus,
+) error {
+	cond := weconditions.GetCondition(wfe, weconditions.ConditionTransitionAuditRecorded)
+	if cond == nil ||
+		cond.Status != metav1.ConditionFalse ||
+		cond.Reason != weconditions.ReasonTransitionAuditFailed {
+		return nil
+	}
+	if r.AuditManager == nil {
+		return fmt.Errorf("AuditManager is nil: cannot flush pending phase-transition audit (%q -> %s) before committing %s",
+			cond.Message, before.Phase, wfe.Status.Phase)
+	}
+	if err := r.AuditManager.RecordPhaseTransitionedFor(ctx, wfe, cond.Message, before.Phase); err != nil {
+		return fmt.Errorf("flush pending phase-transition audit (%q -> %s) before committing %s: %w",
+			cond.Message, before.Phase, wfe.Status.Phase, err)
 	}
 	return nil
 }
 
-// recordTransitionAuditRecoverably emits the mandatory phase-transition audit
-// and persists a PhaseTransitionAuditRecorded condition. On success the
-// condition turns true; on failure it records the pre-transition phase in the
-// condition MESSAGE and the reconcile errors out — so a later reconcile can
-// re-emit the SAME deterministic event (workflowExecutionTransitionEventID
-// keys on the phase pair; DS dedups on event_id+fingerprint without
-// double-storing) until the condition turns true. This mirrors the
-// ADR-032/ConditionAuditRecorded recovery pattern: a transient DS outage
-// during one cancel transition must never permanently drop a mandatory event
-// (Issue #2833 review finding #3), but also never silently skip
-// (ConditionAuditRecorded's fail-observable discipline).
+// recordTransitionAuditRecoverably completes the two-phase commit for a
+// Cancelling/Cancelled phase transition (Issue #2833 remediation A1,
+// CodeRabbit #4905414477): the pending PhaseTransitionAuditRecorded condition
+// (False, message = predecessor) was ALREADY persisted atomically with the
+// phase by updateCancellationStatus, so this step only emits the mandatory
+// event and flips the condition True in a second idempotent status write.
+// On emission failure it errors out WITHOUT further writes — the durable
+// pending record guarantees a later reconcile re-emits the SAME
+// deterministic event (workflowExecutionTransitionEventID keys on the phase
+// pair; DS dedups on event_id+fingerprint without double-storing) until the
+// condition turns true. This mirrors the ADR-032/ConditionAuditRecorded
+// recovery pattern: a transient DS outage during one cancel transition must
+// never permanently drop a mandatory event (Issue #2833 review finding #3),
+// but also never silently skip (fail-observable discipline).
 func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 	ctx context.Context,
 	wfe *workflowexecutionv1.WorkflowExecution,
 	previous string,
 ) error {
 	logger := log.FromContext(ctx)
-	succeeded, reason, message := true, weconditions.ReasonTransitionAuditSucceeded,
-		fmt.Sprintf("Phase transition audit %q -> %s recorded to DataStorage", previous, wfe.Status.Phase)
-	var auditErr error
 	if r.AuditManager == nil {
 		// Misconfigured controller: mandatory event lost. Fail observably —
-		// never a silent skip (Issue #2833 review finding #8).
-		auditErr = fmt.Errorf("AuditManager is nil: mandatory %s audit event cannot be recorded", weaudit.EventTypePhaseTransitioned)
-		succeeded, reason, message = false, weconditions.ReasonTransitionAuditFailed, previous
-	} else if err := r.AuditManager.RecordPhaseTransitioned(ctx, wfe, previous); err != nil {
+		// never a silent skip (Issue #2833 review finding #8). The pending
+		// condition persisted with the phase commit carries the predecessor
+		// for a retry once the manager is configured.
+		return fmt.Errorf("AuditManager is nil: mandatory %s audit event cannot be recorded", weaudit.EventTypePhaseTransitioned)
+	}
+	if err := r.AuditManager.RecordPhaseTransitioned(ctx, wfe, previous); err != nil {
 		logger.Error(err, "Failed to record phase transition audit event",
 			"previous", previous, "phase", wfe.Status.Phase)
-		auditErr = fmt.Errorf("mandatory phase-transition audit event failed: %w", err)
-		// The message carries the pre-transition phase so a later reconcile
-		// can re-emit the identical deterministic event (see
-		// retryUnrecordedTransitionAudit).
-		succeeded, reason, message = false, weconditions.ReasonTransitionAuditFailed, previous
+		// The A1 pending condition (False, ReasonTransitionAuditFailed,
+		// message = previous) is already durably persisted with the phase
+		// commit — recovery re-emits via retryUnrecordedTransitionAudit.
+		return fmt.Errorf("mandatory phase-transition audit event failed: %w", err)
 	}
 
-	// Persist the condition in-memory on the already-committed WFE, then
-	// commit it as an idempotent second status update (the same two-commit
-	// discipline recordTerminalAudit uses for ConditionAuditRecorded).
+	// The event durably landed: flip the condition True as an idempotent
+	// second status update (the same two-commit discipline recordTerminalAudit
+	// uses for ConditionAuditRecorded).
 	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
-		conditionStatus(succeeded), reason, message)
+		metav1.ConditionTrue, weconditions.ReasonTransitionAuditSucceeded,
+		fmt.Sprintf("Phase transition audit %q -> %s recorded to DataStorage", previous, wfe.Status.Phase))
 	if err := r.Status().Update(ctx, wfe); err != nil {
 		logger.Error(err, "Failed to persist PhaseTransitionAuditRecorded condition",
 			"previous", previous, "phase", wfe.Status.Phase)
-		if auditErr == nil {
-			return fmt.Errorf("persist PhaseTransitionAuditRecorded condition: %w", err)
-		}
-		return fmt.Errorf("%w; persist PhaseTransitionAuditRecorded condition: %w", auditErr, err)
+		return fmt.Errorf("persist PhaseTransitionAuditRecorded condition: %w", err)
 	}
-	return auditErr
+	return nil
 }
 
 // retryUnrecordedTransitionAudit re-emits the phase-transition audit for a
 // committed Cancelling/Cancelled transition whose PhaseTransitionAuditRecorded
 // condition is not yet true (a transient DS outage at commit time). The
-// condition message from the failed attempt carries the pre-transition phase;
-// the re-emitted event is identical (deterministic event ID keyed on the phase
-// pair), so DS dedups it harmlessly. Called at the top of the cancellation
-// flow so every requeue reaches it while the condition remains false.
+// re-emitted event is identical (deterministic event ID keyed on the phase
+// pair), so DS dedups it harmlessly. Called at the top of every reconcile so
+// each requeue reaches it while the condition remains false.
+//
+// Two shapes (Issue #2833 remediation A1/A2, CodeRabbit #4905414481):
+//   - condition False with ReasonTransitionAuditFailed: the message carries
+//     the recorded pre-transition phase. An EMPTY message is a RECORDED empty
+//     predecessor (the transition committed from no phase — the builder omits
+//     previous_phase), not a loss; it is retried like any other failed
+//     attempt.
+//   - ABSENT condition: after A1 made the pending record atomic with the
+//     phase commit, a Cancelling/Cancelled WFE with NO condition can only be
+//     a pre-A1 mid-flight upgrade whose predecessor is unrecoverable. That is
+//     the ONLY shape the terminal ReasonTransitionAuditUnrecoverable alarm
+//     applies to: mark the condition terminally with a distinct reason (the
+//     persistent condition IS the alarm — round 2 finding #5), warn once,
+//     and never fabricate a pair.
 func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 	ctx context.Context,
 	wfe *workflowexecutionv1.WorkflowExecution,
@@ -497,22 +559,8 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 		return nil
 	}
 	cond := weconditions.GetCondition(wfe, weconditions.ConditionTransitionAuditRecorded)
-	if cond == nil || cond.Status == metav1.ConditionTrue {
-		return nil
-	}
-	// Once terminally unrecoverable, do not warn or requeue again (round 2
-	// finding #5): the persistent condition reason IS the alarm.
-	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable {
-		return nil
-	}
-	// cond.Message is the pre-transition phase recorded by the failed attempt.
-	// Absent message (e.g. a WFE upgraded mid-flight into Cancelling with no
-	// condition written): the previous phase is unrecoverable — mark the
-	// condition terminally with a distinct reason and warn once, never a
-	// permanent silent hole and never an endless Info log.
-	previous := cond.Message
-	if previous == "" {
-		logger.Info("Phase transition audit unrecoverable: pre-transition phase unknown",
+	if cond == nil {
+		logger.Info("Phase transition audit unrecoverable: no PhaseTransitionAuditRecorded condition recorded",
 			"phase", wfe.Status.Phase, "wfe", wfe.Name)
 		weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
 			metav1.ConditionFalse, weconditions.ReasonTransitionAuditUnrecoverable, "")
@@ -525,16 +573,20 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 		}
 		return nil
 	}
+	if cond.Status == metav1.ConditionTrue {
+		return nil
+	}
+	// Once terminally unrecoverable, do not warn or requeue again (round 2
+	// finding #5): the persistent condition reason IS the alarm.
+	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable {
+		return nil
+	}
+	// cond.Message is the pre-transition phase recorded atomically by the
+	// A1 pending write; empty means the predecessor itself was empty.
+	previous := cond.Message
 	logger.Info("Retrying phase transition audit after earlier failure",
 		"previous", previous, "phase", wfe.Status.Phase)
 	return r.recordTransitionAuditRecoverably(ctx, wfe, previous)
-}
-
-func conditionStatus(succeeded bool) metav1.ConditionStatus {
-	if succeeded {
-		return metav1.ConditionTrue
-	}
-	return metav1.ConditionFalse
 }
 
 func mapRemediationRequestToWorkflowExecution(_ context.Context, rr *remediationv1.RemediationRequest) []ctrl.Request {
