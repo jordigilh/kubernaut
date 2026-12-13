@@ -33,7 +33,7 @@ name: CI Pipeline
 #   - Code PRs: all CI jobs run; merge-gate checks results
 #   - Docs-only PRs: all CI jobs skipped; merge-gate auto-passes
 #   - Spike/docs PRs (docs/**, spikes/**) don't match any positive pattern (no **.go glob)
-#   - Single required check in branch protection: "Merge Gate"
+#   - Required checks (ruleset "Release Branch Protection"): "Lint (Go Services)", "Test Suite Summary"; merge-gate is an advisory aggregate
 #   - Push to main → always runs (full validation)
 #
 # Optimization Strategy:
