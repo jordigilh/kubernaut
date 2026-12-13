@@ -48,11 +48,11 @@ package datastorage
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"time"
 
+	"github.com/go-faster/jx"
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -61,6 +61,7 @@ import (
 	afds "github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	execread "github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	wfev1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -123,14 +124,23 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			// There are no CRs to delete — the route never reads any. The
 			// cleanup is therefore simulated as a no-op on the CR-registry
 			// side, and the meaningful assertion is the one below: the audit
-			// projection is byte-identical across the boundary.
+			// projection is identical across the boundary. Rows re-serialize
+			// through the same ogen jx encoder the DS handler uses (plain
+			// encoding/json cannot marshal unset Opt fields); observed_at is
+			// the per-request reconstruction time and is normalized away.
 			after := h.historyRowsFor(correlation)
 			Expect(after.Rows).To(HaveLen(1))
-			beforeJSON, err := json.Marshal(before.Rows[0])
-			Expect(err).ToNot(HaveOccurred())
-			afterJSON, err := json.Marshal(after.Rows[0])
-			Expect(err).ToNot(HaveOccurred())
-			Expect(afterJSON).To(MatchJSON(string(beforeJSON)),
+			encodeRows := func(rows []ogenclient.ExecutionHistoryProjection) string {
+				normalized := make([]ogenclient.ExecutionHistoryProjection, len(rows))
+				copy(normalized, rows)
+				for i := range normalized {
+					normalized[i].ObservedAt = time.Time{}
+				}
+				encoder := &jx.Encoder{}
+				ogenclient.ExecutionHistoryResponse{Rows: normalized}.Encode(encoder)
+				return encoder.String()
+			}
+			Expect(encodeRows(after.Rows)).To(Equal(encodeRows(before.Rows)),
 				"the history projection must be identical before and after CR cleanup")
 
 			By("The LIVE read of the same service fails closed not_found against the post-cleanup registry")
