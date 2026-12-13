@@ -335,9 +335,16 @@ type ExecutionHistoryDetail struct {
 // degrades the page to partial instead of silently shrinking it.
 func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdentity, filters HistoryFilters) (page ExecutionHistoryListPage, err error) {
 	state := inventory.StateUnavailable
+	// F1 (#4905414502, AU-2): the rejected read's audit event is emitted
+	// WITHOUT the invalid cluster_id (the deferred payload builder keeps
+	// filter_fingerprint + result_state — the typed audit record would
+	// reject an unvalidated cluster identity and drop the event, making a
+	// rejected read unauditable). The identity is re-armed only after the
+	// filters validate.
+	auditClusterID := ""
 	defer func() {
 		if !projection.AuditBoundaryRequested(ctx) {
-			s.emitHistoryRead(ctx, user, audit.EventConsoleExecutionHistoryListRead, state, historyFilterFingerprint(filters), "", filters.ClusterID)
+			s.emitHistoryRead(ctx, user, audit.EventConsoleExecutionHistoryListRead, state, historyFilterFingerprint(filters), "", auditClusterID)
 		}
 	}()
 
@@ -347,6 +354,9 @@ func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdent
 		// (SI-10), distinct from every fail-closed read state.
 		return stateOnlyHistoryList(inventory.StateUnavailable), err
 	}
+	// The filters validated: the cluster identity is trusted audit material
+	// again (F1 — rejected reads audit without it, valid reads carry it).
+	auditClusterID = filters.ClusterID
 	if err := s.authorize(ctx, user, HistoryListCapability); err != nil {
 		state = projection.StateOf(err)
 		return stateOnlyHistoryList(state), err
@@ -957,7 +967,11 @@ func (s *Service) emitHistoryRead(ctx context.Context, user *auth.UserIdentity, 
 // EmitHistoryReadAudit records the final outcome of an HTTP-served
 // history read, mirroring the handler-audit boundary so malformed
 // requests and serialization failures are audited with their true wire
-// state.
+// state. F1 (#4905414502, AU-2): a cluster_id that failed validation is
+// omitted from the typed record (the event keeps filter_fingerprint +
+// result_state) so the audit trail still records the rejected read — an
+// audit payload carrying an unvalidated cluster identity would be
+// rejected and the read would go unauditable.
 func (s *Service) EmitHistoryReadAudit(ctx context.Context, user *auth.UserIdentity, eventType audit.EventType, filters HistoryFilters, id string, state inventory.State) {
 	filterHash := ""
 	resourceHash := ""
@@ -966,5 +980,9 @@ func (s *Service) EmitHistoryReadAudit(ctx context.Context, user *auth.UserIdent
 	} else {
 		filterHash = historyFilterFingerprint(filters)
 	}
-	s.emitHistoryRead(ctx, user, eventType, state, filterHash, resourceHash, filters.ClusterID)
+	auditClusterID := filters.ClusterID
+	if auditClusterID != "" && validateHistoryClusterID(auditClusterID) != nil {
+		auditClusterID = ""
+	}
+	s.emitHistoryRead(ctx, user, eventType, state, filterHash, resourceHash, auditClusterID)
 }

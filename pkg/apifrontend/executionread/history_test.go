@@ -335,6 +335,36 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(auditor.events[0].Detail["cluster_id"]).To(Equal("cluster-a"))
 			Expect(auditor.events[0].Detail["filter_fingerprint"]).NotTo(BeEmpty())
 		})
+
+		It("UT-AF-2833-023 [AU-2, CR-F1]: a rejected read's audit event omits the invalid cluster_id — the event stays admissible", func() {
+			oversize := "cluster-" + strings.Repeat("a", 300)
+			service, err := newHistoryService(&stubExecutionHistorySource{}, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{ClusterID: oversize})
+			Expect(err).To(MatchError(executionread.ErrInvalidHistoryQuery))
+
+			Expect(auditor.events).To(HaveLen(1), "AU-2: the rejected read is still audited")
+			event := auditor.events[0]
+			Expect(event.Type).To(Equal(audit.EventConsoleExecutionHistoryListRead))
+			Expect(event.Detail).NotTo(HaveKey("cluster_id"),
+				"the deferred audit must omit the unvalidated cluster identity (the typed payload would reject the event)")
+			Expect(event.Detail["filter_fingerprint"]).NotTo(BeEmpty(), "the filter fingerprint survives")
+			Expect(event.Detail["result_state"]).To(Equal("unavailable"))
+
+			By("The same guard on the handler-audit boundary: EmitHistoryReadAudit drops an invalid cluster_id")
+			service.EmitHistoryReadAudit(context.Background(), historyUser(), audit.EventConsoleExecutionHistoryListRead, executionread.HistoryFilters{ClusterID: oversize}, "", inventory.StateUnavailable)
+			Expect(auditor.events).To(HaveLen(2))
+			Expect(auditor.events[1].Detail).NotTo(HaveKey("cluster_id"))
+			Expect(auditor.events[1].Detail["result_state"]).To(Equal("unavailable"))
+
+			By("A valid cluster identity still audits cluster-qualified on both paths (regression guard)")
+			_, err = service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{ClusterID: "cluster-a"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(auditor.events[2].Detail["cluster_id"]).To(Equal("cluster-a"))
+			service.EmitHistoryReadAudit(context.Background(), historyUser(), audit.EventConsoleExecutionHistoryListRead, executionread.HistoryFilters{ClusterID: "cluster-b"}, "", inventory.StateSuccess)
+			Expect(auditor.events[3].Detail["cluster_id"]).To(Equal("cluster-b"))
+		})
 	})
 
 	Describe("GetExecutionHistory", func() {
