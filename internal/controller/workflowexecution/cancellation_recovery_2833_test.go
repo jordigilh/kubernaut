@@ -553,3 +553,151 @@ var _ = Describe("Terminal phase preservation on stop-verification exhaustion (I
 		Expect(string(payload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelling))
 	})
 })
+
+var _ = Describe("Finalizer-removal gate for pending transition audit (Issue #2837 C3 G1, CodeRabbit #4906316282, BR-AUDIT-005, ADR-032, CC7.2)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	// buildDeletingWFE builds a Cancelling/Cancelled WFE under active
+	// deletion whose backend never existed (pre-execution FailureDetails) —
+	// stop verification and executor cleanup are skipped, so the spec
+	// exercises the finalizer-removal gate directly (the single write-set
+	// site) without standing up the executor lane.
+	buildDeletingWFE := func(name string) *workflowexecutionv1alpha1.WorkflowExecution {
+		deletionTime := metav1.Now()
+		return &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "system",
+				DeletionTimestamp: &deletionTime,
+				Finalizers:        []string{FinalizerName},
+			},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				TargetResource: "default/apps/v1/Deployment/test-app",
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhaseCancelled,
+				FailureDetails: &workflowexecutionv1alpha1.FailureDetails{
+					WasExecutionFailure: false,
+				},
+			},
+		}
+	}
+
+	// runDeleteReconcile drives ReconcileDelete through the production
+	// entry point (backendStopVerified=false — executionNeverCreatedBackend
+	// skips the stop lane) and returns the live client, the in-memory WFE
+	// handed to ReconcileDelete, and the call error.
+	runDeleteReconcile := func(w *workflowexecutionv1alpha1.WorkflowExecution, st *controllableTransitionAuditStore) (client.Client, *workflowexecutionv1alpha1.WorkflowExecution, error) {
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w).WithObjects(w).Build()
+		r := &WorkflowExecutionReconciler{
+			Client:             c,
+			ExecutionNamespace: "system",
+			AuditManager:       weaudit.NewManager(st, logr.Discard()),
+			Recorder:           record.NewFakeRecorder(8),
+		}
+		fetched := w.DeepCopy()
+		Expect(c.Get(ctx, types.NamespacedName{Name: w.Name, Namespace: w.Namespace}, fetched)).To(Succeed())
+		_, err := r.ReconcileDelete(ctx, fetched)
+		return c, fetched, err
+	}
+
+	fetchWFE := func(c client.Client, name string) *workflowexecutionv1alpha1.WorkflowExecution {
+		fetched := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: name, Namespace: "system"}, fetched)).To(Succeed())
+		return fetched
+	}
+
+	It("UT-WFE-2833-111: deletion is HELD while the pending audit is Failed and the flush fails — finalizer intact, error returned", func() {
+		store := &controllableTransitionAuditStore{failFirst: 5}
+		w := buildDeletingWFE("wfe-gate-held")
+		weconditions.SetCondition(w, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionFalse, weconditions.ReasonTransitionAuditFailed, workflowexecutionv1alpha1.PhaseRunning)
+
+		c, _, err := runDeleteReconcile(w, store)
+		Expect(err).NotTo(Succeed(),
+			"BUSINESS OUTCOME: a failed flush must hold the deletion observably — removing the finalizer would delete the ONLY durable recovery record for the mandatory transition event")
+		Expect(err.Error()).To(ContainSubstring("flush pending phase-transition audit"))
+
+		fetched := fetchWFE(c, w.Name)
+		Expect(fetched.Finalizers).To(ContainElement(FinalizerName),
+			"the finalizer — and with it the recovery record — survives the hold")
+
+		// The belt-and-braces flush attempted the pending pair
+		// (Running -> Cancelled) with the same deterministic event id the
+		// hoisted retry keys — DS dedups the collision harmlessly.
+		Expect(store.events).To(HaveLen(1))
+		payload, ok := store.events[0].EventData.GetWorkflowExecutionAuditPayload()
+		Expect(ok).To(BeTrue())
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseRunning))
+		Expect(string(payload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelled))
+
+		cond := weconditions.GetCondition(fetched, weconditions.ConditionTransitionAuditRecorded)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse),
+			"the pending record survives the failed gate flush untouched")
+	})
+
+	It("UT-WFE-2833-112: deletion proceeds after a successful gate flush — finalizer removed", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-gate-flushed")
+		weconditions.SetCondition(w, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionFalse, weconditions.ReasonTransitionAuditFailed, workflowexecutionv1alpha1.PhaseRunning)
+
+		c, removed, err := runDeleteReconcile(w, store)
+		Expect(err).NotTo(HaveOccurred(),
+			"the flush repaired the pending pair — nothing blocks the deletion anymore")
+
+		Expect(removed.Finalizers).To(BeEmpty(),
+			"BUSINESS OUTCOME: the finalizer is removed only AFTER the mandatory event durably landed")
+		Expect(c.Get(ctx, types.NamespacedName{Name: w.Name, Namespace: "system"}, &workflowexecutionv1alpha1.WorkflowExecution{})).NotTo(Succeed(),
+			"with the finalizer gone the deletion completes — the object is removed")
+
+		Expect(store.events).To(HaveLen(1))
+		payload, ok := store.events[0].EventData.GetWorkflowExecutionAuditPayload()
+		Expect(ok).To(BeTrue())
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseRunning))
+		Expect(string(payload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelled))
+	})
+
+	It("UT-WFE-2833-113: deletion unblocked on condition True (durably recorded) — no flush attempt", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-gate-true")
+		weconditions.SetCondition(w, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionTrue, weconditions.ReasonTransitionAuditSucceeded, "recorded")
+
+		_, removed, err := runDeleteReconcile(w, store)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(removed.Finalizers).To(BeEmpty(),
+			"BUSINESS OUTCOME: an already-recorded transition audit never blocks deletion")
+		Expect(store.events).To(BeEmpty(), "a True condition is never re-flushed")
+	})
+
+	It("UT-WFE-2833-114: deletion unblocked on a nil condition (no transition ever committed — A1/A2, A4 terminal-preserved compose)", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-gate-nil")
+
+		_, removed, err := runDeleteReconcile(w, store)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(removed.Finalizers).To(BeEmpty(),
+			"BUSINESS OUTCOME: a WFE that never committed a cancel-lane transition (the terminal-preserved A4 shape) deletes unimpeded")
+		Expect(store.events).To(BeEmpty(), "no pair is ever fabricated for a transition that never happened")
+	})
+
+	It("UT-WFE-2833-115: deletion unblocked on ReasonTransitionAuditUnrecoverable (round 2 finding 5 adjudication)", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-gate-unrecoverable")
+		weconditions.SetCondition(w, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionFalse, weconditions.ReasonTransitionAuditUnrecoverable, "")
+
+		_, removed, err := runDeleteReconcile(w, store)
+		Expect(err).NotTo(HaveOccurred(),
+			"unrecoverable is terminal — the warning K8s event and the persistent condition reason survive object deletion as the alarm")
+		Expect(removed.Finalizers).To(BeEmpty())
+		Expect(store.events).To(BeEmpty(), "nothing is flushable: the recorded predecessor is empty by construction")
+	})
+})

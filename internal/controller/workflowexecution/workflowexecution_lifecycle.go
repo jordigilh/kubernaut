@@ -502,6 +502,15 @@ func (r *WorkflowExecutionReconciler) reconcileDelete(
 		fmt.Sprintf("WorkflowExecution cleanup completed (phase: %s)", wfe.Status.Phase))
 
 	// ========================================
+	// Issue #2837 C3 G1 (CodeRabbit thread #4906316282): gate the finalizer
+	// removal on the pending transition audit. Must run AFTER cleanup so the
+	// hold keeps re-attempting the flush on every requeue.
+	// ========================================
+	if err := r.holdDeletionForPendingTransitionAudit(ctx, wfe, logger); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	// ========================================
 	// Remove Finalizer
 	// ========================================
 	logger.Info("Removing finalizer", "finalizer", FinalizerName)
@@ -513,6 +522,74 @@ func (r *WorkflowExecutionReconciler) reconcileDelete(
 
 	logger.Info("WorkflowExecution cleanup complete")
 	return ctrl.Result{}, nil
+}
+
+// holdDeletionForPendingTransitionAudit implements the C3 G1 finalizer-removal
+// gate (Issue #2837, CodeRabbit thread #4906316282): reconcileDelete hosts the
+// lane's SINGLE finalizer-removal site, and removing the finalizer deletes the
+// WFE — destroying the only durable recovery record for a still-pending
+// mandatory Cancelling/Cancelled transition audit (BR-AUDIT-005, ADR-032,
+// SOC2 CC7.2 reconstruction completeness, FedRAMP AU-2/AU-3).
+//
+// State space (hold ONLY on the recoverable pending pair):
+//   - nil condition: no transition was ever committed under the A1/A2
+//     protocol — only the cancel lane creates this condition, so
+//     terminal-preserved WFEs (C3 A4 compose) carry none — proceed.
+//   - condition True: the transition audit is durably recorded — proceed.
+//   - Reason ReasonTransitionAuditUnrecoverable: unrecoverable by definition
+//     (empty message, nothing to flush); passing through is the round 2
+//     finding 5 adjudication — the persistent condition reason and the
+//     warning K8s event survive object deletion as the alarm — proceed.
+//   - Reason ReasonTransitionAuditFailed (False): HOLD. Attempt a
+//     belt-and-braces flush via the A3 explicit-phase mechanism — pair
+//     (cond.Message -> wfe.Status.Phase), the same deterministic event id the
+//     hoisted retry (retryUnrecordedTransitionAudit) already keyed earlier in
+//     this reconcile, so the DS idempotency registry dedups the re-flush
+//     harmlessly. On flush failure return an error: withTransitionAuditRequeue
+//     passes errors through untouched, so controller-runtime's exponential
+//     backoff drives the retry and the finalizer — with the recovery record —
+//     survives. Trade-off (ADR-032-consistent, recorded in the C3 plan):
+//     during a DS outage a pending-audit WFE's deletion is delayed until
+//     audit delivery recovers — preferable to silently permanently dropping a
+//     mandatory event.
+//
+// Accepted consequence (C3 plan-review note): the held state re-enters
+// reconcileDelete, where cleanup re-invokes and the "cleanup completed"
+// recorder event re-fires per held requeue — cosmetic.
+func (r *WorkflowExecutionReconciler) holdDeletionForPendingTransitionAudit(
+	ctx context.Context,
+	wfe *workflowexecutionv1alpha1.WorkflowExecution,
+	logger logr.Logger,
+) error {
+	cond := weconditions.GetCondition(wfe, weconditions.ConditionTransitionAuditRecorded)
+	if cond == nil {
+		// A1/A2: nil condition means no transition ever committed (and the
+		// A4 terminal-preserved shape never carries one).
+		return nil
+	}
+	if cond.Status == metav1.ConditionTrue {
+		// Durably recorded.
+		return nil
+	}
+	if cond.Reason != weconditions.ReasonTransitionAuditFailed {
+		// ReasonTransitionAuditUnrecoverable: the round 2 finding 5
+		// adjudication — the warning K8s event survives deletion as the
+		// alarm; nothing is flushable.
+		return nil
+	}
+	// Recoverable pending pair: previous = the predecessor recorded in the
+	// condition message, current = the durable committed phase.
+	logger.Info("Holding finalizer removal: pending phase-transition audit unresolved",
+		"previous", cond.Message, "phase", wfe.Status.Phase, "wfe", wfe.Name)
+	if r.AuditManager == nil {
+		return fmt.Errorf("flush pending phase-transition audit (%q -> %s) before finalizer removal: AuditManager is nil",
+			cond.Message, wfe.Status.Phase)
+	}
+	if err := r.AuditManager.RecordPhaseTransitionedFor(ctx, wfe, cond.Message, wfe.Status.Phase); err != nil {
+		return fmt.Errorf("flush pending phase-transition audit (%q -> %s) before finalizer removal: %w",
+			cond.Message, wfe.Status.Phase, err)
+	}
+	return nil
 }
 
 func (r *WorkflowExecutionReconciler) reconcileDeleteExecutionStop(
