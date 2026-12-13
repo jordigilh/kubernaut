@@ -108,7 +108,7 @@ func (r *Reconciler) handleExpired(ctx context.Context, rctx *reconcileContext) 
 			ea.Spec.CorrelationID))
 	r.Metrics.RecordValidityExpiration(ea.Spec.ClusterID)
 
-	result, err := r.completeAssessment(ctx, ea)
+	result, err := r.completeAssessment(ctx, ea, rctx.rawPhase)
 	return result, true, err
 }
 

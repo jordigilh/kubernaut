@@ -224,7 +224,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Step 1b: Spec validation
 	if reason := validateEASpec(ea); reason != "" {
-		return r.failAssessment(ctx, ea, reason, "ValidationFailed")
+		return r.failAssessment(ctx, ea, reason, "ValidationFailed", ea.Status.Phase)
 	}
 
 	// Step 2: Check terminal state
@@ -244,7 +244,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// terminal; transient factory errors (dead session, gateway blip)
 		// stay retryable.
 		if errors.Is(err, ErrFleetReaderUnavailable) {
-			return r.failAssessment(ctx, ea, err.Error(), "FleetReaderUnavailable")
+			return r.failAssessment(ctx, ea, err.Error(), "FleetReaderUnavailable", ea.Status.Phase)
 		}
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}

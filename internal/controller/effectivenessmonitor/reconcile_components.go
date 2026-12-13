@@ -44,7 +44,7 @@ func (r *Reconciler) runComponentPipeline(ctx context.Context, rctx *reconcileCo
 	if rctx.scope == scopeNoExecution {
 		logger.Info("No workflow execution started for this correlation ID — completing as no_execution",
 			"correlationID", ea.Spec.CorrelationID)
-		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonNoExecution)
+		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonNoExecution, rctx.rawPhase)
 		return result, true, err
 	}
 	if rctx.scope == scopePartial {
@@ -175,7 +175,7 @@ func (r *Reconciler) handlePartialScope(ctx context.Context, rctx *reconcileCont
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
 	}
 
-	result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonPartial)
+	result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonPartial, rctx.rawPhase)
 	return result, true, err
 }
 
