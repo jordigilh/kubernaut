@@ -34,8 +34,8 @@ import (
 // reconcileContext holds shared mutable state for a single reconciliation pass.
 // Prevents local variable drift across the extracted orchestration methods.
 type reconcileContext struct {
-	ea                  *eav1.EffectivenessAssessment
-	currentPhase        string
+	ea           *eav1.EffectivenessAssessment
+	currentPhase string
 	// rawPhase is the EA's recorded status.phase BEFORE the ""→Pending
 	// normalization (reconciler.go Step 2). Phase-transition audit events
 	// must carry the recorded pre-transition value verbatim (AU-3, crd_*
