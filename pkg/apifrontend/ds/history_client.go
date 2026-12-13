@@ -191,11 +191,10 @@ type ExecutionHistoryPage struct {
 // sentinel alone maps to a Console 400.
 var ErrInvalidExecutionHistoryQuery = errors.New("ds: invalid execution history query")
 
-// ListExecutionHistory queries the DS audit-reconstructed execution-history
-// projection through the ogen client (Issue #2833 Milestone C: the Console
-// history routes' backend read). It fails closed on every DS error; an
-// empty rows slice means no audit events matched the query.
-func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHistoryQuery) (ExecutionHistoryPage, error) {
+// executionHistoryQueryParams maps the bounded Console query onto the ogen
+// wire params: omitted bounds (zero windows, zero limit, empty cursor) stay
+// omitted so the DS defaults apply; limit is clamped to the DS maximum.
+func executionHistoryQueryParams(opts ExecutionHistoryQuery) ogenclient.ListExecutionHistoryParams {
 	params := ogenclient.ListExecutionHistoryParams{}
 	if opts.CorrelationID != "" {
 		params.CorrelationId = ogenclient.NewOptString(opts.CorrelationID)
@@ -219,17 +218,24 @@ func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHis
 	if opts.Cursor != "" {
 		params.Cursor = ogenclient.NewOptString(opts.Cursor)
 	}
+	return params
+}
 
-	resp, err := c.client.ListExecutionHistory(ctx, params)
+// ListExecutionHistory queries the DS audit-reconstructed execution-history
+// projection through the ogen client (Issue #2833 Milestone C: the Console
+// history routes' backend read). It fails closed on every DS error; an
+// empty rows slice means no audit events matched the query. A DS 400 is a
+// caller-input rejection (F2, #4905419864) and wraps the
+// ErrInvalidExecutionHistoryQuery sentinel; every other failure is an
+// ordinary error (the Console seam fails closed unavailable for those).
+func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHistoryQuery) (ExecutionHistoryPage, error) {
+	resp, err := c.client.ListExecutionHistory(ctx, executionHistoryQueryParams(opts))
 	err = ogenx.ToError(resp, err)
 	if err != nil {
-		// F2 (#4905419864): a DS 400 problem+json is a caller-input
-		// rejection (bad cursor syntax, window inversions) — the very
+		// Discriminated via the ogen HTTPError status already used in this
+		// adapter (GetCorrelationEffectiveness's 404 twin): the very
 		// defects the Console query validation exists to catch before the
-		// call. Discriminated via the ogen HTTPError status already used
-		// throughout this adapter; every other status (transport, server)
-		// stays an ordinary error so the Console seam fails closed
-		// unavailable for those.
+		// call.
 		var httpErr *ogenx.HTTPError
 		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
 			return ExecutionHistoryPage{}, fmt.Errorf("%w: %w", ErrInvalidExecutionHistoryQuery, err)
