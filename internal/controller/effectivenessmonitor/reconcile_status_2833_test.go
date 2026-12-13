@@ -72,6 +72,20 @@ func (s *spyTransitionStore) transitionEvent() *ogenclient.AuditEventRequest {
 	return nil
 }
 
+// transitionEventCount pins the #1597 single-event-per-commit invariant: a
+// dedup failure produces MORE than one transition event for one committed
+// update, which the first-match lookup above cannot see (round 4 finding 1,
+// verified by mutation).
+func (s *spyTransitionStore) transitionEventCount() int {
+	n := 0
+	for _, e := range s.events {
+		if e.EventType == "effectiveness.phase.transitioned" {
+			n++
+		}
+	}
+	return n
+}
+
 var _ = Describe("postCommitActions call flow (BR-AUDIT-005, CC7.2 — round 3 finding 1)", func() {
 	newEA := func(phase string) *eav1.EffectivenessAssessment {
 		return &eav1.EffectivenessAssessment{
@@ -98,6 +112,8 @@ var _ = Describe("postCommitActions call flow (BR-AUDIT-005, CC7.2 — round 3 f
 		Expect(store.transitionEvent()).NotTo(BeNil(),
 			"BUSINESS OUTCOME: the deferred-only commit must record its transition — re-nesting this emit under the completing branch is exactly the round-2 BLOCKER; this spec fails if it recurs")
 		Expect(store.transitionEvent().EventType).To(Equal("effectiveness.phase.transitioned"))
+		Expect(store.transitionEventCount()).To(Equal(1),
+			"#1597 invariant: exactly one transition event per committed update — a removed dedup emits duplicates this first-match lookup alone cannot catch (round 4 finding 1)")
 		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
 		Expect(string(payload.Phase.Value)).To(Equal(eav1.PhaseAssessing))
 		Expect(string(payload.PreviousPhase.Value)).To(Equal(eav1.PhaseStabilizing))
@@ -138,6 +154,8 @@ var _ = Describe("postCommitActions call flow (BR-AUDIT-005, CC7.2 — round 3 f
 
 		Expect(done).To(BeTrue())
 		Expect(store.transitionEvent()).NotTo(BeNil())
+		Expect(store.transitionEventCount()).To(Equal(1),
+			"#1597 invariant: the co-occurring commit emits exactly ONE transition event (rawPhase→terminal) — removing the dedup early return doubles it (round 4 finding 1, mutation-verified)")
 		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
 		Expect(string(payload.PreviousPhase.Value)).To(Equal(eav1.PhaseStabilizing),
 			"the single update committed one logical transition: the deferred intermediate phase never durably landed")

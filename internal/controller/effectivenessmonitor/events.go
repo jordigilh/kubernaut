@@ -56,9 +56,10 @@ import (
 //   - otherwise (steady-state completing commit — the production norm when
 //     components span reconciles): the EA was durably in rctx.currentPhase
 //     (e.g. Assessing) before Step 8 set the terminal phase in memory —
-//     emitted currentPhase → terminal (round 1 finding #1). Components-only
-//     commits present from == ea.Status.Phase and are absorbed by
-//     emitPhaseTransitionAudit's no-op guard.
+//     emitted currentPhase → terminal (round 1 finding #1). The no-op guard
+//     in emitPhaseTransitionAudit (from == current) is defense-in-depth
+//     only: both callers gate on pendingTransition || completing before
+//     reaching here, so a components-only commit never invokes this.
 func (r *Reconciler) emitCommittedTransitionAudits(ctx context.Context, rctx *reconcileContext) {
 	if rctx.pendingTransition {
 		r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.rawPhase)
