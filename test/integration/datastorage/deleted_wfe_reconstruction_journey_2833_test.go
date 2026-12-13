@@ -92,20 +92,20 @@ import (
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	rrv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	wfev1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
-	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	afauth "github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	afds "github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	execread "github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
+	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
+	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	emaudit "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/audit"
 	emtypes "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/types"
-	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
 	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	wfeaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 
-	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	afhandler "github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
 )
 
@@ -556,28 +556,17 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(row.CompletedAt.Value).To(BeTemporally("==", base.Add(3*time.Minute)))
 			Expect(row.Duration.Value).To(Equal("3m0s"))
 
-			By("started_at is the one dimension the real producer chain cannot yet reconstruct")
-			// KNOWN GAP pinned deliberately (fidelity over convenience): the
-			// real WFE producer records started_at only on TERMINAL payloads
-			// (pkg/workflowexecution/audit/manager.go
-			// buildWorkflowExecutionAuditPayloadChecked), while the mapper
-			// folds started_at only from STARTED events
-			// (pkg/datastorage/reconstruction/execution_projection.go
-			// foldStartTime) — and the real execution.started payload carries
-			// no started_at. With REAL producer shapes the dimension is
-			// therefore honestly marked (never fabricated) and the row is
-			// partial. Milestone B's mapper assumed the raw-seed fixture
-			// shape (started_at on execution.started), which no producer
-			// writes. Reported for the mapper lane: fold StartedAt from
-			// terminal payloads too, then flip this block to the full
-			// equality (base.Add(1*time.Minute)) and completeness complete.
-			Expect(row.StartedAt.IsSet()).To(BeFalse())
-			dims := map[string]string{}
-			for _, mf := range row.MissingFields {
-				dims[mf.Dimension] = mf.Reason
-			}
-			Expect(dims).To(HaveKeyWithValue("started_at",
-				"no WFE event recorded the execution start time"))
+			By("started_at reconstructs from the terminal payload — the real-producer gap is fixed")
+			// FIXED (Milestone D finding; mapper commit 'fix(datastorage):
+			// fold started_at from terminal evidence (real-producer gap
+			// found by Milestone D, #2833)'): foldTerminalEvidence now folds
+			// the recorded StartedAt from workflow.completed/failed payloads
+			// — the ONLY payloads that carry it (manager.go:663-664; the
+			// execution.started builder leaves StartedAt unset,
+			// manager.go:483-518) — in addition to the execution.started
+			// source. The console projection field list is complete (AC-1).
+			Expect(row.StartedAt.IsSet()).To(BeTrue(), "started_at must reconstruct from the terminal payload")
+			Expect(row.StartedAt.Value).To(BeTemporally("==", base.Add(1*time.Minute)))
 
 			By("Every verification dimension reconstructs (AU-3)")
 			Expect(row.Verification.IsSet()).To(BeTrue())
@@ -595,18 +584,16 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(v.Signal.Value.Name.Value).To(Equal("HighCPUUsage"))
 			Expect(v.Signal.Value.AlertResolved.Value).To(BeTrue())
 
-			By("The markers are exactly the always-missing pair plus the pinned started_at gap")
-			Expect(row.MissingFields).To(HaveLen(3))
-			Expect(row.MissingFields[0].Dimension).To(Equal("started_at"))
-			Expect(row.MissingFields[0].Reason).To(Equal("no WFE event recorded the execution start time"))
-			Expect(row.MissingFields[1].Dimension).To(Equal("current_spec_hash"))
-			Expect(row.MissingFields[1].Reason).To(Equal("requires live assessment"))
-			Expect(row.MissingFields[2].Dimension).To(Equal("signal_target"))
-			Expect(row.MissingFields[2].Reason).To(Equal("no audit event carries it"))
-			// partial ONLY because of the pinned started_at gap above — the
-			// marker makes the row honestly partial, never falsely complete
-			// (CC7.2). Flip to "complete" together with the gap fix.
-			Expect(string(row.Completeness)).To(Equal("partial"))
+			By("The markers are exactly the always-missing pair — the started_at gap is closed")
+			Expect(row.MissingFields).To(HaveLen(2))
+			Expect(row.MissingFields[0].Dimension).To(Equal("current_spec_hash"))
+			Expect(row.MissingFields[0].Reason).To(Equal("requires live assessment"))
+			Expect(row.MissingFields[1].Dimension).To(Equal("signal_target"))
+			Expect(row.MissingFields[1].Reason).To(Equal("no audit event carries it"))
+			// Flipped with the mapper fix (terminal started_at fold): with no
+			// pinned gap left, every recordable dimension reconstructs and
+			// the row is honestly complete (CC7.2).
+			Expect(string(row.Completeness)).To(Equal("complete"))
 			Expect(row.Error.IsSet()).To(BeFalse(), "the chain is consistent — only the timeline gap is marked")
 			Expect(body.Window.Applied).To(BeFalse())
 		})
@@ -738,12 +725,12 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			wfe.Status.CompletionTime = &metav1.Time{Time: base.Add(2 * time.Minute)}
 			wfe.Status.Duration = &metav1.Duration{Duration: 2 * time.Minute}
 			wfe.Status.FailureDetails = &wfev1.FailureDetails{
-				FailedTaskName:       "resolve-config",
-				FailedStepName:       "validate-parameters",
-				Reason:               wfev1.FailureReasonConfigurationError,
-				Message:              "invalid parameter DEPLOYMENT_NAME: empty value",
-				FailedAt:             metav1.NewTime(base.Add(2 * time.Minute)),
-				WasExecutionFailure:  false,
+				FailedTaskName:      "resolve-config",
+				FailedStepName:      "validate-parameters",
+				Reason:              wfev1.FailureReasonConfigurationError,
+				Message:             "invalid parameter DEPLOYMENT_NAME: empty value",
+				FailedAt:            metav1.NewTime(base.Add(2 * time.Minute)),
+				WasExecutionFailure: false,
 			}
 			Expect(h.wfe.RecordWorkflowFailed(ctx, wfe)).To(Succeed())
 

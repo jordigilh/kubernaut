@@ -254,6 +254,9 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}, base)
 			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
+					// Real producer shape (#2833 Milestone D): execution.started
+					// carries identity/phase but NO started_at (manager.go:483-518);
+					// started_at rides the terminal payloads (:663-664).
 					"event_type":       "workflowexecution.execution.started",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
@@ -262,7 +265,6 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
 					"execution_name":   execName,
 					"created_at":       base.Format(time.RFC3339),
-					"started_at":       base.Add(time.Minute).Format(time.RFC3339),
 				}, base.Add(time.Minute))
 			insertExecutionEvent("workflowexecution.phase.transitioned", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
@@ -277,6 +279,8 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}, base.Add(2*time.Minute))
 			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
+					// Real producer shape: the terminal payload carries the
+					// recorded started_at/completed_at/duration (manager.go:663-671).
 					"event_type":       "workflowexecution.workflow.completed",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
@@ -284,6 +288,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"phase":            "Completed",
 					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
 					"execution_name":   execName,
+					"started_at":       base.Add(time.Minute).Format(time.RFC3339),
 					"completed_at":     base.Add(3 * time.Minute).Format(time.RFC3339),
 					"duration":         "3m0s",
 				}, base.Add(3*time.Minute))

@@ -57,10 +57,10 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	wfev1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	afauth "github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	afds "github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	execread "github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
-	wfev1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -114,10 +114,11 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			By("BEFORE cleanup: the full row reconstructs from the audit trail")
 			before := h.historyRowsFor(correlation)
 			Expect(before.Rows).To(HaveLen(1))
-			// partial ONLY because of the pinned real-producer started_at gap
-			// (see IT-RECON-2833-010) — every reconstructable dimension is
-			// present on both sides of the cleanup boundary.
-			Expect(string(before.Rows[0].Completeness)).To(Equal("partial"))
+			// Flipped with the mapper fix (terminal started_at fold — see the
+			// IT-RECON-2833-010 block): with the gap closed, the reconstructed
+			// row is complete on BOTH sides of the cleanup boundary and every
+			// reconstructable dimension is present on each side.
+			Expect(string(before.Rows[0].Completeness)).To(Equal("complete"))
 			Expect(string(before.Rows[0].LatestPhase.Value)).To(Equal("Completed"))
 
 			By("AFTER simulated CR cleanup: the identical projection serves again")

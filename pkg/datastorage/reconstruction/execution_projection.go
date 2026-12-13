@@ -703,8 +703,16 @@ func foldStartTime(row *ogenclient.ExecutionHistoryProjection, p *ogenclient.Wor
 
 // foldTerminalEvidence carries the recorded terminal timing and, for
 // workflow.failed, the verbatim failure classification. Returns true when a
-// terminal event was observed.
+// terminal event was observed. Real-producer gap fixed (#2833 Milestone D
+// finding): the terminal payloads (workflow.completed/failed) are the ONLY
+// WFE events carrying started_at — buildWorkflowExecutionAuditPayloadChecked
+// folds Status.StartTime (manager.go:663-664) while the execution.started
+// builder leaves StartedAt unset (manager.go:483-518) — so started_at is
+// folded from terminal evidence in addition to the started events.
 func foldTerminalEvidence(row *ogenclient.ExecutionHistoryProjection, event ExecutionChainEvent, p *ogenclient.WorkflowExecutionAuditPayload) bool {
+	if !row.StartedAt.IsSet() && p.StartedAt.IsSet() {
+		row.StartedAt = p.StartedAt
+	}
 	if !row.CompletedAt.IsSet() && p.CompletedAt.IsSet() {
 		row.CompletedAt = p.CompletedAt
 	}

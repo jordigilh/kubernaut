@@ -103,10 +103,13 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 	}
 
 	executionStarted := func(ts time.Time, name string, phase ogenclient.WorkflowExecutionAuditPayloadPhase) reconstruction.ExecutionChainEvent {
+		// Real producer shape (manager.go buildExecutionStartedPayloadChecked,
+		// :483-518): the execution.started payload carries identity and phase
+		// but NO started_at — only terminal payloads fold Status.StartTime
+		// (manager.go:663-664, #2833 Milestone D finding).
 		return wfeEvent("workflowexecution.execution.started", ts, ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: name,
 			Phase:         phase,
-			StartedAt:     ogenclient.NewOptDateTime(ts),
 			CreatedAt:     ogenclient.NewOptDateTime(ts.Add(-time.Minute)),
 		})
 	}
@@ -121,9 +124,12 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 	}
 
 	workflowCompleted := func(ts time.Time, name string) reconstruction.ExecutionChainEvent {
+		// Real producer shape: terminal payloads carry the recorded
+		// started_at/completed_at/duration (manager.go:663-671).
 		return wfeEvent("workflowexecution.workflow.completed", ts, ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: name,
 			Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
+			StartedAt:     ogenclient.NewOptDateTime(ts.Add(-150 * time.Second)),
 			CompletedAt:   ogenclient.NewOptDateTime(ts),
 			Duration:      ogenclient.NewOptString("2m30s"),
 		})
@@ -133,6 +139,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		p := ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName:  name,
 			Phase:          ogenclient.WorkflowExecutionAuditPayloadPhaseFailed,
+			StartedAt:      ogenclient.NewOptDateTime(ts.Add(-30 * time.Second)),
 			CompletedAt:    ogenclient.NewOptDateTime(ts),
 			FailedTaskName: ogenclient.NewOptString("restart-task"),
 			FailedStepName: ogenclient.NewOptString("kubectl-apply"),
@@ -141,7 +148,9 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		p.FailureReason = ogenclient.NewOptWorkflowExecutionAuditPayloadFailureReason(
 			ogenclient.WorkflowExecutionAuditPayloadFailureReasonTaskFailed)
 		// Recorded false = pre-execution failure; a recorded classification,
-		// not an unknown (#2833 DD-CONTRACT-001 v1.3).
+		// not an unknown (#2833 DD-CONTRACT-001 v1.3). Also a real-producer
+		// nit worth pinning: even this pre-execution failure shape carries a
+		// recorded started_at on the terminal payload when StartTime is set.
 		p.WasExecutionFailure = ogenclient.NewOptBool(false)
 		return wfeEvent("workflowexecution.workflow.failed", ts, p)
 	}
@@ -270,9 +279,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			ogenclient.ExecutionHistoryPhaseEntryPreviousPhaseRunning))
 		Expect(row.PhaseHistory[3].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCompleted))
 
-		By("Recorded timing fields")
+		By("Recorded timing fields — started_at folds from the TERMINAL payload (real-producer shape)")
 		Expect(row.CreatedAt.IsSet()).To(BeTrue())
-		Expect(row.StartedAt.IsSet()).To(BeTrue())
+		Expect(row.StartedAt.IsSet()).To(BeTrue(), "started_at must reconstruct from the terminal payload's recorded StartTime")
+		Expect(row.StartedAt.Value).To(Equal(baseTimestamp.Add(15*time.Minute).Add(-150*time.Second)),
+			"the terminal workflow.completed records StartedAt = completed_at - 2m30s")
 		Expect(row.CompletedAt.IsSet()).To(BeTrue())
 		Expect(row.Duration.Value).To(Equal("2m30s"))
 
@@ -414,6 +425,8 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 
 		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
 		Expect(row.PhaseHistory).To(HaveLen(2))
+		By("In-flight chains carry no terminal payload — started_at is honestly absent in production too")
+		Expect(row.StartedAt.IsSet()).To(BeFalse(), "execution.started payloads carry no started_at (manager.go:483-518)")
 		Expect(row.CompletedAt.IsSet()).To(BeFalse())
 		Expect(row.Duration.IsSet()).To(BeFalse())
 		Expect(row.Failure.IsSet()).To(BeFalse(), "absence of a terminal event is not a failure")
