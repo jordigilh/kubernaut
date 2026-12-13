@@ -834,7 +834,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(string(markerRow.Completeness)).To(Equal("partial"))
 		})
 
-		It("IT-DS-2833-090 [BR-AUDIT-005, R3-Major]: the server's own identity-bearing zero-time cursor re-requests 200, never 400", func() {
+		It("IT-DS-2833-090 [BR-AUDIT-005, R3-Major, R4-strengthened]: the server's own identity-bearing zero-time cursor re-requests 200, never 400", func() {
 			GinkgoHelper()
 			now := time.Now().UTC()
 
@@ -845,22 +845,42 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			timed := newLifecycle()
 			seedFullChain(timed, executionName(timed, ""), now.Add(-10*time.Minute))
 
+			// TWO identity-only zero-time rows, with DETERMINISTIC names so
+			// the tracked identity row is guaranteed NOT to be the last row
+			// (R4 Major: with the identity row last, pageExecutionHistoryRows
+			// never mints its cursor and the regression guard was vacuous —
+			// the reviewer mutation-proved it). All seeds share namespace
+			// "prod"; the zero-time tie-break is execution name, so
+			// "...-aaa-ident" sorts before "...-zzz-trailing".
 			identityOnly := newLifecycle()
-			insertExecutionEvent("workflowexecution.selection.completed", "workflowexecution", identityOnly.correlationID, identityOnly.namespace, identityOnly.clusterID,
-				map[string]interface{}{
-					"event_type":       "workflowexecution.selection.completed",
-					"workflow_id":      "restart-deployment",
-					"workflow_version": "v1.0.0",
-					"workflow_name":    "Restart Deployment",
-					"target_resource":  "prod/Deployment/payment-api",
-					"phase":            "Pending",
-					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
-					"execution_name":   executionName(identityOnly, ""),
-				}, now.Add(-5*time.Minute))
+			identityExecName := "wfe-2833-90-aaa-ident"
+			insertSelectionEvent := func(lc seedLifecycle, name string, ts time.Time) {
+				GinkgoHelper()
+				insertExecutionEvent("workflowexecution.selection.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+					map[string]interface{}{
+						"event_type":       "workflowexecution.selection.completed",
+						"workflow_id":      "restart-deployment",
+						"workflow_version": "v1.0.0",
+						"workflow_name":    "Restart Deployment",
+						"target_resource":  "prod/Deployment/payment-api",
+						"phase":            "Pending",
+						"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+						"execution_name":   name,
+					}, ts)
+			}
+			insertSelectionEvent(identityOnly, identityExecName, now.Add(-5*time.Minute))
 
-			// The boundary row can be the identity-bearing zero-time row; its
-			// cursor must stay decodable (page across it with limit=1).
+			trailing := newLifecycle()
+			insertSelectionEvent(trailing, "wfe-2833-90-zzz-trailing", now.Add(-4*time.Minute))
+
+			// Pages (limit=1) across the zero-time rows: the page ending on
+			// the tracked identity row MINTS its zero-flagged
+			// identity-bearing cursor, and the NEXT request decodes it — that
+			// re-request is the page that 400s under the rejected mutant
+			// (re-added zero-cursor shape rejection); clean code serves 200
+			// everywhere and each row exactly once.
 			servedIdentityRow := 0
+			servedTrailingRow := 0
 			nextCursor := ""
 			for page := 0; page < 20; page++ {
 				path := "/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&limit=1"
@@ -876,11 +896,14 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				Expect(resp.Body.Close()).To(Succeed())
 
 				for _, row := range body.Rows {
-					if row.CorrelationID == identityOnly.correlationID {
+					switch row.CorrelationID {
+					case identityOnly.correlationID:
 						servedIdentityRow++
-						Expect(row.ExecutionName.Value).To(Equal(executionName(identityOnly, "")))
+						Expect(row.ExecutionName.Value).To(Equal(identityExecName))
 						Expect(row.Namespace.Value).To(Equal(identityOnly.namespace))
 						Expect(row.LatestPhase.IsSet()).To(BeFalse(), "identity-only row: no recorded execution state")
+					case trailing.correlationID:
+						servedTrailingRow++
 					}
 				}
 
@@ -891,5 +914,6 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			}
 
 			Expect(servedIdentityRow).To(Equal(1), "the identity-bearing zero-time row must be reachable exactly once via its own cursor")
+			Expect(servedTrailingRow).To(Equal(1), "the trailing zero-time row must also be served exactly once (cursor path exercised past the identity row)")
 		})
 	})
