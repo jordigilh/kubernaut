@@ -392,15 +392,42 @@ func isROLifecycleEvent(eventType string) bool {
 	return false
 }
 
+// isTerminalEAPhase reports whether the verbatim EA CRD phase is terminal:
+// the assessment lifecycle ends at Completed, Failed or Cancelled — no
+// transition may leave them (review-round-1 MAJOR on #4905414509).
+func isTerminalEAPhase(phase string) bool {
+	switch phase {
+	case string(ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted),
+		string(ogenclient.EffectivenessAssessmentAuditPayloadPhaseFailed),
+		string(ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled):
+		return true
+	}
+	return false
+}
+
 func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) string {
 	switch eventType {
 	case evtEMPhaseTransitioned:
-		// D1 f2/f3 (#4905414509): the same contradiction discipline the WFE
-		// trajectory enforces, applied to the EA chain within this evidence
-		// set. No recorded EA phase yet means any first-visible transition
-		// is accepted (an honest late-window entry — its predecessor lives
-		// outside the read window); a transition whose previous_phase
-		// contradicts the already-recorded EA phase is a malformed chain.
+		// D1 f2/f3 (#4905414509) + review-round-1 MAJOR: the same
+		// contradiction discipline the WFE trajectory enforces, applied to
+		// the EA chain within this evidence set — INCLUDING its terminal
+		// rule (reconstructTrajectory rejects any transition after a
+		// terminal WFE phase). No recorded EA phase yet means any
+		// first-visible transition with a non-terminal predecessor is
+		// accepted (an honest late-window entry — its predecessor lives
+		// outside the read window); but the chain fails closed when (a) a
+		// transition arrives after the EA already reached a terminal phase
+		// (Completed/Failed/Cancelled), or (b) any first-visible transition
+		// claims a TERMINAL predecessor — an out-of-terminal transition
+		// (e.g. Completed→Assessing) never has a legal producer, inside or
+		// outside the window.
+		if ev.ea.phase != "" && isTerminalEAPhase(ev.ea.phase) {
+			return "EA phase transition recorded after the terminal EA phase " + ev.ea.phase
+		}
+		if p.PreviousPhase.IsSet() && isTerminalEAPhase(string(p.PreviousPhase.Value)) {
+			return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +
+				" is a terminal phase — an out-of-terminal EA transition is a malformed chain"
+		}
 		if p.PreviousPhase.IsSet() && ev.ea.phase != "" &&
 			string(p.PreviousPhase.Value) != ev.ea.phase {
 			return "recorded EA previous_phase " + string(p.PreviousPhase.Value) +

@@ -44,6 +44,9 @@ limitations under the License.
 //	UT-DS-2833-019 a payload that decodes but fails Validate() routes the skip-and-count path [CR D4, internal]
 //	UT-DS-2833-020 correlation mode applies the clusterId predicate with aligned binds [CR D5, internal]
 //	UT-DS-2833-021 two fleet clusters sharing RR+WFE names project as two independent rows with their own evidence [CRITICAL, CR D6]
+//	UT-DS-2833-022 malformed percent-encoding is a 400 problem+json before scope selection [CR D7, server]
+//	UT-DS-2833-023 an out-of-terminal EA transition (after a terminal phase, or claiming a terminal predecessor) fails the row closed [CRITICAL, CR review R1]
+//	UT-DS-2833-024 a terminal-entering EA transition with no further lifecycle event is a valid row [CR review R1]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -939,5 +942,92 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		By("Each row carries only its own cluster's evidence — no cross-cluster pollution")
 		Expect(rowA.Verification.Value.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-a"))
 		Expect(rowB.Verification.Value.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-b"))
+	})
+
+	It("UT-DS-2833-023 [BR-AUDIT-005, CC7.2, CR-R1-MAJOR]: an out-of-terminal EA transition fails the row closed — after a terminal phase, or first-visible claiming a terminal predecessor", func() {
+		By("The thread's exact scenario: Assessing→Completed accepted, then a later Completed→Assessing — previously a fabricated non-terminal EA phase")
+		const execName = "wfe-ea-out-of-terminal-001"
+		events := []reconstruction.ExecutionChainEvent{
+			// First-visible terminal-entering transition: accepted (below).
+			emEvent("effectiveness.phase.transitioned", baseTimestamp, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
+			}),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// previous_phase=Completed MATCHES the recorded phase — the
+			// mismatch rule alone accepts it; the terminal rule must not.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+		Expect(row.Error.IsSet()).To(BeTrue(), "an EA transition leaving a terminal phase is a malformed chain")
+		Expect(row.Error.Value.Code).To(Equal(ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+		Expect(row.Error.Value.Detail).To(ContainSubstring("terminal EA phase Completed"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("First-visible out-of-terminal: the earliest visible transition itself claims a terminal predecessor")
+		firstVisible := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted)
+			}),
+		}
+		rows2 := buildRows(firstVisible, nil)
+		Expect(rows2[0].Error.IsSet()).To(BeTrue(), "Completed→Assessing has no legal producer even as a late-window entry")
+		Expect(rows2[0].Error.Value.Detail).To(ContainSubstring("out-of-terminal"))
+	})
+
+	It("UT-DS-2833-024 [BR-AUDIT-005, AU-3, CR-R1]: a terminal-entering EA transition with no further lifecycle event is a valid row", func() {
+		const execName = "wfe-ea-terminal-ok-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// Terminal-entering transitions (Completed, Failed, Cancelled)
+			// with matching/nonterminal predecessors stay valid —
+			// including the first-visible late-window shape.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
+			}),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("full")
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+		Expect(row.Error.IsSet()).To(BeFalse(), "reaching a terminal EA phase is the normal end of the lifecycle")
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
+		v := row.Verification.Value
+		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
+		Expect(v.AssessmentReason.Value).To(Equal("full"))
+
+		By("Non-terminal EA phases never trip the terminal rule (regression guard, late-window first-visible Stabilizing→Assessing)")
+		late := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+		}
+		lateRows := buildRows(late, nil)
+		Expect(lateRows[0].Error.IsSet()).To(BeFalse())
+		Expect(lateRows[0].Verification.Value.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseAssessing))
 	})
 })
