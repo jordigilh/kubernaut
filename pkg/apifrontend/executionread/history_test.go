@@ -494,8 +494,8 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.Execution.Target).To(BeNil())
 		})
 
-		It("UT-AF-2833-017 [BR-AUDIT-005]: the effectiveness dimension is the DS per-correlation seam scoped to the row's namespace, or an explicit marker", func() {
-			By("DS seam serves the explicit-null score projection")
+		It("UT-AF-2833-017 [BR-AUDIT-005, CR-F3/F4]: the effectiveness dimension is NEVER attached on the unqualified seam — explicit marker, no DS score call", func() {
+			By("A wired effectiveness source is never consulted; the seam marker rides the detail and the row")
 			row := historyRowFixture("we-hist")
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
 			effectiveness := &stubEffectivenessSource{report: &ds.CorrelationEffectiveness{AssessmentStatus: "Full"}}
@@ -504,12 +504,14 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 
 			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
 			Expect(err).NotTo(HaveOccurred())
-			Expect(effectiveness.calls).To(ConsistOf("rr-we-hist"))
-			Expect(effectiveness.forwardedNamespaces).To(ConsistOf(testNamespace), "the score is scoped to the recorded namespace")
-			Expect(detail.Execution.Verification.Effectiveness).NotTo(BeNil())
-			Expect(detail.MissingFields).NotTo(ContainElement("effectiveness"))
+			Expect(effectiveness.calls).To(BeEmpty(), "the cluster-unqualified score seam is NEVER queried on a reconstruction (F3+F4)")
+			Expect(effectiveness.forwardedNamespaces).To(BeEmpty())
+			Expect(detail.Execution.Verification).NotTo(BeNil())
+			Expect(detail.Execution.Verification.Effectiveness).To(BeNil(), "no score may be attached on the unqualified seam")
+			Expect(detail.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"),
+				"the structured dimension: reason marker")
 
-			By("A row without a recorded namespace cannot be safely scoped: explicit marker, no call")
+			By("The row carries the marker even when the row has no recorded correlation/namespace (no scoping exists to lose)")
 			unscoped := historyRowFixture("we-hist")
 			unscoped.Namespace = ""
 			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unscoped}, Window: historyWindowFixture()}}}
@@ -519,21 +521,32 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(effectiveness2.calls).To(BeEmpty())
-			Expect(detail2.MissingFields).To(ContainElement("effectiveness"), "never a fabricated score for an unscopable row")
+			Expect(detail2.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"))
+
+			By("Every reconstructed row carries the marker (the list projection too)")
+			list, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(list.Executions).To(HaveLen(1))
+			Expect(list.Executions[0].MissingFields).To(ContainElement(ContainSubstring("effectiveness: cluster-unqualified effectiveness seam")))
 		})
 
-		It("UT-AF-2833-018 [BR-AUDIT-005]: a runtime DS effectiveness failure degrades the exact read to partial with the explicit marker", func() {
+		It("UT-AF-2833-018 [BR-AUDIT-005, CR-F3/F4]: no effectiveness call happens, so no DS failure can degrade the exact read — the marker applies uniformly", func() {
 			row := historyRowFixture("we-hist")
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
+			// A FAILING source is wired: the removed seam would have degraded
+			// the read to partial on this error. The marker lane never calls
+			// it, so the failure cannot leak into the reconstruction.
 			effectiveness := &stubEffectivenessSource{err: errors.New("ds down")}
 			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
 			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
 			Expect(err).NotTo(HaveOccurred())
+			Expect(effectiveness.calls).To(BeEmpty(), "no call is made on the history lane")
+			Expect(detail.Execution.Verification.Effectiveness).To(BeNil())
+			Expect(detail.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"))
+			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial), "partial from the row's own recordable missing dimensions — not from a score-seam failure")
 			Expect(detail.State).To(Equal(inventory.StatePartial))
-			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial))
-			Expect(detail.MissingFields).To(ContainElement("effectiveness"))
 		})
 
 		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {

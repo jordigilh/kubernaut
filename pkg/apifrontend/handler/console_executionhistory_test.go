@@ -249,19 +249,12 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}
 	})
 
-	It("IT-AF-2833-106 [BR-AUDIT-005]: the exact route serves the reconstruction with the effectiveness dimension and rejects any query parameter", func() {
-		score := 0.85
-		computedAt := time.Date(2026, 12, 10, 8, 30, 0, 0, time.UTC)
+	It("IT-AF-2833-106 [BR-AUDIT-005, CR-F3/F4]: the exact route serves the reconstruction with the effectiveness seam marker and rejects any query parameter", func() {
 		source := &erHistorySourceStub{pages: []ds.ExecutionHistoryPage{{
 			Rows:   []ds.ExecutionHistoryRow{erHistoryRowFixture()},
 			Window: erHistoryWindowFixture(),
 		}}}
-		effectiveness := &erEffectivenessStub{report: &ds.CorrelationEffectiveness{
-			Score:            &score,
-			AssessmentStatus: "Full",
-			ComputedAt:       &computedAt,
-		}}
-		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, effectiveness))
+		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, nil))
 
 		response := erGet(mux, "/api/v1/console/executions/history/we-alpha")
 		Expect(response.Code).To(Equal(http.StatusOK))
@@ -269,9 +262,18 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		Expect(body).To(HaveKeyWithValue("execution_id", "we-alpha"))
 		execution, ok := body["execution"].(map[string]any)
 		Expect(ok).To(BeTrue())
-		verification := execution["verification"].(map[string]any)
-		effect := verification["effectiveness"].(map[string]any)
-		Expect(effect).To(HaveKeyWithValue("score", 0.85))
+		Expect(execution["missing_fields"]).To(ContainElement(ContainSubstring("effectiveness: cluster-unqualified effectiveness seam")),
+			"every reconstructed row carries the explicit absence marker (F3/F4)")
+
+		By("No effectiveness dimension is ever attached on the reconstruction seam")
+		verification := execution["verification"]
+		if verification != nil {
+			verificationMap, isMap := verification.(map[string]any)
+			Expect(isMap).To(BeTrue())
+			if isMap {
+				Expect(verificationMap).NotTo(HaveKey("effectiveness"))
+			}
+		}
 
 		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
 		Expect(erGet(mux, "/api/v1/console/executions/history/we-gone").Code).To(Equal(http.StatusNotFound))

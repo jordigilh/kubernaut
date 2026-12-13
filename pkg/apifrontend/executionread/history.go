@@ -32,10 +32,14 @@ limitations under the License.
 // (Milestone B's GET /api/v1/remediation-history/executions). observed_at
 // is the time of reconstruction. No dimension is ever fabricated: every
 // dimension that could not be reconstructed is carried as an explicit
-// missing_fields marker ("dimension: reason"), and the effectiveness score
-// is either the DS per-correlation projection or an explicit absence
-// marker — never invented (current_spec_hash requires a live assessment
-// and is therefore always marked missing on a reconstruction).
+// missing_fields marker ("dimension: reason"). The effectiveness score is
+// NEVER attached on this seam (F3+F4, #4905419868/#4905419870): the DS
+// score query is cluster-unqualified while the row scan is windowed, so
+// each reconstructed row carries the explicit absence marker instead
+// until the cluster-qualified DS query (the recorded DS-lane follow-up)
+// ships — the LIVE execution read keeps its effectiveness dimension
+// (current_spec_hash requires a live assessment and is therefore always
+// marked missing on a reconstruction).
 
 package executionread
 
@@ -98,7 +102,24 @@ const (
 	// backend from holding the read open; exhausting it fails closed
 	// unavailable (never a fabricated not_found).
 	maxHistoryDetailScanPages = 25
+
+	// reasonEffectivenessSeam is the honest absence reason for the
+	// effectiveness dimension on the reconstruction seam (F3+F4,
+	// #4905419868/#4905419870): the DS score query is cluster-unqualified
+	// while the reconstruction row scan is windowed, so no reconstructed
+	// row can be proven safe from cross-cluster/window score pollution
+	// until the cluster-qualified DS score query (the recorded DS-lane
+	// follow-up) ships. The score stays absent-by-seam — the LIVE read
+	// keeps its ConsoleExecutionEffectiveness dimension.
+	reasonEffectivenessSeam = "cluster-unqualified effectiveness seam — see DS follow-up"
+	// dimEffectiveness is the marked dimension name.
+	dimEffectiveness = "effectiveness"
 )
+
+// historyEffectivenessSeamMarker is the structured per-dimension marker
+// carried by every reconstructed row's missing_fields ("dimension:
+// reason" — the schema-supported form).
+const historyEffectivenessSeamMarker = dimEffectiveness + ": " + reasonEffectivenessSeam
 
 // ErrInvalidHistoryQuery marks a malformed Console history request. The
 // handler maps it to RFC 7807 400, distinct from every fail-closed read
@@ -251,8 +272,11 @@ type HistorySignalRead struct {
 // HistoryVerificationRead is the separately qualified reconstructed
 // verification dimension set. Every dimension is independently sourced and
 // optional: an absent dimension is carried on the row's missing_fields,
-// never coerced. Effectiveness is the DS per-correlation score (detail
-// read enrichment only — the list projection does not carry it).
+// never coerced. Effectiveness is schema-declared but NEVER populated on a
+// reconstruction (F3+F4, #4905419868/#4905419870) — the history lane's
+// enrichment path is removed and the dimension surfaces as the explicit
+// row marker; the field stays because the Console schema declares it and
+// the live lane's ConsoleExecutionEffectiveness keeps its own surface.
 type HistoryVerificationRead struct {
 	Lifecycle     *HistoryLifecycleRead   `json:"lifecycle,omitempty"`
 	Application   *HistoryApplicationRead `json:"application,omitempty"`
@@ -330,9 +354,10 @@ type ExecutionHistoryDetail struct {
 // WorkflowExecutions appear as long as their audit events survive within
 // the effective window. The response echoes the effective window actually
 // served (AU-11) and never implies a total. The per-row effectiveness
-// score is not part of the list projection (it is the exact read's DS
-// enrichment); an unidentifiable row (no reconstructable execution name)
-// degrades the page to partial instead of silently shrinking it.
+// score is never part of a reconstruction (F3+F4, #4905419870): every row
+// carries the explicit seam marker; an unidentifiable row (no
+// reconstructable execution name) degrades the page to partial instead of
+// silently shrinking it.
 func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdentity, filters HistoryFilters) (page ExecutionHistoryListPage, err error) {
 	state := inventory.StateUnavailable
 	// F1 (#4905414502, AU-2): the rejected read's audit event is emitted
@@ -552,7 +577,14 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	if detail.Execution.Error != nil || detail.Execution.Completeness == string(inventory.CompletenessPartial) {
 		detail.Completeness = inventory.CompletenessPartial
 	}
-	s.enrichHistoryEffectiveness(ctx, &detail, row)
+	// F3+F4 (#4905419868/#4905419870): the history lane NEVER attaches an
+	// effectiveness score — the DS score query is cluster-unqualified while
+	// the row scan is windowed, so no row on this seam can be proven safe
+	// from cross-cluster/window pollution. Every reconstructed detail row
+	// carries the explicit absence marker instead, until the cluster-
+	// qualified DS score query (the recorded DS-lane follow-up) ships and
+	// the seam can pass the cluster. Never fabricated.
+	detail.MissingFields = append(detail.MissingFields, historyEffectivenessSeamMarker)
 	if detail.Completeness == inventory.CompletenessPartial {
 		// completeness=partial appears together with state=partial on an
 		// exact read (#2757 invariant): a reconstruction with withheld or
@@ -561,35 +593,6 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	}
 	state = detail.State
 	return detail, nil
-}
-
-// enrichHistoryEffectiveness attaches the DS per-correlation effectiveness
-// dimension to an exact history read — the same seam the live verification
-// read uses, scoped to the reconstruction's recorded correlation id and
-// namespace. A reconstruction without a recorded correlation id or
-// namespace cannot be safely scoped (a same-name request in another
-// namespace must never pollute the score), so the dimension surfaces an
-// explicit absence marker instead. Never fabricated. A runtime DS failure
-// degrades the read to partial (state decided by the caller from the
-// detail's completeness + degraded flag below).
-func (s *Service) enrichHistoryEffectiveness(ctx context.Context, detail *ExecutionHistoryDetail, row *ds.ExecutionHistoryRow) {
-	if row.CorrelationID == "" || row.Namespace == "" {
-		detail.MissingFields = append(detail.MissingFields, "effectiveness")
-		return
-	}
-	effectiveness, degraded := s.readEffectiveness(ctx, row.CorrelationID, row.Namespace)
-	if effectiveness != nil {
-		detail.Execution.Verification = historyVerificationWithEffectiveness(detail.Execution.Verification, effectiveness)
-		return
-	}
-	// Nil-DS deployment (explicit not-recorded marker with the primary
-	// reconstruction fully served), explicit DS absence (no component
-	// events for the correlation) or a runtime DS failure (degraded):
-	// the effectiveness dimension is an honest absence in every case.
-	detail.MissingFields = append(detail.MissingFields, "effectiveness")
-	if degraded {
-		detail.Completeness = inventory.CompletenessPartial
-	}
 }
 
 // findHistoryRow resolves one execution id against the windowed DS LIST
@@ -773,14 +776,6 @@ func historyComponentPair(verification *ds.ExecutionHistoryVerification, compone
 	return ComponentScoreRead{}
 }
 
-func historyVerificationWithEffectiveness(verification *HistoryVerificationRead, effectiveness *EffectivenessRead) *HistoryVerificationRead {
-	if verification == nil {
-		verification = &HistoryVerificationRead{}
-	}
-	verification.Effectiveness = effectiveness
-	return verification
-}
-
 // historyMarkersFor renders the row's per-dimension absence markers: the
 // DS reconstruction markers carried verbatim ("dimension: reason"), plus
 // the AF-derived markers for dimensions of the reused Console vocabulary
@@ -812,6 +807,10 @@ func historyMarkersFor(row *ds.ExecutionHistoryRow, mapped HistoryRow) []string 
 	if mapped.Target == nil {
 		add("target", "no audit event carries it")
 	}
+	// F3+F4 (#4905419868/#4905419870): the history lane never attaches an
+	// effectiveness score — every reconstructed row carries the explicit
+	// seam marker (the live read keeps its effectiveness dimension).
+	add(dimEffectiveness, reasonEffectivenessSeam)
 	sort.Strings(markers)
 	return markers
 }
