@@ -500,5 +500,46 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.State).To(Equal(inventory.StateForbidden))
 			Expect(source.queries).To(BeEmpty())
 		})
+
+		It("UT-AF-2833-021 [BR-AUDIT-005, AU-11]: a truncated retrieval never claims a confirmed-empty page even with zero rows", func() {
+			// #2833 review round 1 (MAJOR): window.events_truncated=true
+			// means the page was built from the newest retained events only
+			// — zero rows in the retained slice does NOT prove the window
+			// was empty. The page must state success, never empty.
+			window := historyWindowFixture()
+			window.EventsTruncated = true
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{},
+				Window: window,
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(inventory.StateSuccess), "a truncated retrieval cannot confirm an empty population")
+		})
+
+		It("UT-AF-2833-022 [BR-AUDIT-005]: cross-namespace namesakes resolve to the newest reconstruction with its namespace surfaced", func() {
+			// #2833 review round 1 (MINOR 3): the bounded-scan resolution
+			// owns newest-wins — DS serves rows newest-first, so the first
+			// exact-name match is the newest reconstruction, and its
+			// namespace is surfaced so the Console can qualify the record.
+			newest := historyRowFixture("we-hist")
+			newest.Namespace = "kubernaut-newest"
+			older := historyRowFixture("we-hist")
+			older.Namespace = "kubernaut-older"
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{newest, older},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.ExecutionID).To(Equal("we-hist"))
+			Expect(detail.Execution.Namespace).To(Equal("kubernaut-newest"), "the newest namesake wins and its namespace is surfaced")
+		})
 	})
 })

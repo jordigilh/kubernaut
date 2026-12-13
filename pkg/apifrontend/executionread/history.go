@@ -395,7 +395,7 @@ func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdent
 		limit = HistoryDefaultLimit
 	}
 	page = ExecutionHistoryListPage{
-		State:        historyListState(len(rows), skipped, filters),
+		State:        historyListState(len(rows), skipped, backendPage.Window.EventsTruncated, filters),
 		Source:       HistorySourceName,
 		ObservedAt:   observedAt,
 		Completeness: completeness,
@@ -442,9 +442,17 @@ func projectHistoryRows(backendRows []ds.ExecutionHistoryRow) (rows []HistoryRow
 //   - a first page that skipped unidentifiable rows stays success — the
 //     population existed but cannot be projected (an incomplete read,
 //     reported through completeness partial, not a confirmed empty);
+//   - a truncated retrieval (window.events_truncated=true — the DS
+//     audit-event query hit its retrieval cap and older in-window events
+//     were not read) can NEVER confirm an empty population: zero rows in
+//     the newest-retained slice is not evidence the window was empty
+//     (#2833 review round 1);
 //   - every continuation page stays success (page drift).
-func historyListState(rowCount, skipped int, filters HistoryFilters) inventory.State {
+func historyListState(rowCount, skipped int, eventsTruncated bool, filters HistoryFilters) inventory.State {
 	if filters.Cursor != "" || rowCount > 0 {
+		return inventory.StateSuccess
+	}
+	if eventsTruncated {
 		return inventory.StateSuccess
 	}
 	if skipped == 0 {
@@ -564,28 +572,33 @@ func (s *Service) enrichHistoryEffectiveness(ctx context.Context, detail *Execut
 // reconstruction (bounded scan; newest-first match). A nil row means the
 // id does not exist inside the effective window; an exhausted scan budget
 // fails closed unavailable.
+//
+// Follow-up (adjudicated, #2833 round 1): the DS remediation-history
+// executions route could expose an executionId query parameter so this
+// resolution becomes a single keyed DS query instead of a client-side
+// bounded scan — tracked for the DS lane, not implemented here.
 func (s *Service) findHistoryRow(ctx context.Context, executionID string) (*ds.ExecutionHistoryRow, error) {
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	cursor := ""
-	for page := 0; page < maxHistoryDetailScanPages; page++ {
-		page, err := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, ds.ExecutionHistoryQuery{
+	for scanPage := 0; scanPage < maxHistoryDetailScanPages; scanPage++ {
+		backendPage, err := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, ds.ExecutionHistoryQuery{
 			Limit:  ds.ExecutionHistoryMaxLimit,
 			Cursor: cursor,
 		})
 		if err != nil {
 			return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", err)}
 		}
-		for i := range page.Rows {
-			if page.Rows[i].ExecutionName == executionID {
-				row := page.Rows[i]
+		for i := range backendPage.Rows {
+			if backendPage.Rows[i].ExecutionName == executionID {
+				row := backendPage.Rows[i]
 				return &row, nil
 			}
 		}
-		if page.NextCursor == "" {
+		if backendPage.NextCursor == "" {
 			return nil, nil //nolint:nilnil // exhausted window: the honest not-found signal, never an error
 		}
-		cursor = page.NextCursor
+		cursor = backendPage.NextCursor
 	}
 	return nil, &projection.StateError{
 		State: inventory.StateUnavailable,

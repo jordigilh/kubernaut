@@ -1534,8 +1534,10 @@ paths:
             empty first page is state empty only when the reconstruction
             is a confirmed empty population (correlation mode with no
             audit events, or a windowed page with neither identifiable nor
-            skipped rows); every other page states success — AU-11 never
-            implies a total.
+            skipped rows AND no events_truncated retrieval cap — a
+            truncated page was built from the newest retained events only
+            and cannot confirm an empty population); every other page
+            states success — AU-11 never implies a total.
           content:
             application/json:
               schema:

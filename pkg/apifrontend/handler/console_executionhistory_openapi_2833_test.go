@@ -113,7 +113,7 @@ var _ = Describe("IT-AF-2833-OPENAPI: Console execution history OpenAPI contract
 		Expect(invalid.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 	})
 
-	It(" pins the source const: the live workflow-execution source never satisfies the history schema (dimensions must never merge)", func() {
+	It("pins the source const: the live workflow-execution source never satisfies the history schema (dimensions must never merge)", func() {
 		doc := loadConsoleOpenAPI()
 		schema := consoleResponseSchema(doc, "/api/v1/console/executions/history", "application/json", http.StatusOK)
 

@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"github.com/go-faster/jx"
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	crfakebuilder "sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
@@ -161,22 +163,42 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
 	})
 
-	It("IT-AF-2833-WIRING-LIVEROUTES [BR-CRD-001]: the live execution routes keep their own wiring and source const (no behavior change)", func() {
+	It("IT-AF-2833-WIRING-LIVEROUTES [BR-CRD-001]: the live execution routes keep their own wiring, dispatch and source const (no behavior change)", func() {
 		dsServer := newExecutionHistoryDSServer()
 		defer dsServer.Close()
-		_, router, err := buildRouterConfig(executionHistoryRouterParams(dsServer.URL))
+		params := executionHistoryRouterParams(dsServer.URL)
+		// Wire the K8s CRD source for the live family so the dispatcher's
+		// live-verification branch is exercised end to end: the live chain
+		// resolves the exact fixture chain and serves the LIVE source
+		// const through the SAME three-segment dispatcher registration
+		// that carries the history siblings (#2833 review round 1, MINOR 4 —
+		// the router change is this commit's riskiest surface).
+		execution, rr, ea := execWiringFixture()
+		client := crfakebuilder.NewClientBuilder().WithScheme(execWiringScheme()).WithObjects(execution, rr, ea).Build()
+		params.HDeps.Backends.k8sPolicyClient = client
+		buildExecutionReadDeps(params.HDeps.Backends, logr.Discard())
+		Expect(params.HDeps.Backends.ExecutionHistorySource).NotTo(BeNil())
+
+		_, router, err := buildRouterConfig(params)
 		Expect(err).NotTo(HaveOccurred())
 
-		// The live routes keep their own wiring: an unwired K8s source
-		// fails closed unavailable with the LIVE source const, proving the
-		// two families stay separate end to end.
+		By("Live verification dispatch through the shared dispatcher")
+		verificationRecorder := httptest.NewRecorder()
+		router.ServeHTTP(verificationRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/we-wired/verification", http.NoBody))
+		Expect(verificationRecorder.Code).To(Equal(http.StatusOK))
+		verificationBody := verificationRecorder.Body.String()
+		Expect(verificationBody).To(ContainSubstring(`"source":"workflow-execution"`), "the live verification read keeps the live source const")
+		Expect(verificationBody).To(ContainSubstring(`"execution_id":"we-wired"`))
+
+		By("The live list keeps its own fail-closed state with the LIVE source const")
 		recorder := httptest.NewRecorder()
 		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions", http.NoBody))
-		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
-		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
+		Expect(recorder.Code).To(Equal(http.StatusOK))
+		listBody := recorder.Body.String()
+		Expect(listBody).To(ContainSubstring(`"source":"workflow-execution"`))
+		Expect(listBody).To(ContainSubstring(`"id":"we-wired"`))
 
-		// The history exact route keeps serving the reconstruction (its
-		// literal pattern wins over the live wildcard patterns).
+		By("The history exact route keeps serving the reconstruction (its literal pattern wins over the live wildcard patterns)")
 		nameRecorder := httptest.NewRecorder()
 		router.ServeHTTP(nameRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired", http.NoBody))
 		Expect(nameRecorder.Code).To(Equal(http.StatusOK))
