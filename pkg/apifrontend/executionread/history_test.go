@@ -1,0 +1,504 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package executionread_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
+	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+)
+
+// ─── #2833 history test doubles ──────────────────────────────────────────────
+
+// stubExecutionHistorySource is the DS reconstruction seam double. pages
+// models a paged DS backend: each element is one page; a page's cursor is
+// returned as next_cursor and the next element is served for it. An empty
+// next cursor on a page ends the listing.
+type stubExecutionHistorySource struct {
+	pages   []ds.ExecutionHistoryPage
+	err     error
+	queries []ds.ExecutionHistoryQuery
+}
+
+func (s *stubExecutionHistorySource) ListExecutionHistory(_ context.Context, opts ds.ExecutionHistoryQuery) (ds.ExecutionHistoryPage, error) {
+	s.queries = append(s.queries, opts)
+	if s.err != nil {
+		return ds.ExecutionHistoryPage{}, s.err
+	}
+	// Page i is served when the supplied cursor is the cursor page i-1
+	// issued ("" for the first page).
+	expected := ""
+	for i := range s.pages {
+		if opts.Cursor == expected {
+			return s.pages[i], nil
+		}
+		if s.pages[i].NextCursor == "" {
+			break
+		}
+		expected = s.pages[i].NextCursor
+	}
+	return ds.ExecutionHistoryPage{Rows: []ds.ExecutionHistoryRow{}}, nil
+}
+
+// endlessCursorHistorySource never resolves: every page carries a fresh
+// next cursor, modeling a backend that pushes the scan past its budget.
+type endlessCursorHistorySource struct{ calls int }
+
+func (s *endlessCursorHistorySource) ListExecutionHistory(_ context.Context, opts ds.ExecutionHistoryQuery) (ds.ExecutionHistoryPage, error) {
+	s.calls++
+	return ds.ExecutionHistoryPage{
+		Rows:       []ds.ExecutionHistoryRow{},
+		NextCursor: opts.Cursor + "x",
+		Window:     ds.ExecutionHistoryWindow{Tier1Window: "24h", Tier2Window: "2160h", EffectiveWindow: "2160h", Applied: true},
+	}, nil
+}
+
+// historyRowFixture builds one complete DS reconstruction row.
+func historyRowFixture(name string) ds.ExecutionHistoryRow {
+	now := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	wasExecutionFailure := true
+	hashMatch := true
+	alertResolved := false
+	activeCount := int32(0)
+	healthScore := 0.9
+	alertScore := 0.0
+	return ds.ExecutionHistoryRow{
+		Source:          "audit-reconstruction",
+		ObservedAt:      now,
+		CorrelationID:   "rr-" + name,
+		ExecutionName:   name,
+		Namespace:       testNamespace,
+		ClusterID:       "cluster-a",
+		WorkflowID:      "e68cd334-be72-507b-bb81-4ac21dd7bc01",
+		WorkflowVersion: "1.0.7",
+		WorkflowName:    "restart-unhealthy-pods",
+		TargetResource:  "default/apps/v1/Deployment/web",
+		LatestPhase:     "Completed",
+		PhaseHistory: []ds.ExecutionHistoryPhaseStep{{
+			Phase: "Pending", Timestamp: now,
+		}, {
+			Phase: "Completed", PreviousPhase: "Running", Timestamp: now.Add(5 * time.Minute),
+		}},
+		CreatedAt:   &now,
+		StartedAt:   ptrTime(now.Add(time.Minute)),
+		CompletedAt: ptrTime(now.Add(5 * time.Minute)),
+		Duration:    "4m0s",
+		Failure: &ds.ExecutionHistoryFailureRecord{
+			Reason:              "TaskFailed",
+			FailedTask:          "restart",
+			FailedStep:          "patch",
+			WasExecutionFailure: &wasExecutionFailure,
+		},
+		Verification: &ds.ExecutionHistoryVerification{
+			EaPhase:               "Completed",
+			AssessmentReason:      "Full",
+			AssessmentCompletedAt: ptrTime(now.Add(10 * time.Minute)),
+			ComponentAssessments: []ds.ExecutionHistoryComponentPair{
+				{Component: "health", Assessed: true, Score: &healthScore},
+				{Component: "alert", Assessed: true, Score: &alertScore},
+			},
+			Hash: &ds.ExecutionHistoryHashEvidence{
+				PreRemediationSpecHash:  "sha256:pre",
+				PostRemediationSpecHash: "sha256:post",
+				HashMatch:               &hashMatch,
+			},
+			RRApplication: &ds.ExecutionHistoryRRApplication{OverallPhase: "Completed", CrdOutcome: "Remediated"},
+			Signal:        &ds.ExecutionHistorySignalEvidence{Name: "HighCPU", AlertResolved: &alertResolved, ActiveCount: &activeCount},
+		},
+		MissingFields: []ds.ExecutionHistoryMissingDimension{
+			{Dimension: "current_spec_hash", Reason: "requires live assessment"},
+			{Dimension: "signal_target", Reason: "no audit event carries it"},
+		},
+		Completeness: "partial",
+	}
+}
+
+func ptrTime(value time.Time) *time.Time { return &value }
+
+func historyWindowFixture() ds.ExecutionHistoryWindow {
+	return ds.ExecutionHistoryWindow{
+		Tier1Window:     "24h",
+		Tier2Window:     "2160h",
+		EffectiveWindow: "2160h",
+		Applied:         true,
+		EventsTruncated: false,
+		Since:           ptrTime(time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC)),
+		Until:           ptrTime(time.Date(2026, 12, 13, 8, 0, 0, 0, time.UTC)),
+	}
+}
+
+func newHistoryService(history executionread.ExecutionHistorySource, effectiveness executionread.EffectivenessSource, authorizer executionread.Authorizer, auditor audit.Emitter) (*executionread.Service, error) {
+	return executionread.NewService(executionread.Dependencies{
+		ExecutionHistory: history,
+		Effectiveness:    effectiveness,
+		Authorizer:       authorizer,
+		Auditor:          auditor,
+		Logger:           logr.Discard(),
+		Namespace:        testNamespace,
+	})
+}
+
+func historyUser() *auth.UserIdentity { return &auth.UserIdentity{Username: "alice"} }
+
+// ─── UT-AF-2833: Console execution-history reconstruction service ───────────
+
+var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution history (Issue #2833 Milestone C)", func() {
+	var authorizer *stubAuthorizer
+	var auditor *recordingAuditor
+
+	BeforeEach(func() {
+		authorizer = &stubAuthorizer{allow: true}
+		auditor = &recordingAuditor{}
+	})
+
+	Describe("ListExecutionHistory", func() {
+		It("UT-AF-2833-001 [BR-AUDIT-005, CC7.2]: serves reconstructed rows with reconstruction provenance and the echoed effective window", func() {
+			row := historyRowFixture("we-hist")
+			page := ds.ExecutionHistoryPage{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture(), NextCursor: "Y3Vyc29y"}
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{page}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(inventory.StateSuccess))
+			Expect(result.Source).To(Equal("workflow-execution-history"), "the history envelope must never carry the live source const")
+			Expect(result.ObservedAt).To(Equal(row.ObservedAt), "observed_at is the time of reconstruction, not the serve time")
+			Expect(result.Completeness).To(Equal(inventory.CompletenessPartial), "a row with missing recordable dimensions degrades the page")
+			Expect(result.Executions).To(HaveLen(1))
+			Expect(result.Executions[0].ID).To(Equal("we-hist"))
+			Expect(result.Executions[0].CorrelationID).To(Equal("rr-we-hist"))
+			Expect(result.Executions[0].MissingFields).To(ContainElement("current_spec_hash: requires live assessment"))
+			Expect(result.Executions[0].MissingFields).To(ContainElement("signal_target: no audit event carries it"))
+			Expect(result.Executions[0].MissingFields).To(ContainElement("workflow.action_type: no audit event carries it"), "the reused workflow-ref vocabulary must not fabricate an action type")
+			By("Window echo (AU-11)")
+			Expect(result.Window.Applied).To(BeTrue())
+			Expect(result.Window.EffectiveWindow).To(Equal("2160h"))
+			Expect(result.Window.EventsTruncated).To(BeFalse(), "the DS retrieval-cap signal is propagated verbatim")
+			Expect(result.Window.Since).NotTo(BeNil())
+			By("Paging echo")
+			Expect(result.Paging.Limit).To(Equal(50), "the DS default page size is echoed, not the requested omission")
+			Expect(result.Paging.NextCursor).To(Equal("Y3Vyc29y"))
+			Expect(result.Paging.HasMore).To(BeTrue())
+		})
+
+		It("UT-AF-2833-002 [BR-AUDIT-005]: correlation mode forwards the join key and reports a confirmed-empty first page", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{},
+				Window: ds.ExecutionHistoryWindow{Tier1Window: "24h", Tier2Window: "2160h", EffectiveWindow: "2160h", Applied: false},
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{CorrelationID: "rr-alpha"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.State).To(Equal(inventory.StateEmpty), "a correlation-scoped empty first page is a confirmed empty reconstruction")
+			Expect(result.Window.Applied).To(BeFalse(), "no window is applied in correlation mode")
+			Expect(source.queries[0].CorrelationID).To(Equal("rr-alpha"))
+		})
+
+		It("UT-AF-2833-003 [AC-6, ASVS V4.1]: the list route authorizes the distinct history capability, never the live one", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{}}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(authorizer.lastCaps).To(ConsistOf("kubernaut_list_workflow_execution_history"))
+			Expect(authorizer.lastCaps).NotTo(ContainElement("kubernaut_list_workflow_executions"), "a live capability must never be consulted on the history route")
+		})
+
+		It("UT-AF-2833-004 [AC-6]: a denied caller is forbidden before any backend access (no existence oracle via DS)", func() {
+			source := &stubExecutionHistorySource{}
+			denying := &stubAuthorizer{allow: false}
+			service, err := newHistoryService(source, nil, denying, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateForbidden))
+			Expect(result.State).To(Equal(inventory.StateForbidden))
+			Expect(source.queries).To(BeEmpty(), "authorization must run before the DS reconstruction query")
+		})
+
+		It("UT-AF-2833-005 [BR-AUDIT-005]: a nil-DS deployment fails every history read closed unavailable, never a local fallback", func() {
+			service, err := newHistoryService(nil, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).To(HaveOccurred())
+			Expect(result.State).To(Equal(inventory.StateUnavailable))
+		})
+
+		It("UT-AF-2833-006 [BR-AUDIT-005]: a DS runtime failure fails closed unavailable", func() {
+			source := &stubExecutionHistorySource{err: errors.New("ds down")}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).To(HaveOccurred())
+			Expect(result.State).To(Equal(inventory.StateUnavailable))
+		})
+
+		It("UT-AF-2833-007 [BR-AUDIT-005]: an unidentifiable row (no reconstructable execution name) degrades the page to partial instead of shrinking it", func() {
+			nameless := historyRowFixture("we-hist")
+			nameless.ExecutionName = ""
+			identified := historyRowFixture("we-named")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{nameless, identified},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Executions).To(HaveLen(1))
+			Expect(result.Executions[0].ID).To(Equal("we-named"))
+			Expect(result.Completeness).To(Equal(inventory.CompletenessPartial))
+		})
+
+		DescribeTable("UT-AF-2833-008 [SI-10]: malformed filters are rejected before any backend call",
+			func(filters executionread.HistoryFilters, expectedErr error) {
+				service, err := newHistoryService(&stubExecutionHistorySource{}, nil, authorizer, auditor)
+				Expect(err).NotTo(HaveOccurred())
+				result, err := service.ListExecutionHistory(context.Background(), historyUser(), filters)
+				Expect(err).To(MatchError(expectedErr))
+				Expect(result.State).To(Equal(inventory.StateUnavailable))
+			},
+			Entry("uppercase correlation id", executionread.HistoryFilters{CorrelationID: "RR-Upper"}, executionread.ErrInvalidHistoryQuery),
+			Entry("over-long correlation id", executionread.HistoryFilters{CorrelationID: "rr-" + strings.Repeat("a", 300)}, executionread.ErrInvalidHistoryQuery),
+			Entry("tier1 not below effective tier2", executionread.HistoryFilters{Tier1Window: 3000 * time.Hour}, executionread.ErrInvalidHistoryQuery),
+			Entry("negative window", executionread.HistoryFilters{Tier2Window: -time.Hour}, executionread.ErrInvalidHistoryQuery),
+			Entry("over-max limit", executionread.HistoryFilters{Limit: 201}, executionread.ErrInvalidHistoryQuery),
+			Entry("negative limit", executionread.HistoryFilters{Limit: -1}, executionread.ErrInvalidHistoryQuery),
+			Entry("invalid cursor charset", executionread.HistoryFilters{Cursor: "!!not-base64!!"}, executionread.ErrInvalidHistoryQuery),
+			Entry("invalid cluster id charset", executionread.HistoryFilters{ClusterID: "Cluster!A"}, executionread.ErrInvalidHistoryQuery),
+		)
+
+		It("UT-AF-2833-009 [AU-11]: the DS events_truncated retrieval-cap signal is propagated verbatim in the window echo", func() {
+			// a truncated audit-event query: the page was built from the
+			// newest retained events and must not be read as the complete
+			// in-window population (#2833 review round 1).
+			window := historyWindowFixture()
+			window.EventsTruncated = true
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: window,
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Window.EventsTruncated).To(BeTrue(), "the retrieval-cap signal rides the echoed window block")
+			Expect(result.State).To(Equal(inventory.StateSuccess))
+		})
+
+		It("UT-AF-2833-010 [AU-2/AU-3]: the list read emits the distinct history audit event, cluster-qualified for a clusterId-filtered read", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{ClusterID: "cluster-a"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(auditor.events).To(HaveLen(1))
+			Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleExecutionHistoryListRead))
+			Expect(auditor.events[0].Detail["cluster_id"]).To(Equal("cluster-a"))
+			Expect(auditor.events[0].Detail["filter_fingerprint"]).NotTo(BeEmpty())
+		})
+	})
+
+	Describe("GetExecutionHistory", func() {
+		It("UT-AF-2833-011 [BR-AUDIT-005, CC7.2]: resolves the exact id by bounded scan and serves detail plus the verification dimensions on one reconstruction row", func() {
+			match := historyRowFixture("we-hist")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:       []ds.ExecutionHistoryRow{historyRowFixture("we-other"), match},
+				Window:     historyWindowFixture(),
+				NextCursor: "Y3Vyc29y",
+			}, {
+				Rows:   []ds.ExecutionHistoryRow{},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.Source).To(Equal("workflow-execution-history"))
+			Expect(detail.ObservedAt).To(Equal(match.ObservedAt))
+			Expect(detail.ExecutionID).To(Equal("we-hist"))
+			Expect(detail.Execution.ID).To(Equal("we-hist"))
+			Expect(detail.Execution.Verification).NotTo(BeNil())
+			Expect(detail.Execution.Verification.Lifecycle.Phase).To(Equal("Completed"))
+			Expect(detail.Execution.Verification.Application.Outcome).To(Equal("Remediated"), "crd_outcome is carried verbatim onto the outcome dimension")
+			Expect(detail.Execution.Verification.Assessment.Components.Health).To(Equal(executionread.ComponentScoreRead{Assessed: true, Score: match.Verification.ComponentAssessments[0].Score}))
+			Expect(detail.Execution.Verification.Signal.Name).To(Equal("HighCPU"))
+			Expect(detail.Execution.Failure.WasExecutionFailure).NotTo(BeNil())
+			Expect(detail.State).To(Equal(inventory.StatePartial), "a row with recordable missing dimensions degrades the exact read")
+			Expect(detail.Execution.Error).To(BeNil())
+		})
+
+		It("UT-AF-2833-012 [AC-6, ASVS V4.1]: the exact read authorizes the distinct history get capability", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(authorizer.lastCaps).To(ConsistOf("kubernaut_get_workflow_execution_history"))
+			Expect(authorizer.lastCaps).NotTo(ContainElement("kubernaut_get_workflow_execution"))
+		})
+
+		It("UT-AF-2833-013 [BR-AUDIT-005]: an id absent from the effective reconstruction window fails closed not_found, never a substitution", func() {
+			other := historyRowFixture("we-other")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{other},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+			Expect(detail.State).To(Equal(inventory.StateNotFound))
+		})
+
+		It("UT-AF-2833-014 [SI-10]: a malformed id is rejected before any DS call", func() {
+			source := &stubExecutionHistorySource{}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "../escape")
+			Expect(err).To(MatchError(executionread.ErrInvalidExecutionID))
+			Expect(source.queries).To(BeEmpty())
+		})
+
+		It("UT-AF-2833-015 [BR-AUDIT-005]: an exhausted scan budget fails closed unavailable, never a fabricated not_found", func() {
+			source := &endlessCursorHistorySource{}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).To(HaveOccurred())
+			Expect(detail.State).To(Equal(inventory.StateUnavailable))
+			Expect(source.calls).To(Equal(25), "the bounded scan stops at the page budget")
+		})
+
+		It("UT-AF-2833-016 [BR-AUDIT-005]: a contradictory-chain row is carried verbatim and degrades the read to partial, never back-filled", func() {
+			row := historyRowFixture("we-hist")
+			row.ErrorCode = "contradictory-events"
+			row.ErrorDetail = "workflow.completed and workflow.failed both recorded"
+			row.WorkflowID = ""
+			row.WorkflowName = ""
+			row.WorkflowVersion = ""
+			row.TargetResource = ""
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.State).To(Equal(inventory.StatePartial))
+			Expect(detail.Execution.Error.Code).To(Equal("contradictory-events"))
+			Expect(detail.Execution.Workflow).To(BeNil(), "the withheld dimensions are never back-filled")
+			Expect(detail.Execution.Target).To(BeNil())
+		})
+
+		It("UT-AF-2833-017 [BR-AUDIT-005]: the effectiveness dimension is the DS per-correlation seam scoped to the row's namespace, or an explicit marker", func() {
+			By("DS seam serves the explicit-null score projection")
+			row := historyRowFixture("we-hist")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
+			effectiveness := &stubEffectivenessSource{report: &ds.CorrelationEffectiveness{AssessmentStatus: "Full"}}
+			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(effectiveness.calls).To(ConsistOf("rr-we-hist"))
+			Expect(effectiveness.forwardedNamespaces).To(ConsistOf(testNamespace), "the score is scoped to the recorded namespace")
+			Expect(detail.Execution.Verification.Effectiveness).NotTo(BeNil())
+			Expect(detail.MissingFields).NotTo(ContainElement("effectiveness"))
+
+			By("A row without a recorded namespace cannot be safely scoped: explicit marker, no call")
+			unscoped := historyRowFixture("we-hist")
+			unscoped.Namespace = ""
+			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unscoped}, Window: historyWindowFixture()}}}
+			effectiveness2 := &stubEffectivenessSource{}
+			service2, err := newHistoryService(source2, effectiveness2, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(effectiveness2.calls).To(BeEmpty())
+			Expect(detail2.MissingFields).To(ContainElement("effectiveness"), "never a fabricated score for an unscopable row")
+		})
+
+		It("UT-AF-2833-018 [BR-AUDIT-005]: a runtime DS effectiveness failure degrades the exact read to partial with the explicit marker", func() {
+			row := historyRowFixture("we-hist")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
+			effectiveness := &stubEffectivenessSource{err: errors.New("ds down")}
+			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.State).To(Equal(inventory.StatePartial))
+			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial))
+			Expect(detail.MissingFields).To(ContainElement("effectiveness"))
+		})
+
+		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(auditor.events).To(HaveLen(1))
+			Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleExecutionHistoryGetRead))
+			Expect(auditor.events[0].Detail["resource_fingerprint"]).NotTo(BeEmpty())
+			Expect(auditor.events[0].Detail).NotTo(HaveKey("cluster_id"), "the exact reconstruction read is dimension-less")
+		})
+
+		It("UT-AF-2833-020 [BR-AUDIT-005]: a denied caller is forbidden before the id is classified or the DS is queried", func() {
+			source := &stubExecutionHistorySource{}
+			denying := &stubAuthorizer{allow: false}
+			service, err := newHistoryService(source, nil, denying, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).To(HaveOccurred())
+			Expect(detail.State).To(Equal(inventory.StateForbidden))
+			Expect(source.queries).To(BeEmpty())
+		})
+	})
+})

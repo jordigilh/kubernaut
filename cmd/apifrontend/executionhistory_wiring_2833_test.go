@@ -1,0 +1,185 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"time"
+
+	"github.com/go-faster/jx"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+)
+
+// newExecutionHistoryDSServer stands up a DS-shaped backend serving the
+// Milestone B GET /api/v1/remediation-history/executions wire contract:
+// one reconstructed execution row ("we-wired") inside the tier-2 window,
+// encoded with the same jx serializer the DS production handler uses.
+func newExecutionHistoryDSServer() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/effectiveness/") {
+			// The per-correlation effectiveness seam: DS 404 is the
+			// explicit-absence signal (nil score + missing_fields marker).
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		Expect(r.URL.Path).To(Equal("/api/v1/remediation-history/executions"))
+		observedAt := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+		row := ogenclient.ExecutionHistoryProjection{
+			Source:          ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
+			ObservedAt:      observedAt,
+			CorrelationID:   "rr-wired",
+			ExecutionName:   ogenclient.NewOptString("we-wired"),
+			Namespace:       ogenclient.NewOptString(execTestNamespace),
+			WorkflowID:      ogenclient.NewOptString("e68cd334-be72-507b-bb81-4ac21dd7bc01"),
+			WorkflowVersion: ogenclient.NewOptString("1.0.7"),
+			WorkflowName:    ogenclient.NewOptString("restart-unhealthy-pods"),
+			TargetResource:  ogenclient.NewOptString("default/apps/v1/Deployment/web"),
+			LatestPhase:     ogenclient.NewOptExecutionHistoryProjectionLatestPhase(ogenclient.ExecutionHistoryProjectionLatestPhaseCompleted),
+			CreatedAt:       ogenclient.NewOptDateTime(observedAt),
+			Completeness:    ogenclient.ExecutionHistoryProjectionCompletenessPartial,
+			MissingFields: []ogenclient.ExecutionHistoryMissingField{
+				{Dimension: "current_spec_hash", Reason: "requires live assessment"},
+			},
+		}
+		since := observedAt.Add(-2160 * time.Hour)
+		until := observedAt
+		resp := ogenclient.ExecutionHistoryResponse{
+			Rows: []ogenclient.ExecutionHistoryProjection{row},
+			Window: ogenclient.ExecutionHistoryWindow{
+				Tier1Window:     "24h",
+				Tier2Window:     "2160h",
+				EffectiveWindow: "2160h",
+				Applied:         true,
+				EventsTruncated: true,
+				Since:           ogenclient.NewOptDateTime(since),
+				Until:           ogenclient.NewOptDateTime(until),
+			},
+		}
+		encoder := &jx.Encoder{}
+		resp.Encode(encoder)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(encoder.Bytes())
+	}))
+}
+
+func executionHistoryRouterParams(dsServerURL string) routerBuildParams {
+	params := testRouterBuildParams(&dualToolConsoleAuthorizer{})
+	params.HDeps.Cfg = &config.Config{}
+	params.HDeps.Cfg.Session.Namespace = execTestNamespace
+	ogenDS, err := ds.NewOgenClient(ds.OgenClientConfig{BaseURL: dsServerURL})
+	Expect(err).NotTo(HaveOccurred())
+	params.HDeps.Backends.DSClient = ogenDS
+	params.AuthMiddleware = func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(auth.WithUserIdentity(r.Context(), &auth.UserIdentity{Username: "alice"})))
+		})
+	}
+	return params
+}
+
+// IT-AF-2833-WIRING: the #2833 Console execution-history sibling routes are
+// wired into the production router construction (buildRouterConfig — the
+// same entry point run() calls) and serve real reconstruction rows through
+// the full production chain: router middleware -> dispatch -> service ->
+// ds.OgenClient -> DS wire contract (BR-API-021, BR-AUDIT-005 v2.0,
+// BR-CRD-001 wiring manifest, AC-6).
+var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production wiring (Issue #2833 Milestone C)", func() {
+	It("IT-AF-2833-WIRING-ROUTER [BR-CRD-001]: buildRouterConfig registers the history routes and serves the reconstruction through the production ds.OgenClient", func() {
+		dsServer := newExecutionHistoryDSServer()
+		defer dsServer.Close()
+
+		routerCfg, router, err := buildRouterConfig(executionHistoryRouterParams(dsServer.URL))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(routerCfg.ConsoleExecutionHistoryHandler).NotTo(BeNil(), "the history routes must be wired into the production router config")
+
+		By("List: reconstructed row served with provenance, markers and the echoed window")
+		listRecorder := httptest.NewRecorder()
+		router.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history", http.NoBody))
+		Expect(listRecorder.Code).To(Equal(http.StatusOK))
+		listBody := listRecorder.Body.String()
+		Expect(listBody).To(ContainSubstring(`"source":"workflow-execution-history"`))
+		Expect(listBody).To(ContainSubstring(`"id":"we-wired"`))
+		Expect(listBody).To(ContainSubstring("current_spec_hash: requires live assessment"))
+		Expect(listBody).To(ContainSubstring(`"effective_window":"2160h"`))
+		Expect(listBody).To(ContainSubstring(`"applied":true`))
+		Expect(listBody).To(ContainSubstring(`"events_truncated":true`), "the #2833 R1 retrieval-cap signal rides the AF window echo (AU-11)")
+
+		By("Exact: the reconstruction resolves by id with the effectiveness absence marker (nil-DS effectiveness enrichment)")
+		getRecorder := httptest.NewRecorder()
+		router.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired", http.NoBody))
+		Expect(getRecorder.Code).To(Equal(http.StatusOK))
+		getBody := getRecorder.Body.String()
+		Expect(getBody).To(ContainSubstring(`"execution_id":"we-wired"`))
+		Expect(getBody).To(ContainSubstring(`"phase":"Completed"`))
+
+		By("Not-found fails closed through the production dispatch")
+		goneRecorder := httptest.NewRecorder()
+		router.ServeHTTP(goneRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-gone", http.NoBody))
+		Expect(goneRecorder.Code).To(Equal(http.StatusNotFound))
+		Expect(goneRecorder.Body.String()).To(ContainSubstring(`"state":"not_found"`))
+	})
+
+	It("IT-AF-2833-WIRING-NILDS [BR-CRD-001]: a DS-less deployment keeps the history routes registered and fails closed unavailable", func() {
+		params := testRouterBuildParams(&dualToolConsoleAuthorizer{})
+		params.HDeps.Cfg = &config.Config{}
+		params.HDeps.Cfg.Session.Namespace = execTestNamespace
+		params.HDeps.Backends.DSClient = nil
+		params.AuthMiddleware = func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(auth.WithUserIdentity(r.Context(), &auth.UserIdentity{Username: "alice"})))
+			})
+		}
+		routerCfg, router, err := buildRouterConfig(params)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(routerCfg.ConsoleExecutionHistoryHandler).NotTo(BeNil(), "nil-DS is a valid construction — the routes stay registered")
+
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
+	})
+
+	It("IT-AF-2833-WIRING-LIVEROUTES [BR-CRD-001]: the live execution routes keep their own wiring and source const (no behavior change)", func() {
+		dsServer := newExecutionHistoryDSServer()
+		defer dsServer.Close()
+		_, router, err := buildRouterConfig(executionHistoryRouterParams(dsServer.URL))
+		Expect(err).NotTo(HaveOccurred())
+
+		// The live routes keep their own wiring: an unwired K8s source
+		// fails closed unavailable with the LIVE source const, proving the
+		// two families stay separate end to end.
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions", http.NoBody))
+		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
+		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
+
+		// The history exact route keeps serving the reconstruction (its
+		// literal pattern wins over the live wildcard patterns).
+		nameRecorder := httptest.NewRecorder()
+		router.ServeHTTP(nameRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired", http.NoBody))
+		Expect(nameRecorder.Code).To(Equal(http.StatusOK))
+		Expect(nameRecorder.Body.String()).To(ContainSubstring(`"source":"workflow-execution-history"`))
+	})
+})
