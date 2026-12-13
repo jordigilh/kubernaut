@@ -670,15 +670,7 @@ func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.Execution
 			if mismatch := checkTransitionContinuity(p, latest); mismatch != "" {
 				return entries, mismatch
 			}
-			entry := ogenclient.ExecutionHistoryPhaseEntry{
-				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
-				Timestamp: event.Timestamp,
-			}
-			if p.PreviousPhase.IsSet() {
-				entry.PreviousPhase = ogenclient.NewOptExecutionHistoryPhaseEntryPreviousPhase(
-					ogenclient.ExecutionHistoryPhaseEntryPreviousPhase(p.PreviousPhase.Value))
-			}
-			entries = append(entries, entry)
+			entries = append(entries, buildPhaseTrajectoryEntry(p, event.Timestamp))
 			latest = string(p.Phase)
 			// D2 (#4905414523): Cancelled is a terminal state. Applying a
 			// Cancelled transition marks the trajectory terminal, so a later
@@ -702,6 +694,21 @@ func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.Execution
 	}
 
 	return entries, ""
+}
+
+// buildPhaseTrajectoryEntry builds one trajectory entry from a
+// phase.transitioned payload; previous_phase is carried verbatim when the
+// event recorded one.
+func buildPhaseTrajectoryEntry(p *ogenclient.WorkflowExecutionAuditPayload, at time.Time) ogenclient.ExecutionHistoryPhaseEntry {
+	entry := ogenclient.ExecutionHistoryPhaseEntry{
+		Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
+		Timestamp: at,
+	}
+	if p.PreviousPhase.IsSet() {
+		entry.PreviousPhase = ogenclient.NewOptExecutionHistoryPhaseEntryPreviousPhase(
+			ogenclient.ExecutionHistoryPhaseEntryPreviousPhase(p.PreviousPhase.Value))
+	}
+	return entry
 }
 
 // checkTransitionContinuity verifies that a phase.transitioned event's
