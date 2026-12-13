@@ -1253,6 +1253,404 @@ func decodeGetRemediationHistoryContextParams(args [0]string, argsEscaped bool, 
 	return params, nil
 }
 
+// ListExecutionHistoryParams is parameters of listExecutionHistory operation.
+type ListExecutionHistoryParams struct {
+	// Exact-identity mode (required-for-reconstruction join key). When
+	// present, every execution row for this remediation lifecycle is
+	// reconstructed from its audit events and no window filter is
+	// applied. When absent, the route serves the windowed LIST mode.
+	CorrelationId OptString `json:",omitempty,omitzero"`
+	// Tier 1 lookback window (default 24h). Accepts Go duration strings.
+	Tier1Window OptString `json:",omitempty,omitzero"`
+	// Tier 2 lookback window (default 2160h / 90d) — the effective LIST
+	// window when no correlationId is given. Accepts Go duration strings.
+	Tier2Window OptString `json:",omitempty,omitzero"`
+	// Optional fleet-scoping filter (Issue #1802). When present, only
+	// audit events recorded on the named cluster contribute to rows.
+	ClusterId OptString `json:",omitempty,omitzero"`
+	// Maximum number of execution rows to return (default 50, max 200).
+	Limit OptInt32 `json:",omitempty,omitzero"`
+	// Opaque pagination cursor from a previous response's nextCursor.
+	// Malformed cursors are rejected with 400 (SI-10).
+	Cursor OptString `json:",omitempty,omitzero"`
+}
+
+func unpackListExecutionHistoryParams(packed middleware.Parameters) (params ListExecutionHistoryParams) {
+	{
+		key := middleware.ParameterKey{
+			Name: "correlationId",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.CorrelationId = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "tier1Window",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Tier1Window = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "tier2Window",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Tier2Window = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "clusterId",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.ClusterId = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "limit",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Limit = v.(OptInt32)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "cursor",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.Cursor = v.(OptString)
+		}
+	}
+	return params
+}
+
+func decodeListExecutionHistoryParams(args [0]string, argsEscaped bool, r *http.Request) (params ListExecutionHistoryParams, _ error) {
+	q := uri.NewQueryDecoder(r.URL.Query())
+	// Decode query: correlationId.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "correlationId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotCorrelationIdVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotCorrelationIdVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.CorrelationId.SetTo(paramsDotCorrelationIdVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.CorrelationId.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     0,
+							MaxLengthSet:  false,
+							Email:         false,
+							Hostname:      false,
+							Regex:         regexMap["^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"],
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "correlationId",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: tier1Window.
+	{
+		val := string("24h")
+		params.Tier1Window.SetTo(val)
+	}
+	// Decode query: tier1Window.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "tier1Window",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotTier1WindowVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotTier1WindowVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Tier1Window.SetTo(paramsDotTier1WindowVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "tier1Window",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: tier2Window.
+	{
+		val := string("2160h")
+		params.Tier2Window.SetTo(val)
+	}
+	// Decode query: tier2Window.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "tier2Window",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotTier2WindowVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotTier2WindowVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Tier2Window.SetTo(paramsDotTier2WindowVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "tier2Window",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: clusterId.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "clusterId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotClusterIdVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotClusterIdVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ClusterId.SetTo(paramsDotClusterIdVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "clusterId",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Set default value for query: limit.
+	{
+		val := int32(50)
+		params.Limit.SetTo(val)
+	}
+	// Decode query: limit.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotLimitVal int32
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToInt32(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotLimitVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Limit.SetTo(paramsDotLimitVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.Limit.Get(); ok {
+					if err := func() error {
+						if err := (validate.Int{
+							MinSet:        true,
+							Min:           1,
+							MaxSet:        true,
+							Max:           200,
+							MinExclusive:  false,
+							MaxExclusive:  false,
+							MultipleOfSet: false,
+							MultipleOf:    0,
+							Pattern:       nil,
+						}).Validate(int64(value)); err != nil {
+							return errors.Wrap(err, "int")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "limit",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: cursor.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotCursorVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotCursorVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.Cursor.SetTo(paramsDotCursorVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "cursor",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	return params, nil
+}
+
 // QueryAuditEventsParams is parameters of queryAuditEvents operation.
 type QueryAuditEventsParams struct {
 	// Filter by event type (ADR-034).

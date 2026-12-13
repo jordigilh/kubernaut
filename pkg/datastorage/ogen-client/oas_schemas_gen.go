@@ -26478,6 +26478,1379 @@ func (s *ErrorDetailsComponent) UnmarshalText(data []byte) error {
 	}
 }
 
+// One recorded component assessment pair from an effectiveness.*.assessed event.
+// Ref: #/components/schemas/ExecutionHistoryComponentAssessment
+type ExecutionHistoryComponentAssessment struct {
+	// Assessment component, verbatim.
+	Component ExecutionHistoryComponentAssessmentComponent `json:"component"`
+	// Whether the component was assessed.
+	Assessed OptBool `json:"assessed"`
+	// Component score (0.0-1.0); null when the component was assessed but not scored.
+	Score OptNilFloat64 `json:"score"`
+}
+
+// GetComponent returns the value of Component.
+func (s *ExecutionHistoryComponentAssessment) GetComponent() ExecutionHistoryComponentAssessmentComponent {
+	return s.Component
+}
+
+// GetAssessed returns the value of Assessed.
+func (s *ExecutionHistoryComponentAssessment) GetAssessed() OptBool {
+	return s.Assessed
+}
+
+// GetScore returns the value of Score.
+func (s *ExecutionHistoryComponentAssessment) GetScore() OptNilFloat64 {
+	return s.Score
+}
+
+// SetComponent sets the value of Component.
+func (s *ExecutionHistoryComponentAssessment) SetComponent(val ExecutionHistoryComponentAssessmentComponent) {
+	s.Component = val
+}
+
+// SetAssessed sets the value of Assessed.
+func (s *ExecutionHistoryComponentAssessment) SetAssessed(val OptBool) {
+	s.Assessed = val
+}
+
+// SetScore sets the value of Score.
+func (s *ExecutionHistoryComponentAssessment) SetScore(val OptNilFloat64) {
+	s.Score = val
+}
+
+// Assessment component, verbatim.
+type ExecutionHistoryComponentAssessmentComponent string
+
+const (
+	ExecutionHistoryComponentAssessmentComponentHealth  ExecutionHistoryComponentAssessmentComponent = "health"
+	ExecutionHistoryComponentAssessmentComponentAlert   ExecutionHistoryComponentAssessmentComponent = "alert"
+	ExecutionHistoryComponentAssessmentComponentMetrics ExecutionHistoryComponentAssessmentComponent = "metrics"
+)
+
+// AllValues returns all ExecutionHistoryComponentAssessmentComponent values.
+func (ExecutionHistoryComponentAssessmentComponent) AllValues() []ExecutionHistoryComponentAssessmentComponent {
+	return []ExecutionHistoryComponentAssessmentComponent{
+		ExecutionHistoryComponentAssessmentComponentHealth,
+		ExecutionHistoryComponentAssessmentComponentAlert,
+		ExecutionHistoryComponentAssessmentComponentMetrics,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryComponentAssessmentComponent) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryComponentAssessmentComponentHealth:
+		return []byte(s), nil
+	case ExecutionHistoryComponentAssessmentComponentAlert:
+		return []byte(s), nil
+	case ExecutionHistoryComponentAssessmentComponentMetrics:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryComponentAssessmentComponent) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryComponentAssessmentComponent(data) {
+	case ExecutionHistoryComponentAssessmentComponentHealth:
+		*s = ExecutionHistoryComponentAssessmentComponentHealth
+		return nil
+	case ExecutionHistoryComponentAssessmentComponentAlert:
+		*s = ExecutionHistoryComponentAssessmentComponentAlert
+		return nil
+	case ExecutionHistoryComponentAssessmentComponentMetrics:
+		*s = ExecutionHistoryComponentAssessmentComponentMetrics
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Failure classification reconstructed from the workflow.failed event,
+// carried verbatim from the CRD FailureDetails vocabulary (AU-3).
+// Ref: #/components/schemas/ExecutionHistoryFailure
+type ExecutionHistoryFailure struct {
+	// Categorized failure reason, verbatim enum.
+	Reason OptExecutionHistoryFailureReason `json:"reason"`
+	// Name of the failed TaskRun when identified.
+	FailedTaskName OptString `json:"failed_task_name"`
+	// Name of the failed step within the failed TaskRun when identified (Issue.
+	FailedStepName OptString `json:"failed_step_name"`
+	// True = the workflow ran and failed; false = pre-execution
+	// failure. A recorded false is real data, not an unknown.
+	WasExecutionFailure OptBool `json:"was_execution_failure"`
+	// Recorded detailed failure message.
+	FailureMessage OptString `json:"failure_message"`
+}
+
+// GetReason returns the value of Reason.
+func (s *ExecutionHistoryFailure) GetReason() OptExecutionHistoryFailureReason {
+	return s.Reason
+}
+
+// GetFailedTaskName returns the value of FailedTaskName.
+func (s *ExecutionHistoryFailure) GetFailedTaskName() OptString {
+	return s.FailedTaskName
+}
+
+// GetFailedStepName returns the value of FailedStepName.
+func (s *ExecutionHistoryFailure) GetFailedStepName() OptString {
+	return s.FailedStepName
+}
+
+// GetWasExecutionFailure returns the value of WasExecutionFailure.
+func (s *ExecutionHistoryFailure) GetWasExecutionFailure() OptBool {
+	return s.WasExecutionFailure
+}
+
+// GetFailureMessage returns the value of FailureMessage.
+func (s *ExecutionHistoryFailure) GetFailureMessage() OptString {
+	return s.FailureMessage
+}
+
+// SetReason sets the value of Reason.
+func (s *ExecutionHistoryFailure) SetReason(val OptExecutionHistoryFailureReason) {
+	s.Reason = val
+}
+
+// SetFailedTaskName sets the value of FailedTaskName.
+func (s *ExecutionHistoryFailure) SetFailedTaskName(val OptString) {
+	s.FailedTaskName = val
+}
+
+// SetFailedStepName sets the value of FailedStepName.
+func (s *ExecutionHistoryFailure) SetFailedStepName(val OptString) {
+	s.FailedStepName = val
+}
+
+// SetWasExecutionFailure sets the value of WasExecutionFailure.
+func (s *ExecutionHistoryFailure) SetWasExecutionFailure(val OptBool) {
+	s.WasExecutionFailure = val
+}
+
+// SetFailureMessage sets the value of FailureMessage.
+func (s *ExecutionHistoryFailure) SetFailureMessage(val OptString) {
+	s.FailureMessage = val
+}
+
+// Categorized failure reason, verbatim enum.
+type ExecutionHistoryFailureReason string
+
+const (
+	ExecutionHistoryFailureReasonOOMKilled          ExecutionHistoryFailureReason = "OOMKilled"
+	ExecutionHistoryFailureReasonDeadlineExceeded   ExecutionHistoryFailureReason = "DeadlineExceeded"
+	ExecutionHistoryFailureReasonForbidden          ExecutionHistoryFailureReason = "Forbidden"
+	ExecutionHistoryFailureReasonImagePullBackOff   ExecutionHistoryFailureReason = "ImagePullBackOff"
+	ExecutionHistoryFailureReasonConfigurationError ExecutionHistoryFailureReason = "ConfigurationError"
+	ExecutionHistoryFailureReasonResourceExhausted  ExecutionHistoryFailureReason = "ResourceExhausted"
+	ExecutionHistoryFailureReasonTaskFailed         ExecutionHistoryFailureReason = "TaskFailed"
+	ExecutionHistoryFailureReasonUnsupportedEngine  ExecutionHistoryFailureReason = "UnsupportedEngine"
+	ExecutionHistoryFailureReasonDeduplicated       ExecutionHistoryFailureReason = "Deduplicated"
+	ExecutionHistoryFailureReasonUnknown            ExecutionHistoryFailureReason = "Unknown"
+)
+
+// AllValues returns all ExecutionHistoryFailureReason values.
+func (ExecutionHistoryFailureReason) AllValues() []ExecutionHistoryFailureReason {
+	return []ExecutionHistoryFailureReason{
+		ExecutionHistoryFailureReasonOOMKilled,
+		ExecutionHistoryFailureReasonDeadlineExceeded,
+		ExecutionHistoryFailureReasonForbidden,
+		ExecutionHistoryFailureReasonImagePullBackOff,
+		ExecutionHistoryFailureReasonConfigurationError,
+		ExecutionHistoryFailureReasonResourceExhausted,
+		ExecutionHistoryFailureReasonTaskFailed,
+		ExecutionHistoryFailureReasonUnsupportedEngine,
+		ExecutionHistoryFailureReasonDeduplicated,
+		ExecutionHistoryFailureReasonUnknown,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryFailureReason) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryFailureReasonOOMKilled:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonDeadlineExceeded:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonForbidden:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonImagePullBackOff:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonConfigurationError:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonResourceExhausted:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonTaskFailed:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonUnsupportedEngine:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonDeduplicated:
+		return []byte(s), nil
+	case ExecutionHistoryFailureReasonUnknown:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryFailureReason) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryFailureReason(data) {
+	case ExecutionHistoryFailureReasonOOMKilled:
+		*s = ExecutionHistoryFailureReasonOOMKilled
+		return nil
+	case ExecutionHistoryFailureReasonDeadlineExceeded:
+		*s = ExecutionHistoryFailureReasonDeadlineExceeded
+		return nil
+	case ExecutionHistoryFailureReasonForbidden:
+		*s = ExecutionHistoryFailureReasonForbidden
+		return nil
+	case ExecutionHistoryFailureReasonImagePullBackOff:
+		*s = ExecutionHistoryFailureReasonImagePullBackOff
+		return nil
+	case ExecutionHistoryFailureReasonConfigurationError:
+		*s = ExecutionHistoryFailureReasonConfigurationError
+		return nil
+	case ExecutionHistoryFailureReasonResourceExhausted:
+		*s = ExecutionHistoryFailureReasonResourceExhausted
+		return nil
+	case ExecutionHistoryFailureReasonTaskFailed:
+		*s = ExecutionHistoryFailureReasonTaskFailed
+		return nil
+	case ExecutionHistoryFailureReasonUnsupportedEngine:
+		*s = ExecutionHistoryFailureReasonUnsupportedEngine
+		return nil
+	case ExecutionHistoryFailureReasonDeduplicated:
+		*s = ExecutionHistoryFailureReasonDeduplicated
+		return nil
+	case ExecutionHistoryFailureReasonUnknown:
+		*s = ExecutionHistoryFailureReasonUnknown
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Hash-computation evidence from effectiveness.hash.computed.
+// Ref: #/components/schemas/ExecutionHistoryHashComparison
+type ExecutionHistoryHashComparison struct {
+	// Recorded pre-remediation spec hash ("sha256:<hex>").
+	PreRemediationSpecHash OptString `json:"pre_remediation_spec_hash"`
+	// Recorded post-remediation spec hash ("sha256:<hex>").
+	PostRemediationSpecHash OptString `json:"post_remediation_spec_hash"`
+	// Recorded pre/post hash match flag.
+	HashMatch OptBool `json:"hash_match"`
+}
+
+// GetPreRemediationSpecHash returns the value of PreRemediationSpecHash.
+func (s *ExecutionHistoryHashComparison) GetPreRemediationSpecHash() OptString {
+	return s.PreRemediationSpecHash
+}
+
+// GetPostRemediationSpecHash returns the value of PostRemediationSpecHash.
+func (s *ExecutionHistoryHashComparison) GetPostRemediationSpecHash() OptString {
+	return s.PostRemediationSpecHash
+}
+
+// GetHashMatch returns the value of HashMatch.
+func (s *ExecutionHistoryHashComparison) GetHashMatch() OptBool {
+	return s.HashMatch
+}
+
+// SetPreRemediationSpecHash sets the value of PreRemediationSpecHash.
+func (s *ExecutionHistoryHashComparison) SetPreRemediationSpecHash(val OptString) {
+	s.PreRemediationSpecHash = val
+}
+
+// SetPostRemediationSpecHash sets the value of PostRemediationSpecHash.
+func (s *ExecutionHistoryHashComparison) SetPostRemediationSpecHash(val OptString) {
+	s.PostRemediationSpecHash = val
+}
+
+// SetHashMatch sets the value of HashMatch.
+func (s *ExecutionHistoryHashComparison) SetHashMatch(val OptBool) {
+	s.HashMatch = val
+}
+
+// Per-dimension marker: a dimension that could not be reconstructed
+// from the audit events present, and the honest reason why.
+// ABSENT-BY-DESIGN markers (current_spec_hash requires live
+// assessment; signal_target when no event carries it) never make a row
+// fail and never degrade completeness.
+// Ref: #/components/schemas/ExecutionHistoryMissingField
+type ExecutionHistoryMissingField struct {
+	// Dimension name (e.g. current_spec_hash, signal_target, ea_phase, hash, rr_application).
+	Dimension string `json:"dimension"`
+	// Honest reason the dimension is absent (e.g. "requires live assessment", "no audit event carries
+	// it", "no effectiveness audit event recorded").
+	Reason string `json:"reason"`
+}
+
+// GetDimension returns the value of Dimension.
+func (s *ExecutionHistoryMissingField) GetDimension() string {
+	return s.Dimension
+}
+
+// GetReason returns the value of Reason.
+func (s *ExecutionHistoryMissingField) GetReason() string {
+	return s.Reason
+}
+
+// SetDimension sets the value of Dimension.
+func (s *ExecutionHistoryMissingField) SetDimension(val string) {
+	s.Dimension = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ExecutionHistoryMissingField) SetReason(val string) {
+	s.Reason = val
+}
+
+// One entry in the reconstructed phase trajectory.
+// Ref: #/components/schemas/ExecutionHistoryPhaseEntry
+type ExecutionHistoryPhaseEntry struct {
+	// Phase entered, verbatim CRD vocabulary.
+	Phase ExecutionHistoryPhaseEntryPhase `json:"phase"`
+	// Phase transitioned from, when recorded (phase.transitioned events).
+	PreviousPhase OptExecutionHistoryPhaseEntryPreviousPhase `json:"previous_phase"`
+	// Event timestamp of the phase record.
+	Timestamp time.Time `json:"timestamp"`
+}
+
+// GetPhase returns the value of Phase.
+func (s *ExecutionHistoryPhaseEntry) GetPhase() ExecutionHistoryPhaseEntryPhase {
+	return s.Phase
+}
+
+// GetPreviousPhase returns the value of PreviousPhase.
+func (s *ExecutionHistoryPhaseEntry) GetPreviousPhase() OptExecutionHistoryPhaseEntryPreviousPhase {
+	return s.PreviousPhase
+}
+
+// GetTimestamp returns the value of Timestamp.
+func (s *ExecutionHistoryPhaseEntry) GetTimestamp() time.Time {
+	return s.Timestamp
+}
+
+// SetPhase sets the value of Phase.
+func (s *ExecutionHistoryPhaseEntry) SetPhase(val ExecutionHistoryPhaseEntryPhase) {
+	s.Phase = val
+}
+
+// SetPreviousPhase sets the value of PreviousPhase.
+func (s *ExecutionHistoryPhaseEntry) SetPreviousPhase(val OptExecutionHistoryPhaseEntryPreviousPhase) {
+	s.PreviousPhase = val
+}
+
+// SetTimestamp sets the value of Timestamp.
+func (s *ExecutionHistoryPhaseEntry) SetTimestamp(val time.Time) {
+	s.Timestamp = val
+}
+
+// Phase entered, verbatim CRD vocabulary.
+type ExecutionHistoryPhaseEntryPhase string
+
+const (
+	ExecutionHistoryPhaseEntryPhasePending    ExecutionHistoryPhaseEntryPhase = "Pending"
+	ExecutionHistoryPhaseEntryPhaseRunning    ExecutionHistoryPhaseEntryPhase = "Running"
+	ExecutionHistoryPhaseEntryPhaseCancelling ExecutionHistoryPhaseEntryPhase = "Cancelling"
+	ExecutionHistoryPhaseEntryPhaseCompleted  ExecutionHistoryPhaseEntryPhase = "Completed"
+	ExecutionHistoryPhaseEntryPhaseFailed     ExecutionHistoryPhaseEntryPhase = "Failed"
+	ExecutionHistoryPhaseEntryPhaseCancelled  ExecutionHistoryPhaseEntryPhase = "Cancelled"
+)
+
+// AllValues returns all ExecutionHistoryPhaseEntryPhase values.
+func (ExecutionHistoryPhaseEntryPhase) AllValues() []ExecutionHistoryPhaseEntryPhase {
+	return []ExecutionHistoryPhaseEntryPhase{
+		ExecutionHistoryPhaseEntryPhasePending,
+		ExecutionHistoryPhaseEntryPhaseRunning,
+		ExecutionHistoryPhaseEntryPhaseCancelling,
+		ExecutionHistoryPhaseEntryPhaseCompleted,
+		ExecutionHistoryPhaseEntryPhaseFailed,
+		ExecutionHistoryPhaseEntryPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryPhaseEntryPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryPhaseEntryPhasePending:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPhaseRunning:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPhaseCancelling:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPhaseCompleted:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPhaseFailed:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryPhaseEntryPhase) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryPhaseEntryPhase(data) {
+	case ExecutionHistoryPhaseEntryPhasePending:
+		*s = ExecutionHistoryPhaseEntryPhasePending
+		return nil
+	case ExecutionHistoryPhaseEntryPhaseRunning:
+		*s = ExecutionHistoryPhaseEntryPhaseRunning
+		return nil
+	case ExecutionHistoryPhaseEntryPhaseCancelling:
+		*s = ExecutionHistoryPhaseEntryPhaseCancelling
+		return nil
+	case ExecutionHistoryPhaseEntryPhaseCompleted:
+		*s = ExecutionHistoryPhaseEntryPhaseCompleted
+		return nil
+	case ExecutionHistoryPhaseEntryPhaseFailed:
+		*s = ExecutionHistoryPhaseEntryPhaseFailed
+		return nil
+	case ExecutionHistoryPhaseEntryPhaseCancelled:
+		*s = ExecutionHistoryPhaseEntryPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Phase transitioned from, when recorded (phase.transitioned events).
+type ExecutionHistoryPhaseEntryPreviousPhase string
+
+const (
+	ExecutionHistoryPhaseEntryPreviousPhasePending    ExecutionHistoryPhaseEntryPreviousPhase = "Pending"
+	ExecutionHistoryPhaseEntryPreviousPhaseRunning    ExecutionHistoryPhaseEntryPreviousPhase = "Running"
+	ExecutionHistoryPhaseEntryPreviousPhaseCancelling ExecutionHistoryPhaseEntryPreviousPhase = "Cancelling"
+	ExecutionHistoryPhaseEntryPreviousPhaseCompleted  ExecutionHistoryPhaseEntryPreviousPhase = "Completed"
+	ExecutionHistoryPhaseEntryPreviousPhaseFailed     ExecutionHistoryPhaseEntryPreviousPhase = "Failed"
+	ExecutionHistoryPhaseEntryPreviousPhaseCancelled  ExecutionHistoryPhaseEntryPreviousPhase = "Cancelled"
+)
+
+// AllValues returns all ExecutionHistoryPhaseEntryPreviousPhase values.
+func (ExecutionHistoryPhaseEntryPreviousPhase) AllValues() []ExecutionHistoryPhaseEntryPreviousPhase {
+	return []ExecutionHistoryPhaseEntryPreviousPhase{
+		ExecutionHistoryPhaseEntryPreviousPhasePending,
+		ExecutionHistoryPhaseEntryPreviousPhaseRunning,
+		ExecutionHistoryPhaseEntryPreviousPhaseCancelling,
+		ExecutionHistoryPhaseEntryPreviousPhaseCompleted,
+		ExecutionHistoryPhaseEntryPreviousPhaseFailed,
+		ExecutionHistoryPhaseEntryPreviousPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryPhaseEntryPreviousPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryPhaseEntryPreviousPhasePending:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseRunning:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCancelling:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCompleted:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseFailed:
+		return []byte(s), nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryPhaseEntryPreviousPhase) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryPhaseEntryPreviousPhase(data) {
+	case ExecutionHistoryPhaseEntryPreviousPhasePending:
+		*s = ExecutionHistoryPhaseEntryPreviousPhasePending
+		return nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseRunning:
+		*s = ExecutionHistoryPhaseEntryPreviousPhaseRunning
+		return nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCancelling:
+		*s = ExecutionHistoryPhaseEntryPreviousPhaseCancelling
+		return nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCompleted:
+		*s = ExecutionHistoryPhaseEntryPreviousPhaseCompleted
+		return nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseFailed:
+		*s = ExecutionHistoryPhaseEntryPreviousPhaseFailed
+		return nil
+	case ExecutionHistoryPhaseEntryPreviousPhaseCancelled:
+		*s = ExecutionHistoryPhaseEntryPreviousPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// One sanitized execution projection row reconstructed from audit
+// events only. Every field is derived from the recorded events; any
+// dimension absent from the events appears in missing_fields with a
+// reason, never as a fabricated zero value. A contradictory chain fails
+// the whole row closed via the error field.
+// Ref: #/components/schemas/ExecutionHistoryProjection
+type ExecutionHistoryProjection struct {
+	// Provenance marker: this row is an audit-reconstruction, not a live CR read.
+	Source ExecutionHistoryProjectionSource `json:"source"`
+	// Time of reconstruction (server clock, UTC).
+	ObservedAt time.Time `json:"observed_at"`
+	// Remediation lifecycle correlation key (RemediationRequest name).
+	CorrelationID string `json:"correlation_id"`
+	// Name of the WorkflowExecution CRD. Absent only when no WFE event carried it (see missing_fields).
+	ExecutionName OptString `json:"execution_name"`
+	// Kubernetes namespace of the WorkflowExecution.
+	Namespace OptString `json:"namespace"`
+	// Cluster provenance of the execution events (fleet scope, Issue.
+	ClusterID OptString `json:"cluster_id"`
+	// Selected workflow identifier (from workflowexecution.selection/execution events).
+	WorkflowID OptString `json:"workflow_id"`
+	// Selected workflow version.
+	WorkflowVersion OptString `json:"workflow_version"`
+	// Catalog-authoritative workflow name when recorded.
+	WorkflowName OptString `json:"workflow_name"`
+	// Target resource identity carried by the WFE/RO events.
+	TargetResource OptString `json:"target_resource"`
+	// Latest WorkflowExecution phase, verbatim CRD vocabulary (six-value enum).
+	LatestPhase OptExecutionHistoryProjectionLatestPhase `json:"latest_phase"`
+	// Reconstructed phase trajectory, in event order.
+	PhaseHistory []ExecutionHistoryPhaseEntry `json:"phase_history"`
+	// Recorded WorkflowExecution CR creation time.
+	CreatedAt OptDateTime `json:"created_at"`
+	// Recorded execution start time.
+	StartedAt OptDateTime `json:"started_at"`
+	// Recorded terminal time (workflow.completed or workflow.failed).
+	CompletedAt OptDateTime `json:"completed_at"`
+	// Recorded human-readable execution duration, verbatim.
+	Duration     OptString                       `json:"duration"`
+	Failure      OptExecutionHistoryFailure      `json:"failure"`
+	Verification OptExecutionHistoryVerification `json:"verification"`
+	// Per-dimension capture-status markers: dimensions not
+	// reconstructable from the events present. Absent-by-design
+	// dimensions (e.g. current_spec_hash requires a live assessment)
+	// are always listed here and never degrade completeness.
+	MissingFields []ExecutionHistoryMissingField `json:"missing_fields"`
+	// Complete = every recordable dimension was reconstructed from the
+	// events present. partial = at least one recordable dimension is
+	// missing (listed in missing_fields) or the row carries an error.
+	Completeness ExecutionHistoryProjectionCompleteness `json:"completeness"`
+	Error        OptExecutionHistoryRowError            `json:"error"`
+}
+
+// GetSource returns the value of Source.
+func (s *ExecutionHistoryProjection) GetSource() ExecutionHistoryProjectionSource {
+	return s.Source
+}
+
+// GetObservedAt returns the value of ObservedAt.
+func (s *ExecutionHistoryProjection) GetObservedAt() time.Time {
+	return s.ObservedAt
+}
+
+// GetCorrelationID returns the value of CorrelationID.
+func (s *ExecutionHistoryProjection) GetCorrelationID() string {
+	return s.CorrelationID
+}
+
+// GetExecutionName returns the value of ExecutionName.
+func (s *ExecutionHistoryProjection) GetExecutionName() OptString {
+	return s.ExecutionName
+}
+
+// GetNamespace returns the value of Namespace.
+func (s *ExecutionHistoryProjection) GetNamespace() OptString {
+	return s.Namespace
+}
+
+// GetClusterID returns the value of ClusterID.
+func (s *ExecutionHistoryProjection) GetClusterID() OptString {
+	return s.ClusterID
+}
+
+// GetWorkflowID returns the value of WorkflowID.
+func (s *ExecutionHistoryProjection) GetWorkflowID() OptString {
+	return s.WorkflowID
+}
+
+// GetWorkflowVersion returns the value of WorkflowVersion.
+func (s *ExecutionHistoryProjection) GetWorkflowVersion() OptString {
+	return s.WorkflowVersion
+}
+
+// GetWorkflowName returns the value of WorkflowName.
+func (s *ExecutionHistoryProjection) GetWorkflowName() OptString {
+	return s.WorkflowName
+}
+
+// GetTargetResource returns the value of TargetResource.
+func (s *ExecutionHistoryProjection) GetTargetResource() OptString {
+	return s.TargetResource
+}
+
+// GetLatestPhase returns the value of LatestPhase.
+func (s *ExecutionHistoryProjection) GetLatestPhase() OptExecutionHistoryProjectionLatestPhase {
+	return s.LatestPhase
+}
+
+// GetPhaseHistory returns the value of PhaseHistory.
+func (s *ExecutionHistoryProjection) GetPhaseHistory() []ExecutionHistoryPhaseEntry {
+	return s.PhaseHistory
+}
+
+// GetCreatedAt returns the value of CreatedAt.
+func (s *ExecutionHistoryProjection) GetCreatedAt() OptDateTime {
+	return s.CreatedAt
+}
+
+// GetStartedAt returns the value of StartedAt.
+func (s *ExecutionHistoryProjection) GetStartedAt() OptDateTime {
+	return s.StartedAt
+}
+
+// GetCompletedAt returns the value of CompletedAt.
+func (s *ExecutionHistoryProjection) GetCompletedAt() OptDateTime {
+	return s.CompletedAt
+}
+
+// GetDuration returns the value of Duration.
+func (s *ExecutionHistoryProjection) GetDuration() OptString {
+	return s.Duration
+}
+
+// GetFailure returns the value of Failure.
+func (s *ExecutionHistoryProjection) GetFailure() OptExecutionHistoryFailure {
+	return s.Failure
+}
+
+// GetVerification returns the value of Verification.
+func (s *ExecutionHistoryProjection) GetVerification() OptExecutionHistoryVerification {
+	return s.Verification
+}
+
+// GetMissingFields returns the value of MissingFields.
+func (s *ExecutionHistoryProjection) GetMissingFields() []ExecutionHistoryMissingField {
+	return s.MissingFields
+}
+
+// GetCompleteness returns the value of Completeness.
+func (s *ExecutionHistoryProjection) GetCompleteness() ExecutionHistoryProjectionCompleteness {
+	return s.Completeness
+}
+
+// GetError returns the value of Error.
+func (s *ExecutionHistoryProjection) GetError() OptExecutionHistoryRowError {
+	return s.Error
+}
+
+// SetSource sets the value of Source.
+func (s *ExecutionHistoryProjection) SetSource(val ExecutionHistoryProjectionSource) {
+	s.Source = val
+}
+
+// SetObservedAt sets the value of ObservedAt.
+func (s *ExecutionHistoryProjection) SetObservedAt(val time.Time) {
+	s.ObservedAt = val
+}
+
+// SetCorrelationID sets the value of CorrelationID.
+func (s *ExecutionHistoryProjection) SetCorrelationID(val string) {
+	s.CorrelationID = val
+}
+
+// SetExecutionName sets the value of ExecutionName.
+func (s *ExecutionHistoryProjection) SetExecutionName(val OptString) {
+	s.ExecutionName = val
+}
+
+// SetNamespace sets the value of Namespace.
+func (s *ExecutionHistoryProjection) SetNamespace(val OptString) {
+	s.Namespace = val
+}
+
+// SetClusterID sets the value of ClusterID.
+func (s *ExecutionHistoryProjection) SetClusterID(val OptString) {
+	s.ClusterID = val
+}
+
+// SetWorkflowID sets the value of WorkflowID.
+func (s *ExecutionHistoryProjection) SetWorkflowID(val OptString) {
+	s.WorkflowID = val
+}
+
+// SetWorkflowVersion sets the value of WorkflowVersion.
+func (s *ExecutionHistoryProjection) SetWorkflowVersion(val OptString) {
+	s.WorkflowVersion = val
+}
+
+// SetWorkflowName sets the value of WorkflowName.
+func (s *ExecutionHistoryProjection) SetWorkflowName(val OptString) {
+	s.WorkflowName = val
+}
+
+// SetTargetResource sets the value of TargetResource.
+func (s *ExecutionHistoryProjection) SetTargetResource(val OptString) {
+	s.TargetResource = val
+}
+
+// SetLatestPhase sets the value of LatestPhase.
+func (s *ExecutionHistoryProjection) SetLatestPhase(val OptExecutionHistoryProjectionLatestPhase) {
+	s.LatestPhase = val
+}
+
+// SetPhaseHistory sets the value of PhaseHistory.
+func (s *ExecutionHistoryProjection) SetPhaseHistory(val []ExecutionHistoryPhaseEntry) {
+	s.PhaseHistory = val
+}
+
+// SetCreatedAt sets the value of CreatedAt.
+func (s *ExecutionHistoryProjection) SetCreatedAt(val OptDateTime) {
+	s.CreatedAt = val
+}
+
+// SetStartedAt sets the value of StartedAt.
+func (s *ExecutionHistoryProjection) SetStartedAt(val OptDateTime) {
+	s.StartedAt = val
+}
+
+// SetCompletedAt sets the value of CompletedAt.
+func (s *ExecutionHistoryProjection) SetCompletedAt(val OptDateTime) {
+	s.CompletedAt = val
+}
+
+// SetDuration sets the value of Duration.
+func (s *ExecutionHistoryProjection) SetDuration(val OptString) {
+	s.Duration = val
+}
+
+// SetFailure sets the value of Failure.
+func (s *ExecutionHistoryProjection) SetFailure(val OptExecutionHistoryFailure) {
+	s.Failure = val
+}
+
+// SetVerification sets the value of Verification.
+func (s *ExecutionHistoryProjection) SetVerification(val OptExecutionHistoryVerification) {
+	s.Verification = val
+}
+
+// SetMissingFields sets the value of MissingFields.
+func (s *ExecutionHistoryProjection) SetMissingFields(val []ExecutionHistoryMissingField) {
+	s.MissingFields = val
+}
+
+// SetCompleteness sets the value of Completeness.
+func (s *ExecutionHistoryProjection) SetCompleteness(val ExecutionHistoryProjectionCompleteness) {
+	s.Completeness = val
+}
+
+// SetError sets the value of Error.
+func (s *ExecutionHistoryProjection) SetError(val OptExecutionHistoryRowError) {
+	s.Error = val
+}
+
+// Complete = every recordable dimension was reconstructed from the
+// events present. partial = at least one recordable dimension is
+// missing (listed in missing_fields) or the row carries an error.
+type ExecutionHistoryProjectionCompleteness string
+
+const (
+	ExecutionHistoryProjectionCompletenessComplete ExecutionHistoryProjectionCompleteness = "complete"
+	ExecutionHistoryProjectionCompletenessPartial  ExecutionHistoryProjectionCompleteness = "partial"
+)
+
+// AllValues returns all ExecutionHistoryProjectionCompleteness values.
+func (ExecutionHistoryProjectionCompleteness) AllValues() []ExecutionHistoryProjectionCompleteness {
+	return []ExecutionHistoryProjectionCompleteness{
+		ExecutionHistoryProjectionCompletenessComplete,
+		ExecutionHistoryProjectionCompletenessPartial,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryProjectionCompleteness) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryProjectionCompletenessComplete:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionCompletenessPartial:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryProjectionCompleteness) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryProjectionCompleteness(data) {
+	case ExecutionHistoryProjectionCompletenessComplete:
+		*s = ExecutionHistoryProjectionCompletenessComplete
+		return nil
+	case ExecutionHistoryProjectionCompletenessPartial:
+		*s = ExecutionHistoryProjectionCompletenessPartial
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Latest WorkflowExecution phase, verbatim CRD vocabulary (six-value enum).
+type ExecutionHistoryProjectionLatestPhase string
+
+const (
+	ExecutionHistoryProjectionLatestPhasePending    ExecutionHistoryProjectionLatestPhase = "Pending"
+	ExecutionHistoryProjectionLatestPhaseRunning    ExecutionHistoryProjectionLatestPhase = "Running"
+	ExecutionHistoryProjectionLatestPhaseCancelling ExecutionHistoryProjectionLatestPhase = "Cancelling"
+	ExecutionHistoryProjectionLatestPhaseCompleted  ExecutionHistoryProjectionLatestPhase = "Completed"
+	ExecutionHistoryProjectionLatestPhaseFailed     ExecutionHistoryProjectionLatestPhase = "Failed"
+	ExecutionHistoryProjectionLatestPhaseCancelled  ExecutionHistoryProjectionLatestPhase = "Cancelled"
+)
+
+// AllValues returns all ExecutionHistoryProjectionLatestPhase values.
+func (ExecutionHistoryProjectionLatestPhase) AllValues() []ExecutionHistoryProjectionLatestPhase {
+	return []ExecutionHistoryProjectionLatestPhase{
+		ExecutionHistoryProjectionLatestPhasePending,
+		ExecutionHistoryProjectionLatestPhaseRunning,
+		ExecutionHistoryProjectionLatestPhaseCancelling,
+		ExecutionHistoryProjectionLatestPhaseCompleted,
+		ExecutionHistoryProjectionLatestPhaseFailed,
+		ExecutionHistoryProjectionLatestPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryProjectionLatestPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryProjectionLatestPhasePending:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionLatestPhaseRunning:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionLatestPhaseCancelling:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionLatestPhaseCompleted:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionLatestPhaseFailed:
+		return []byte(s), nil
+	case ExecutionHistoryProjectionLatestPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryProjectionLatestPhase) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryProjectionLatestPhase(data) {
+	case ExecutionHistoryProjectionLatestPhasePending:
+		*s = ExecutionHistoryProjectionLatestPhasePending
+		return nil
+	case ExecutionHistoryProjectionLatestPhaseRunning:
+		*s = ExecutionHistoryProjectionLatestPhaseRunning
+		return nil
+	case ExecutionHistoryProjectionLatestPhaseCancelling:
+		*s = ExecutionHistoryProjectionLatestPhaseCancelling
+		return nil
+	case ExecutionHistoryProjectionLatestPhaseCompleted:
+		*s = ExecutionHistoryProjectionLatestPhaseCompleted
+		return nil
+	case ExecutionHistoryProjectionLatestPhaseFailed:
+		*s = ExecutionHistoryProjectionLatestPhaseFailed
+		return nil
+	case ExecutionHistoryProjectionLatestPhaseCancelled:
+		*s = ExecutionHistoryProjectionLatestPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Provenance marker: this row is an audit-reconstruction, not a live CR read.
+type ExecutionHistoryProjectionSource string
+
+const (
+	ExecutionHistoryProjectionSourceAuditReconstruction ExecutionHistoryProjectionSource = "audit-reconstruction"
+)
+
+// AllValues returns all ExecutionHistoryProjectionSource values.
+func (ExecutionHistoryProjectionSource) AllValues() []ExecutionHistoryProjectionSource {
+	return []ExecutionHistoryProjectionSource{
+		ExecutionHistoryProjectionSourceAuditReconstruction,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryProjectionSource) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryProjectionSourceAuditReconstruction:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryProjectionSource) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryProjectionSource(data) {
+	case ExecutionHistoryProjectionSourceAuditReconstruction:
+		*s = ExecutionHistoryProjectionSourceAuditReconstruction
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// RemediationRequest application-state evidence from orchestrator.lifecycle.* events.
+// Ref: #/components/schemas/ExecutionHistoryRRApplication
+type ExecutionHistoryRRApplication struct {
+	// Latest RR overall phase from the orchestrator lifecycle transition chain, verbatim.
+	OverallPhase OptString `json:"overall_phase"`
+	// RR CRD-level outcome from lifecycle completion/verification
+	// events, verbatim (e.g. Remediated, Inconclusive, VerificationTimedOut,
+	// ManualReviewRequired).
+	CrdOutcome OptString `json:"crd_outcome"`
+}
+
+// GetOverallPhase returns the value of OverallPhase.
+func (s *ExecutionHistoryRRApplication) GetOverallPhase() OptString {
+	return s.OverallPhase
+}
+
+// GetCrdOutcome returns the value of CrdOutcome.
+func (s *ExecutionHistoryRRApplication) GetCrdOutcome() OptString {
+	return s.CrdOutcome
+}
+
+// SetOverallPhase sets the value of OverallPhase.
+func (s *ExecutionHistoryRRApplication) SetOverallPhase(val OptString) {
+	s.OverallPhase = val
+}
+
+// SetCrdOutcome sets the value of CrdOutcome.
+func (s *ExecutionHistoryRRApplication) SetCrdOutcome(val OptString) {
+	s.CrdOutcome = val
+}
+
+// Audit-sourced execution-history projection response (Issue #2833
+// Milestone B). Rows are reconstructed projections, never live CR reads.
+// The response echoes the effective window bounds actually served and
+// never implies a total row count (AU-11).
+// Ref: #/components/schemas/ExecutionHistoryResponse
+type ExecutionHistoryResponse struct {
+	// Execution projection rows, newest first. Never a population
+	// total: iterate via next_cursor.
+	Rows []ExecutionHistoryProjection `json:"rows"`
+	// Opaque cursor for the next page. Absent when the current page is
+	// the last.
+	NextCursor OptString              `json:"next_cursor"`
+	Window     ExecutionHistoryWindow `json:"window"`
+}
+
+// GetRows returns the value of Rows.
+func (s *ExecutionHistoryResponse) GetRows() []ExecutionHistoryProjection {
+	return s.Rows
+}
+
+// GetNextCursor returns the value of NextCursor.
+func (s *ExecutionHistoryResponse) GetNextCursor() OptString {
+	return s.NextCursor
+}
+
+// GetWindow returns the value of Window.
+func (s *ExecutionHistoryResponse) GetWindow() ExecutionHistoryWindow {
+	return s.Window
+}
+
+// SetRows sets the value of Rows.
+func (s *ExecutionHistoryResponse) SetRows(val []ExecutionHistoryProjection) {
+	s.Rows = val
+}
+
+// SetNextCursor sets the value of NextCursor.
+func (s *ExecutionHistoryResponse) SetNextCursor(val OptString) {
+	s.NextCursor = val
+}
+
+// SetWindow sets the value of Window.
+func (s *ExecutionHistoryResponse) SetWindow(val ExecutionHistoryWindow) {
+	s.Window = val
+}
+
+func (*ExecutionHistoryResponse) listExecutionHistoryRes() {}
+
+// Explicit per-row error state for a contradictory (malformed) event
+// chain. The row fails closed: derived dimensions are withheld and
+// completeness is partial.
+// Ref: #/components/schemas/ExecutionHistoryRowError
+type ExecutionHistoryRowError struct {
+	// Stable machine-readable failure code.
+	Code ExecutionHistoryRowErrorCode `json:"code"`
+	// Human-readable description of the contradiction.
+	Detail string `json:"detail"`
+}
+
+// GetCode returns the value of Code.
+func (s *ExecutionHistoryRowError) GetCode() ExecutionHistoryRowErrorCode {
+	return s.Code
+}
+
+// GetDetail returns the value of Detail.
+func (s *ExecutionHistoryRowError) GetDetail() string {
+	return s.Detail
+}
+
+// SetCode sets the value of Code.
+func (s *ExecutionHistoryRowError) SetCode(val ExecutionHistoryRowErrorCode) {
+	s.Code = val
+}
+
+// SetDetail sets the value of Detail.
+func (s *ExecutionHistoryRowError) SetDetail(val string) {
+	s.Detail = val
+}
+
+// Stable machine-readable failure code.
+type ExecutionHistoryRowErrorCode string
+
+const (
+	ExecutionHistoryRowErrorCodeContradictoryEvents ExecutionHistoryRowErrorCode = "contradictory-events"
+)
+
+// AllValues returns all ExecutionHistoryRowErrorCode values.
+func (ExecutionHistoryRowErrorCode) AllValues() []ExecutionHistoryRowErrorCode {
+	return []ExecutionHistoryRowErrorCode{
+		ExecutionHistoryRowErrorCodeContradictoryEvents,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryRowErrorCode) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryRowErrorCodeContradictoryEvents:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryRowErrorCode) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryRowErrorCode(data) {
+	case ExecutionHistoryRowErrorCodeContradictoryEvents:
+		*s = ExecutionHistoryRowErrorCodeContradictoryEvents
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Signal-state evidence from the alert component assessment events.
+// Ref: #/components/schemas/ExecutionHistorySignal
+type ExecutionHistorySignal struct {
+	// Recorded name of the original triggering signal (assessment.completed).
+	Name OptString `json:"name"`
+	// Recorded AlertManager resolution flag (alert component).
+	AlertResolved OptBool `json:"alert_resolved"`
+	// Recorded count of matching active alerts (alert component).
+	ActiveCount OptInt32 `json:"active_count"`
+}
+
+// GetName returns the value of Name.
+func (s *ExecutionHistorySignal) GetName() OptString {
+	return s.Name
+}
+
+// GetAlertResolved returns the value of AlertResolved.
+func (s *ExecutionHistorySignal) GetAlertResolved() OptBool {
+	return s.AlertResolved
+}
+
+// GetActiveCount returns the value of ActiveCount.
+func (s *ExecutionHistorySignal) GetActiveCount() OptInt32 {
+	return s.ActiveCount
+}
+
+// SetName sets the value of Name.
+func (s *ExecutionHistorySignal) SetName(val OptString) {
+	s.Name = val
+}
+
+// SetAlertResolved sets the value of AlertResolved.
+func (s *ExecutionHistorySignal) SetAlertResolved(val OptBool) {
+	s.AlertResolved = val
+}
+
+// SetActiveCount sets the value of ActiveCount.
+func (s *ExecutionHistorySignal) SetActiveCount(val OptInt32) {
+	s.ActiveCount = val
+}
+
+// Verification dimensions reconstructed from EffectivenessAssessment
+// and RemediationOrchestrator audit events. Absent dimensions are
+// listed on the row's missing_fields, never fabricated.
+// Ref: #/components/schemas/ExecutionHistoryVerification
+type ExecutionHistoryVerification struct {
+	// Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue.
+	EaPhase OptExecutionHistoryVerificationEaPhase `json:"ea_phase"`
+	// Assessment completion reason, verbatim CRD enum (e.g. full, cancelled, spec_drift, timeout).
+	AssessmentReason OptString `json:"assessment_reason"`
+	// Recorded assessment completion time.
+	AssessmentCompletedAt OptDateTime `json:"assessment_completed_at"`
+	// Recorded validity deadline (the recorded CR value, from assessment.scheduled).
+	ValidityDeadline OptDateTime `json:"validity_deadline"`
+	// Recorded per-component assessment pairs (health/alert/metrics).
+	ComponentAssessments []ExecutionHistoryComponentAssessment `json:"component_assessments"`
+	Hash                 OptExecutionHistoryHashComparison     `json:"hash"`
+	RrApplication        OptExecutionHistoryRRApplication      `json:"rr_application"`
+	Signal               OptExecutionHistorySignal             `json:"signal"`
+}
+
+// GetEaPhase returns the value of EaPhase.
+func (s *ExecutionHistoryVerification) GetEaPhase() OptExecutionHistoryVerificationEaPhase {
+	return s.EaPhase
+}
+
+// GetAssessmentReason returns the value of AssessmentReason.
+func (s *ExecutionHistoryVerification) GetAssessmentReason() OptString {
+	return s.AssessmentReason
+}
+
+// GetAssessmentCompletedAt returns the value of AssessmentCompletedAt.
+func (s *ExecutionHistoryVerification) GetAssessmentCompletedAt() OptDateTime {
+	return s.AssessmentCompletedAt
+}
+
+// GetValidityDeadline returns the value of ValidityDeadline.
+func (s *ExecutionHistoryVerification) GetValidityDeadline() OptDateTime {
+	return s.ValidityDeadline
+}
+
+// GetComponentAssessments returns the value of ComponentAssessments.
+func (s *ExecutionHistoryVerification) GetComponentAssessments() []ExecutionHistoryComponentAssessment {
+	return s.ComponentAssessments
+}
+
+// GetHash returns the value of Hash.
+func (s *ExecutionHistoryVerification) GetHash() OptExecutionHistoryHashComparison {
+	return s.Hash
+}
+
+// GetRrApplication returns the value of RrApplication.
+func (s *ExecutionHistoryVerification) GetRrApplication() OptExecutionHistoryRRApplication {
+	return s.RrApplication
+}
+
+// GetSignal returns the value of Signal.
+func (s *ExecutionHistoryVerification) GetSignal() OptExecutionHistorySignal {
+	return s.Signal
+}
+
+// SetEaPhase sets the value of EaPhase.
+func (s *ExecutionHistoryVerification) SetEaPhase(val OptExecutionHistoryVerificationEaPhase) {
+	s.EaPhase = val
+}
+
+// SetAssessmentReason sets the value of AssessmentReason.
+func (s *ExecutionHistoryVerification) SetAssessmentReason(val OptString) {
+	s.AssessmentReason = val
+}
+
+// SetAssessmentCompletedAt sets the value of AssessmentCompletedAt.
+func (s *ExecutionHistoryVerification) SetAssessmentCompletedAt(val OptDateTime) {
+	s.AssessmentCompletedAt = val
+}
+
+// SetValidityDeadline sets the value of ValidityDeadline.
+func (s *ExecutionHistoryVerification) SetValidityDeadline(val OptDateTime) {
+	s.ValidityDeadline = val
+}
+
+// SetComponentAssessments sets the value of ComponentAssessments.
+func (s *ExecutionHistoryVerification) SetComponentAssessments(val []ExecutionHistoryComponentAssessment) {
+	s.ComponentAssessments = val
+}
+
+// SetHash sets the value of Hash.
+func (s *ExecutionHistoryVerification) SetHash(val OptExecutionHistoryHashComparison) {
+	s.Hash = val
+}
+
+// SetRrApplication sets the value of RrApplication.
+func (s *ExecutionHistoryVerification) SetRrApplication(val OptExecutionHistoryRRApplication) {
+	s.RrApplication = val
+}
+
+// SetSignal sets the value of Signal.
+func (s *ExecutionHistoryVerification) SetSignal(val OptExecutionHistorySignal) {
+	s.Signal = val
+}
+
+// Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue.
+type ExecutionHistoryVerificationEaPhase string
+
+const (
+	ExecutionHistoryVerificationEaPhasePending               ExecutionHistoryVerificationEaPhase = "Pending"
+	ExecutionHistoryVerificationEaPhaseWaitingForPropagation ExecutionHistoryVerificationEaPhase = "WaitingForPropagation"
+	ExecutionHistoryVerificationEaPhaseStabilizing           ExecutionHistoryVerificationEaPhase = "Stabilizing"
+	ExecutionHistoryVerificationEaPhaseAssessing             ExecutionHistoryVerificationEaPhase = "Assessing"
+	ExecutionHistoryVerificationEaPhaseCancelling            ExecutionHistoryVerificationEaPhase = "Cancelling"
+	ExecutionHistoryVerificationEaPhaseCompleted             ExecutionHistoryVerificationEaPhase = "Completed"
+	ExecutionHistoryVerificationEaPhaseFailed                ExecutionHistoryVerificationEaPhase = "Failed"
+	ExecutionHistoryVerificationEaPhaseCancelled             ExecutionHistoryVerificationEaPhase = "Cancelled"
+)
+
+// AllValues returns all ExecutionHistoryVerificationEaPhase values.
+func (ExecutionHistoryVerificationEaPhase) AllValues() []ExecutionHistoryVerificationEaPhase {
+	return []ExecutionHistoryVerificationEaPhase{
+		ExecutionHistoryVerificationEaPhasePending,
+		ExecutionHistoryVerificationEaPhaseWaitingForPropagation,
+		ExecutionHistoryVerificationEaPhaseStabilizing,
+		ExecutionHistoryVerificationEaPhaseAssessing,
+		ExecutionHistoryVerificationEaPhaseCancelling,
+		ExecutionHistoryVerificationEaPhaseCompleted,
+		ExecutionHistoryVerificationEaPhaseFailed,
+		ExecutionHistoryVerificationEaPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ExecutionHistoryVerificationEaPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case ExecutionHistoryVerificationEaPhasePending:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseWaitingForPropagation:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseStabilizing:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseAssessing:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseCancelling:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseCompleted:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseFailed:
+		return []byte(s), nil
+	case ExecutionHistoryVerificationEaPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ExecutionHistoryVerificationEaPhase) UnmarshalText(data []byte) error {
+	switch ExecutionHistoryVerificationEaPhase(data) {
+	case ExecutionHistoryVerificationEaPhasePending:
+		*s = ExecutionHistoryVerificationEaPhasePending
+		return nil
+	case ExecutionHistoryVerificationEaPhaseWaitingForPropagation:
+		*s = ExecutionHistoryVerificationEaPhaseWaitingForPropagation
+		return nil
+	case ExecutionHistoryVerificationEaPhaseStabilizing:
+		*s = ExecutionHistoryVerificationEaPhaseStabilizing
+		return nil
+	case ExecutionHistoryVerificationEaPhaseAssessing:
+		*s = ExecutionHistoryVerificationEaPhaseAssessing
+		return nil
+	case ExecutionHistoryVerificationEaPhaseCancelling:
+		*s = ExecutionHistoryVerificationEaPhaseCancelling
+		return nil
+	case ExecutionHistoryVerificationEaPhaseCompleted:
+		*s = ExecutionHistoryVerificationEaPhaseCompleted
+		return nil
+	case ExecutionHistoryVerificationEaPhaseFailed:
+		*s = ExecutionHistoryVerificationEaPhaseFailed
+		return nil
+	case ExecutionHistoryVerificationEaPhaseCancelled:
+		*s = ExecutionHistoryVerificationEaPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// The window bounds actually served (AU-11 honesty). Never imply a
+// total: these are the bounds of what was queried, paired with
+// pagination for the rest.
+// Ref: #/components/schemas/ExecutionHistoryWindow
+type ExecutionHistoryWindow struct {
+	// Tier 1 window parameter as served (e.g. "24h").
+	Tier1Window string `json:"tier1_window"`
+	// Tier 2 window parameter as served (e.g. "2160h").
+	Tier2Window string `json:"tier2_window"`
+	// The window actually applied to the LIST query: the tier 2 window
+	// (greater of the two). In correlation mode no window is applied.
+	EffectiveWindow string `json:"effective_window"`
+	// Whether the window filter was applied. False in exact-identity
+	// (correlationId) mode, true in windowed LIST mode.
+	Applied bool `json:"applied"`
+	// Lower bound (inclusive) of the applied window; absent in correlation mode.
+	Since OptDateTime `json:"since"`
+	// Upper bound (exclusive) of the applied window (now at query time); absent in correlation mode.
+	Until OptDateTime `json:"until"`
+}
+
+// GetTier1Window returns the value of Tier1Window.
+func (s *ExecutionHistoryWindow) GetTier1Window() string {
+	return s.Tier1Window
+}
+
+// GetTier2Window returns the value of Tier2Window.
+func (s *ExecutionHistoryWindow) GetTier2Window() string {
+	return s.Tier2Window
+}
+
+// GetEffectiveWindow returns the value of EffectiveWindow.
+func (s *ExecutionHistoryWindow) GetEffectiveWindow() string {
+	return s.EffectiveWindow
+}
+
+// GetApplied returns the value of Applied.
+func (s *ExecutionHistoryWindow) GetApplied() bool {
+	return s.Applied
+}
+
+// GetSince returns the value of Since.
+func (s *ExecutionHistoryWindow) GetSince() OptDateTime {
+	return s.Since
+}
+
+// GetUntil returns the value of Until.
+func (s *ExecutionHistoryWindow) GetUntil() OptDateTime {
+	return s.Until
+}
+
+// SetTier1Window sets the value of Tier1Window.
+func (s *ExecutionHistoryWindow) SetTier1Window(val string) {
+	s.Tier1Window = val
+}
+
+// SetTier2Window sets the value of Tier2Window.
+func (s *ExecutionHistoryWindow) SetTier2Window(val string) {
+	s.Tier2Window = val
+}
+
+// SetEffectiveWindow sets the value of EffectiveWindow.
+func (s *ExecutionHistoryWindow) SetEffectiveWindow(val string) {
+	s.EffectiveWindow = val
+}
+
+// SetApplied sets the value of Applied.
+func (s *ExecutionHistoryWindow) SetApplied(val bool) {
+	s.Applied = val
+}
+
+// SetSince sets the value of Since.
+func (s *ExecutionHistoryWindow) SetSince(val OptDateTime) {
+	s.Since = val
+}
+
+// SetUntil sets the value of Until.
+func (s *ExecutionHistoryWindow) SetUntil(val OptDateTime) {
+	s.Until = val
+}
+
 type ExportAuditEventsBadRequest RFC7807Problem
 
 func (*ExportAuditEventsBadRequest) exportAuditEventsRes() {}
@@ -28732,6 +30105,14 @@ func (s *LLMToolCallPayloadToolArguments) init() LLMToolCallPayloadToolArguments
 	}
 	return m
 }
+
+type ListExecutionHistoryBadRequest RFC7807Problem
+
+func (*ListExecutionHistoryBadRequest) listExecutionHistoryRes() {}
+
+type ListExecutionHistoryInternalServerError RFC7807Problem
+
+func (*ListExecutionHistoryInternalServerError) listExecutionHistoryRes() {}
 
 type ListLegalHoldsOK struct {
 	Holds []ListLegalHoldsOKHoldsItem `json:"holds"`
@@ -31798,6 +33179,466 @@ func (o OptErrorDetails) Get() (v ErrorDetails, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptErrorDetails) Or(d ErrorDetails) ErrorDetails {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryFailure returns new OptExecutionHistoryFailure with value set to v.
+func NewOptExecutionHistoryFailure(v ExecutionHistoryFailure) OptExecutionHistoryFailure {
+	return OptExecutionHistoryFailure{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryFailure is optional ExecutionHistoryFailure.
+type OptExecutionHistoryFailure struct {
+	Value ExecutionHistoryFailure
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryFailure was set.
+func (o OptExecutionHistoryFailure) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryFailure) Reset() {
+	var v ExecutionHistoryFailure
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryFailure) SetTo(v ExecutionHistoryFailure) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryFailure) Get() (v ExecutionHistoryFailure, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryFailure) Or(d ExecutionHistoryFailure) ExecutionHistoryFailure {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryFailureReason returns new OptExecutionHistoryFailureReason with value set to v.
+func NewOptExecutionHistoryFailureReason(v ExecutionHistoryFailureReason) OptExecutionHistoryFailureReason {
+	return OptExecutionHistoryFailureReason{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryFailureReason is optional ExecutionHistoryFailureReason.
+type OptExecutionHistoryFailureReason struct {
+	Value ExecutionHistoryFailureReason
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryFailureReason was set.
+func (o OptExecutionHistoryFailureReason) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryFailureReason) Reset() {
+	var v ExecutionHistoryFailureReason
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryFailureReason) SetTo(v ExecutionHistoryFailureReason) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryFailureReason) Get() (v ExecutionHistoryFailureReason, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryFailureReason) Or(d ExecutionHistoryFailureReason) ExecutionHistoryFailureReason {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryHashComparison returns new OptExecutionHistoryHashComparison with value set to v.
+func NewOptExecutionHistoryHashComparison(v ExecutionHistoryHashComparison) OptExecutionHistoryHashComparison {
+	return OptExecutionHistoryHashComparison{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryHashComparison is optional ExecutionHistoryHashComparison.
+type OptExecutionHistoryHashComparison struct {
+	Value ExecutionHistoryHashComparison
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryHashComparison was set.
+func (o OptExecutionHistoryHashComparison) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryHashComparison) Reset() {
+	var v ExecutionHistoryHashComparison
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryHashComparison) SetTo(v ExecutionHistoryHashComparison) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryHashComparison) Get() (v ExecutionHistoryHashComparison, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryHashComparison) Or(d ExecutionHistoryHashComparison) ExecutionHistoryHashComparison {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryPhaseEntryPreviousPhase returns new OptExecutionHistoryPhaseEntryPreviousPhase with value set to v.
+func NewOptExecutionHistoryPhaseEntryPreviousPhase(v ExecutionHistoryPhaseEntryPreviousPhase) OptExecutionHistoryPhaseEntryPreviousPhase {
+	return OptExecutionHistoryPhaseEntryPreviousPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryPhaseEntryPreviousPhase is optional ExecutionHistoryPhaseEntryPreviousPhase.
+type OptExecutionHistoryPhaseEntryPreviousPhase struct {
+	Value ExecutionHistoryPhaseEntryPreviousPhase
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryPhaseEntryPreviousPhase was set.
+func (o OptExecutionHistoryPhaseEntryPreviousPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryPhaseEntryPreviousPhase) Reset() {
+	var v ExecutionHistoryPhaseEntryPreviousPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryPhaseEntryPreviousPhase) SetTo(v ExecutionHistoryPhaseEntryPreviousPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryPhaseEntryPreviousPhase) Get() (v ExecutionHistoryPhaseEntryPreviousPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryPhaseEntryPreviousPhase) Or(d ExecutionHistoryPhaseEntryPreviousPhase) ExecutionHistoryPhaseEntryPreviousPhase {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryProjectionLatestPhase returns new OptExecutionHistoryProjectionLatestPhase with value set to v.
+func NewOptExecutionHistoryProjectionLatestPhase(v ExecutionHistoryProjectionLatestPhase) OptExecutionHistoryProjectionLatestPhase {
+	return OptExecutionHistoryProjectionLatestPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryProjectionLatestPhase is optional ExecutionHistoryProjectionLatestPhase.
+type OptExecutionHistoryProjectionLatestPhase struct {
+	Value ExecutionHistoryProjectionLatestPhase
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryProjectionLatestPhase was set.
+func (o OptExecutionHistoryProjectionLatestPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryProjectionLatestPhase) Reset() {
+	var v ExecutionHistoryProjectionLatestPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryProjectionLatestPhase) SetTo(v ExecutionHistoryProjectionLatestPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryProjectionLatestPhase) Get() (v ExecutionHistoryProjectionLatestPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryProjectionLatestPhase) Or(d ExecutionHistoryProjectionLatestPhase) ExecutionHistoryProjectionLatestPhase {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryRRApplication returns new OptExecutionHistoryRRApplication with value set to v.
+func NewOptExecutionHistoryRRApplication(v ExecutionHistoryRRApplication) OptExecutionHistoryRRApplication {
+	return OptExecutionHistoryRRApplication{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryRRApplication is optional ExecutionHistoryRRApplication.
+type OptExecutionHistoryRRApplication struct {
+	Value ExecutionHistoryRRApplication
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryRRApplication was set.
+func (o OptExecutionHistoryRRApplication) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryRRApplication) Reset() {
+	var v ExecutionHistoryRRApplication
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryRRApplication) SetTo(v ExecutionHistoryRRApplication) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryRRApplication) Get() (v ExecutionHistoryRRApplication, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryRRApplication) Or(d ExecutionHistoryRRApplication) ExecutionHistoryRRApplication {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryRowError returns new OptExecutionHistoryRowError with value set to v.
+func NewOptExecutionHistoryRowError(v ExecutionHistoryRowError) OptExecutionHistoryRowError {
+	return OptExecutionHistoryRowError{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryRowError is optional ExecutionHistoryRowError.
+type OptExecutionHistoryRowError struct {
+	Value ExecutionHistoryRowError
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryRowError was set.
+func (o OptExecutionHistoryRowError) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryRowError) Reset() {
+	var v ExecutionHistoryRowError
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryRowError) SetTo(v ExecutionHistoryRowError) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryRowError) Get() (v ExecutionHistoryRowError, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryRowError) Or(d ExecutionHistoryRowError) ExecutionHistoryRowError {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistorySignal returns new OptExecutionHistorySignal with value set to v.
+func NewOptExecutionHistorySignal(v ExecutionHistorySignal) OptExecutionHistorySignal {
+	return OptExecutionHistorySignal{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistorySignal is optional ExecutionHistorySignal.
+type OptExecutionHistorySignal struct {
+	Value ExecutionHistorySignal
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistorySignal was set.
+func (o OptExecutionHistorySignal) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistorySignal) Reset() {
+	var v ExecutionHistorySignal
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistorySignal) SetTo(v ExecutionHistorySignal) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistorySignal) Get() (v ExecutionHistorySignal, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistorySignal) Or(d ExecutionHistorySignal) ExecutionHistorySignal {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryVerification returns new OptExecutionHistoryVerification with value set to v.
+func NewOptExecutionHistoryVerification(v ExecutionHistoryVerification) OptExecutionHistoryVerification {
+	return OptExecutionHistoryVerification{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryVerification is optional ExecutionHistoryVerification.
+type OptExecutionHistoryVerification struct {
+	Value ExecutionHistoryVerification
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryVerification was set.
+func (o OptExecutionHistoryVerification) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryVerification) Reset() {
+	var v ExecutionHistoryVerification
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryVerification) SetTo(v ExecutionHistoryVerification) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryVerification) Get() (v ExecutionHistoryVerification, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryVerification) Or(d ExecutionHistoryVerification) ExecutionHistoryVerification {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryVerificationEaPhase returns new OptExecutionHistoryVerificationEaPhase with value set to v.
+func NewOptExecutionHistoryVerificationEaPhase(v ExecutionHistoryVerificationEaPhase) OptExecutionHistoryVerificationEaPhase {
+	return OptExecutionHistoryVerificationEaPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryVerificationEaPhase is optional ExecutionHistoryVerificationEaPhase.
+type OptExecutionHistoryVerificationEaPhase struct {
+	Value ExecutionHistoryVerificationEaPhase
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryVerificationEaPhase was set.
+func (o OptExecutionHistoryVerificationEaPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryVerificationEaPhase) Reset() {
+	var v ExecutionHistoryVerificationEaPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryVerificationEaPhase) SetTo(v ExecutionHistoryVerificationEaPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryVerificationEaPhase) Get() (v ExecutionHistoryVerificationEaPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryVerificationEaPhase) Or(d ExecutionHistoryVerificationEaPhase) ExecutionHistoryVerificationEaPhase {
 	if v, ok := o.Get(); ok {
 		return v
 	}

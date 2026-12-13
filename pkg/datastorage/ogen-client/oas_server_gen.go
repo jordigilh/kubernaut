@@ -115,6 +115,48 @@ type Handler interface {
 	//
 	// GET /api/v1/remediation-history/context
 	GetRemediationHistoryContext(ctx context.Context, params GetRemediationHistoryContextParams) (GetRemediationHistoryContextRes, error)
+	// ListExecutionHistory implements listExecutionHistory operation.
+	//
+	// Returns sanitized execution-history projection rows reconstructed
+	// SOLELY from audit events (unified audit_events table, ADR-034). No live
+	// CR state is consulted: deleted WorkflowExecutions appear as long as
+	// their audit events survive within the window.
+	// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
+	// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
+	// input validation)
+	// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
+	// **Query modes**:
+	// - **exact-identity**: pass `correlationId` to reconstruct every
+	// execution row for one remediation lifecycle (the CC7.2 reconstruction
+	// join key). No window is applied in this mode (`window.applied` is
+	// false).
+	// - **windowed LIST**: omit `correlationId` to list execution rows whose
+	// events fall within the effective window (the tier 2 window, which
+	// must be greater than the tier 1 window — mirroring the context
+	// route's two-tier parameter contract).
+	// **Per-row honesty markers** (ratified per-dimension-marker policy):
+	// every row carries `source: "audit-reconstruction"`, `observed_at`
+	// (time of reconstruction), and a `missing_fields` array listing each
+	// dimension that could not be reconstructed from the events present.
+	// Absent-by-design dimensions are marked, never fabricated with zero
+	// values: `current_spec_hash` always reports "requires live assessment"
+	// and `signal_target` reports "no audit event carries it" unless an
+	// event supplies the value. A contradictory event chain (e.g. both
+	// workflow.completed and workflow.failed present) fails the row closed
+	// with an explicit per-row `error` state instead of a best-effort row.
+	// **Effectiveness score**: NOT computed by this route. Rows carry the
+	// recorded per-component assessed/score pairs (health/alert/metrics) so
+	// the consumer (ActionFrontend console) can render a score; on-demand
+	// DS-side weighted scoring remains available at
+	// `GET /api/v1/effectiveness/{correlation_id}`.
+	// **Window honesty (AU-11)**: the response echoes the window bounds
+	// actually served and never implies a total row count. Rows are returned
+	// newest-first; `nextCursor` is present when more rows exist.
+	// **Authentication**: Protected by OAuth-proxy in production/E2E.
+	// Integration tests use mock Bearer tokens.
+	//
+	// GET /api/v1/remediation-history/executions
+	ListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (ListExecutionHistoryRes, error)
 	// ListLegalHolds implements listLegalHolds operation.
 	//
 	// Returns a list of all active legal holds across all audit events.

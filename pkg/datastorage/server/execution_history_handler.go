@@ -1,0 +1,347 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// HTTP handler for GET /api/v1/remediation-history/executions.
+//
+// Issue #2833 Milestone B — audit-sourced execution-history projection query.
+//
+// BR-AUDIT-005 v2.0: reconstruction from immutable audit events only.
+// SOC2 CC7.2 (reconstruction completeness), FedRAMP AU-3 (record content),
+// AU-11 (window honesty: echo the bounds actually served, never imply a
+// total), SI-10 (invalid parameters fail closed with 400 problem+json).
+//
+// Query modes:
+//   - exact-identity: correlationId present — reconstruct every execution
+//     row for one remediation lifecycle (no window applied).
+//   - windowed LIST: no correlationId — all executions whose audit events
+//     fall within the effective (tier 2) window; this is the surface the
+//     AF console history list needs for DELETED executions.
+//
+// This handler orchestrates: parse/validate params (SI-10), query audit
+// events, project rows via pkg/datastorage/reconstruction, order newest
+// first, page with an opaque cursor, and echo the window actually served.
+package server
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"regexp"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/go-faster/jx"
+
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/reconstruction"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/server/response"
+)
+
+// executionHistoryCorrelationPattern mirrors the OpenAPI correlationId
+// pattern (SI-10: a malformed correlation id is never a real RR name).
+var executionHistoryCorrelationPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+
+// Opaque-cursor paging bounds for the execution-history LIST.
+const (
+	defaultExecutionHistoryLimit = 50
+	maxExecutionHistoryLimit     = 200
+)
+
+// executionHistoryRequest holds the parsed, validated request parameters.
+type executionHistoryRequest struct {
+	correlationID string
+	clusterID     string
+	tier1Window   time.Duration
+	tier2Window   time.Duration
+	limit         int
+	cursor        executionHistoryCursor
+}
+
+// executionHistoryCursor is the decoded opaque pagination cursor: the sort
+// key of the last row served on the previous page (rows are ordered newest
+// first by recorded execution time, tie-broken by namespace/execution name).
+type executionHistoryCursor struct {
+	Time         time.Time `json:"t"`
+	Namespace    string    `json:"n"`
+	ExecutionKey string    `json:"e"`
+}
+
+// encodeCursor renders the cursor as an opaque base64url token.
+func (c executionHistoryCursor) encode() string {
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// decodeExecutionHistoryCursor parses an opaque cursor, rejecting any token
+// that is not a well-formed cursor (SI-10).
+func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
+	decoded, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return executionHistoryCursor{}, fmt.Errorf("cursor is not valid base64url")
+	}
+	var cursor executionHistoryCursor
+	if err := json.Unmarshal(decoded, &cursor); err != nil {
+		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
+	}
+	if cursor.Time.IsZero() {
+		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
+	}
+	return cursor, nil
+}
+
+// HandleGetExecutionHistory handles GET /api/v1/remediation-history/executions.
+//
+// Query Parameters (all optional):
+//   - correlationId: switch to exact-identity reconstruction mode
+//   - tier1Window: default "24h" (mirrors the context route's two-tier style)
+//   - tier2Window: default "2160h"; the effective LIST window
+//   - clusterId: optional fleet scoping filter (Issue #1802)
+//   - limit: page size, default 50, max 200
+//   - cursor: opaque pagination cursor
+func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Request) {
+	req, ok := h.parseExecutionHistoryRequest(w, r)
+	if !ok {
+		return
+	}
+
+	now := time.Now().UTC()
+	ctx := r.Context()
+
+	chains, ok := h.queryExecutionHistoryChains(w, ctx, req, now)
+	if !ok {
+		return
+	}
+
+	observedAt := time.Now().UTC()
+	allRows := h.projectExecutionRows(chains, observedAt)
+	sortExecutionHistoryRows(allRows)
+
+	page, nextCursor := pageExecutionHistoryRows(allRows, req)
+
+	h.writeExecutionHistoryResponse(w, req, page, nextCursor, now)
+}
+
+// parseExecutionHistoryRequest parses and validates the query parameters,
+// writing an RFC 7807 error and returning ok=false on any validation
+// failure (SI-10: fail closed, mirror the context route's error shapes).
+func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Request) (executionHistoryRequest, bool) {
+	q := r.URL.Query()
+
+	req := executionHistoryRequest{
+		correlationID: q.Get("correlationId"),
+		clusterID:     q.Get("clusterId"),
+	}
+
+	if req.correlationID != "" && !executionHistoryCorrelationPattern.MatchString(req.correlationID) {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			fmt.Sprintf("correlationId %q is not a valid RemediationRequest name", req.correlationID), h.logger)
+		return executionHistoryRequest{}, false
+	}
+
+	tier1Window, ok := h.parseHistoryWindow(w, q, "tier1Window", defaultTier1Window)
+	if !ok {
+		return executionHistoryRequest{}, false
+	}
+	tier2Window, ok := h.parseHistoryWindow(w, q, "tier2Window", defaultTier2Window)
+	if !ok {
+		return executionHistoryRequest{}, false
+	}
+	if detail, ok := validateWindows(tier1Window, tier2Window); !ok {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter", detail, h.logger)
+		return executionHistoryRequest{}, false
+	}
+	req.tier1Window = tier1Window
+	req.tier2Window = tier2Window
+
+	limit := defaultExecutionHistoryLimit
+	if raw := q.Get("limit"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > maxExecutionHistoryLimit {
+			response.WriteRFC7807Error(w, http.StatusBadRequest,
+				"invalid-parameter", "Invalid Parameter",
+				fmt.Sprintf("limit must be an integer between 1 and %d", maxExecutionHistoryLimit), h.logger)
+			return executionHistoryRequest{}, false
+		}
+		limit = parsed
+	}
+	req.limit = limit
+
+	if raw := q.Get("cursor"); raw != "" {
+		cursor, err := decodeExecutionHistoryCursor(raw)
+		if err != nil {
+			response.WriteRFC7807Error(w, http.StatusBadRequest,
+				"invalid-parameter", "Invalid Parameter", err.Error(), h.logger)
+			return executionHistoryRequest{}, false
+		}
+		req.cursor = cursor
+	}
+
+	return req, true
+}
+
+// queryExecutionHistoryChains executes the audit-event query for the
+// requested mode, writing the RFC 7807 error response on failure.
+func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context.Context, req executionHistoryRequest, now time.Time) (map[string][]reconstruction.ExecutionChainEvent, bool) {
+	params := reconstruction.ExecutionHistoryQuery{
+		ClusterID: req.clusterID,
+	}
+	if req.correlationID != "" {
+		params.CorrelationID = req.correlationID
+	} else {
+		params.Since = now.Add(-req.tier2Window)
+		params.Until = now
+	}
+
+	chains, err := reconstruction.QueryExecutionHistoryEvents(ctx, h.sqlDB, h.logger, params)
+	if err != nil {
+		h.logger.Error(err, "Failed to query audit events for execution history",
+			"correlation_id", params.CorrelationID,
+			"cluster_id", params.ClusterID)
+		response.WriteRFC7807Error(w, http.StatusInternalServerError,
+			"query-error", "Internal Server Error",
+			"Failed to query execution history", h.logger)
+		return nil, false
+	}
+	return chains, true
+}
+
+// projectExecutionRows builds projection rows for every correlation chain.
+func (h *Handler) projectExecutionRows(chains map[string][]reconstruction.ExecutionChainEvent, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
+	correlationIDs := make([]string, 0, len(chains))
+	for correlationID := range chains {
+		correlationIDs = append(correlationIDs, correlationID)
+	}
+	sort.Strings(correlationIDs)
+
+	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(chains))
+	for _, correlationID := range correlationIDs {
+		rows = append(rows, reconstruction.BuildExecutionHistoryRows(correlationID, chains[correlationID], observedAt)...)
+	}
+	return rows
+}
+
+// executionHistorySortKey derives the deterministic sort key of a row from
+// the row's own recorded data: the earliest recorded execution time
+// (created_at, then started_at, then the first phase-trajectory entry),
+// falling back to the zero time. Tie-break on namespace + execution name.
+func executionHistorySortKey(row ogenclient.ExecutionHistoryProjection) executionHistoryCursor {
+	key := executionHistoryCursor{
+		Namespace:    row.Namespace.Value,
+		ExecutionKey: row.ExecutionName.Value,
+	}
+	switch {
+	case row.CreatedAt.IsSet():
+		key.Time = row.CreatedAt.Value
+	case row.StartedAt.IsSet():
+		key.Time = row.StartedAt.Value
+	case len(row.PhaseHistory) > 0:
+		key.Time = row.PhaseHistory[0].Timestamp
+	}
+	return key
+}
+
+// rowSortLess implements the newest-first ordering used both for the page
+// and for opaque-cursor resumption. Zero-time rows (no recorded execution
+// time) sort last; ties break on namespace then execution name.
+func rowSortLess(a, b executionHistoryCursor) bool {
+	if !a.Time.Equal(b.Time) {
+		return a.Time.After(b.Time)
+	}
+	if a.Namespace != b.Namespace {
+		return a.Namespace < b.Namespace
+	}
+	return a.ExecutionKey < b.ExecutionKey
+}
+
+func sortExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection) {
+	sort.SliceStable(rows, func(i, j int) bool {
+		return rowSortLess(executionHistorySortKey(rows[i]), executionHistorySortKey(rows[j]))
+	})
+}
+
+// pageExecutionHistoryRows applies opaque-cursor resumption and the page
+// limit, returning the served page and the next cursor (empty string means
+// no next page). Rows are ordered newest first, so resumption skips every
+// row that sorts at or above the cursor key (already served: strictly newer
+// rows, then the cursor's own row), and the page starts at the first row
+// strictly below it.
+func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req executionHistoryRequest) ([]ogenclient.ExecutionHistoryProjection, string) {
+	start := 0
+	if !req.cursor.Time.IsZero() {
+		for start < len(rows) && rowSortLess(executionHistorySortKey(rows[start]), req.cursor) {
+			start++
+		}
+		if start < len(rows) && executionHistorySortKey(rows[start]) == req.cursor {
+			start++
+		}
+	}
+
+	if start >= len(rows) {
+		return []ogenclient.ExecutionHistoryProjection{}, ""
+	}
+
+	end := start + req.limit
+	if end > len(rows) {
+		end = len(rows)
+	}
+	page := rows[start:end]
+
+	if end < len(rows) {
+		return page, executionHistorySortKey(rows[end-1]).encode()
+	}
+	return page, ""
+}
+
+// writeExecutionHistoryResponse encodes the typed response body. The ogen
+// generated type is serialized with its jx encoder, the same serializer the
+// ogen HTTP layer uses (unset Opt fields are omitted; encoding/json would
+// fail on unset Opt fields). AU-11: the window object echoes the bounds
+// actually served and the response never carries a total row count.
+func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, now time.Time) {
+	window := ogenclient.ExecutionHistoryWindow{
+		Tier1Window:     req.tier1Window.String(),
+		Tier2Window:     req.tier2Window.String(),
+		EffectiveWindow: req.tier2Window.String(),
+	}
+	if req.correlationID == "" {
+		window.Applied = true
+		window.Since = ogenclient.NewOptDateTime(now.Add(-req.tier2Window))
+		window.Until = ogenclient.NewOptDateTime(now)
+	}
+
+	resp := ogenclient.ExecutionHistoryResponse{
+		Rows:   rows,
+		Window: window,
+	}
+	if nextCursor != "" {
+		resp.NextCursor = ogenclient.NewOptString(nextCursor)
+	}
+
+	encoder := &jx.Encoder{}
+	resp.Encode(encoder)
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(encoder.Bytes())
+}

@@ -134,6 +134,48 @@ type Invoker interface {
 	//
 	// GET /api/v1/remediation-history/context
 	GetRemediationHistoryContext(ctx context.Context, params GetRemediationHistoryContextParams) (GetRemediationHistoryContextRes, error)
+	// ListExecutionHistory invokes listExecutionHistory operation.
+	//
+	// Returns sanitized execution-history projection rows reconstructed
+	// SOLELY from audit events (unified audit_events table, ADR-034). No live
+	// CR state is consulted: deleted WorkflowExecutions appear as long as
+	// their audit events survive within the window.
+	// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
+	// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
+	// input validation)
+	// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
+	// **Query modes**:
+	// - **exact-identity**: pass `correlationId` to reconstruct every
+	// execution row for one remediation lifecycle (the CC7.2 reconstruction
+	// join key). No window is applied in this mode (`window.applied` is
+	// false).
+	// - **windowed LIST**: omit `correlationId` to list execution rows whose
+	// events fall within the effective window (the tier 2 window, which
+	// must be greater than the tier 1 window — mirroring the context
+	// route's two-tier parameter contract).
+	// **Per-row honesty markers** (ratified per-dimension-marker policy):
+	// every row carries `source: "audit-reconstruction"`, `observed_at`
+	// (time of reconstruction), and a `missing_fields` array listing each
+	// dimension that could not be reconstructed from the events present.
+	// Absent-by-design dimensions are marked, never fabricated with zero
+	// values: `current_spec_hash` always reports "requires live assessment"
+	// and `signal_target` reports "no audit event carries it" unless an
+	// event supplies the value. A contradictory event chain (e.g. both
+	// workflow.completed and workflow.failed present) fails the row closed
+	// with an explicit per-row `error` state instead of a best-effort row.
+	// **Effectiveness score**: NOT computed by this route. Rows carry the
+	// recorded per-component assessed/score pairs (health/alert/metrics) so
+	// the consumer (ActionFrontend console) can render a score; on-demand
+	// DS-side weighted scoring remains available at
+	// `GET /api/v1/effectiveness/{correlation_id}`.
+	// **Window honesty (AU-11)**: the response echoes the window bounds
+	// actually served and never implies a total row count. Rows are returned
+	// newest-first; `nextCursor` is present when more rows exist.
+	// **Authentication**: Protected by OAuth-proxy in production/E2E.
+	// Integration tests use mock Bearer tokens.
+	//
+	// GET /api/v1/remediation-history/executions
+	ListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (ListExecutionHistoryRes, error)
 	// ListLegalHolds invokes listLegalHolds operation.
 	//
 	// Returns a list of all active legal holds across all audit events.
@@ -1104,6 +1146,222 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 
 	stage = "DecodeResponse"
 	result, err := decodeGetRemediationHistoryContextResponse(resp)
+	if err != nil {
+		return res, errors.Wrap(err, "decode response")
+	}
+
+	return result, nil
+}
+
+// ListExecutionHistory invokes listExecutionHistory operation.
+//
+// Returns sanitized execution-history projection rows reconstructed
+// SOLELY from audit events (unified audit_events table, ADR-034). No live
+// CR state is consulted: deleted WorkflowExecutions appear as long as
+// their audit events survive within the window.
+// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
+// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
+// input validation)
+// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
+// **Query modes**:
+// - **exact-identity**: pass `correlationId` to reconstruct every
+// execution row for one remediation lifecycle (the CC7.2 reconstruction
+// join key). No window is applied in this mode (`window.applied` is
+// false).
+// - **windowed LIST**: omit `correlationId` to list execution rows whose
+// events fall within the effective window (the tier 2 window, which
+// must be greater than the tier 1 window — mirroring the context
+// route's two-tier parameter contract).
+// **Per-row honesty markers** (ratified per-dimension-marker policy):
+// every row carries `source: "audit-reconstruction"`, `observed_at`
+// (time of reconstruction), and a `missing_fields` array listing each
+// dimension that could not be reconstructed from the events present.
+// Absent-by-design dimensions are marked, never fabricated with zero
+// values: `current_spec_hash` always reports "requires live assessment"
+// and `signal_target` reports "no audit event carries it" unless an
+// event supplies the value. A contradictory event chain (e.g. both
+// workflow.completed and workflow.failed present) fails the row closed
+// with an explicit per-row `error` state instead of a best-effort row.
+// **Effectiveness score**: NOT computed by this route. Rows carry the
+// recorded per-component assessed/score pairs (health/alert/metrics) so
+// the consumer (ActionFrontend console) can render a score; on-demand
+// DS-side weighted scoring remains available at
+// `GET /api/v1/effectiveness/{correlation_id}`.
+// **Window honesty (AU-11)**: the response echoes the window bounds
+// actually served and never implies a total row count. Rows are returned
+// newest-first; `nextCursor` is present when more rows exist.
+// **Authentication**: Protected by OAuth-proxy in production/E2E.
+// Integration tests use mock Bearer tokens.
+//
+// GET /api/v1/remediation-history/executions
+func (c *Client) ListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (ListExecutionHistoryRes, error) {
+	res, err := c.sendListExecutionHistory(ctx, params)
+	return res, err
+}
+
+func (c *Client) sendListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (res ListExecutionHistoryRes, err error) {
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listExecutionHistory"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.URLTemplateKey.String("/api/v1/remediation-history/executions"),
+	}
+	otelAttrs = append(otelAttrs, c.cfg.Attributes...)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		elapsedDuration := time.Since(startTime)
+		c.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), metric.WithAttributes(otelAttrs...))
+	}()
+
+	// Increment request counter.
+	c.requests.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+
+	// Start a span for this request.
+	ctx, span := c.cfg.Tracer.Start(ctx, ListExecutionHistoryOperation,
+		trace.WithAttributes(otelAttrs...),
+		clientSpanKind,
+	)
+	// Track stage for error reporting.
+	var stage string
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, stage)
+			c.errors.Add(ctx, 1, metric.WithAttributes(otelAttrs...))
+		}
+		span.End()
+	}()
+
+	stage = "BuildURL"
+	u := uri.Clone(c.requestURL(ctx))
+	var pathParts [1]string
+	pathParts[0] = "/api/v1/remediation-history/executions"
+	uri.AddPathParts(u, pathParts[:]...)
+
+	stage = "EncodeQueryParams"
+	q := uri.NewQueryEncoder()
+	{
+		// Encode "correlationId" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "correlationId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.CorrelationId.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "tier1Window" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "tier1Window",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Tier1Window.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "tier2Window" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "tier2Window",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Tier2Window.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "clusterId" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "clusterId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ClusterId.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "limit" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "limit",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Limit.Get(); ok {
+				return e.EncodeValue(conv.Int32ToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "cursor" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "cursor",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.Cursor.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	u.RawQuery = q.Values().Encode()
+
+	stage = "EncodeRequest"
+	r, err := ht.NewRequest(ctx, "GET", u)
+	if err != nil {
+		return res, errors.Wrap(err, "create request")
+	}
+
+	stage = "SendRequest"
+	resp, err := c.cfg.Client.Do(r)
+	if err != nil {
+		return res, errors.Wrap(err, "do request")
+	}
+	body := resp.Body
+	defer body.Close()
+
+	stage = "DecodeResponse"
+	result, err := decodeListExecutionHistoryResponse(resp)
 	if err != nil {
 		return res, errors.Wrap(err, "decode response")
 	}

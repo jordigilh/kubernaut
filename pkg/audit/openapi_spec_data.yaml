@@ -1290,6 +1290,166 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/RFC7807Problem'
+  /api/v1/remediation-history/executions:
+    get:
+      tags:
+        - Remediation History API
+      summary: List audit-reconstructed WorkflowExecution history projections
+      description: |
+        Returns sanitized execution-history projection rows reconstructed
+        SOLELY from audit events (unified audit_events table, ADR-034). No live
+        CR state is consulted: deleted WorkflowExecutions appear as long as
+        their audit events survive within the window.
+
+        **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
+        completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
+        input validation)
+
+        **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
+
+        **Query modes**:
+        - **exact-identity**: pass `correlationId` to reconstruct every
+          execution row for one remediation lifecycle (the CC7.2 reconstruction
+          join key). No window is applied in this mode (`window.applied` is
+          false).
+        - **windowed LIST**: omit `correlationId` to list execution rows whose
+          events fall within the effective window (the tier 2 window, which
+          must be greater than the tier 1 window — mirroring the context
+          route's two-tier parameter contract).
+
+        **Per-row honesty markers** (ratified per-dimension-marker policy):
+        every row carries `source: "audit-reconstruction"`, `observed_at`
+        (time of reconstruction), and a `missing_fields` array listing each
+        dimension that could not be reconstructed from the events present.
+        Absent-by-design dimensions are marked, never fabricated with zero
+        values: `current_spec_hash` always reports "requires live assessment"
+        and `signal_target` reports "no audit event carries it" unless an
+        event supplies the value. A contradictory event chain (e.g. both
+        workflow.completed and workflow.failed present) fails the row closed
+        with an explicit per-row `error` state instead of a best-effort row.
+
+        **Effectiveness score**: NOT computed by this route. Rows carry the
+        recorded per-component assessed/score pairs (health/alert/metrics) so
+        the consumer (ActionFrontend console) can render a score; on-demand
+        DS-side weighted scoring remains available at
+        `GET /api/v1/effectiveness/{correlation_id}`.
+
+        **Window honesty (AU-11)**: the response echoes the window bounds
+        actually served and never implies a total row count. Rows are returned
+        newest-first; `nextCursor` is present when more rows exist.
+
+        **Authentication**: Protected by OAuth-proxy in production/E2E.
+        Integration tests use mock Bearer tokens.
+      operationId: listExecutionHistory
+      parameters:
+        - name: correlationId
+          in: query
+          required: false
+          description: |
+            Exact-identity mode (required-for-reconstruction join key). When
+            present, every execution row for this remediation lifecycle is
+            reconstructed from its audit events and no window filter is
+            applied. When absent, the route serves the windowed LIST mode.
+          schema:
+            type: string
+            pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+          example: "rr-prometheus-alert-highcpu-abc123"
+        - name: tier1Window
+          in: query
+          required: false
+          description: Tier 1 lookback window (default 24h). Accepts Go duration strings.
+          schema:
+            type: string
+            default: "24h"
+          example: "24h"
+        - name: tier2Window
+          in: query
+          required: false
+          description: |
+            Tier 2 lookback window (default 2160h / 90d) — the effective LIST
+            window when no correlationId is given. Accepts Go duration strings.
+          schema:
+            type: string
+            default: "2160h"
+          example: "2160h"
+        - name: clusterId
+          in: query
+          required: false
+          description: |
+            Optional fleet-scoping filter (Issue #1802). When present, only
+            audit events recorded on the named cluster contribute to rows.
+          schema:
+            type: string
+          example: "cluster-us-east-1"
+        - name: limit
+          in: query
+          required: false
+          description: Maximum number of execution rows to return (default 50, max 200).
+          schema:
+            type: integer
+            format: int32
+            default: 50
+            minimum: 1
+            maximum: 200
+          example: 50
+        - name: cursor
+          in: query
+          required: false
+          description: |
+            Opaque pagination cursor from a previous response's nextCursor.
+            Malformed cursors are rejected with 400 (SI-10).
+          schema:
+            type: string
+      responses:
+        '200':
+          description: |
+            Execution-history projection rows reconstructed from audit events.
+            An empty rows array means no execution events matched the query —
+            for correlation mode this means no audit events exist for that
+            lifecycle.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExecutionHistoryResponse'
+        '400':
+          description: |
+            Bad Request - invalid or absent-when-required query parameters
+            (SI-10 fail-closed input validation).
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RFC7807Problem'
+              examples:
+                invalid_window:
+                  summary: Invalid duration parameter
+                  value:
+                    type: "https://kubernaut.ai/problems/remediation-history/invalid-parameter"
+                    title: "Invalid Parameter"
+                    status: 400
+                    detail: "tier1Window must be a valid duration string (e.g. '24h', '7d')"
+                    instance: "/api/v1/remediation-history/executions"
+                invalid_cursor:
+                  summary: Malformed pagination cursor
+                  value:
+                    type: "https://kubernaut.ai/problems/remediation-history/invalid-parameter"
+                    title: "Invalid Parameter"
+                    status: 400
+                    detail: "cursor is not a valid opaque pagination cursor"
+                    instance: "/api/v1/remediation-history/executions"
+        '500':
+          description: |
+            Internal Server Error - database query failure.
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RFC7807Problem'
+
+        default:
+          description: Unexpected error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/RFC7807Problem'
   # NOTE: /health, /health/ready, /health/live, and /metrics are served on a
   # dedicated health server (port 8081) and are NOT part of the API server.
   # See pkg/datastorage/health/ and DD-007 for details.
@@ -6511,6 +6671,352 @@ components:
           description: Ordered list of summary remediation entries (ascending by completedAt)
           items:
             $ref: '#/components/schemas/RemediationHistorySummary'
+
+    # ========================================
+    # Execution History Projection (Issue #2833 Milestone B, BR-AUDIT-005)
+    # Audit-sourced execution-history projection: sanitized rows reconstructed
+    # solely from audit events (SOC2 CC7.2, FedRAMP AU-3/AU-11).
+    # ========================================
+    ExecutionHistoryResponse:
+      type: object
+      additionalProperties: false
+      description: |
+        Audit-sourced execution-history projection response (Issue #2833
+        Milestone B). Rows are reconstructed projections, never live CR reads.
+        The response echoes the effective window bounds actually served and
+        never implies a total row count (AU-11).
+      required:
+        - rows
+        - window
+      properties:
+        rows:
+          type: array
+          description: |
+            Execution projection rows, newest first. Never a population
+            total: iterate via next_cursor.
+          items:
+            $ref: '#/components/schemas/ExecutionHistoryProjection'
+        next_cursor:
+          type: string
+          description: |
+            Opaque cursor for the next page. Absent when the current page is
+            the last.
+          example: "djI6OnByb2Qvd2ZlLXRlc3QtMTIz"
+        window:
+          $ref: '#/components/schemas/ExecutionHistoryWindow'
+    ExecutionHistoryWindow:
+      type: object
+      additionalProperties: false
+      description: |
+        The window bounds actually served (AU-11 honesty). Never imply a
+        total: these are the bounds of what was queried, paired with
+        pagination for the rest.
+      required:
+        - tier1_window
+        - tier2_window
+        - effective_window
+        - applied
+      properties:
+        tier1_window:
+          type: string
+          description: Tier 1 window parameter as served (e.g. "24h").
+          example: "24h"
+        tier2_window:
+          type: string
+          description: Tier 2 window parameter as served (e.g. "2160h").
+          example: "2160h"
+        effective_window:
+          type: string
+          description: |
+            The window actually applied to the LIST query: the tier 2 window
+            (greater of the two). In correlation mode no window is applied.
+          example: "2160h"
+        applied:
+          type: boolean
+          description: |
+            Whether the window filter was applied. False in exact-identity
+            (correlationId) mode, true in windowed LIST mode.
+        since:
+          type: string
+          format: date-time
+          description: Lower bound (inclusive) of the applied window; absent in correlation mode.
+        until:
+          type: string
+          format: date-time
+          description: Upper bound (exclusive) of the applied window (now at query time); absent in correlation mode.
+    ExecutionHistoryProjection:
+      type: object
+      additionalProperties: false
+      description: |
+        One sanitized execution projection row reconstructed from audit
+        events only. Every field is derived from the recorded events; any
+        dimension absent from the events appears in missing_fields with a
+        reason, never as a fabricated zero value. A contradictory chain fails
+        the whole row closed via the error field.
+      required:
+        - correlation_id
+        - source
+        - observed_at
+        - missing_fields
+        - completeness
+      properties:
+        source:
+          type: string
+          enum: [audit-reconstruction]
+          description: |
+            Provenance marker: this row is an audit-reconstruction, not a live CR read.
+        observed_at:
+          type: string
+          format: date-time
+          description: Time of reconstruction (server clock, UTC).
+        correlation_id:
+          type: string
+          description: Remediation lifecycle correlation key (RemediationRequest name).
+        execution_name:
+          type: string
+          description: Name of the WorkflowExecution CRD. Absent only when no WFE event carried it (see missing_fields).
+        namespace:
+          type: string
+          description: Kubernetes namespace of the WorkflowExecution.
+        cluster_id:
+          type: string
+          description: Cluster provenance of the execution events (fleet scope, Issue #1802).
+        workflow_id:
+          type: string
+          description: Selected workflow identifier (from workflowexecution.selection/execution events).
+        workflow_version:
+          type: string
+          description: Selected workflow version.
+        workflow_name:
+          type: string
+          description: Catalog-authoritative workflow name when recorded.
+        target_resource:
+          type: string
+          description: Target resource identity carried by the WFE/RO events.
+        latest_phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: Latest WorkflowExecution phase, verbatim CRD vocabulary (six-value enum).
+        phase_history:
+          type: array
+          description: Reconstructed phase trajectory, in event order.
+          items:
+            $ref: '#/components/schemas/ExecutionHistoryPhaseEntry'
+        created_at:
+          type: string
+          format: date-time
+          description: Recorded WorkflowExecution CR creation time.
+        started_at:
+          type: string
+          format: date-time
+          description: Recorded execution start time.
+        completed_at:
+          type: string
+          format: date-time
+          description: Recorded terminal time (workflow.completed or workflow.failed).
+        duration:
+          type: string
+          description: Recorded human-readable execution duration, verbatim.
+        failure:
+          $ref: '#/components/schemas/ExecutionHistoryFailure'
+        verification:
+          $ref: '#/components/schemas/ExecutionHistoryVerification'
+        missing_fields:
+          type: array
+          description: |
+            Per-dimension capture-status markers: dimensions not
+            reconstructable from the events present. Absent-by-design
+            dimensions (e.g. current_spec_hash requires a live assessment)
+            are always listed here and never degrade completeness.
+          items:
+            $ref: '#/components/schemas/ExecutionHistoryMissingField'
+        completeness:
+          type: string
+          enum: [complete, partial]
+          description: |
+            complete = every recordable dimension was reconstructed from the
+            events present. partial = at least one recordable dimension is
+            missing (listed in missing_fields) or the row carries an error.
+        error:
+          $ref: '#/components/schemas/ExecutionHistoryRowError'
+    ExecutionHistoryPhaseEntry:
+      type: object
+      additionalProperties: false
+      description: One entry in the reconstructed phase trajectory.
+      required:
+        - phase
+        - timestamp
+      properties:
+        phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: Phase entered, verbatim CRD vocabulary.
+        previous_phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: Phase transitioned from, when recorded (phase.transitioned events).
+        timestamp:
+          type: string
+          format: date-time
+          description: Event timestamp of the phase record.
+    ExecutionHistoryFailure:
+      type: object
+      additionalProperties: false
+      description: |
+        Failure classification reconstructed from the workflow.failed event,
+        carried verbatim from the CRD FailureDetails vocabulary (AU-3).
+      properties:
+        reason:
+          type: string
+          enum: [OOMKilled, DeadlineExceeded, Forbidden, ImagePullBackOff, ConfigurationError, ResourceExhausted, TaskFailed, UnsupportedEngine, Deduplicated, Unknown]
+          description: Categorized failure reason, verbatim enum.
+        failed_task_name:
+          type: string
+          description: Name of the failed TaskRun when identified.
+        failed_step_name:
+          type: string
+          description: Name of the failed step within the failed TaskRun when identified (Issue #2833).
+        was_execution_failure:
+          type: boolean
+          description: |
+            true = the workflow ran and failed; false = pre-execution
+            failure. A recorded false is real data, not an unknown.
+        failure_message:
+          type: string
+          description: Recorded detailed failure message.
+    ExecutionHistoryVerification:
+      type: object
+      additionalProperties: false
+      description: |
+        Verification dimensions reconstructed from EffectivenessAssessment
+        and RemediationOrchestrator audit events. Absent dimensions are
+        listed on the row's missing_fields, never fabricated.
+      properties:
+        ea_phase:
+          type: string
+          enum: [Pending, WaitingForPropagation, Stabilizing, Assessing, Cancelling, Completed, Failed, Cancelled]
+          description: Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue #2833).
+        assessment_reason:
+          type: string
+          description: Assessment completion reason, verbatim CRD enum (e.g. full, cancelled, spec_drift, timeout).
+        assessment_completed_at:
+          type: string
+          format: date-time
+          description: Recorded assessment completion time.
+        validity_deadline:
+          type: string
+          format: date-time
+          description: Recorded validity deadline (the recorded CR value, from assessment.scheduled).
+        component_assessments:
+          type: array
+          description: Recorded per-component assessment pairs (health/alert/metrics).
+          items:
+            $ref: '#/components/schemas/ExecutionHistoryComponentAssessment'
+        hash:
+          $ref: '#/components/schemas/ExecutionHistoryHashComparison'
+        rr_application:
+          $ref: '#/components/schemas/ExecutionHistoryRRApplication'
+        signal:
+          $ref: '#/components/schemas/ExecutionHistorySignal'
+    ExecutionHistoryComponentAssessment:
+      type: object
+      additionalProperties: false
+      description: One recorded component assessment pair from an effectiveness.*.assessed event.
+      required:
+        - component
+      properties:
+        component:
+          type: string
+          enum: [health, alert, metrics]
+          description: Assessment component, verbatim.
+        assessed:
+          type: boolean
+          description: Whether the component was assessed.
+        score:
+          type: number
+          format: double
+          nullable: true
+          description: Component score (0.0-1.0); null when the component was assessed but not scored.
+    ExecutionHistoryHashComparison:
+      type: object
+      additionalProperties: false
+      description: Hash-computation evidence from effectiveness.hash.computed.
+      properties:
+        pre_remediation_spec_hash:
+          type: string
+          description: Recorded pre-remediation spec hash ("sha256:<hex>").
+        post_remediation_spec_hash:
+          type: string
+          description: Recorded post-remediation spec hash ("sha256:<hex>").
+        hash_match:
+          type: boolean
+          description: Recorded pre/post hash match flag.
+    ExecutionHistoryRRApplication:
+      type: object
+      additionalProperties: false
+      description: RemediationRequest application-state evidence from orchestrator.lifecycle.* events.
+      properties:
+        overall_phase:
+          type: string
+          description: Latest RR overall phase from the orchestrator lifecycle transition chain, verbatim.
+        crd_outcome:
+          type: string
+          description: |
+            RR CRD-level outcome from lifecycle completion/verification
+            events, verbatim (e.g. Remediated, Inconclusive, VerificationTimedOut,
+            ManualReviewRequired).
+    ExecutionHistorySignal:
+      type: object
+      additionalProperties: false
+      description: Signal-state evidence from the alert component assessment events.
+      properties:
+        name:
+          type: string
+          description: Recorded name of the original triggering signal (assessment.completed).
+        alert_resolved:
+          type: boolean
+          description: Recorded AlertManager resolution flag (alert component).
+        active_count:
+          type: integer
+          format: int32
+          description: Recorded count of matching active alerts (alert component).
+    ExecutionHistoryMissingField:
+      type: object
+      additionalProperties: false
+      description: |
+        Per-dimension marker: a dimension that could not be reconstructed
+        from the audit events present, and the honest reason why.
+        ABSENT-BY-DESIGN markers (current_spec_hash requires live
+        assessment; signal_target when no event carries it) never make a row
+        fail and never degrade completeness.
+      required:
+        - dimension
+        - reason
+      properties:
+        dimension:
+          type: string
+          description: Dimension name (e.g. current_spec_hash, signal_target, ea_phase, hash, rr_application).
+        reason:
+          type: string
+          description: Honest reason the dimension is absent (e.g. "requires live assessment", "no audit event carries it", "no effectiveness audit event recorded").
+    ExecutionHistoryRowError:
+      type: object
+      additionalProperties: false
+      description: |
+        Explicit per-row error state for a contradictory (malformed) event
+        chain. The row fails closed: derived dimensions are withheld and
+        completeness is partial.
+      required:
+        - code
+        - detail
+      properties:
+        code:
+          type: string
+          enum: [contradictory-events]
+          description: Stable machine-readable failure code.
+        detail:
+          type: string
+          description: Human-readable description of the contradiction.
 
     RemediationHistoryEntry:
       type: object

@@ -1,0 +1,484 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Unit tests for the audit-sourced execution-history projection mapper
+// (Issue #2833 Milestone B).
+//
+// Business Requirements:
+//   - BR-AUDIT-005 v2.0: audit-sourced reconstruction (SOC2 CC7.2
+//     reconstruction completeness; FedRAMP AU-3 record content; AU-11
+//     window honesty is exercised at the handler/IT tier).
+//
+// Test Plan scenario matrix (UT-DS-2833-*):
+//
+//	UT-DS-2833-001 complete lifecycle happy path (all dimensions derived) [CRITICAL]
+//	UT-DS-2833-002 failed execution failure classification carried verbatim [CRITICAL]
+//	UT-DS-2833-003 contradictory terminal events fail the row closed [CRITICAL]
+//	UT-DS-2833-004 phase-trajectory discontinuity fails the row closed [CRITICAL]
+//	UT-DS-2833-005 in-flight execution with no verification events -> honest partial row
+//	UT-DS-2833-006 absent-by-design markers never fabricate values; assessed=false carries no score
+//	UT-DS-2833-007 one correlation with two executions produces two independent rows
+//	UT-DS-2833-008 correlation with no WFE events yields one honest marker row
+package reconstruction_test
+
+import (
+	"time"
+
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/reconstruction"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+)
+
+var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mapper (#2833 Milestone B)", func() {
+	var (
+		observedAt    time.Time
+		baseTimestamp time.Time
+	)
+
+	BeforeEach(func() {
+		observedAt = time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		baseTimestamp = time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	})
+
+	// missingField returns the marker for dimension, or ok=false when absent.
+	missingField := func(row ogenclient.ExecutionHistoryProjection, dimension string) (ogenclient.ExecutionHistoryMissingField, bool) {
+		for _, mf := range row.MissingFields {
+			if mf.Dimension == dimension {
+				return mf, true
+			}
+		}
+		return ogenclient.ExecutionHistoryMissingField{}, false
+	}
+
+	// wfeEvent builds a chain event carrying a WorkflowExecution payload.
+	wfeEvent := func(eventType string, ts time.Time, payload ogenclient.WorkflowExecutionAuditPayload) reconstruction.ExecutionChainEvent {
+		return reconstruction.ExecutionChainEvent{
+			EventType: eventType,
+			Timestamp: ts,
+			Namespace: "prod",
+			ClusterID: "cluster-us-east-1",
+			WFE:       &payload,
+		}
+	}
+
+	selectionCompleted := func(ts time.Time) reconstruction.ExecutionChainEvent {
+		return wfeEvent("workflowexecution.selection.completed", ts, ogenclient.WorkflowExecutionAuditPayload{
+			WorkflowID:      "restart-deployment",
+			WorkflowVersion: "v1.0.0",
+			WorkflowName:    ogenclient.NewOptString("Restart Deployment"),
+			TargetResource:  "prod/Deployment/payment-api",
+		})
+	}
+
+	executionStarted := func(ts time.Time, name string, phase ogenclient.WorkflowExecutionAuditPayloadPhase) reconstruction.ExecutionChainEvent {
+		return wfeEvent("workflowexecution.execution.started", ts, ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: name,
+			Phase:         phase,
+			StartedAt:     ogenclient.NewOptDateTime(ts),
+			CreatedAt:     ogenclient.NewOptDateTime(ts.Add(-time.Minute)),
+		})
+	}
+
+	phaseTransitioned := func(ts time.Time, name string, from, to ogenclient.WorkflowExecutionAuditPayloadPhase) reconstruction.ExecutionChainEvent {
+		return wfeEvent("workflowexecution.phase.transitioned", ts, ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: name,
+			Phase:         to,
+			PreviousPhase: ogenclient.NewOptWorkflowExecutionAuditPayloadPreviousPhase(
+				ogenclient.WorkflowExecutionAuditPayloadPreviousPhase(from)),
+		})
+	}
+
+	workflowCompleted := func(ts time.Time, name string) reconstruction.ExecutionChainEvent {
+		return wfeEvent("workflowexecution.workflow.completed", ts, ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: name,
+			Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
+			CompletedAt:   ogenclient.NewOptDateTime(ts),
+			Duration:      ogenclient.NewOptString("2m30s"),
+		})
+	}
+
+	workflowFailed := func(ts time.Time, name string) reconstruction.ExecutionChainEvent {
+		p := ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName:  name,
+			Phase:          ogenclient.WorkflowExecutionAuditPayloadPhaseFailed,
+			CompletedAt:    ogenclient.NewOptDateTime(ts),
+			FailedTaskName: ogenclient.NewOptString("restart-task"),
+			FailedStepName: ogenclient.NewOptString("kubectl-apply"),
+			FailureMessage: ogenclient.NewOptString("step failed"),
+		}
+		p.FailureReason = ogenclient.NewOptWorkflowExecutionAuditPayloadFailureReason(
+			ogenclient.WorkflowExecutionAuditPayloadFailureReasonTaskFailed)
+		// Recorded false = pre-execution failure; a recorded classification,
+		// not an unknown (#2833 DD-CONTRACT-001 v1.3).
+		p.WasExecutionFailure = ogenclient.NewOptBool(false)
+		return wfeEvent("workflowexecution.workflow.failed", ts, p)
+	}
+
+	roEvent := func(eventType string, ts time.Time, mutate func(*ogenclient.RemediationOrchestratorAuditPayload)) reconstruction.ExecutionChainEvent {
+		p := ogenclient.RemediationOrchestratorAuditPayload{RrName: "rr-test-123", Namespace: "prod"}
+		if mutate != nil {
+			mutate(&p)
+		}
+		return reconstruction.ExecutionChainEvent{EventType: eventType, Timestamp: ts, RO: &p}
+	}
+
+	emEvent := func(eventType string, ts time.Time, mutate func(*ogenclient.EffectivenessAssessmentAuditPayload)) reconstruction.ExecutionChainEvent {
+		p := ogenclient.EffectivenessAssessmentAuditPayload{CorrelationID: "rr-test-123", Namespace: "prod"}
+		if mutate != nil {
+			mutate(&p)
+		}
+		return reconstruction.ExecutionChainEvent{EventType: eventType, Timestamp: ts, EM: &p}
+	}
+
+	It("UT-DS-2833-001 [BR-AUDIT-005, CC7.2, AU-3]: complete lifecycle reconstructs every recordable dimension with honest provenance", func() {
+		const execName = "wfe-restart-001"
+		events := []reconstruction.ExecutionChainEvent{
+			roEvent("remediation.workflow_created", baseTimestamp, func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.TargetResource = ogenclient.NewOptString("prod/Deployment/payment-api")
+			}),
+			selectionCompleted(baseTimestamp.Add(time.Minute)),
+			executionStarted(baseTimestamp.Add(2*time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(baseTimestamp.Add(3*time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+			// Cancelling -> back to Running is a legal cancel-abort; keep the
+			// chain realistic and terminate via Completed after a further transition.
+			func() reconstruction.ExecutionChainEvent {
+				ev := phaseTransitioned(baseTimestamp.Add(4*time.Minute), execName,
+					ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning)
+				return ev
+			}(),
+			roEvent("orchestrator.lifecycle.transitioned", baseTimestamp.Add(5*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.ToPhase = ogenclient.NewOptString("Verifying")
+			}),
+			emEvent("effectiveness.assessment.scheduled", baseTimestamp.Add(6*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.ValidityDeadline = ogenclient.NewOptDateTime(baseTimestamp.Add(2 * time.Hour))
+			}),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(7*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+			emEvent("effectiveness.alert.assessed", baseTimestamp.Add(8*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.8)
+				p.AlertResolution = ogenclient.NewOptEffectivenessAssessmentAuditPayloadAlertResolution(
+					ogenclient.EffectivenessAssessmentAuditPayloadAlertResolution{
+						AlertResolved: ogenclient.NewOptBool(true),
+						ActiveCount:   ogenclient.NewOptInt32(0),
+					})
+			}),
+			emEvent("effectiveness.metrics.assessed", baseTimestamp.Add(9*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.7)
+			}),
+			emEvent("effectiveness.hash.computed", baseTimestamp.Add(10*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.PreRemediationSpecHash = ogenclient.NewOptString("sha256:pre")
+				p.PostRemediationSpecHash = ogenclient.NewOptString("sha256:post")
+				p.HashMatch = ogenclient.NewOptBool(false)
+			}),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(11*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(12*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+			}),
+			roEvent("orchestrator.lifecycle.verification_completed", baseTimestamp.Add(13*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.CrdOutcome = ogenclient.NewOptString("Remediated")
+			}),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(14*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("full")
+				p.SignalName = ogenclient.NewOptString("HighCPUUsage")
+				p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(14 * time.Minute))
+			}),
+			workflowCompleted(baseTimestamp.Add(15*time.Minute), execName),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("Provenance: audit-reconstruction at reconstruction time (CC7.2)")
+		Expect(row.Source).To(Equal(ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction))
+		Expect(row.ObservedAt).To(Equal(observedAt))
+		Expect(row.CorrelationID).To(Equal("rr-test-123"))
+
+		By("Execution identity (AU-3)")
+		Expect(row.ExecutionName).To(Equal(ogenclient.NewOptString(execName)))
+		Expect(row.Namespace).To(Equal(ogenclient.NewOptString("prod")))
+		Expect(row.ClusterID).To(Equal(ogenclient.NewOptString("cluster-us-east-1")))
+		Expect(row.WorkflowID).To(Equal(ogenclient.NewOptString("restart-deployment")))
+		Expect(row.WorkflowVersion).To(Equal(ogenclient.NewOptString("v1.0.0")))
+		Expect(row.WorkflowName.Value).To(Equal("Restart Deployment"))
+		Expect(row.TargetResource).To(Equal(ogenclient.NewOptString("prod/Deployment/payment-api")))
+
+		By("Phase trajectory, latest phase verbatim CRD vocabulary")
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseCompleted))
+		Expect(row.PhaseHistory).To(HaveLen(4))
+		Expect(row.PhaseHistory[0].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseRunning))
+		Expect(row.PhaseHistory[1].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCancelling))
+		Expect(row.PhaseHistory[1].PreviousPhase.Value).To(Equal(
+			ogenclient.ExecutionHistoryPhaseEntryPreviousPhaseRunning))
+		Expect(row.PhaseHistory[3].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCompleted))
+
+		By("Recorded timing fields")
+		Expect(row.CreatedAt.IsSet()).To(BeTrue())
+		Expect(row.StartedAt.IsSet()).To(BeTrue())
+		Expect(row.CompletedAt.IsSet()).To(BeTrue())
+		Expect(row.Duration.Value).To(Equal("2m30s"))
+
+		By("Verification dimensions reconstructed from EM/RO events")
+		Expect(row.Verification.IsSet()).To(BeTrue())
+		v := row.Verification.Value
+		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
+		Expect(v.AssessmentReason.Value).To(Equal("full"))
+		Expect(v.AssessmentCompletedAt.IsSet()).To(BeTrue())
+		Expect(v.ValidityDeadline.IsSet()).To(BeTrue())
+		Expect(v.ComponentAssessments).To(HaveLen(3))
+		for _, ca := range v.ComponentAssessments {
+			switch ca.Component {
+			case ogenclient.ExecutionHistoryComponentAssessmentComponentHealth:
+				Expect(ca.Assessed.Value).To(BeTrue())
+				Expect(ca.Score.Value).To(Equal(0.9))
+			case ogenclient.ExecutionHistoryComponentAssessmentComponentAlert:
+				Expect(ca.Score.Value).To(Equal(0.8))
+			case ogenclient.ExecutionHistoryComponentAssessmentComponentMetrics:
+				Expect(ca.Score.Value).To(Equal(0.7))
+			}
+		}
+		Expect(v.Hash.Value.PreRemediationSpecHash.Value).To(Equal("sha256:pre"))
+		Expect(v.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post"))
+		Expect(v.Hash.Value.HashMatch.Value).To(BeFalse())
+		Expect(v.RrApplication.Value.OverallPhase.Value).To(Equal("Verifying"))
+		Expect(v.RrApplication.Value.CrdOutcome.Value).To(Equal("Remediated"))
+		Expect(v.Signal.Value.Name.Value).To(Equal("HighCPUUsage"))
+		Expect(v.Signal.Value.AlertResolved.Value).To(BeTrue())
+		Expect(v.Signal.Value.ActiveCount.Value).To(Equal(int32(0)))
+
+		By("Absent-by-design markers present with honest reasons, never fabricated values")
+		mf, ok := missingField(row, "current_spec_hash")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(Equal("requires live assessment"))
+		mf, ok = missingField(row, "signal_target")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(Equal("no audit event carries it"))
+
+		By("Completeness: complete — absent-by-design markers do not degrade it")
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessComplete))
+		Expect(row.Error.IsSet()).To(BeFalse())
+	})
+
+	It("UT-DS-2833-002 [BR-AUDIT-005, AU-3]: failed execution carries failure classification verbatim", func() {
+		const execName = "wfe-fail-001"
+		events := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowFailed(baseTimestamp.Add(2*time.Minute), execName),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseFailed))
+		Expect(row.Failure.IsSet()).To(BeTrue())
+		f := row.Failure.Value
+		Expect(f.Reason.Value).To(Equal(ogenclient.ExecutionHistoryFailureReasonTaskFailed))
+		Expect(f.FailedTaskName.Value).To(Equal("restart-task"))
+		Expect(f.FailedStepName.Value).To(Equal("kubectl-apply"))
+		Expect(f.FailureMessage.Value).To(Equal("step failed"))
+
+		By("was_execution_failure=false is a recorded classification, not an unknown")
+		Expect(f.WasExecutionFailure.IsSet()).To(BeTrue())
+		Expect(f.WasExecutionFailure.Value).To(BeFalse())
+
+		By("No verification events: honest markers, partial completeness, no fabricated values")
+		Expect(row.Verification.IsSet()).To(BeFalse())
+		for _, dim := range []string{"ea_phase", "assessment_reason", "validity_deadline", "hash", "component_assessments", "rr_application", "signal"} {
+			_, ok := missingField(row, dim)
+			Expect(ok).To(BeTrue(), "expected missing_fields marker for %s", dim)
+		}
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-DS-2833-003 [BR-AUDIT-005, CC7.2]: contradictory terminal events fail the row closed", func() {
+		const execName = "wfe-contradiction-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(time.Minute), execName),
+			workflowFailed(baseTimestamp.Add(2*time.Minute), execName),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("Explicit per-row error state, fail closed")
+		Expect(row.Error.IsSet()).To(BeTrue())
+		Expect(row.Error.Value.Code).To(Equal(ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+		Expect(row.Error.Value.Detail).NotTo(BeEmpty())
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("Derived state is withheld, not guessed")
+		Expect(row.LatestPhase.IsSet()).To(BeFalse())
+		Expect(row.PhaseHistory).To(BeEmpty())
+		Expect(row.Failure.IsSet()).To(BeFalse())
+		Expect(row.Verification.IsSet()).To(BeFalse())
+	})
+
+	It("UT-DS-2833-004 [BR-AUDIT-005, CC7.2]: phase-trajectory discontinuity fails the row closed", func() {
+		const execName = "wfe-discontinuity-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// Recorded transition FROM Pending, but the known latest phase is
+			// Running — a contradictory (malformed) chain.
+			phaseTransitioned(baseTimestamp.Add(time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhasePending, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.Error.IsSet()).To(BeTrue())
+		Expect(row.Error.Value.Code).To(Equal(ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+		Expect(row.LatestPhase.IsSet()).To(BeFalse())
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-DS-2833-005 [BR-AUDIT-005]: in-flight execution stays honest — Running phase, no fabricated terminal or verification data", func() {
+		const execName = "wfe-inflight-001"
+		events := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			phaseTransitioned(baseTimestamp.Add(2*time.Minute), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhasePending, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
+		Expect(row.PhaseHistory).To(HaveLen(2))
+		Expect(row.CompletedAt.IsSet()).To(BeFalse())
+		Expect(row.Duration.IsSet()).To(BeFalse())
+		Expect(row.Failure.IsSet()).To(BeFalse(), "absence of a terminal event is not a failure")
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-DS-2833-006 [BR-AUDIT-005, AU-3]: absent-by-design markers never fabricate values; an unscored component carries no score", func() {
+		const execName = "wfe-unscored-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(time.Minute), execName),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+			// Alert assessed but NOT scored: assessed=false with no score is
+			// recorded data; the mapper must not invent a score.
+			emEvent("effectiveness.alert.assessed", baseTimestamp.Add(3*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(false)
+			}),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+		Expect(row.Verification.IsSet()).To(BeTrue())
+		byComponent := map[ogenclient.ExecutionHistoryComponentAssessmentComponent]ogenclient.ExecutionHistoryComponentAssessment{}
+		for _, ca := range row.Verification.Value.ComponentAssessments {
+			byComponent[ca.Component] = ca
+		}
+		alert, ok := byComponent[ogenclient.ExecutionHistoryComponentAssessmentComponentAlert]
+		Expect(ok).To(BeTrue(), "alert component assessment must be carried even when unscored")
+		Expect(alert.Assessed.Value).To(BeFalse())
+		Expect(alert.Score.IsSet()).To(BeFalse(), "no score may be fabricated for an unscored component")
+	})
+
+	It("UT-DS-2833-007 [BR-AUDIT-005, CC7.2]: one correlation with two executions produces two independent rows sharing lifecycle verification dims", func() {
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, "wfe-retry-000", ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowFailed(baseTimestamp.Add(time.Minute), "wfe-retry-000"),
+			executionStarted(baseTimestamp.Add(2*time.Minute), "wfe-retry-001", ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(3*time.Minute), "wfe-retry-001"),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("full")
+			}),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(2))
+
+		byName := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			byName[row.ExecutionName.Value] = row
+		}
+		first, ok := byName["wfe-retry-000"]
+		Expect(ok).To(BeTrue())
+		second, ok := byName["wfe-retry-001"]
+		Expect(ok).To(BeTrue())
+
+		Expect(first.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseFailed))
+		Expect(second.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseCompleted))
+
+		By("Correlation-level verification dims are shared by both rows")
+		for _, row := range rows {
+			Expect(row.Verification.IsSet()).To(BeTrue())
+			Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("full"))
+		}
+
+		By("One contradictory execution does not fail its sibling")
+		third := executionStarted(baseTimestamp.Add(5*time.Minute), "wfe-retry-002", ogenclient.WorkflowExecutionAuditPayloadPhaseRunning)
+		bad := workflowCompleted(baseTimestamp.Add(6*time.Minute), "wfe-retry-002")
+		worse := workflowFailed(baseTimestamp.Add(7*time.Minute), "wfe-retry-002")
+		rows2 := reconstruction.BuildExecutionHistoryRows("rr-test-123", append(append([]reconstruction.ExecutionChainEvent{}, events...),
+			third, bad, worse), observedAt)
+		Expect(rows2).To(HaveLen(3))
+		errorRows := 0
+		for _, row := range rows2 {
+			if row.Error.IsSet() {
+				errorRows++
+			}
+		}
+		Expect(errorRows).To(Equal(1), "only the contradictory execution fails closed")
+	})
+
+	It("UT-DS-2833-008 [BR-AUDIT-005, CC7.2]: correlation with no WFE events yields one honest marker row", func() {
+		events := []reconstruction.ExecutionChainEvent{
+			roEvent("remediation.workflow_created", baseTimestamp, nil),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("cancelled")
+			}),
+		}
+
+		rows := reconstruction.BuildExecutionHistoryRows("rr-test-123", events, observedAt)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		Expect(row.ExecutionName.IsSet()).To(BeFalse())
+		_, ok := missingField(row, "execution_name")
+		Expect(ok).To(BeTrue(), "no WFE event carried the execution identity — must be marked, not dropped")
+		Expect(row.Verification.IsSet()).To(BeTrue())
+		Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("cancelled"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+})

@@ -1,0 +1,763 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Audit-sourced execution-history projection mapper (Issue #2833 Milestone B).
+//
+// Business Requirement: BR-AUDIT-005 v2.0 — reconstruction from audit traces.
+// SOC2 CC7.2 (reconstruction completeness), FedRAMP AU-3 (record content).
+//
+// Derive, never fabricate: every dimension absent from the audit events
+// present lands in the row's missing_fields with an honest reason, never as
+// a zero value. Absent-by-design dimensions (current_spec_hash requires a
+// live assessment; signal_target when no event carries it) are always
+// marked and never degrade completeness. A contradictory event chain fails
+// the row closed with an explicit per-row error state.
+package reconstruction
+
+import (
+	"sort"
+	"time"
+
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+)
+
+// Audit event types consumed by the execution-history projection. Shared by
+// the mapper and the query so the closed event set stays in one place.
+const (
+	evtWFSelectionCompleted = "workflowexecution.selection.completed"
+	evtWFExecutionStarted   = "workflowexecution.execution.started"
+	evtWFStarted            = "workflowexecution.workflow.started"
+	evtWFPhaseTransitioned  = "workflowexecution.phase.transitioned"
+	evtWFCompleted          = "workflowexecution.workflow.completed"
+	evtWFFailed             = "workflowexecution.workflow.failed"
+
+	evtROWorkflowCreated          = "remediation.workflow_created"
+	evtROLifecycleTransitioned    = "orchestrator.lifecycle.transitioned"
+	evtROLifecycleCompleted       = "orchestrator.lifecycle.completed"
+	evtROLifecycleFailed          = "orchestrator.lifecycle.failed"
+	evtROLifecycleVerifyCompleted = "orchestrator.lifecycle.verification_completed"
+	evtROLifecycleVerifyTimedOut  = "orchestrator.lifecycle.verification_timed_out"
+	evtEMHealthAssessed           = "effectiveness.health.assessed"
+	evtEMAlertAssessed            = "effectiveness.alert.assessed"
+	evtEMMetricsAssessed          = "effectiveness.metrics.assessed"
+	evtEMHashComputed             = "effectiveness.hash.computed"
+	evtEMAssessmentScheduled      = "effectiveness.assessment.scheduled"
+	evtEMAssessmentCompleted      = "effectiveness.assessment.completed"
+	evtEMPhaseTransitioned        = "effectiveness.phase.transitioned"
+)
+
+// Absent-by-design dimension markers (ratified per-dimension-marker policy,
+// #2833): they are always listed in missing_fields but never degrade
+// completeness and are never fabricated with zero values.
+const (
+	missingDimCurrentSpecHash = "current_spec_hash"
+	reasonRequiresLive        = "requires live assessment"
+	missingDimSignalTarget    = "signal_target"
+	reasonNoEventCarriesIt    = "no audit event carries it"
+)
+
+// Missing-dimension markers for recordable dimensions; each of these makes
+// the row partial when absent.
+const (
+	missingDimExecutionName = "execution_name"
+	missingDimPhaseTraj     = "phase_trajectory"
+	missingDimFailure       = "failure"
+	missingDimEAPhase       = "ea_phase"
+	missingDimAssessment    = "assessment_reason"
+	missingDimAssessmentAt  = "assessment_completed_at"
+	missingDimDeadline      = "validity_deadline"
+	missingDimComponents    = "component_assessments"
+	missingDimHash          = "hash"
+	missingDimRRApplication = "rr_application"
+	missingDimSignal        = "signal"
+
+	reasonNoWFEStarted = "no workflowexecution.execution.started event recorded"
+	reasonNoEMEvent    = "no effectiveness audit event recorded"
+	reasonNoLifecycle  = "no orchestrator lifecycle event recorded"
+)
+
+// ExecutionChainEvent is one audit event relevant to execution-history
+// reconstruction, already decoded into its typed payload family. Exactly one
+// of WFE/RO/EM is non-nil, selected by the event family of EventType.
+type ExecutionChainEvent struct {
+	EventType string
+	Timestamp time.Time
+	Namespace string
+	ClusterID string
+	WFE       *ogenclient.WorkflowExecutionAuditPayload
+	RO        *ogenclient.RemediationOrchestratorAuditPayload
+	EM        *ogenclient.EffectivenessAssessmentAuditPayload
+}
+
+// BuildExecutionHistoryRows reconstructs sanitized execution-history
+// projection rows for one remediation lifecycle (correlation) from its audit
+// events. Events are processed in timestamp order; WFE events are grouped by
+// execution_name, and correlation-level RO/EM evidence (verification
+// dimensions) is shared by every row of the correlation. A correlation with
+// no WFE events still yields one honest marker row.
+//
+// The returned rows are ordered newest-execution-first (by the first event
+// timestamp of each execution, descending) so the caller can paginate with a
+// stable order.
+func BuildExecutionHistoryRows(correlationID string, events []ExecutionChainEvent, observedAt time.Time) []ogenclient.ExecutionHistoryProjection {
+	ordered := make([]ExecutionChainEvent, len(events))
+	copy(ordered, events)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		return ordered[i].Timestamp.Before(ordered[j].Timestamp)
+	})
+
+	lifecycle := buildLifecycleEvidence(ordered)
+
+	groups, identityEvents := groupExecutionEvents(ordered)
+	if len(groups) == 0 {
+		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt)
+		applySelectionIdentity(&row, identityEvents)
+		return []ogenclient.ExecutionHistoryProjection{row}
+	}
+
+	rows := make([]ogenclient.ExecutionHistoryProjection, 0, len(groups))
+	for _, group := range groups {
+		rows = append(rows, buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt))
+	}
+
+	sortRowsNewestFirst(rows, groups)
+	return rows
+}
+
+// lifeEvidence holds correlation-level verification evidence reconstructed
+// from RO and EM events. Every field may be unset; the row assembler turns
+// unset fields into missing_fields markers. Decomposed into focused
+// sub-structs per the god-struct split of the Go anti-pattern checklist
+// (GO-ANTIPATTERN-AUDIT Wave 7, #2833).
+type lifeEvidence struct {
+	rr         rrApplicationEvidence
+	ea         eaLifecycleEvidence
+	components map[string]ogenclient.ExecutionHistoryComponentAssessment
+	hash       hashEvidence
+	signal     signalEvidence
+}
+
+// rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
+type rrApplicationEvidence struct {
+	overallPhase string
+	crdOutcome   string
+}
+
+// eaLifecycleEvidence is the EffectivenessAssessment lifecycle evidence.
+type eaLifecycleEvidence struct {
+	phase         string
+	completionAt  time.Time
+	completionSet bool
+	completionRsn string
+	validityUntil time.Time
+	validitySet   bool
+}
+
+// hashEvidence is the effectiveness.hash.computed recorded state.
+type hashEvidence struct {
+	pre      string
+	post     string
+	matchSet bool
+	match    bool
+}
+
+// signalEvidence is the recorded signal/alert resolution state.
+type signalEvidence struct {
+	name        string
+	alertResolv bool
+	alertResSet bool
+	activeCount int32
+	activeSet   bool
+}
+
+func newLifeEvidence() *lifeEvidence {
+	return &lifeEvidence{components: make(map[string]ogenclient.ExecutionHistoryComponentAssessment, 3)}
+}
+
+// buildLifecycleEvidence folds all RO/EM events of the correlation (in order)
+// into the shared verification evidence. Later events win for scalar dims.
+func buildLifecycleEvidence(events []ExecutionChainEvent) *lifeEvidence {
+	ev := newLifeEvidence()
+
+	for _, event := range events {
+		switch {
+		case event.RO != nil:
+			applyROEvent(ev, event.RO, event.EventType)
+		case event.EM != nil:
+			applyEMEvent(ev, event.EM, event.EventType)
+		}
+	}
+	return ev
+}
+
+func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPayload, eventType string) {
+	switch eventType {
+	case evtROLifecycleTransitioned:
+		if p.ToPhase.IsSet() {
+			ev.rr.overallPhase = p.ToPhase.Value
+		}
+	case evtROLifecycleCompleted, evtROLifecycleFailed, evtROLifecycleVerifyCompleted, evtROLifecycleVerifyTimedOut:
+		if p.CrdOutcome.IsSet() {
+			ev.rr.crdOutcome = p.CrdOutcome.Value
+		}
+	}
+}
+
+func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) {
+	switch eventType {
+	case evtEMPhaseTransitioned:
+		if p.Phase.IsSet() {
+			ev.ea.phase = string(p.Phase.Value)
+		}
+	case evtEMAssessmentCompleted:
+		applyAssessmentCompleted(ev, p)
+	case evtEMAssessmentScheduled:
+		if p.ValidityDeadline.IsSet() {
+			ev.ea.validityUntil = p.ValidityDeadline.Value
+			ev.ea.validitySet = true
+		}
+	case evtEMHashComputed:
+		ev.hash = foldHashEvent(ev.hash, p)
+	case evtEMHealthAssessed, evtEMAlertAssessed, evtEMMetricsAssessed:
+		foldComponentEvent(ev, p, eventType)
+	}
+}
+
+func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) {
+	if p.Reason.IsSet() {
+		ev.ea.completionRsn = p.Reason.Value
+	}
+	if p.CompletedAt.IsSet() {
+		ev.ea.completionAt = p.CompletedAt.Value
+		ev.ea.completionSet = true
+	}
+	if p.SignalName.IsSet() {
+		ev.signal.name = p.SignalName.Value
+	}
+}
+
+// foldHashEvent folds one hash.computed payload into the hash evidence.
+func foldHashEvent(hash hashEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) hashEvidence {
+	if p.PreRemediationSpecHash.IsSet() {
+		hash.pre = p.PreRemediationSpecHash.Value
+	}
+	if p.PostRemediationSpecHash.IsSet() {
+		hash.post = p.PostRemediationSpecHash.Value
+	}
+	if p.HashMatch.IsSet() {
+		hash.match = p.HashMatch.Value
+		hash.matchSet = true
+	}
+	return hash
+}
+
+// foldComponentEvent folds one component-assessment payload into the
+// component map (latest wins per component) and the signal evidence (alert
+// component only).
+func foldComponentEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) {
+	ca := ogenclient.ExecutionHistoryComponentAssessment{
+		Component: ogenclient.ExecutionHistoryComponentAssessmentComponent(
+			EMComponentForEventType(eventType)),
+	}
+	if p.Assessed.IsSet() {
+		ca.Assessed = p.Assessed
+	}
+	if p.Score.IsSet() {
+		ca.Score = p.Score
+	}
+	ev.components[string(ca.Component)] = ca
+
+	if eventType != evtEMAlertAssessed || !p.AlertResolution.IsSet() {
+		return
+	}
+	res := p.AlertResolution.Value
+	if res.AlertResolved.IsSet() {
+		ev.signal.alertResolv = res.AlertResolved.Value
+		ev.signal.alertResSet = true
+	}
+	if res.ActiveCount.IsSet() {
+		ev.signal.activeCount = res.ActiveCount.Value
+		ev.signal.activeSet = true
+	}
+}
+
+// EMComponentForEventType maps an effectiveness component-assessment event
+// type to its verbatim component name (health, alert, metrics), or "".
+func EMComponentForEventType(eventType string) string {
+	switch eventType {
+	case evtEMHealthAssessed:
+		return "health"
+	case evtEMAlertAssessed:
+		return "alert"
+	case evtEMMetricsAssessed:
+		return "metrics"
+	}
+	return ""
+}
+
+// executionGroup is the set of WFE events belonging to one WorkflowExecution
+// (grouped by execution_name), plus the group's first event timestamp for
+// ordering.
+type executionGroup struct {
+	name         string
+	firstEventAt time.Time
+	events       []ExecutionChainEvent
+}
+
+// groupExecutionEvents partitions WFE family events by execution name,
+// preserving timestamp order inside each group, and returns the groups in
+// first-event order. WFE events WITHOUT an execution name (e.g.
+// workflowexecution.selection.completed) carry correlation-level workflow
+// identity instead; they are returned separately as identityEvents and never
+// form an execution group of their own.
+func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []ExecutionChainEvent) {
+	var order []string
+	var identityEvents []ExecutionChainEvent
+	groups := make(map[string]*executionGroup, 2)
+
+	for _, event := range events {
+		if event.WFE == nil {
+			continue
+		}
+		name := event.WFE.ExecutionName
+		if name == "" {
+			identityEvents = append(identityEvents, event)
+			continue
+		}
+		group, ok := groups[name]
+		if !ok {
+			group = &executionGroup{name: name, firstEventAt: event.Timestamp}
+			groups[name] = group
+			order = append(order, name)
+		}
+		group.events = append(group.events, event)
+	}
+
+	result := make([]executionGroup, 0, len(order))
+	for _, name := range order {
+		result = append(result, *groups[name])
+	}
+	return result, identityEvents
+}
+
+// buildMarkerOnlyRow produces the honest single row for a correlation that
+// has lifecycle evidence but no WorkflowExecution events at all: identity
+// dimensions are marked missing rather than fabricated (CC7.2).
+func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedAt time.Time) ogenclient.ExecutionHistoryProjection {
+	row := ogenclient.ExecutionHistoryProjection{
+		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
+		ObservedAt:    observedAt,
+		CorrelationID: correlationID,
+		MissingFields: []ogenclient.ExecutionHistoryMissingField{},
+		Completeness:  ogenclient.ExecutionHistoryProjectionCompletenessPartial,
+	}
+
+	missing := &row.MissingFields
+	addMissing(missing, missingDimExecutionName, reasonNoWFEStarted)
+	attachLifecycleEvidence(&row, lifecycle, missing, "")
+	appendAbsentByDesign(missing)
+	return row
+}
+
+// buildExecutionRow reconstructs one execution's trajectory and merges the
+// shared lifecycle evidence into a projection row. identityEvents is the
+// correlation-level WFE identity evidence (selection events without an
+// execution name) shared by every row of the correlation.
+func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time) ogenclient.ExecutionHistoryProjection {
+	row := ogenclient.ExecutionHistoryProjection{
+		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
+		ObservedAt:    observedAt,
+		CorrelationID: correlationID,
+		MissingFields: []ogenclient.ExecutionHistoryMissingField{},
+		Completeness:  ogenclient.ExecutionHistoryProjectionCompletenessComplete,
+	}
+	missing := &row.MissingFields
+
+	// Derive identity from all WFE events of the group; first recorded value
+	// wins (execution identity is created once and is immutable).
+	for _, event := range group.events {
+		p := event.WFE
+		if !row.ExecutionName.IsSet() && p.ExecutionName != "" {
+			row.ExecutionName = ogenclient.NewOptString(p.ExecutionName)
+		}
+		if !row.Namespace.IsSet() && event.Namespace != "" {
+			row.Namespace = ogenclient.NewOptString(event.Namespace)
+		}
+		if !row.ClusterID.IsSet() && event.ClusterID != "" {
+			row.ClusterID = ogenclient.NewOptString(event.ClusterID)
+		}
+		if !row.CreatedAt.IsSet() && p.CreatedAt.IsSet() {
+			row.CreatedAt = p.CreatedAt
+		}
+	}
+	applySelectionIdentity(&row, group.events)
+	applySelectionIdentity(&row, identityEvents)
+
+	// Reconstruct the phase trajectory; a contradictory chain fails the row
+	// closed before any state is published.
+	entries, contradiction := reconstructTrajectory(group.events)
+	if contradiction != "" {
+		failRowClosed(&row, group, entries, contradiction, lifecycle)
+		return row
+	}
+
+	if len(entries) > 0 {
+		row.LatestPhase = ogenclient.NewOptExecutionHistoryProjectionLatestPhase(
+			ogenclient.ExecutionHistoryProjectionLatestPhase(entries[len(entries)-1].Phase))
+	}
+	row.PhaseHistory = entries
+
+	applyTerminalEvidence(&row, group.events, missing)
+	attachLifecycleEvidence(&row, lifecycle, missing, "")
+	appendAbsentByDesign(missing)
+	return row
+}
+
+// failRowClosed publishes the explicit per-row error state for a
+// contradictory (malformed) chain. Derived state (trajectory, terminal
+// fields, failure) stays withheld; lifecycle evidence would be misleading
+// next to an unusable execution state, so it is withheld too and every
+// dimension is marked missing with the contradiction reason.
+func failRowClosed(row *ogenclient.ExecutionHistoryProjection, group executionGroup, entries []ogenclient.ExecutionHistoryPhaseEntry, contradiction string, lifecycle *lifeEvidence) {
+	_ = entries // trajectory intentionally withheld, not partially published
+	row.Error = ogenclient.NewOptExecutionHistoryRowError(ogenclient.ExecutionHistoryRowError{
+		Code:   ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents,
+		Detail: contradiction,
+	})
+	row.Completeness = ogenclient.ExecutionHistoryProjectionCompletenessPartial
+	missing := &row.MissingFields
+	addMissing(missing, missingDimPhaseTraj, contradiction)
+	addMissing(missing, missingDimFailure, contradiction)
+	attachLifecycleEvidence(row, lifecycle, missing, contradiction)
+	appendAbsentByDesign(missing)
+	_ = group
+}
+
+// applySelectionIdentity fills workflow identity and target resource from any
+// WFE event that carries them (selection.completed carries workflow identity
+// without execution identity; later events repeat the same immutable values).
+func applySelectionIdentity(row *ogenclient.ExecutionHistoryProjection, events []ExecutionChainEvent) {
+	for _, event := range events {
+		p := event.WFE
+		if !row.WorkflowID.IsSet() && p.WorkflowID != "" {
+			row.WorkflowID = ogenclient.NewOptString(p.WorkflowID)
+		}
+		if !row.WorkflowVersion.IsSet() && p.WorkflowVersion != "" {
+			row.WorkflowVersion = ogenclient.NewOptString(p.WorkflowVersion)
+		}
+		if !row.WorkflowName.IsSet() && p.WorkflowName.IsSet() {
+			row.WorkflowName = p.WorkflowName
+		}
+		if !row.TargetResource.IsSet() && p.TargetResource != "" {
+			row.TargetResource = ogenclient.NewOptString(p.TargetResource)
+		}
+	}
+}
+
+// reconstructTrajectory replays the execution's WFE phase-bearing events in
+// order and returns the trajectory entries. Contradictions (second terminal
+// event, event after a terminal, transition whose recorded previous_phase
+// disagrees with known state) return a non-empty contradiction description.
+func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.ExecutionHistoryPhaseEntry, string) {
+	entries := make([]ogenclient.ExecutionHistoryPhaseEntry, 0, 4)
+	latest := ""
+	terminal := false
+
+	for _, event := range events {
+		p := event.WFE
+
+		switch event.EventType {
+		case evtWFExecutionStarted, evtWFStarted:
+			entries = append(entries, ogenclient.ExecutionHistoryPhaseEntry{
+				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
+				Timestamp: event.Timestamp,
+			})
+			latest = string(p.Phase)
+
+		case evtWFPhaseTransitioned:
+			if terminal {
+				return entries, "phase transition recorded after a terminal workflow event"
+			}
+			if mismatch := checkTransitionContinuity(p, latest); mismatch != "" {
+				return entries, mismatch
+			}
+			entry := ogenclient.ExecutionHistoryPhaseEntry{
+				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
+				Timestamp: event.Timestamp,
+			}
+			if p.PreviousPhase.IsSet() {
+				entry.PreviousPhase = ogenclient.NewOptExecutionHistoryPhaseEntryPreviousPhase(
+					ogenclient.ExecutionHistoryPhaseEntryPreviousPhase(p.PreviousPhase.Value))
+			}
+			entries = append(entries, entry)
+			latest = string(p.Phase)
+
+		case evtWFCompleted, evtWFFailed:
+			if terminal {
+				return entries, "more than one terminal workflow event recorded"
+			}
+			entries = append(entries, ogenclient.ExecutionHistoryPhaseEntry{
+				Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
+				Timestamp: event.Timestamp,
+			})
+			latest = string(p.Phase)
+			terminal = true
+		}
+	}
+
+	return entries, ""
+}
+
+// checkTransitionContinuity verifies that a phase.transitioned event's
+// recorded previous_phase agrees with the known latest phase, returning a
+// contradiction description when it does not.
+func checkTransitionContinuity(p *ogenclient.WorkflowExecutionAuditPayload, latest string) string {
+	if !p.PreviousPhase.IsSet() || latest == "" {
+		return ""
+	}
+	if string(p.PreviousPhase.Value) == latest {
+		return ""
+	}
+	return "recorded previous_phase " + string(p.PreviousPhase.Value) +
+		" does not match the known latest phase " + latest
+}
+
+// applyTerminalEvidence copies the recorded terminal timing and failure
+// classification from the terminal event. Absent terminal evidence is NOT a
+// failure: an in-flight execution simply has no completed_at/duration yet.
+func applyTerminalEvidence(row *ogenclient.ExecutionHistoryProjection, events []ExecutionChainEvent, missing *[]ogenclient.ExecutionHistoryMissingField) {
+	terminalSeen := false
+	for _, event := range events {
+		p := event.WFE
+		switch event.EventType {
+		case evtWFExecutionStarted, evtWFStarted:
+			foldStartTime(row, p)
+		case evtWFCompleted, evtWFFailed:
+			terminalSeen = foldTerminalEvidence(row, event, p) || terminalSeen
+		}
+	}
+
+	if terminalSeen && !row.StartedAt.IsSet() {
+		addMissing(missing, "started_at", "no WFE event recorded the execution start time")
+	}
+}
+
+// foldStartTime carries the recorded execution start time (first wins).
+func foldStartTime(row *ogenclient.ExecutionHistoryProjection, p *ogenclient.WorkflowExecutionAuditPayload) {
+	if !row.StartedAt.IsSet() && p.StartedAt.IsSet() {
+		row.StartedAt = p.StartedAt
+	}
+}
+
+// foldTerminalEvidence carries the recorded terminal timing and, for
+// workflow.failed, the verbatim failure classification. Returns true when a
+// terminal event was observed.
+func foldTerminalEvidence(row *ogenclient.ExecutionHistoryProjection, event ExecutionChainEvent, p *ogenclient.WorkflowExecutionAuditPayload) bool {
+	if !row.CompletedAt.IsSet() && p.CompletedAt.IsSet() {
+		row.CompletedAt = p.CompletedAt
+	}
+	if !row.Duration.IsSet() && p.Duration.IsSet() {
+		row.Duration = p.Duration
+	}
+	if event.EventType == evtWFFailed && !row.Failure.IsSet() {
+		row.Failure = ogenclient.NewOptExecutionHistoryFailure(buildFailure(p))
+	}
+	return true
+}
+
+// buildFailure carries the recorded failure classification verbatim (AU-3).
+// was_execution_failure=false is a recorded classification (pre-execution
+// failure), carried as-is, not an unknown.
+func buildFailure(p *ogenclient.WorkflowExecutionAuditPayload) ogenclient.ExecutionHistoryFailure {
+	failure := ogenclient.ExecutionHistoryFailure{}
+	if p.FailureReason.IsSet() {
+		failure.Reason = ogenclient.NewOptExecutionHistoryFailureReason(
+			ogenclient.ExecutionHistoryFailureReason(p.FailureReason.Value))
+	}
+	failure.FailedTaskName = p.FailedTaskName
+	failure.FailedStepName = p.FailedStepName
+	if p.WasExecutionFailure.IsSet() {
+		failure.WasExecutionFailure = p.WasExecutionFailure
+	}
+	failure.FailureMessage = p.FailureMessage
+	return failure
+}
+
+// attachLifecycleEvidence merges the correlation-level verification evidence
+// into the row, turning each absent dimension into an explicit missing_fields
+// marker. When withholdReason is non-empty (contradictory row), the evidence
+// is withheld and every dimension is marked with that reason.
+func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) {
+	verification := ogenclient.ExecutionHistoryVerification{}
+	anySet := false
+
+	anySet = attachEAEvidence(&verification, ev, missing, withholdReason) || anySet
+	anySet = attachComponentEvidence(&verification, ev, missing, withholdReason) || anySet
+	anySet = attachHashEvidence(&verification, ev, missing, withholdReason) || anySet
+	anySet = attachRREvidence(&verification, ev, missing, withholdReason) || anySet
+	anySet = attachSignalEvidence(&verification, ev, missing, withholdReason) || anySet
+
+	if anySet {
+		row.Verification = ogenclient.NewOptExecutionHistoryVerification(verification)
+	}
+
+	// Any genuinely-missing recordable dimension makes the row partial.
+	if len(*missing) > 0 {
+		row.Completeness = ogenclient.ExecutionHistoryProjectionCompletenessPartial
+	}
+}
+
+// attachOrMark is the shared derive-or-mark helper for lifecycle dimensions:
+// attach() runs when the dimension was recorded; otherwise the row records
+// an explicit missing_fields marker (withholdReason overrides both for
+// contradictory rows).
+func attachOrMark(recorded bool, withholdReason string, attach func(), missing *[]ogenclient.ExecutionHistoryMissingField, dimension, reason string) bool {
+	if withholdReason != "" {
+		addMissing(missing, dimension, withholdReason)
+		return false
+	}
+	if recorded {
+		attach()
+		return true
+	}
+	addMissing(missing, dimension, reason)
+	return false
+}
+
+// attachEAEvidence derives the EffectivenessAssessment lifecycle dimensions.
+func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	anySet := attachOrMark(ev.ea.phase != "", withholdReason, func() {
+		v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
+			ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
+	}, missing, missingDimEAPhase, reasonNoEMEvent)
+
+	anySet = attachOrMark(ev.ea.completionRsn != "", withholdReason, func() {
+		v.AssessmentReason = ogenclient.NewOptString(ev.ea.completionRsn)
+	}, missing, missingDimAssessment, reasonNoEMEvent) || anySet
+
+	anySet = attachOrMark(ev.ea.completionSet, withholdReason, func() {
+		v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
+	}, missing, missingDimAssessmentAt, reasonNoEMEvent) || anySet
+
+	anySet = attachOrMark(ev.ea.validitySet, withholdReason, func() {
+		v.ValidityDeadline = ogenclient.NewOptDateTime(ev.ea.validityUntil)
+	}, missing, missingDimDeadline, reasonNoEMEvent) || anySet
+
+	return anySet
+}
+
+// attachComponentEvidence derives the recorded per-component assessments in
+// the verbatim component order (health, alert, metrics).
+func attachComponentEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	return attachOrMark(len(ev.components) > 0, withholdReason, func() {
+		components := make([]ogenclient.ExecutionHistoryComponentAssessment, 0, 3)
+		for _, component := range []string{"health", "alert", "metrics"} {
+			if ca, ok := ev.components[component]; ok {
+				components = append(components, ca)
+			}
+		}
+		v.ComponentAssessments = components
+	}, missing, missingDimComponents, reasonNoEMEvent)
+}
+
+// attachHashEvidence derives the recorded hash-computation evidence.
+func attachHashEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	recorded := ev.hash.pre != "" || ev.hash.post != "" || ev.hash.matchSet
+	return attachOrMark(recorded, withholdReason, func() {
+		hash := ogenclient.ExecutionHistoryHashComparison{}
+		if ev.hash.pre != "" {
+			hash.PreRemediationSpecHash = ogenclient.NewOptString(ev.hash.pre)
+		}
+		if ev.hash.post != "" {
+			hash.PostRemediationSpecHash = ogenclient.NewOptString(ev.hash.post)
+		}
+		if ev.hash.matchSet {
+			hash.HashMatch = ogenclient.NewOptBool(ev.hash.match)
+		}
+		v.Hash = ogenclient.NewOptExecutionHistoryHashComparison(hash)
+	}, missing, missingDimHash, reasonNoEMEvent)
+}
+
+// attachRREvidence derives the RemediationOrchestrator application-state
+// evidence (overall phase + CRD outcome).
+func attachRREvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	recorded := ev.rr.overallPhase != "" || ev.rr.crdOutcome != ""
+	return attachOrMark(recorded, withholdReason, func() {
+		rrApp := ogenclient.ExecutionHistoryRRApplication{}
+		if ev.rr.overallPhase != "" {
+			rrApp.OverallPhase = ogenclient.NewOptString(ev.rr.overallPhase)
+		}
+		if ev.rr.crdOutcome != "" {
+			rrApp.CrdOutcome = ogenclient.NewOptString(ev.rr.crdOutcome)
+		}
+		v.RrApplication = ogenclient.NewOptExecutionHistoryRRApplication(rrApp)
+	}, missing, missingDimRRApplication, reasonNoLifecycle)
+}
+
+// attachSignalEvidence derives the recorded signal-state evidence.
+func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	recorded := ev.signal.name != "" || ev.signal.alertResSet || ev.signal.activeSet
+	return attachOrMark(recorded, withholdReason, func() {
+		signal := ogenclient.ExecutionHistorySignal{}
+		if ev.signal.name != "" {
+			signal.Name = ogenclient.NewOptString(ev.signal.name)
+		}
+		if ev.signal.alertResSet {
+			signal.AlertResolved = ogenclient.NewOptBool(ev.signal.alertResolv)
+		}
+		if ev.signal.activeSet {
+			signal.ActiveCount = ogenclient.NewOptInt32(ev.signal.activeCount)
+		}
+		v.Signal = ogenclient.NewOptExecutionHistorySignal(signal)
+	}, missing, missingDimSignal, reasonNoEMEvent)
+}
+
+// appendAbsentByDesign adds the always-absent dimensions with their honest
+// reasons. They never degrade completeness and are never fabricated.
+func appendAbsentByDesign(missing *[]ogenclient.ExecutionHistoryMissingField) {
+	addMissing(missing, missingDimCurrentSpecHash, reasonRequiresLive)
+	addMissing(missing, missingDimSignalTarget, reasonNoEventCarriesIt)
+}
+
+func addMissing(missing *[]ogenclient.ExecutionHistoryMissingField, dimension, reason string) {
+	*missing = append(*missing, ogenclient.ExecutionHistoryMissingField{
+		Dimension: dimension,
+		Reason:    reason,
+	})
+}
+
+// sortRowsNewestFirst orders rows by their execution group's first event
+// timestamp, descending, so pagination is deterministic.
+func sortRowsNewestFirst(rows []ogenclient.ExecutionHistoryProjection, groups []executionGroup) {
+	firstByExec := make(map[string]time.Time, len(groups))
+	for _, group := range groups {
+		firstByExec[group.name] = group.firstEventAt
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		ti, oki := firstByExec[rows[i].ExecutionName.Value]
+		tj, okj := firstByExec[rows[j].ExecutionName.Value]
+		switch {
+		case oki && okj:
+			return ti.After(tj)
+		case oki && !okj:
+			return true
+		case !oki && okj:
+			return false
+		default:
+			return false
+		}
+	})
+}
