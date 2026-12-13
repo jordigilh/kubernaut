@@ -96,6 +96,14 @@ const (
 	// Phase Alignment: All phases (cross-cutting concern)
 	// Per BR-WE-005: WorkflowExecution is P0 for audit traces
 	ConditionAuditRecorded = "AuditRecorded"
+
+	// ConditionTransitionAuditRecorded indicates the mandatory
+	// workflowexecution.phase.transitioned audit event was written to Data
+	// Storage (Issue #2833, BR-AUDIT-005). The failing state is recoverable:
+	// a later reconcile re-emits the same deterministic event (DS dedups on
+	// event_id+fingerprint) until the condition turns true — unlike a silent
+	// drop, which the ADR-032 mandatory pattern forbids.
+	ConditionTransitionAuditRecorded = "PhaseTransitionAuditRecorded"
 )
 
 // Condition reasons for ExecutionCreated
@@ -150,6 +158,17 @@ const (
 
 	// ReasonAuditFailed - Audit write failed (Data Storage unavailable)
 	ReasonAuditFailed = "AuditFailed"
+)
+
+// Condition reasons for PhaseTransitionAuditRecorded (Issue #2833)
+const (
+	// ReasonTransitionAuditSucceeded - Transition audit event written to Data Storage
+	ReasonTransitionAuditSucceeded = "TransitionAuditSucceeded"
+
+	// ReasonTransitionAuditFailed - Transition audit write failed; the
+	// condition message carries the pre-transition phase so a later
+	// reconcile can re-emit the identical deterministic event.
+	ReasonTransitionAuditFailed = "TransitionAuditFailed"
 )
 
 // Ready condition reasons

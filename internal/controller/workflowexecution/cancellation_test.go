@@ -20,6 +20,8 @@ import (
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/shared/cancellation"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 	"github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 )
 
@@ -214,7 +216,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).
 			Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		result, handled, err := reconciler.reconcileParentCancellation(context.Background(), wfe, logr.Discard())
 		Expect(err).NotTo(HaveOccurred())
@@ -258,7 +260,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}})
 		Expect(err).NotTo(HaveOccurred())
@@ -333,7 +335,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		_, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}})
 		Expect(err).NotTo(HaveOccurred())
@@ -371,7 +373,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		result, handled, err := reconciler.reconcileParentCancellation(context.Background(), wfe, logr.Discard())
 		Expect(err).NotTo(HaveOccurred())
@@ -408,7 +410,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		for attempt := int32(1); attempt <= workflowExecutionCancellationMaxRetries; attempt++ {
 			result, handled, err := reconciler.reconcileParentCancellation(context.Background(), wfe, logr.Discard())
@@ -463,7 +465,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}})
 		Expect(err).NotTo(HaveOccurred())
@@ -500,7 +502,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		c := fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(parent, wfe).
 			WithObjects(parent, wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		for attempt := int32(1); attempt <= workflowExecutionCancellationMaxRetries; attempt++ {
 			result, handled, err := reconciler.reconcileParentCancellation(context.Background(), wfe, logr.Discard())
@@ -549,7 +551,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		registry := executor.NewRegistry()
 		registry.Register("job", executorMock)
 		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(wfe).WithObjects(wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		result, handled, err := reconciler.reconcileDeleteExecutionStop(context.Background(), wfe, logr.Discard())
 		Expect(err).NotTo(HaveOccurred())
@@ -586,7 +588,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		registry := executor.NewRegistry()
 		registry.Register("job", executorMock)
 		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(wfe).WithObjects(wfe).Build()
-		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system"}
+		reconciler := &WorkflowExecutionReconciler{Client: c, ExecutorRegistry: registry, ExecutionNamespace: "system", AuditManager: newCancellationTestAuditManager()}
 
 		result, err := reconciler.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}})
 		Expect(err).NotTo(HaveOccurred())
@@ -599,3 +601,26 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 		Expect(got.Finalizers).To(ContainElement(FinalizerName))
 	})
 })
+
+// noopCancellationAuditStore absorbs mandatory transition-audit emissions in
+// the 2588 cancellation harnesses (Issue #2833): the cancel flow now records
+// an ADR-032-mandatory phase.transitioned event after every committed
+// Cancelling/Cancelled transition, so reconcilers exercising that flow need a
+// non-nil AuditManager wired to a store.
+type noopCancellationAuditStore struct{}
+
+func (noopCancellationAuditStore) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
+	return nil
+}
+
+func (noopCancellationAuditStore) Close() error {
+	return nil
+}
+
+func (noopCancellationAuditStore) Flush(context.Context) error {
+	return nil
+}
+
+func newCancellationTestAuditManager() *weaudit.Manager {
+	return weaudit.NewManager(noopCancellationAuditStore{}, logr.Discard())
+}

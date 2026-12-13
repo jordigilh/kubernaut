@@ -562,8 +562,14 @@ func (r *WorkflowExecutionReconciler) persistDeleteExecutionStopRetry(
 		return ctrl.Result{}, true, fmt.Errorf("persist deletion cancellation retry: %w", statusErr)
 	}
 	if wfe.Status.CancellationRetryCount >= workflowExecutionCancellationMaxRetries {
+		// Issue #2833 review finding #2: this raw Status().Update bypassed
+		// updateCancellationStatus, so the Running → Cancelling commit on the
+		// direct-delete retry-exhaustion path had no transition-audit emitter.
+		// Routing through the choke point restores exactly-once-per-committed-
+		// transition coverage for every reachable cancel commit.
+		before := wfe.DeepCopy().Status
 		finalizeCancellationFailure(wfe, "cancellation retry budget exhausted before backend termination was verified")
-		if statusErr := r.Status().Update(ctx, wfe); statusErr != nil {
+		if statusErr := r.updateCancellationStatus(ctx, wfe, before); statusErr != nil {
 			return ctrl.Result{}, true, fmt.Errorf("persist exhausted deletion cancellation: %w", statusErr)
 		}
 		return ctrl.Result{}, true, nil

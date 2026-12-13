@@ -41,6 +41,33 @@ import (
 // pre-transition phase captured before mutating ea.Status.Phase. Failures
 // are logged, never silent (fail-open observability), but do not fail the
 // reconcile — matching the EM's surrounding audit-emission error policy.
+// emitCommittedTransitionAudits records the phase-transition audit events for
+// transitions committed by the Step 9 atomic status update, and is called only
+// after that update durably landed (#1597 discipline). Two cases:
+//   - pendingTransition: the deferred Assessing transition committed — the
+//     pre-transition phase is rctx.rawPhase (the recorded value BEFORE the
+//     ""→Pending normalization), so a fresh EA that never durably recorded a
+//     phase emits previous_phase UNSET, never a fabricated "Pending"
+//     (Issue #2833 review finding #4).
+//   - completing in the steady state (no pending transition — the production
+//     norm when components span reconciles): the EA was durably in
+//     rctx.currentPhase (e.g. Assessing) before the terminal phase was set;
+//     this emits currentPhase→terminal. Without it the most common terminal
+//     transition had no emitter and the lifecycle trajectory was broken after
+//     CR cleanup (Issue #2833 review finding #1: BR-AUDIT-005, SOC2 CC7.2).
+//     When completing co-occurs with pendingTransition, the deferred branch
+//     already emitted for that same commit — no second event (dedup by
+//     terminalTransitionEmitFrom).
+func (r *Reconciler) emitCommittedTransitionAudits(ctx context.Context, rctx *reconcileContext) {
+	if rctx.pendingTransition {
+		r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.rawPhase)
+		return
+	}
+	if from, emit := terminalTransitionEmitFrom(rctx.pendingTransition, rctx.currentPhase); emit {
+		r.emitPhaseTransitionAudit(ctx, rctx.ea, from)
+	}
+}
+
 func (r *Reconciler) emitPhaseTransitionAudit(ctx context.Context, ea *eav1.EffectivenessAssessment, from string) {
 	if r.AuditManager == nil {
 		return

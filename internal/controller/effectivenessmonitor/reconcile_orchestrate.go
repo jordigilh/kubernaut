@@ -36,6 +36,13 @@ import (
 type reconcileContext struct {
 	ea                  *eav1.EffectivenessAssessment
 	currentPhase        string
+	// rawPhase is the EA's recorded status.phase BEFORE the ""→Pending
+	// normalization (reconciler.go Step 2). Phase-transition audit events
+	// must carry the recorded pre-transition value verbatim (AU-3, crd_*
+	// discipline): a fresh EA that never durably recorded a phase emits
+	// previous_phase UNSET, never a fabricated "Pending" (Issue #2833
+	// review finding #4).
+	rawPhase            string
 	stabilizationAnchor metav1.Time
 	isAsync             bool
 	windowState         validity.WindowState
@@ -47,6 +54,26 @@ type reconcileContext struct {
 	// For local-cluster EAs, this is r.targetReader (cached client).
 	// For fleet EAs (non-empty ClusterID), this is the fleet reader from ReaderFactory.
 	targetReader client.Reader
+}
+
+// terminalTransitionEmitFrom decides the pre-transition phase a terminal
+// (completing) transition audit must carry, and whether the completing branch
+// should emit it at all:
+//   - pendingTransition=true: the deferred transition (e.g. Assessing) commits
+//     AND completes in this reconcile — the pendingTransition branch already
+//     emits rctx.currentPhase→{now-in-memory terminal}, so the completing
+//     branch must NOT emit a second event for one commit (#1597 discipline).
+//   - pendingTransition=false (steady state, the production norm when
+//     components span multiple reconciles): the EA was durably in
+//     rctx.currentPhase (e.g. Assessing) before Step 8 set the terminal phase
+//     in memory — the completing branch emits currentPhase→terminal.
+//
+// Issue #2833 review finding #1: without this, the most common terminal
+// transition (steady-state Assessing → Completed) had no emitter and the
+// lifecycle trajectory was broken for production full assessments
+// (BR-AUDIT-005, SOC2 CC7.2).
+func terminalTransitionEmitFrom(pendingTransition bool, currentPhase string) (from string, emit bool) {
+	return currentPhase, !pendingTransition
 }
 
 // reconcileActive is the main orchestration method for non-terminal EAs.

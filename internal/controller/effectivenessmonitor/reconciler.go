@@ -252,6 +252,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	rctx := &reconcileContext{
 		ea:           ea,
 		currentPhase: currentPhase,
+		// rawPhase: the recorded value BEFORE the ""→Pending normalization
+		// (Issue #2833 review finding #4) — see reconcileContext.rawPhase.
+		rawPhase:    ea.Status.Phase,
 		targetReader: reader,
 	}
 	return r.reconcileActive(ctx, rctx)

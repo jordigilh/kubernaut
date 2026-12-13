@@ -53,6 +53,10 @@ var _ = Describe("EA phase-transition audit IT (Issue #2833, BR-AUDIT-005, CC7.2
 		}, timeout, interval).Should(Succeed())
 
 		By("Querying the audit trail for the terminal phase transition (SIDE EFFECT)")
+		// Issue #2833 review finding #6: explicit flush per the suite's drain
+		// discipline — audit failures in EM are log-only, so an unflushed
+		// buffer would surface as a flake rather than an error.
+		Expect(auditStore.Flush(context.Background())).To(Succeed())
 		var terminalPayload *ogenclient.EffectivenessAssessmentAuditPayload
 		Eventually(func() bool {
 			resp, err := dsClients.OpenAPIClient.QueryAuditEvents(ctx, ogenclient.QueryAuditEventsParams{
