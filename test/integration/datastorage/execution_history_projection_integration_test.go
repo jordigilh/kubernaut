@@ -37,11 +37,14 @@ limitations under the License.
 //	IT-DS-2833-050 opaque-cursor pagination pages rows without a total
 //	IT-DS-2833-060 retrieval-cap truncation signals events_truncated (AU-11, R1)
 //	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
+//	IT-DS-2833-080 corrupt event_data flows through the skip path to honest rows (R2)
 //
-// Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 1): the
-// WFE selection.completed seed carries NO execution identity (real producer
-// shape, pkg/workflowexecution/audit/manager.go), and RO crd_outcome seeds
-// use the real orchestrator.lifecycle.completed success payload shape
+// Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
+// WFE selection.completed seed carries the WFE name (real producer shape,
+// pkg/workflowexecution/audit/manager.go:348 ExecutionName: wfe.Name — only
+// the execution RESOURCE identity is empty at :351; the round-1 'no
+// execution identity' claim was wrong and is reverted), and RO crd_outcome
+// seeds use the real orchestrator.lifecycle.completed success payload shape
 // (pkg/remediationorchestrator/audit/manager.go) — verification_* events
 // never carry crd_outcome in production.
 //
@@ -235,9 +238,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			GinkgoHelper()
 			insertExecutionEvent("workflowexecution.selection.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
-					// Real producer shape (R1 Major 5): selection.completed
-					// carries workflow identity WITHOUT execution identity;
-					// execution_name is present-but-empty, never the WFE name.
+					// Real producer shape (#2833 round 2 Finding 1):
+					// selection.completed carries execution identity too
+					// (manager.go:348 ExecutionName: wfe.Name); only the
+					// execution RESOURCE identity is left empty (:351).
 					"event_type":       "workflowexecution.selection.completed",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
@@ -245,7 +249,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"target_resource":  "prod/Deployment/payment-api",
 					"phase":            "Pending",
 					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
-					"execution_name":   "",
+					"execution_name":   execName,
 				}, base)
 			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
@@ -746,5 +750,86 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			for _, count := range reached {
 				Expect(count).To(Equal(1), "a marker row must be served exactly once across pages")
 			}
+		})
+
+		It("IT-DS-2833-080 [BR-AUDIT-005, CC7.2, R2-Finding-3]: corrupt event_data flows through skip accounting to honest partial rows", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// Correlation A: a fully decodable in-flight chain PLUS a
+			// workflow.completed row whose event_data is valid JSON but the
+			// wrong payload shape — the ogen strict decoder must reject it,
+			// the query must count it, and the row must be partial with the
+			// per-type marker (never a silently complete row).
+			corrupt := newLifecycle()
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", corrupt.correlationID, corrupt.namespace, corrupt.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   executionName(corrupt, ""),
+					"created_at":       now.Add(-6 * time.Minute).Format(time.RFC3339),
+					"started_at":       now.Add(-6 * time.Minute).Format(time.RFC3339),
+				}, now.Add(-6*time.Minute))
+			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", corrupt.correlationID, corrupt.namespace, corrupt.clusterID,
+				map[string]interface{}{
+					// Valid JSON, wrong shape: passes jsonb, fails the strict
+					// ogen required-field decoding.
+					"unrelated": "shape",
+				}, now.Add(-5*time.Minute))
+
+			resp := authedGet("/api/v1/remediation-history/executions?correlationId=" + corrupt.correlationID)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(1))
+			row := body.Rows[0]
+
+			By("The decodable events still project; the corrupt terminal does not fabricate a state")
+			Expect(row.ExecutionName.Value).To(Equal(executionName(corrupt, "")))
+			Expect(string(row.LatestPhase.Value)).To(Equal("Running"))
+
+			By("The corrupt event type is marked and the row can never be complete")
+			dims := map[string]string{}
+			for _, mf := range row.MissingFields {
+				dims[mf.Dimension] = mf.Reason
+			}
+			Expect(dims).To(HaveKeyWithValue("workflowexecution.workflow.completed",
+				ContainSubstring("1 undecodable audit event")))
+			Expect(string(row.Completeness)).To(Equal("partial"))
+
+			By("A chain with ONLY undecodable events still yields its honest marker row")
+			skipOnly := newLifecycle()
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", skipOnly.correlationID, skipOnly.namespace, skipOnly.clusterID,
+				map[string]interface{}{
+					"unrelated": "shape",
+				}, now.Add(-4*time.Minute))
+
+			resp2 := authedGet("/api/v1/remediation-history/executions?correlationId=" + skipOnly.correlationID)
+			defer resp2.Body.Close()
+			Expect(resp2.StatusCode).To(Equal(http.StatusOK))
+
+			var body2 ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp2.Body).Decode(&body2)).To(Succeed())
+			Expect(body2.Rows).To(HaveLen(1))
+			markerRow := body2.Rows[0]
+
+			Expect(markerRow.ExecutionName.IsSet()).To(BeFalse(), "no decodable event carries the execution identity")
+			skipDims := map[string]string{}
+			for _, mf := range markerRow.MissingFields {
+				skipDims[mf.Dimension] = mf.Reason
+			}
+			Expect(skipDims).To(HaveKeyWithValue("workflowexecution.execution.started",
+				ContainSubstring("1 undecodable audit event")))
+			// The generic execution_name marker is qualified: the started
+			// event exists in the trail, unread (AU-3, R2 Finding 2).
+			Expect(skipDims).To(HaveKeyWithValue("execution_name",
+				"no decodable workflowexecution.execution.started event read for this window/page"))
+			Expect(string(markerRow.Completeness)).To(Equal("partial"))
 		})
 	})

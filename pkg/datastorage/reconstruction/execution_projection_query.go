@@ -77,16 +77,22 @@ var executionHistoryEventTypes = []string{
 }
 
 // ExecutionChain is the projection input for one remediation lifecycle: the
-// decoded audit events, plus the per-type count of events that were present
-// in the trail but failed strict payload decoding (undecodable). Skipped>0
-// chains must never project a complete row — the mapper enforces that
-// (CC7.2 honesty, #2833 round 1 Major 1).
+// decoded audit events, the per-type count of events that were present in
+// the trail but failed strict payload decoding (undecodable), and whether
+// the request's retrieval cap may have dropped older in-window events.
+// Skipped>0 or Truncated chains must never project a complete row and their
+// generic no-event markers are qualified — the mapper enforces both
+// (CC7.2/AU-3 honesty, #2833 rounds 1-2).
 type ExecutionChain struct {
 	Events []ExecutionChainEvent
 	// Skipped maps event_type -> number of events of that type that were
 	// present in the trail but excluded because their event_data failed
 	// strict decoding (or was empty).
 	Skipped map[string]int
+	// Truncated reports that the audit-event query reached its retrieval
+	// cap: older in-window events for this chain may have been dropped, so
+	// claims that "no event exists" must be weakened to "no event read".
+	Truncated bool
 }
 
 // recordSkip adds one undecodable event of eventType to the chain's count.
@@ -171,10 +177,16 @@ func QueryExecutionHistoryEvents(
 		return nil, false, fmt.Errorf("failed to iterate audit events: %w", err)
 	}
 
+	// ORDER BY event_timestamp DESC keeps the newest events under the cap
+	// (the console history list needs the recent ones); the mapper sorts each
+	// chain by timestamp itself, so no per-correlation reversal is needed.
+	truncated := scannedCount >= executionHistoryEventsCap
+
 	result := make(map[string]ExecutionChain, len(chains))
 	undecodableTotal := 0
 	for correlationID, chain := range chains {
 		undecodableTotal += chain.skippedTotal()
+		chain.Truncated = truncated
 		result[correlationID] = *chain
 	}
 	if undecodableTotal > 0 {
@@ -184,10 +196,6 @@ func QueryExecutionHistoryEvents(
 			"undecodable_events", undecodableTotal)
 	}
 
-	// ORDER BY event_timestamp DESC keeps the newest events under the cap
-	// (the console history list needs the recent ones); the mapper sorts each
-	// chain by timestamp itself, so no per-correlation reversal is needed.
-	truncated := scannedCount >= executionHistoryEventsCap
 	return result, truncated, nil
 }
 
@@ -200,6 +208,17 @@ func chainFor(chains map[string]*ExecutionChain, correlationID string) *Executio
 	}
 	return chain
 }
+
+// executionHistoryEventTypesSet is the lookup form of
+// executionHistoryEventTypes, built once at package init (#2833 round 2
+// Finding 6: the per-row/per-call rebuild was a hot-path waste).
+var executionHistoryEventTypesSet = func() map[string]bool {
+	set := make(map[string]bool, len(executionHistoryEventTypes))
+	for _, eventType := range executionHistoryEventTypes {
+		set[eventType] = true
+	}
+	return set
+}()
 
 // executionHistorySQL builds the parameterized audit_events query for the
 // requested mode. Keep exact-identity and LIST in one statement so both use

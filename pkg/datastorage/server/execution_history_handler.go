@@ -101,8 +101,9 @@ func (c executionHistoryCursor) encode() string {
 
 // decodeExecutionHistoryCursor parses an opaque cursor, rejecting any token
 // that is not a well-formed server-minted cursor (SI-10). A zero-time key is
-// legitimate ONLY when the server minted it with the zero flag — a bare
-// zero-time payload is garbage.
+// legitimate ONLY when the server minted it with the zero flag AND the rest
+// of the shape matches a minted zero key (empty namespace/execution name) —
+// any other bare zero-time payload is garbage (#2833 R2 Finding 4).
 func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
@@ -115,7 +116,24 @@ func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 	if cursor.Time.IsZero() && !cursor.Zero {
 		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
 	}
+	if cursor.Zero && (cursor.Namespace != "" || cursor.ExecutionKey != "") {
+		return executionHistoryCursor{}, fmt.Errorf("cursor is not a valid opaque pagination cursor")
+	}
 	return cursor, nil
+}
+
+// cursorKeysEqual reports whether two sort keys are the same served position.
+// Explicit field-wise comparison with time.Time.Equal (instant equality):
+// structurally comparing time.Time would distinguish the same instant stored
+// with different monotonic/location internals (#2833 R2 Finding 5).
+func cursorKeysEqual(a, b executionHistoryCursor) bool {
+	if !a.Time.Equal(b.Time) {
+		return false
+	}
+	if a.Namespace != b.Namespace || a.ExecutionKey != b.ExecutionKey || a.Correlation != b.Correlation {
+		return false
+	}
+	return a.Zero == b.Zero
 }
 
 // HandleGetExecutionHistory handles GET /api/v1/remediation-history/executions.
@@ -311,7 +329,7 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 	if !req.cursor.Time.IsZero() || req.cursor.Zero {
 		for start < len(rows) {
 			key := executionHistorySortKey(rows[start])
-			if !rowSortLess(key, req.cursor) && key != req.cursor {
+			if !rowSortLess(key, req.cursor) && !cursorKeysEqual(key, req.cursor) {
 				break
 			}
 			start++
