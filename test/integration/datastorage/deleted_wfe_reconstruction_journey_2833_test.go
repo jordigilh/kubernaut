@@ -158,6 +158,35 @@ func (c *recon2833OrderedClient) StoreBatch(ctx context.Context, events []*ogenc
 	return c.inner.StoreBatch(ctx, events)
 }
 
+// recon2833SyncStore is the harness's synchronous AuditStore: every
+// StoreAudit writes its event through the production OpenAPI batch endpoint
+// immediately (a one-event batch — the identical wire format
+// storeMandatoryAudit's StoreAudit+Flush intent produces), and Flush/Close
+// are durable by construction.
+//
+// Why not the production BufferedAuditStore: its background writer selects
+// randomly among the ready buffer and flushChan cases, so an explicit
+// Flush() immediately after StoreAudit() can return BEFORE the writer has
+// dequeued the just-enqueued event — the event then lands up to
+// FlushInterval (1s) later via the ticker. Production tolerates that
+// visibility window, but these specs query the reconstruction route within
+// milliseconds of the last write. A synchronous store makes the harness
+// deterministic without touching pkg/audit (the flush race itself is a
+// production finding for the audit lane, reported in the milestone summary:
+// ADR-032's storeMandatoryAudit write-verification contract has a
+// ~FlushInterval hole).
+type recon2833SyncStore struct {
+	ordered *recon2833OrderedClient
+}
+
+func (s *recon2833SyncStore) StoreAudit(ctx context.Context, event *ogenclient.AuditEventRequest) error {
+	return s.ordered.StoreBatch(ctx, []*ogenclient.AuditEventRequest{event})
+}
+
+func (s *recon2833SyncStore) Flush(context.Context) error { return nil }
+
+func (s *recon2833SyncStore) Close() error { return nil }
+
 // allowAllAuthorizer is the twin harness's SAR stand-in: authorization of
 // the named history capabilities is proven against the real SAR middleware
 // by the Milestone C ITs (IT-AF-2833-101..108 and the cmd/apifrontend wiring
@@ -243,8 +272,7 @@ func newRecon2833Harness() *recon2833Harness {
 		inner: dsClient,
 		base:  time.Now().UTC().Add(-recon2833SeededWindow).Truncate(time.Second),
 	}
-	store, err := pkgaudit.NewBufferedStore(ordered, pkgaudit.DefaultConfig(), "recon-2833-journey", logger)
-	Expect(err).ToNot(HaveOccurred())
+	store := &recon2833SyncStore{ordered: ordered}
 
 	return &recon2833Harness{
 		ts:      ts,
@@ -289,15 +317,9 @@ func (h *recon2833Harness) historyRowsFor(correlationID string) ogenclient.Execu
 	return body
 }
 
-// flushRecon2833Store drains the async buffered store (the EM Record* path
-// buffers without flushing, unlike the WFE manager's mandatory flush).
-func (h *recon2833Harness) flushRecon2833Store(ctx context.Context) {
-	GinkgoHelper()
-	Expect(h.store.Flush(ctx)).To(Succeed())
-}
-
 // storeROEvent stores one RO builder-produced event through the same
-// production store chain the RO controller uses.
+// production store seam the RO controller uses (StoreAudit; with the
+// harness's synchronous store every write is durable on return).
 func (h *recon2833Harness) storeROEvent(ctx context.Context, event *ogenclient.AuditEventRequest) {
 	GinkgoHelper()
 	Expect(event).ToNot(BeNil())
@@ -415,7 +437,6 @@ func seedRecon2833SuccessJourney(h *recon2833Harness, correlation, execName, eaN
 	ea.Status.CompletedAt = &metav1.Time{Time: base.Add(7 * time.Minute)}
 	Expect(h.em.RecordPhaseTransitioned(ctx, ea, eav1.PhaseAssessing)).To(Succeed())
 	Expect(h.em.RecordAssessmentCompleted(ctx, ea, eav1.AssessmentReasonFull)).To(Succeed())
-	h.flushRecon2833Store(ctx)
 
 	completed, err := h.ro.BuildCompletionEvent(correlation, namespace, correlation, cluster, rrv1.OutcomeRemediated, 420_000)
 	Expect(err).ToNot(HaveOccurred())

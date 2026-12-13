@@ -190,7 +190,6 @@ var _ = Describe("BR-AUDIT-005: CRD vocabulary-fidelity regressions (#2833 Miles
 				ea := recon2833EA("ea-vocab", correlation, "prod", "cluster-a", base)
 				ea.Status.Phase = phase
 				Expect(h.em.RecordPhaseTransitioned(ctx, ea, eav1.PhaseAssessing)).To(Succeed())
-				h.flushRecon2833Store(ctx)
 
 				body := h.historyRowsFor(correlation)
 				Expect(body.Rows).To(HaveLen(1))
