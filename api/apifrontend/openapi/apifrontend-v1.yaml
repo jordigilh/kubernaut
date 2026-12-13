@@ -1591,12 +1591,15 @@ paths:
         reconstruction window fails closed not_found — never a
         substitution and never a fabricated row.
 
-        **Effectiveness dimension**: the same DS per-correlation
-        effectiveness seam the live verification read uses, scoped to the
-        row's recorded correlation id and namespace (explicit null
-        semantics). A reconstruction without a recorded correlation id or
-        namespace cannot be safely scoped and surfaces an explicit
-        `effectiveness` missing_fields marker — never a score.
+        **Effectiveness dimension**: NEVER attached on a reconstruction
+        (#2837 remediation lanes F3/F4): the DS score query is
+        cluster-unqualified while this row scan is windowed, so no
+        reconstructed row can be proven safe from cross-cluster score
+        pollution. Every reconstructed row carries an explicit
+        `effectiveness` missing_fields marker ("cluster-unqualified
+        effectiveness seam — see DS follow-up") until the cluster-qualified
+        DS score query ships; the LIVE verification read keeps its
+        effectiveness dimension. Never a fabricated score.
 
         **Per-row honesty**: observed_at is the time-of-reconstruction
         (CC7.2 provenance); every unreconstructed dimension is carried as
@@ -1633,8 +1636,9 @@ paths:
         "200":
           description: |
             Exact reconstructed execution record (state partial when the
-            reconstruction carries missing dimensions, a contradictory-
-            chain row error, or a degraded DS effectiveness enrichment).
+            reconstruction carries missing dimensions or a contradictory-
+            chain row error; the effectiveness dimension is never attached —
+            every row carries the explicit seam marker instead).
           content:
             application/json:
               schema:
@@ -3448,9 +3452,12 @@ components:
         Separately qualified reconstructed verification dimensions. Every
         dimension is independently sourced and optional: an absent
         dimension is carried on the row's missing_fields, never coerced or
-        fabricated. The effectiveness dimension is the DS per-correlation
-        score with explicit-null semantics (exact-read enrichment only —
-        the list projection does not carry it).
+        fabricated. The effectiveness dimension is schema-declared but
+        NEVER populated on a reconstruction (#2837 remediation lanes F3/F4,
+        cluster-unqualified seam): every reconstructed row surfaces it as
+        an explicit effectiveness missing_fields marker until the
+        cluster-qualified DS score query ships; the live verification
+        record keeps its own effectiveness surface.
       properties:
         lifecycle:
           $ref: "#/components/schemas/ConsoleExecutionHistoryLifecycle"
