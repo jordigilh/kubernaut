@@ -138,15 +138,20 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		}
 		Expect(k8sClient.Delete(ctx, parent)).To(Succeed())
 
-		By("5. Waiting for the WFE to durably enter the Cancelling phase (BUSINESS LOGIC)")
+		By("5. Waiting for the WFE to durably enter the cancellation phases (BUSINESS LOGIC)")
+		// The envtest backend stop-verifies immediately (no real PipelineRun),
+		// so the WFE may progress past Cancelling to Cancelled before we
+		// observe it — both prove the committed cancellation transition; the
+		// pair-level assertions live on the audit events (step 7).
 		Eventually(func() string {
 			var updated workflowexecutionv1alpha1.WorkflowExecution
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, &updated); err != nil {
 				return ""
 			}
 			return updated.Status.Phase
-		}, 20*time.Second, 500*time.Millisecond).Should(Equal(workflowexecutionv1alpha1.PhaseCancelling),
-			"BR-WE compensation: an orphaned WFE MUST enter Cancelling (issue #2588 semantics) — the transition this IT proves is audited")
+		}, 20*time.Second, 500*time.Millisecond).Should(BeElementOf(
+			workflowexecutionv1alpha1.PhaseCancelling, workflowexecutionv1alpha1.PhaseCancelled),
+			"BR-WE compensation: an orphaned WFE MUST enter the cancellation phases (issue #2588 semantics)")
 
 		By("6. Querying Data Storage for the phase.transitioned audit event (SIDE EFFECT)")
 		flushAuditBuffer()
@@ -166,25 +171,40 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		}, 20*time.Second, 1*time.Second).Should(BeNumerically(">=", 1),
 			"BR-AUDIT-005 (Issue #2833): the Cancelling transition MUST be durably audited — without it, cancelled executions are unreconstructable after CR cleanup (CC7.2)")
 
-		By("7. Validating the transition event carries verbatim CRD vocabulary")
-		transitionEvent := transitionEvents[0]
-		Expect(transitionEvent.EventCategory).To(Equal(ogenclient.AuditEventEventCategoryWorkflowexecution))
-		Expect(transitionEvent.EventAction).To(Equal("transitioned"))
-		Expect(transitionEvent.CorrelationID).To(Equal(correlationID))
-		Expect(transitionEvent.EventType).To(Equal(weaudit.EventTypePhaseTransitioned))
+		By("7. Validating the Cancelling transition event carries verbatim CRD vocabulary")
+		// The envtest backend stop-verifies immediately, so by query time the
+		// chain may hold BOTH events (Running→Cancelling, Cancelling→Cancelled).
+		// Select the Running→Cancelling event by its PAIR, never by list
+		// position — the durable proof of the orphaned-cancellation transition
+		// is the pair itself.
+		var cancellingEvent *ogenclient.AuditEvent
+		for i := range transitionEvents {
+			p, ok := transitionEvents[i].EventData.GetWorkflowExecutionAuditPayload()
+			if !ok {
+				continue
+			}
+			if string(p.Phase) == workflowexecutionv1alpha1.PhaseCancelling &&
+				p.PreviousPhase.IsSet() &&
+				string(p.PreviousPhase.Value) == workflowexecutionv1alpha1.PhaseRunning {
+				cancellingEvent = &transitionEvents[i]
+				break
+			}
+		}
+		Expect(cancellingEvent).NotTo(BeNil(),
+			"the Running→Cancelling pair MUST be durably recorded regardless of how far the cancellation progressed afterwards")
+		Expect(cancellingEvent.EventCategory).To(Equal(ogenclient.AuditEventEventCategoryWorkflowexecution))
+		Expect(cancellingEvent.EventAction).To(Equal("transitioned"))
+		Expect(cancellingEvent.CorrelationID).To(Equal(correlationID))
+		Expect(cancellingEvent.EventType).To(Equal(weaudit.EventTypePhaseTransitioned))
 
 		// AU-3 wire-level content check: the phase pair itself must carry the
-		// CRD vocabulary verbatim on this event (Issue #2833 review finding #5:
-		// the DS middleware proves schema-validity of SOME enum value — not
-		// that THIS transition is Cancelling with the recorded previous phase).
-		// The fixture's WFE can only durably record Running before the parent
-		// delete, so previous_phase must be Running.
-		payload, ok := transitionEvent.EventData.GetWorkflowExecutionAuditPayload()
+		// CRD vocabulary verbatim on this event (review finding #5: the DS
+		// middleware proves schema-validity of SOME enum value — not that
+		// THIS transition is the recorded pair).
+		payload, ok := cancellingEvent.EventData.GetWorkflowExecutionAuditPayload()
 		Expect(ok).To(BeTrue(), "event data must decode as the WorkflowExecutionAuditPayload union member")
 		Expect(string(payload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelling),
 			"crd_* discipline: the audited phase must equal the committed CRD value verbatim")
-		Expect(payload.PreviousPhase.IsSet()).To(BeTrue(),
-			"the transition pair must carry the recorded pre-transition phase")
 		Expect(string(payload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseRunning),
 			"reconstruction fidelity: previous_phase must match the phase the CR durably recorded before cancellation (Running for this fixture)")
 		Expect(payload.CreatedAt.IsSet()).To(BeTrue(),
