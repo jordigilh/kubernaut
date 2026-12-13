@@ -38,12 +38,16 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"knative.dev/pkg/apis"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
@@ -80,6 +84,15 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		// enter Cancelling — and that transition MUST be durably audited so the
 		// execution remains reconstructable after CR cleanup.
 
+		// A5 (#4905419881): the test-owned finalizer pins the envtest
+		// PipelineRun so RequestStop's deletion can never complete. Pinned +
+		// condition-less, the tekton executor reports VerifyStopped=Unknown
+		// forever (a terminal Succeeded condition would report Stopped even
+		// while deletion is pending — tekton.go's VerifyStopped), so the
+		// durably committed phase is GUARANTEED Cancelling: the assertion is
+		// deterministic, not a race against the Cancelled progression.
+		const prPinFinalizer = "kubernaut.ai/test-phase-audit-pin"
+
 		By("1. Creating a test namespace")
 		testNs := &corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("we-phase-audit-%d", time.Now().UnixNano())},
@@ -91,8 +104,8 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		wfeName := fmt.Sprintf("phase-audit-wfe-%d", time.Now().UnixNano())
 		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      wfeName,
-				Namespace: testNs.Name,
+				Name:       wfeName,
+				Namespace:  testNs.Name,
 				Generation: 1,
 			},
 			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
@@ -132,26 +145,46 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 		}, 15*time.Second, 500*time.Millisecond).Should(Equal(workflowexecutionv1alpha1.PhaseRunning),
 			"Controller should durably start the workflow execution before cancellation")
 
+		By("3b. Pinning the fake PipelineRun with a test-owned finalizer (A5 determinism)")
+		// The fake envtest PipelineRun must never acquire a terminal
+		// Succeeded condition: with one, the tekton executor reports Stopped
+		// even while deletion is pending and the Cancelling window collapses.
+		// Condition-less + finalizer-pinned yields VerifyStopped=Unknown.
+		pr, err := waitForPipelineRunCreation(wfe.Name, 15*time.Second)
+		Expect(err).NotTo(HaveOccurred(), "the fake PipelineRun must exist before the parent delete")
+		Expect(pr.Status.GetCondition(apis.ConditionSucceeded)).To(BeNil(),
+			"PRECONDITION (A5): the fake PipelineRun must be condition-less — a terminal Succeeded condition collapses the deterministic Cancelling window")
+		controllerutil.AddFinalizer(pr, prPinFinalizer)
+		Expect(k8sClient.Update(ctx, pr)).To(Succeed())
+		DeferCleanup(func() {
+			pinned := &tektonv1.PipelineRun{}
+			if err := k8sClient.Get(ctx, types.NamespacedName{Name: pr.Name, Namespace: pr.Namespace}, pinned); err != nil {
+				Expect(client.IgnoreNotFound(err)).To(Succeed())
+				return
+			}
+			controllerutil.RemoveFinalizer(pinned, prPinFinalizer)
+			Expect(k8sClient.Update(ctx, pinned)).To(Succeed())
+		})
+
 		By("4. Deleting the parent RemediationRequest (orphaned cancellation trigger)")
 		parent := &remediationv1.RemediationRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: correlationID, Namespace: testNs.Name},
 		}
 		Expect(k8sClient.Delete(ctx, parent)).To(Succeed())
 
-		By("5. Waiting for the WFE to durably enter the cancellation phases (BUSINESS LOGIC)")
-		// The envtest backend stop-verifies immediately (no real PipelineRun),
-		// so the WFE may progress past Cancelling to Cancelled before we
-		// observe it — both prove the committed cancellation transition; the
-		// pair-level assertions live on the audit events (step 7).
+		By("5. Waiting for the WFE to durably commit the Cancelling phase (BUSINESS LOGIC)")
+		// A5: the pinned, condition-less PipelineRun makes the backend
+		// stop-verification report Unknown on every retry, so the committed
+		// phase is guaranteed Cancelling — never a race against the Cancelled
+		// progression that an unpinned fixture allowed.
 		Eventually(func() string {
 			var updated workflowexecutionv1alpha1.WorkflowExecution
 			if err := k8sClient.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, &updated); err != nil {
 				return ""
 			}
 			return updated.Status.Phase
-		}, 20*time.Second, 500*time.Millisecond).Should(BeElementOf(
-			workflowexecutionv1alpha1.PhaseCancelling, workflowexecutionv1alpha1.PhaseCancelled),
-			"BR-WE compensation: an orphaned WFE MUST enter the cancellation phases (issue #2588 semantics)")
+		}, 20*time.Second, 500*time.Millisecond).Should(Equal(workflowexecutionv1alpha1.PhaseCancelling),
+			"BR-WE compensation: an orphaned WFE MUST durably commit the Cancelling phase while its pinned backend is not yet verified stopped")
 
 		By("6. Querying Data Storage for the phase.transitioned audit event (SIDE EFFECT)")
 		flushAuditBuffer()
@@ -172,11 +205,10 @@ var _ = Describe("WorkflowExecution phase-transition audit IT (Issue #2833, BR-A
 			"BR-AUDIT-005 (Issue #2833): the Cancelling transition MUST be durably audited — without it, cancelled executions are unreconstructable after CR cleanup (CC7.2)")
 
 		By("7. Validating the Cancelling transition event carries verbatim CRD vocabulary")
-		// The envtest backend stop-verifies immediately, so by query time the
-		// chain may hold BOTH events (Running→Cancelling, Cancelling→Cancelled).
-		// Select the Running→Cancelling event by its PAIR, never by list
-		// position — the durable proof of the orphaned-cancellation transition
-		// is the pair itself.
+		// A5: the pin guarantees the Cancelling commit, but select the event
+		// by its PAIR as defense-in-depth — never by list position; the
+		// durable proof of the orphaned-cancellation transition is the pair
+		// itself.
 		var cancellingEvent *ogenclient.AuditEvent
 		for i := range transitionEvents {
 			p, ok := transitionEvents[i].EventData.GetWorkflowExecutionAuditPayload()
