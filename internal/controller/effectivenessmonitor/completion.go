@@ -35,6 +35,7 @@ import (
 func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	fromPhase := ea.Status.Phase
 	reason := r.determineAssessmentReason(ea)
 	r.setCompletionFields(ea, reason)
 
@@ -44,6 +45,7 @@ func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.Effectiven
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.emitCompletionMetricsAndEvents(ctx, ea, reason)
 
 	logger.Info("Assessment completed",
@@ -67,6 +69,7 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 		conditionReason = "ValidationFailed"
 	}
 
+	fromPhase := ea.Status.Phase
 	now := metav1.Now()
 	ea.Status.Phase = eav1.PhaseFailed
 	ea.Status.CompletedAt = &now
@@ -91,6 +94,7 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.Recorder.Event(ea, corev1.EventTypeWarning, "AssessmentFailed", ea.Status.Message)
 	logger.Info("Assessment failed due to unrecoverable condition",
 		"reason", reason,
@@ -106,6 +110,7 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 func (r *Reconciler) completeAssessmentWithReason(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
+	fromPhase := ea.Status.Phase
 	r.setCompletionFields(ea, reason)
 
 	if err := r.Status().Update(ctx, ea); err != nil {
@@ -114,6 +119,7 @@ func (r *Reconciler) completeAssessmentWithReason(ctx context.Context, ea *eav1.
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.emitCompletionMetricsAndEvents(ctx, ea, reason)
 
 	logger.Info("Assessment completed",

@@ -7539,7 +7539,7 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
+	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
 		if err := s.WorkflowExecutionAuditPayload.Validate(); err != nil {
 			return err
 		}
@@ -7783,7 +7783,7 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData:
+	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData, AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData:
 		if err := s.EffectivenessAssessmentAuditPayload.Validate(); err != nil {
 			return err
 		}
@@ -8410,7 +8410,7 @@ func (s AuditEventRequestEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
+	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
 		if err := s.WorkflowExecutionAuditPayload.Validate(); err != nil {
 			return err
 		}
@@ -8654,7 +8654,7 @@ func (s AuditEventRequestEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData:
+	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData:
 		if err := s.EffectivenessAssessmentAuditPayload.Validate(); err != nil {
 			return err
 		}
@@ -9675,6 +9675,42 @@ func (s *EffectivenessAssessmentAuditPayload) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.Phase.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "phase",
+			Error: err,
+		})
+	}
+	if err := func() error {
+		if value, ok := s.PreviousPhase.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "previous_phase",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.Score.Get(); ok {
 			if err := func() error {
 				if err := (validate.Float{}).Validate(float64(value)); err != nil {
@@ -9798,6 +9834,8 @@ func (s EffectivenessAssessmentAuditPayloadComponent) Validate() error {
 		return nil
 	case "completed":
 		return nil
+	case "lifecycle":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -9818,6 +9856,8 @@ func (s EffectivenessAssessmentAuditPayloadEventType) Validate() error {
 	case "effectiveness.assessment.completed":
 		return nil
 	case "effectiveness.alert_decay.detected":
+		return nil
+	case "effectiveness.phase.transitioned":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
@@ -10230,6 +10270,52 @@ func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) Validate() error {
 		return &validate.Error{Fields: failures}
 	}
 	return nil
+}
+
+func (s EffectivenessAssessmentAuditPayloadPhase) Validate() error {
+	switch s {
+	case "Pending":
+		return nil
+	case "WaitingForPropagation":
+		return nil
+	case "Stabilizing":
+		return nil
+	case "Assessing":
+		return nil
+	case "Cancelling":
+		return nil
+	case "Completed":
+		return nil
+	case "Failed":
+		return nil
+	case "Cancelled":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s EffectivenessAssessmentAuditPayloadPreviousPhase) Validate() error {
+	switch s {
+	case "Pending":
+		return nil
+	case "WaitingForPropagation":
+		return nil
+	case "Stabilizing":
+		return nil
+	case "Assessing":
+		return nil
+	case "Cancelling":
+		return nil
+	case "Completed":
+		return nil
+	case "Failed":
+		return nil
+	case "Cancelled":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
 }
 
 func (s *EffectivenessComponents) Validate() error {
@@ -15851,6 +15937,24 @@ func (s *WorkflowExecutionAuditPayload) Validate() error {
 		})
 	}
 	if err := func() error {
+		if value, ok := s.PreviousPhase.Get(); ok {
+			if err := func() error {
+				if err := value.Validate(); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "previous_phase",
+			Error: err,
+		})
+	}
+	if err := func() error {
 		if value, ok := s.FailureReason.Get(); ok {
 			if err := func() error {
 				if err := value.Validate(); err != nil {
@@ -15922,6 +16026,8 @@ func (s WorkflowExecutionAuditPayloadEventType) Validate() error {
 		return nil
 	case "workflowexecution.execution.started":
 		return nil
+	case "workflowexecution.phase.transitioned":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -15982,9 +16088,32 @@ func (s WorkflowExecutionAuditPayloadPhase) Validate() error {
 		return nil
 	case "Running":
 		return nil
+	case "Cancelling":
+		return nil
 	case "Completed":
 		return nil
 	case "Failed":
+		return nil
+	case "Cancelled":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s WorkflowExecutionAuditPayloadPreviousPhase) Validate() error {
+	switch s {
+	case "Pending":
+		return nil
+	case "Running":
+		return nil
+	case "Cancelling":
+		return nil
+	case "Completed":
+		return nil
+	case "Failed":
+		return nil
+	case "Cancelled":
 		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)

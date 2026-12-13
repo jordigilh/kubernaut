@@ -122,6 +122,10 @@ const (
 	EventTypeCompleted          = "workflowexecution.workflow.completed"  // Per OpenAPI spec discriminator
 	EventTypeFailed             = "workflowexecution.workflow.failed"     // Per OpenAPI spec discriminator
 	EventTypeSelectionCompleted = "workflowexecution.selection.completed" // Gap #5 (BR-AUDIT-005) - Per ADR-034 v1.5
+	// Phase transitions in the verbatim CRD vocabulary (Cancelling/Cancelled
+	// have no dedicated events; no double-emission with terminal events per
+	// the #1597 dedup discipline). Issue #2833 (crd_* discipline).
+	EventTypePhaseTransitioned = "workflowexecution.phase.transitioned"
 
 	// Config hot-reload audit-trail parity (GAP-11, Issue #2285): mirrors
 	// gateway.config.{reloaded,rejected}'s component-based shape.
@@ -199,6 +203,94 @@ func (m *Manager) RecordWorkflowCompleted(ctx context.Context, wfe *workflowexec
 func (m *Manager) RecordWorkflowFailed(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution) error {
 	// Use custom audit event with error_details (Gap #7)
 	return m.recordFailureAuditWithDetails(ctx, wfe)
+}
+
+// workflowExecutionTransitionEventID derives a deterministic event ID for a
+// phase transition. Unlike workflowExecutionAuditEventID (keyed by event
+// type, which is unique per terminal/start event), a WFE can emit multiple
+// phase.transitioned events — the (previous, current) phase pair is part of
+// the key so Cancelling and Cancelled transitions never collide (Issue #2833).
+func workflowExecutionTransitionEventID(wfe *workflowexecutionv1alpha1.WorkflowExecution, previous, current string) uuid.UUID {
+	key := fmt.Sprintf("workflowexecution/%s/%s/%s/%s/%s/phase.transitioned/%s/%s",
+		wfe.Namespace,
+		wfe.Name,
+		wfe.UID,
+		wfe.Spec.RemediationRequestRef.UID,
+		wfe.Spec.ClusterID,
+		previous,
+		current,
+	)
+	return uuid.NewSHA1(uuid.NameSpaceURL, []byte(key))
+}
+
+// buildPhaseTransitionedPayload builds the payload for a
+// workflowexecution.phase.transitioned audit event: the shared identity plus
+// the (previous, current) phase pair in verbatim CRD vocabulary (Issue #2833,
+// crd_* discipline — the console projection pins reconstructed phase against
+// the last-known CRD values verbatim).
+func buildPhaseTransitionedPayload(wfe *workflowexecutionv1alpha1.WorkflowExecution, previous string) api.WorkflowExecutionAuditPayload {
+	payload := buildWorkflowExecutionAuditPayload(wfe)
+	payload.EventType = api.WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned
+	// An empty previous phase (CR created directly in a phase) leaves
+	// previous_phase unset — an absent value, never a fabricated one.
+	if previous != "" {
+		payload.PreviousPhase.SetTo(api.WorkflowExecutionAuditPayloadPreviousPhase(previous))
+	}
+	return payload
+}
+
+// RecordPhaseTransitioned records a workflowexecution.phase.transitioned
+// audit event. Emitted at WFE phase transitions that have no dedicated
+// terminal/start event (Cancelling, Cancelled — Issue #2833) so the full CRD
+// phase trajectory is reconstructable after CR cleanup (BR-AUDIT-005,
+// SOC2 CC7.2 reconstruction completeness; AU-3 record-content fidelity).
+// Per the #1597 dedup discipline the caller MUST invoke this exactly once
+// per committed transition, after the status update durably lands.
+func (m *Manager) RecordPhaseTransitioned(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, previous string) error {
+	if m.store == nil {
+		err := fmt.Errorf("AuditStore is nil - audit is MANDATORY per ADR-032")
+		m.logger.Error(err, "CRITICAL: Cannot record audit event - manager misconfigured",
+			"action", EventTypePhaseTransitioned,
+			"wfe", wfe.Name,
+		)
+		return err
+	}
+
+	payload := buildPhaseTransitionedPayload(wfe, previous)
+
+	event := audit.NewAuditEventRequest()
+	audit.SetEventType(event, EventTypePhaseTransitioned)
+	audit.SetEventID(event, workflowExecutionTransitionEventID(wfe, previous, wfe.Status.Phase))
+	audit.SetEventCategory(event, CategoryWorkflowExecution)
+	audit.SetEventAction(event, "transitioned") // "workflowexecution.phase.transitioned" → "transitioned"
+	audit.SetEventOutcome(event, audit.OutcomeSuccess)
+	audit.SetActor(event, "service", ServiceName)
+	audit.SetResource(event, "WorkflowExecution", wfe.Name)
+	audit.SetCorrelationID(event, wfe.Spec.RemediationRequestRef.Name)
+	audit.SetNamespace(event, wfe.Namespace)
+	// DD-AUDIT-003 v2.2: Fleet cluster provenance (CC8.1)
+	if wfe.Spec.ClusterID != "" {
+		audit.SetClusterID(event, wfe.Spec.ClusterID)
+	}
+	event.EventData = api.NewAuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData(payload)
+
+	if err := m.storeMandatoryAudit(ctx, event); err != nil {
+		m.logger.Error(err, "CRITICAL: Failed to store mandatory audit event",
+			"action", EventTypePhaseTransitioned,
+			"wfe", wfe.Name,
+			"previous", previous,
+			"phase", wfe.Status.Phase,
+		)
+		return fmt.Errorf("mandatory audit write failed per ADR-032: %w", err)
+	}
+
+	m.logger.V(2).Info("Phase transition audit event recorded",
+		"action", EventTypePhaseTransitioned,
+		"wfe", wfe.Name,
+		"previous", previous,
+		"phase", wfe.Status.Phase,
+	)
+	return nil
 }
 
 // RecordWorkflowSelectionCompleted records a workflow.selection.completed audit event (Gap #5).
@@ -554,6 +646,10 @@ func buildWorkflowExecutionAuditPayloadChecked(wfe *workflowexecutionv1alpha1.Wo
 		ExecutionName:   wfe.Name,
 	}
 	setWorkflowIdentifiers(&payload, wfe)
+	// Issue #2833: the recorded CR creation time must survive CR cleanup for
+	// the console projection's created_at (BR-AUDIT-005 reconstruction,
+	// FedRAMP AU-3 content fidelity).
+	payload.CreatedAt.SetTo(wfe.CreationTimestamp.Time)
 	resourceName := ""
 	if wfe.Status.ExecutionRef != nil {
 		resourceName = wfe.Status.ExecutionRef.Name
@@ -580,6 +676,15 @@ func buildWorkflowExecutionAuditPayloadChecked(wfe *workflowexecutionv1alpha1.Wo
 		if wfe.Status.FailureDetails.FailedTaskName != "" {
 			payload.FailedTaskName.SetTo(wfe.Status.FailureDetails.FailedTaskName)
 		}
+		// Issue #2833: failed_step_name and was_execution_failure travel
+		// verbatim from the CRD FailureDetails classification
+		// (DD-CONTRACT-001 v1.3). was_execution_failure is ALWAYS serialized
+		// when a failure was recorded — false is a recorded classification
+		// (pre-execution failure), not an unknown.
+		if wfe.Status.FailureDetails.FailedStepName != "" {
+			payload.FailedStepName.SetTo(wfe.Status.FailureDetails.FailedStepName)
+		}
+		payload.WasExecutionFailure.SetTo(wfe.Status.FailureDetails.WasExecutionFailure)
 	}
 
 	if wfe.Status.ExecutionRef != nil {

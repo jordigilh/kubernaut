@@ -14000,6 +14000,7 @@ const (
 	AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData                AuditEventEventDataType = "aianalysis.analysis.completed"
 	AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData                   AuditEventEventDataType = "aianalysis.analysis.failed"
 	AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData          AuditEventEventDataType = "workflowexecution.execution.started"
+	AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData         AuditEventEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData        AuditEventEventDataType = "workflowexecution.selection.completed"
 	AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData         AuditEventEventDataType = "workflowexecution.workflow.completed"
 	AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData            AuditEventEventDataType = "workflowexecution.workflow.failed"
@@ -14070,6 +14071,7 @@ const (
 	AuditEventEventDataEffectivenessHashComputedAuditEventEventData                  AuditEventEventDataType = "effectiveness.hash.computed"
 	AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData                AuditEventEventDataType = "effectiveness.health.assessed"
 	AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData               AuditEventEventDataType = "effectiveness.metrics.assessed"
+	AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData             AuditEventEventDataType = "effectiveness.phase.transitioned"
 	ActionTypeCatalogCreatedPayloadAuditEventEventData                               AuditEventEventDataType = "datastorage.actiontype.created"
 	ActionTypeCatalogUpdatedPayloadAuditEventEventData                               AuditEventEventDataType = "datastorage.actiontype.updated"
 	ActionTypeCatalogDisabledPayloadAuditEventEventData                              AuditEventEventDataType = "datastorage.actiontype.disabled"
@@ -14197,7 +14199,7 @@ func (s AuditEventEventData) IsAIAnalysisAuditPayload() bool {
 // IsWorkflowExecutionAuditPayload reports whether AuditEventEventData is WorkflowExecutionAuditPayload.
 func (s AuditEventEventData) IsWorkflowExecutionAuditPayload() bool {
 	switch s.Type {
-	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
+	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
 		return true
 	default:
 		return false
@@ -14487,7 +14489,7 @@ func (s AuditEventEventData) IsAuthwebhookWorkflowRegistrationFailedPayload() bo
 // IsEffectivenessAssessmentAuditPayload reports whether AuditEventEventData is EffectivenessAssessmentAuditPayload.
 func (s AuditEventEventData) IsEffectivenessAssessmentAuditPayload() bool {
 	switch s.Type {
-	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData:
+	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData, AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData:
 		return true
 	default:
 		return false
@@ -15174,6 +15176,13 @@ func (s AuditEventEventData) GetWorkflowExecutionAuditPayload() (v WorkflowExecu
 func NewAuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData(v WorkflowExecutionAuditPayload) AuditEventEventData {
 	var s AuditEventEventData
 	s.SetWorkflowExecutionAuditPayload(AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, v)
+	return s
+}
+
+// NewAuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData returns new AuditEventEventData from WorkflowExecutionAuditPayload.
+func NewAuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData(v WorkflowExecutionAuditPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetWorkflowExecutionAuditPayload(AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData, v)
 	return s
 }
 
@@ -16426,6 +16435,13 @@ func NewAuditEventEventDataEffectivenessHealthAssessedAuditEventEventData(v Effe
 func NewAuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData(v EffectivenessAssessmentAuditPayload) AuditEventEventData {
 	var s AuditEventEventData
 	s.SetEffectivenessAssessmentAuditPayload(AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData, v)
+	return s
+}
+
+// NewAuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData returns new AuditEventEventData from EffectivenessAssessmentAuditPayload.
+func NewAuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData(v EffectivenessAssessmentAuditPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetEffectivenessAssessmentAuditPayload(AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData, v)
 	return s
 }
 
@@ -18753,6 +18769,7 @@ const (
 	AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData                AuditEventRequestEventDataType = "aianalysis.analysis.completed"
 	AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData                   AuditEventRequestEventDataType = "aianalysis.analysis.failed"
 	AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData          AuditEventRequestEventDataType = "workflowexecution.execution.started"
+	AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData         AuditEventRequestEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData        AuditEventRequestEventDataType = "workflowexecution.selection.completed"
 	AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData         AuditEventRequestEventDataType = "workflowexecution.workflow.completed"
 	AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData            AuditEventRequestEventDataType = "workflowexecution.workflow.failed"
@@ -18823,6 +18840,7 @@ const (
 	AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData                  AuditEventRequestEventDataType = "effectiveness.hash.computed"
 	AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData                AuditEventRequestEventDataType = "effectiveness.health.assessed"
 	AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData               AuditEventRequestEventDataType = "effectiveness.metrics.assessed"
+	AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData             AuditEventRequestEventDataType = "effectiveness.phase.transitioned"
 	ActionTypeCatalogCreatedPayloadAuditEventRequestEventData                                      AuditEventRequestEventDataType = "datastorage.actiontype.created"
 	ActionTypeCatalogUpdatedPayloadAuditEventRequestEventData                                      AuditEventRequestEventDataType = "datastorage.actiontype.updated"
 	ActionTypeCatalogDisabledPayloadAuditEventRequestEventData                                     AuditEventRequestEventDataType = "datastorage.actiontype.disabled"
@@ -18950,7 +18968,7 @@ func (s AuditEventRequestEventData) IsAIAnalysisAuditPayload() bool {
 // IsWorkflowExecutionAuditPayload reports whether AuditEventRequestEventData is WorkflowExecutionAuditPayload.
 func (s AuditEventRequestEventData) IsWorkflowExecutionAuditPayload() bool {
 	switch s.Type {
-	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
+	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
 		return true
 	default:
 		return false
@@ -19240,7 +19258,7 @@ func (s AuditEventRequestEventData) IsAuthwebhookWorkflowRegistrationFailedPaylo
 // IsEffectivenessAssessmentAuditPayload reports whether AuditEventRequestEventData is EffectivenessAssessmentAuditPayload.
 func (s AuditEventRequestEventData) IsEffectivenessAssessmentAuditPayload() bool {
 	switch s.Type {
-	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData:
+	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData:
 		return true
 	default:
 		return false
@@ -19927,6 +19945,13 @@ func (s AuditEventRequestEventData) GetWorkflowExecutionAuditPayload() (v Workfl
 func NewAuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData(v WorkflowExecutionAuditPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetWorkflowExecutionAuditPayload(AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, v)
+	return s
+}
+
+// NewAuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData returns new AuditEventRequestEventData from WorkflowExecutionAuditPayload.
+func NewAuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData(v WorkflowExecutionAuditPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetWorkflowExecutionAuditPayload(AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData, v)
 	return s
 }
 
@@ -21179,6 +21204,13 @@ func NewAuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEv
 func NewAuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData(v EffectivenessAssessmentAuditPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetEffectivenessAssessmentAuditPayload(AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData, v)
+	return s
+}
+
+// NewAuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData returns new AuditEventRequestEventData from EffectivenessAssessmentAuditPayload.
+func NewAuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData(v EffectivenessAssessmentAuditPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetEffectivenessAssessmentAuditPayload(AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData, v)
 	return s
 }
 
@@ -24643,6 +24675,15 @@ type EffectivenessAssessmentAuditPayload struct {
 	EaName OptString `json:"ea_name"`
 	// Assessment component that produced this event.
 	Component EffectivenessAssessmentAuditPayloadComponent `json:"component"`
+	// EA-recorded lifecycle phase, carried verbatim from the CRD
+	// vocabulary (only for effectiveness.phase.transitioned events).
+	// Issue #2833 — the console verification projection requires the
+	// eight-value CRD enum.
+	Phase OptEffectivenessAssessmentAuditPayloadPhase `json:"phase"`
+	// Phase the EffectivenessAssessment transitioned FROM (only for
+	// effectiveness.phase.transitioned events). Verbatim CRD
+	// vocabulary. Issue #2833 (crd_* discipline).
+	PreviousPhase OptEffectivenessAssessmentAuditPayloadPreviousPhase `json:"previous_phase"`
 	// Whether the component was successfully assessed.
 	Assessed OptBool `json:"assessed"`
 	// Component score (0.0-1.0), null if not assessed.
@@ -24766,6 +24807,16 @@ func (s *EffectivenessAssessmentAuditPayload) GetEaName() OptString {
 // GetComponent returns the value of Component.
 func (s *EffectivenessAssessmentAuditPayload) GetComponent() EffectivenessAssessmentAuditPayloadComponent {
 	return s.Component
+}
+
+// GetPhase returns the value of Phase.
+func (s *EffectivenessAssessmentAuditPayload) GetPhase() OptEffectivenessAssessmentAuditPayloadPhase {
+	return s.Phase
+}
+
+// GetPreviousPhase returns the value of PreviousPhase.
+func (s *EffectivenessAssessmentAuditPayload) GetPreviousPhase() OptEffectivenessAssessmentAuditPayloadPreviousPhase {
+	return s.PreviousPhase
 }
 
 // GetAssessed returns the value of Assessed.
@@ -24916,6 +24967,16 @@ func (s *EffectivenessAssessmentAuditPayload) SetEaName(val OptString) {
 // SetComponent sets the value of Component.
 func (s *EffectivenessAssessmentAuditPayload) SetComponent(val EffectivenessAssessmentAuditPayloadComponent) {
 	s.Component = val
+}
+
+// SetPhase sets the value of Phase.
+func (s *EffectivenessAssessmentAuditPayload) SetPhase(val OptEffectivenessAssessmentAuditPayloadPhase) {
+	s.Phase = val
+}
+
+// SetPreviousPhase sets the value of PreviousPhase.
+func (s *EffectivenessAssessmentAuditPayload) SetPreviousPhase(val OptEffectivenessAssessmentAuditPayloadPreviousPhase) {
+	s.PreviousPhase = val
 }
 
 // SetAssessed sets the value of Assessed.
@@ -25095,6 +25156,7 @@ const (
 	EffectivenessAssessmentAuditPayloadComponentHash       EffectivenessAssessmentAuditPayloadComponent = "hash"
 	EffectivenessAssessmentAuditPayloadComponentScheduled  EffectivenessAssessmentAuditPayloadComponent = "scheduled"
 	EffectivenessAssessmentAuditPayloadComponentCompleted  EffectivenessAssessmentAuditPayloadComponent = "completed"
+	EffectivenessAssessmentAuditPayloadComponentLifecycle  EffectivenessAssessmentAuditPayloadComponent = "lifecycle"
 )
 
 // AllValues returns all EffectivenessAssessmentAuditPayloadComponent values.
@@ -25107,6 +25169,7 @@ func (EffectivenessAssessmentAuditPayloadComponent) AllValues() []EffectivenessA
 		EffectivenessAssessmentAuditPayloadComponentHash,
 		EffectivenessAssessmentAuditPayloadComponentScheduled,
 		EffectivenessAssessmentAuditPayloadComponentCompleted,
+		EffectivenessAssessmentAuditPayloadComponentLifecycle,
 	}
 }
 
@@ -25126,6 +25189,8 @@ func (s EffectivenessAssessmentAuditPayloadComponent) MarshalText() ([]byte, err
 	case EffectivenessAssessmentAuditPayloadComponentScheduled:
 		return []byte(s), nil
 	case EffectivenessAssessmentAuditPayloadComponentCompleted:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadComponentLifecycle:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -25156,6 +25221,9 @@ func (s *EffectivenessAssessmentAuditPayloadComponent) UnmarshalText(data []byte
 	case EffectivenessAssessmentAuditPayloadComponentCompleted:
 		*s = EffectivenessAssessmentAuditPayloadComponentCompleted
 		return nil
+	case EffectivenessAssessmentAuditPayloadComponentLifecycle:
+		*s = EffectivenessAssessmentAuditPayloadComponentLifecycle
+		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
 	}
@@ -25172,6 +25240,7 @@ const (
 	EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentScheduled EffectivenessAssessmentAuditPayloadEventType = "effectiveness.assessment.scheduled"
 	EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentCompleted EffectivenessAssessmentAuditPayloadEventType = "effectiveness.assessment.completed"
 	EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected  EffectivenessAssessmentAuditPayloadEventType = "effectiveness.alert_decay.detected"
+	EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned   EffectivenessAssessmentAuditPayloadEventType = "effectiveness.phase.transitioned"
 )
 
 // AllValues returns all EffectivenessAssessmentAuditPayloadEventType values.
@@ -25184,6 +25253,7 @@ func (EffectivenessAssessmentAuditPayloadEventType) AllValues() []EffectivenessA
 		EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentScheduled,
 		EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentCompleted,
 		EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected,
+		EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned,
 	}
 }
 
@@ -25203,6 +25273,8 @@ func (s EffectivenessAssessmentAuditPayloadEventType) MarshalText() ([]byte, err
 	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentCompleted:
 		return []byte(s), nil
 	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -25232,6 +25304,9 @@ func (s *EffectivenessAssessmentAuditPayloadEventType) UnmarshalText(data []byte
 		return nil
 	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected:
 		*s = EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected
+		return nil
+	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned:
+		*s = EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -25620,6 +25695,179 @@ func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) SetPvUsageRatioBefore(
 // SetPvUsageRatioAfter sets the value of PvUsageRatioAfter.
 func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) SetPvUsageRatioAfter(val OptNilFloat64) {
 	s.PvUsageRatioAfter = val
+}
+
+// EA-recorded lifecycle phase, carried verbatim from the CRD
+// vocabulary (only for effectiveness.phase.transitioned events).
+// Issue #2833 — the console verification projection requires the
+// eight-value CRD enum.
+type EffectivenessAssessmentAuditPayloadPhase string
+
+const (
+	EffectivenessAssessmentAuditPayloadPhasePending               EffectivenessAssessmentAuditPayloadPhase = "Pending"
+	EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation EffectivenessAssessmentAuditPayloadPhase = "WaitingForPropagation"
+	EffectivenessAssessmentAuditPayloadPhaseStabilizing           EffectivenessAssessmentAuditPayloadPhase = "Stabilizing"
+	EffectivenessAssessmentAuditPayloadPhaseAssessing             EffectivenessAssessmentAuditPayloadPhase = "Assessing"
+	EffectivenessAssessmentAuditPayloadPhaseCancelling            EffectivenessAssessmentAuditPayloadPhase = "Cancelling"
+	EffectivenessAssessmentAuditPayloadPhaseCompleted             EffectivenessAssessmentAuditPayloadPhase = "Completed"
+	EffectivenessAssessmentAuditPayloadPhaseFailed                EffectivenessAssessmentAuditPayloadPhase = "Failed"
+	EffectivenessAssessmentAuditPayloadPhaseCancelled             EffectivenessAssessmentAuditPayloadPhase = "Cancelled"
+)
+
+// AllValues returns all EffectivenessAssessmentAuditPayloadPhase values.
+func (EffectivenessAssessmentAuditPayloadPhase) AllValues() []EffectivenessAssessmentAuditPayloadPhase {
+	return []EffectivenessAssessmentAuditPayloadPhase{
+		EffectivenessAssessmentAuditPayloadPhasePending,
+		EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation,
+		EffectivenessAssessmentAuditPayloadPhaseStabilizing,
+		EffectivenessAssessmentAuditPayloadPhaseAssessing,
+		EffectivenessAssessmentAuditPayloadPhaseCancelling,
+		EffectivenessAssessmentAuditPayloadPhaseCompleted,
+		EffectivenessAssessmentAuditPayloadPhaseFailed,
+		EffectivenessAssessmentAuditPayloadPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s EffectivenessAssessmentAuditPayloadPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case EffectivenessAssessmentAuditPayloadPhasePending:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseStabilizing:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseAssessing:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseCancelling:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseCompleted:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseFailed:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *EffectivenessAssessmentAuditPayloadPhase) UnmarshalText(data []byte) error {
+	switch EffectivenessAssessmentAuditPayloadPhase(data) {
+	case EffectivenessAssessmentAuditPayloadPhasePending:
+		*s = EffectivenessAssessmentAuditPayloadPhasePending
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation:
+		*s = EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseStabilizing:
+		*s = EffectivenessAssessmentAuditPayloadPhaseStabilizing
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseAssessing:
+		*s = EffectivenessAssessmentAuditPayloadPhaseAssessing
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseCancelling:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCancelling
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseCompleted:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCompleted
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseFailed:
+		*s = EffectivenessAssessmentAuditPayloadPhaseFailed
+		return nil
+	case EffectivenessAssessmentAuditPayloadPhaseCancelled:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Phase the EffectivenessAssessment transitioned FROM (only for
+// effectiveness.phase.transitioned events). Verbatim CRD
+// vocabulary. Issue #2833 (crd_* discipline).
+type EffectivenessAssessmentAuditPayloadPreviousPhase string
+
+const (
+	EffectivenessAssessmentAuditPayloadPreviousPhasePending               EffectivenessAssessmentAuditPayloadPreviousPhase = "Pending"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation EffectivenessAssessmentAuditPayloadPreviousPhase = "WaitingForPropagation"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing           EffectivenessAssessmentAuditPayloadPreviousPhase = "Stabilizing"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing             EffectivenessAssessmentAuditPayloadPreviousPhase = "Assessing"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling            EffectivenessAssessmentAuditPayloadPreviousPhase = "Cancelling"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted             EffectivenessAssessmentAuditPayloadPreviousPhase = "Completed"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseFailed                EffectivenessAssessmentAuditPayloadPreviousPhase = "Failed"
+	EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled             EffectivenessAssessmentAuditPayloadPreviousPhase = "Cancelled"
+)
+
+// AllValues returns all EffectivenessAssessmentAuditPayloadPreviousPhase values.
+func (EffectivenessAssessmentAuditPayloadPreviousPhase) AllValues() []EffectivenessAssessmentAuditPayloadPreviousPhase {
+	return []EffectivenessAssessmentAuditPayloadPreviousPhase{
+		EffectivenessAssessmentAuditPayloadPreviousPhasePending,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseFailed,
+		EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s EffectivenessAssessmentAuditPayloadPreviousPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case EffectivenessAssessmentAuditPayloadPreviousPhasePending:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseFailed:
+		return []byte(s), nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *EffectivenessAssessmentAuditPayloadPreviousPhase) UnmarshalText(data []byte) error {
+	switch EffectivenessAssessmentAuditPayloadPreviousPhase(data) {
+	case EffectivenessAssessmentAuditPayloadPreviousPhasePending:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhasePending
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseFailed:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseFailed
+		return nil
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
 }
 
 // Individual component assessment scores.
@@ -31418,6 +31666,98 @@ func (o OptEffectivenessAssessmentAuditPayloadMetricDeltas) Or(d EffectivenessAs
 	return d
 }
 
+// NewOptEffectivenessAssessmentAuditPayloadPhase returns new OptEffectivenessAssessmentAuditPayloadPhase with value set to v.
+func NewOptEffectivenessAssessmentAuditPayloadPhase(v EffectivenessAssessmentAuditPayloadPhase) OptEffectivenessAssessmentAuditPayloadPhase {
+	return OptEffectivenessAssessmentAuditPayloadPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptEffectivenessAssessmentAuditPayloadPhase is optional EffectivenessAssessmentAuditPayloadPhase.
+type OptEffectivenessAssessmentAuditPayloadPhase struct {
+	Value EffectivenessAssessmentAuditPayloadPhase
+	Set   bool
+}
+
+// IsSet returns true if OptEffectivenessAssessmentAuditPayloadPhase was set.
+func (o OptEffectivenessAssessmentAuditPayloadPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptEffectivenessAssessmentAuditPayloadPhase) Reset() {
+	var v EffectivenessAssessmentAuditPayloadPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptEffectivenessAssessmentAuditPayloadPhase) SetTo(v EffectivenessAssessmentAuditPayloadPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptEffectivenessAssessmentAuditPayloadPhase) Get() (v EffectivenessAssessmentAuditPayloadPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptEffectivenessAssessmentAuditPayloadPhase) Or(d EffectivenessAssessmentAuditPayloadPhase) EffectivenessAssessmentAuditPayloadPhase {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptEffectivenessAssessmentAuditPayloadPreviousPhase returns new OptEffectivenessAssessmentAuditPayloadPreviousPhase with value set to v.
+func NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(v EffectivenessAssessmentAuditPayloadPreviousPhase) OptEffectivenessAssessmentAuditPayloadPreviousPhase {
+	return OptEffectivenessAssessmentAuditPayloadPreviousPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptEffectivenessAssessmentAuditPayloadPreviousPhase is optional EffectivenessAssessmentAuditPayloadPreviousPhase.
+type OptEffectivenessAssessmentAuditPayloadPreviousPhase struct {
+	Value EffectivenessAssessmentAuditPayloadPreviousPhase
+	Set   bool
+}
+
+// IsSet returns true if OptEffectivenessAssessmentAuditPayloadPreviousPhase was set.
+func (o OptEffectivenessAssessmentAuditPayloadPreviousPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptEffectivenessAssessmentAuditPayloadPreviousPhase) Reset() {
+	var v EffectivenessAssessmentAuditPayloadPreviousPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptEffectivenessAssessmentAuditPayloadPreviousPhase) SetTo(v EffectivenessAssessmentAuditPayloadPreviousPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptEffectivenessAssessmentAuditPayloadPreviousPhase) Get() (v EffectivenessAssessmentAuditPayloadPreviousPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptEffectivenessAssessmentAuditPayloadPreviousPhase) Or(d EffectivenessAssessmentAuditPayloadPreviousPhase) EffectivenessAssessmentAuditPayloadPreviousPhase {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
 // NewOptErrorDetails returns new OptErrorDetails with value set to v.
 func NewOptErrorDetails(v ErrorDetails) OptErrorDetails {
 	return OptErrorDetails{
@@ -35584,6 +35924,52 @@ func (o OptWorkflowExecutionAuditPayloadParameters) Get() (v WorkflowExecutionAu
 
 // Or returns value if set, or given parameter if does not.
 func (o OptWorkflowExecutionAuditPayloadParameters) Or(d WorkflowExecutionAuditPayloadParameters) WorkflowExecutionAuditPayloadParameters {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptWorkflowExecutionAuditPayloadPreviousPhase returns new OptWorkflowExecutionAuditPayloadPreviousPhase with value set to v.
+func NewOptWorkflowExecutionAuditPayloadPreviousPhase(v WorkflowExecutionAuditPayloadPreviousPhase) OptWorkflowExecutionAuditPayloadPreviousPhase {
+	return OptWorkflowExecutionAuditPayloadPreviousPhase{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptWorkflowExecutionAuditPayloadPreviousPhase is optional WorkflowExecutionAuditPayloadPreviousPhase.
+type OptWorkflowExecutionAuditPayloadPreviousPhase struct {
+	Value WorkflowExecutionAuditPayloadPreviousPhase
+	Set   bool
+}
+
+// IsSet returns true if OptWorkflowExecutionAuditPayloadPreviousPhase was set.
+func (o OptWorkflowExecutionAuditPayloadPreviousPhase) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptWorkflowExecutionAuditPayloadPreviousPhase) Reset() {
+	var v WorkflowExecutionAuditPayloadPreviousPhase
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptWorkflowExecutionAuditPayloadPreviousPhase) SetTo(v WorkflowExecutionAuditPayloadPreviousPhase) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptWorkflowExecutionAuditPayloadPreviousPhase) Get() (v WorkflowExecutionAuditPayloadPreviousPhase, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptWorkflowExecutionAuditPayloadPreviousPhase) Or(d WorkflowExecutionAuditPayloadPreviousPhase) WorkflowExecutionAuditPayloadPreviousPhase {
 	if v, ok := o.Get(); ok {
 		return v
 	}
@@ -43011,7 +43397,7 @@ func (s *WorkflowDiscoveryAuditPayloadEventType) UnmarshalText(data []byte) erro
 }
 
 // Type-safe audit event payload for WorkflowExecution (workflow.started, workflow.completed,
-// workflow.failed).
+// workflow.failed, phase.transitioned). Issue.
 // Ref: #/components/schemas/WorkflowExecutionAuditPayload
 type WorkflowExecutionAuditPayload struct {
 	// Event type for discriminator (matches parent event_type). Per ADR-034 v1.5, all WorkflowExecution
@@ -43036,8 +43422,12 @@ type WorkflowExecutionAuditPayload struct {
 	ActionType OptString `json:"action_type"`
 	// Kubernetes resource being acted upon (format depends on scope).
 	TargetResource string `json:"target_resource"`
-	// Current phase of the WorkflowExecution.
+	// Current phase of the WorkflowExecution, carried verbatim from the CRD vocabulary (Issue.
 	Phase WorkflowExecutionAuditPayloadPhase `json:"phase"`
+	// Phase the WorkflowExecution transitioned FROM (only for
+	// workflowexecution.phase.transitioned events). Verbatim CRD
+	// vocabulary (Issue #2833, crd_* discipline).
+	PreviousPhase OptWorkflowExecutionAuditPayloadPreviousPhase `json:"previous_phase"`
 	// Tekton PipelineRun container image.
 	ContainerImage string `json:"container_image"`
 	// Name of the WorkflowExecution CRD.
@@ -43052,6 +43442,11 @@ type WorkflowExecutionAuditPayload struct {
 	ExecutionClusterID OptString `json:"execution_cluster_id"`
 	// Immutable UID of the parent RemediationRequest.
 	RemediationRequestUID OptUUID `json:"remediation_request_uid"`
+	// When the WorkflowExecution CR was created (the recorded CR
+	// creationTimestamp). Present on all events whenever the CR
+	// metadata is available (Issue #2833 — post-CR-cleanup
+	// reconstruction requires the recorded creation time).
+	CreatedAt OptDateTime `json:"created_at"`
 	// When the PipelineRun started execution.
 	StartedAt OptDateTime `json:"started_at"`
 	// When the PipelineRun finished (success or failure).
@@ -43063,8 +43458,20 @@ type WorkflowExecutionAuditPayload struct {
 	// Detailed failure message from Tekton.
 	FailureMessage OptString `json:"failure_message"`
 	// Name of the failed TaskRun (if identified).
-	FailedTaskName OptString       `json:"failed_task_name"`
-	ErrorDetails   OptErrorDetails `json:"error_details"`
+	FailedTaskName OptString `json:"failed_task_name"`
+	// Name of the failed step within the failed TaskRun (if
+	// identified). Carried verbatim from the CRD
+	// FailureDetails (Issue #2833 — the console projection
+	// requires failed_step; previously only failed_task was
+	// captured).
+	FailedStepName OptString `json:"failed_step_name"`
+	// True = the workflow ran and failed; false = pre-execution
+	// failure. Carried verbatim from the CRD FailureDetails
+	// classification (always serialized on workflow.failed —
+	// false is a recorded classification, not an unknown). Issue
+	// #2833 (DD-CONTRACT-001 v1.3).
+	WasExecutionFailure OptBool         `json:"was_execution_failure"`
+	ErrorDetails        OptErrorDetails `json:"error_details"`
 	// Name of the associated Tekton PipelineRun.
 	PipelinerunName OptString `json:"pipelinerun_name"`
 	// Typed workflow parameters applied to the execution resource. SOC2 CC7.1-CC7.3 chain of custody.
@@ -43112,6 +43519,11 @@ func (s *WorkflowExecutionAuditPayload) GetPhase() WorkflowExecutionAuditPayload
 	return s.Phase
 }
 
+// GetPreviousPhase returns the value of PreviousPhase.
+func (s *WorkflowExecutionAuditPayload) GetPreviousPhase() OptWorkflowExecutionAuditPayloadPreviousPhase {
+	return s.PreviousPhase
+}
+
 // GetContainerImage returns the value of ContainerImage.
 func (s *WorkflowExecutionAuditPayload) GetContainerImage() string {
 	return s.ContainerImage
@@ -43147,6 +43559,11 @@ func (s *WorkflowExecutionAuditPayload) GetRemediationRequestUID() OptUUID {
 	return s.RemediationRequestUID
 }
 
+// GetCreatedAt returns the value of CreatedAt.
+func (s *WorkflowExecutionAuditPayload) GetCreatedAt() OptDateTime {
+	return s.CreatedAt
+}
+
 // GetStartedAt returns the value of StartedAt.
 func (s *WorkflowExecutionAuditPayload) GetStartedAt() OptDateTime {
 	return s.StartedAt
@@ -43175,6 +43592,16 @@ func (s *WorkflowExecutionAuditPayload) GetFailureMessage() OptString {
 // GetFailedTaskName returns the value of FailedTaskName.
 func (s *WorkflowExecutionAuditPayload) GetFailedTaskName() OptString {
 	return s.FailedTaskName
+}
+
+// GetFailedStepName returns the value of FailedStepName.
+func (s *WorkflowExecutionAuditPayload) GetFailedStepName() OptString {
+	return s.FailedStepName
+}
+
+// GetWasExecutionFailure returns the value of WasExecutionFailure.
+func (s *WorkflowExecutionAuditPayload) GetWasExecutionFailure() OptBool {
+	return s.WasExecutionFailure
 }
 
 // GetErrorDetails returns the value of ErrorDetails.
@@ -43237,6 +43664,11 @@ func (s *WorkflowExecutionAuditPayload) SetPhase(val WorkflowExecutionAuditPaylo
 	s.Phase = val
 }
 
+// SetPreviousPhase sets the value of PreviousPhase.
+func (s *WorkflowExecutionAuditPayload) SetPreviousPhase(val OptWorkflowExecutionAuditPayloadPreviousPhase) {
+	s.PreviousPhase = val
+}
+
 // SetContainerImage sets the value of ContainerImage.
 func (s *WorkflowExecutionAuditPayload) SetContainerImage(val string) {
 	s.ContainerImage = val
@@ -43272,6 +43704,11 @@ func (s *WorkflowExecutionAuditPayload) SetRemediationRequestUID(val OptUUID) {
 	s.RemediationRequestUID = val
 }
 
+// SetCreatedAt sets the value of CreatedAt.
+func (s *WorkflowExecutionAuditPayload) SetCreatedAt(val OptDateTime) {
+	s.CreatedAt = val
+}
+
 // SetStartedAt sets the value of StartedAt.
 func (s *WorkflowExecutionAuditPayload) SetStartedAt(val OptDateTime) {
 	s.StartedAt = val
@@ -43300,6 +43737,16 @@ func (s *WorkflowExecutionAuditPayload) SetFailureMessage(val OptString) {
 // SetFailedTaskName sets the value of FailedTaskName.
 func (s *WorkflowExecutionAuditPayload) SetFailedTaskName(val OptString) {
 	s.FailedTaskName = val
+}
+
+// SetFailedStepName sets the value of FailedStepName.
+func (s *WorkflowExecutionAuditPayload) SetFailedStepName(val OptString) {
+	s.FailedStepName = val
+}
+
+// SetWasExecutionFailure sets the value of WasExecutionFailure.
+func (s *WorkflowExecutionAuditPayload) SetWasExecutionFailure(val OptBool) {
+	s.WasExecutionFailure = val
 }
 
 // SetErrorDetails sets the value of ErrorDetails.
@@ -43337,6 +43784,7 @@ const (
 	WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionWorkflowFailed     WorkflowExecutionAuditPayloadEventType = "workflowexecution.workflow.failed"
 	WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionSelectionCompleted WorkflowExecutionAuditPayloadEventType = "workflowexecution.selection.completed"
 	WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted   WorkflowExecutionAuditPayloadEventType = "workflowexecution.execution.started"
+	WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned  WorkflowExecutionAuditPayloadEventType = "workflowexecution.phase.transitioned"
 )
 
 // AllValues returns all WorkflowExecutionAuditPayloadEventType values.
@@ -43347,6 +43795,7 @@ func (WorkflowExecutionAuditPayloadEventType) AllValues() []WorkflowExecutionAud
 		WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionWorkflowFailed,
 		WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionSelectionCompleted,
 		WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted,
+		WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned,
 	}
 }
 
@@ -43362,6 +43811,8 @@ func (s WorkflowExecutionAuditPayloadEventType) MarshalText() ([]byte, error) {
 	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionSelectionCompleted:
 		return []byte(s), nil
 	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -43385,6 +43836,9 @@ func (s *WorkflowExecutionAuditPayloadEventType) UnmarshalText(data []byte) erro
 		return nil
 	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted:
 		*s = WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted
+		return nil
+	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned:
+		*s = WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -43501,14 +43955,16 @@ func (s *WorkflowExecutionAuditPayloadParameters) init() WorkflowExecutionAuditP
 	return m
 }
 
-// Current phase of the WorkflowExecution.
+// Current phase of the WorkflowExecution, carried verbatim from the CRD vocabulary (Issue.
 type WorkflowExecutionAuditPayloadPhase string
 
 const (
-	WorkflowExecutionAuditPayloadPhasePending   WorkflowExecutionAuditPayloadPhase = "Pending"
-	WorkflowExecutionAuditPayloadPhaseRunning   WorkflowExecutionAuditPayloadPhase = "Running"
-	WorkflowExecutionAuditPayloadPhaseCompleted WorkflowExecutionAuditPayloadPhase = "Completed"
-	WorkflowExecutionAuditPayloadPhaseFailed    WorkflowExecutionAuditPayloadPhase = "Failed"
+	WorkflowExecutionAuditPayloadPhasePending    WorkflowExecutionAuditPayloadPhase = "Pending"
+	WorkflowExecutionAuditPayloadPhaseRunning    WorkflowExecutionAuditPayloadPhase = "Running"
+	WorkflowExecutionAuditPayloadPhaseCancelling WorkflowExecutionAuditPayloadPhase = "Cancelling"
+	WorkflowExecutionAuditPayloadPhaseCompleted  WorkflowExecutionAuditPayloadPhase = "Completed"
+	WorkflowExecutionAuditPayloadPhaseFailed     WorkflowExecutionAuditPayloadPhase = "Failed"
+	WorkflowExecutionAuditPayloadPhaseCancelled  WorkflowExecutionAuditPayloadPhase = "Cancelled"
 )
 
 // AllValues returns all WorkflowExecutionAuditPayloadPhase values.
@@ -43516,8 +43972,10 @@ func (WorkflowExecutionAuditPayloadPhase) AllValues() []WorkflowExecutionAuditPa
 	return []WorkflowExecutionAuditPayloadPhase{
 		WorkflowExecutionAuditPayloadPhasePending,
 		WorkflowExecutionAuditPayloadPhaseRunning,
+		WorkflowExecutionAuditPayloadPhaseCancelling,
 		WorkflowExecutionAuditPayloadPhaseCompleted,
 		WorkflowExecutionAuditPayloadPhaseFailed,
+		WorkflowExecutionAuditPayloadPhaseCancelled,
 	}
 }
 
@@ -43528,9 +43986,13 @@ func (s WorkflowExecutionAuditPayloadPhase) MarshalText() ([]byte, error) {
 		return []byte(s), nil
 	case WorkflowExecutionAuditPayloadPhaseRunning:
 		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPhaseCancelling:
+		return []byte(s), nil
 	case WorkflowExecutionAuditPayloadPhaseCompleted:
 		return []byte(s), nil
 	case WorkflowExecutionAuditPayloadPhaseFailed:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPhaseCancelled:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -43546,11 +44008,89 @@ func (s *WorkflowExecutionAuditPayloadPhase) UnmarshalText(data []byte) error {
 	case WorkflowExecutionAuditPayloadPhaseRunning:
 		*s = WorkflowExecutionAuditPayloadPhaseRunning
 		return nil
+	case WorkflowExecutionAuditPayloadPhaseCancelling:
+		*s = WorkflowExecutionAuditPayloadPhaseCancelling
+		return nil
 	case WorkflowExecutionAuditPayloadPhaseCompleted:
 		*s = WorkflowExecutionAuditPayloadPhaseCompleted
 		return nil
 	case WorkflowExecutionAuditPayloadPhaseFailed:
 		*s = WorkflowExecutionAuditPayloadPhaseFailed
+		return nil
+	case WorkflowExecutionAuditPayloadPhaseCancelled:
+		*s = WorkflowExecutionAuditPayloadPhaseCancelled
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Phase the WorkflowExecution transitioned FROM (only for
+// workflowexecution.phase.transitioned events). Verbatim CRD
+// vocabulary (Issue #2833, crd_* discipline).
+type WorkflowExecutionAuditPayloadPreviousPhase string
+
+const (
+	WorkflowExecutionAuditPayloadPreviousPhasePending    WorkflowExecutionAuditPayloadPreviousPhase = "Pending"
+	WorkflowExecutionAuditPayloadPreviousPhaseRunning    WorkflowExecutionAuditPayloadPreviousPhase = "Running"
+	WorkflowExecutionAuditPayloadPreviousPhaseCancelling WorkflowExecutionAuditPayloadPreviousPhase = "Cancelling"
+	WorkflowExecutionAuditPayloadPreviousPhaseCompleted  WorkflowExecutionAuditPayloadPreviousPhase = "Completed"
+	WorkflowExecutionAuditPayloadPreviousPhaseFailed     WorkflowExecutionAuditPayloadPreviousPhase = "Failed"
+	WorkflowExecutionAuditPayloadPreviousPhaseCancelled  WorkflowExecutionAuditPayloadPreviousPhase = "Cancelled"
+)
+
+// AllValues returns all WorkflowExecutionAuditPayloadPreviousPhase values.
+func (WorkflowExecutionAuditPayloadPreviousPhase) AllValues() []WorkflowExecutionAuditPayloadPreviousPhase {
+	return []WorkflowExecutionAuditPayloadPreviousPhase{
+		WorkflowExecutionAuditPayloadPreviousPhasePending,
+		WorkflowExecutionAuditPayloadPreviousPhaseRunning,
+		WorkflowExecutionAuditPayloadPreviousPhaseCancelling,
+		WorkflowExecutionAuditPayloadPreviousPhaseCompleted,
+		WorkflowExecutionAuditPayloadPreviousPhaseFailed,
+		WorkflowExecutionAuditPayloadPreviousPhaseCancelled,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s WorkflowExecutionAuditPayloadPreviousPhase) MarshalText() ([]byte, error) {
+	switch s {
+	case WorkflowExecutionAuditPayloadPreviousPhasePending:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseRunning:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelling:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCompleted:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseFailed:
+		return []byte(s), nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelled:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *WorkflowExecutionAuditPayloadPreviousPhase) UnmarshalText(data []byte) error {
+	switch WorkflowExecutionAuditPayloadPreviousPhase(data) {
+	case WorkflowExecutionAuditPayloadPreviousPhasePending:
+		*s = WorkflowExecutionAuditPayloadPreviousPhasePending
+		return nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseRunning:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseRunning
+		return nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelling:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCancelling
+		return nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCompleted:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCompleted
+		return nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseFailed:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseFailed
+		return nil
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelled:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCancelled
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)

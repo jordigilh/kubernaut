@@ -30,6 +30,30 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 )
 
+// emitPhaseTransitionAudit emits the effectiveness.phase.transitioned audit
+// event for a durably committed phase change. Issue #2833 (BR-AUDIT-005, SOC2
+// CC7.2 reconstruction completeness): the eight-value EA CRD lifecycle
+// previously had NO audit events, so the verification projection's lifecycle
+// dimension was unreconstructable after EA CR cleanup.
+//
+// #1597 discipline: callers invoke this exactly once per committed
+// transition, AFTER the status update durably landed, passing the
+// pre-transition phase captured before mutating ea.Status.Phase. Failures
+// are logged, never silent (fail-open observability), but do not fail the
+// reconcile — matching the EM's surrounding audit-emission error policy.
+func (r *Reconciler) emitPhaseTransitionAudit(ctx context.Context, ea *eav1.EffectivenessAssessment, from string) {
+	if r.AuditManager == nil {
+		return
+	}
+	if from == ea.Status.Phase {
+		return
+	}
+	if err := r.AuditManager.RecordPhaseTransitioned(ctx, ea, from); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to record EA phase transition audit event",
+			"from", from, "phase", ea.Status.Phase, "correlationID", ea.Spec.CorrelationID)
+	}
+}
+
 // emitValidityExtendedEvent emits a warning K8s event when the runtime guard
 // extends the ValidityDeadline because StabilizationWindow >= ValidityWindow.
 func (r *Reconciler) emitValidityExtendedEvent(ea *eav1.EffectivenessAssessment) {

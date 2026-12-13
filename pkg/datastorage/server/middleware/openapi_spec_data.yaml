@@ -2143,6 +2143,7 @@ components:
               'workflowexecution.workflow.failed': '#/components/schemas/WorkflowExecutionAuditPayload'
               'workflowexecution.selection.completed': '#/components/schemas/WorkflowExecutionAuditPayload'  # Gap #5 (BR-AUDIT-005) - ADR-034 v1.5
               'workflowexecution.execution.started': '#/components/schemas/WorkflowExecutionAuditPayload'    # Gap #6 (BR-AUDIT-005) - ADR-034 v1.5
+              'workflowexecution.phase.transitioned': '#/components/schemas/WorkflowExecutionAuditPayload'   # Issue #2833 (BR-AUDIT-005) - Cancelling/Cancelled transitions
               'orchestrator.remediation.manual_review': '#/components/schemas/RemediationOrchestratorAuditPayload'
               'orchestrator.routing.blocked': '#/components/schemas/RemediationOrchestratorAuditPayload'
               'remediation.workflow_created': '#/components/schemas/RemediationOrchestratorAuditPayload'
@@ -2219,6 +2220,7 @@ components:
               'effectiveness.assessment.scheduled': '#/components/schemas/EffectivenessAssessmentAuditPayload'
               'effectiveness.assessment.completed': '#/components/schemas/EffectivenessAssessmentAuditPayload'
               'effectiveness.alert_decay.detected': '#/components/schemas/EffectivenessAssessmentAuditPayload'
+              'effectiveness.phase.transitioned': '#/components/schemas/EffectivenessAssessmentAuditPayload'  # Issue #2833 (BR-AUDIT-005) - EA CRD lifecycle transitions
               'datastorage.actiontype.created': '#/components/schemas/ActionTypeCatalogCreatedPayload'
               'datastorage.actiontype.updated': '#/components/schemas/ActionTypeCatalogUpdatedPayload'
               'datastorage.actiontype.disabled': '#/components/schemas/ActionTypeCatalogDisabledPayload'
@@ -3460,11 +3462,11 @@ components:
     WorkflowExecutionAuditPayload:
       type: object
       required: [workflow_id, workflow_version, target_resource, phase, container_image, execution_name, event_type]
-      description: Type-safe audit event payload for WorkflowExecution (workflow.started, workflow.completed, workflow.failed)
+      description: Type-safe audit event payload for WorkflowExecution (workflow.started, workflow.completed, workflow.failed, phase.transitioned). Issue #2833.
       properties:
         event_type:
           type: string
-          enum: ['workflowexecution.workflow.started', 'workflowexecution.workflow.completed', 'workflowexecution.workflow.failed', 'workflowexecution.selection.completed', 'workflowexecution.execution.started']
+          enum: ['workflowexecution.workflow.started', 'workflowexecution.workflow.completed', 'workflowexecution.workflow.failed', 'workflowexecution.selection.completed', 'workflowexecution.execution.started', 'workflowexecution.phase.transitioned']
           description: Event type for discriminator (matches parent event_type). Per ADR-034 v1.5, all WorkflowExecution events use 'workflowexecution' prefix.
         # Core Workflow Fields
         workflow_id:
@@ -3495,8 +3497,15 @@ components:
           example: "payment/deployment/payment-api"
         phase:
           type: string
-          enum: [Pending, Running, Completed, Failed]
-          description: Current phase of the WorkflowExecution
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: Current phase of the WorkflowExecution, carried verbatim from the CRD vocabulary (Issue #2833 — full six-value enum)
+        previous_phase:
+          type: string
+          enum: [Pending, Running, Cancelling, Completed, Failed, Cancelled]
+          description: |
+            Phase the WorkflowExecution transitioned FROM (only for
+            workflowexecution.phase.transitioned events). Verbatim CRD
+            vocabulary (Issue #2833, crd_* discipline).
         container_image:
           type: string
           description: Tekton PipelineRun container image
@@ -3525,6 +3534,14 @@ components:
           description: Immutable UID of the parent RemediationRequest
 
         # Timing Fields (conditional)
+        created_at:
+          type: string
+          format: date-time
+          description: |
+            When the WorkflowExecution CR was created (the recorded CR
+            creationTimestamp). Present on all events whenever the CR
+            metadata is available (Issue #2833 — post-CR-cleanup
+            reconstruction requires the recorded creation time).
         started_at:
           type: string
           format: date-time
@@ -3549,6 +3566,22 @@ components:
         failed_task_name:
           type: string
           description: Name of the failed TaskRun (if identified)
+        failed_step_name:
+          type: string
+          description: |
+            Name of the failed step within the failed TaskRun (if
+            identified). Carried verbatim from the CRD
+            FailureDetails (Issue #2833 — the console projection
+            requires failed_step; previously only failed_task was
+            captured).
+        was_execution_failure:
+          type: boolean
+          description: |
+            true = the workflow ran and failed; false = pre-execution
+            failure. Carried verbatim from the CRD FailureDetails
+            classification (always serialized on workflow.failed —
+            false is a recorded classification, not an unknown). Issue
+            #2833 (DD-CONTRACT-001 v1.3).
         error_details:
           $ref: '#/components/schemas/ErrorDetails'
 
@@ -4045,6 +4078,7 @@ components:
             - 'effectiveness.assessment.scheduled'
             - 'effectiveness.assessment.completed'
             - 'effectiveness.alert_decay.detected'
+            - 'effectiveness.phase.transitioned'
           description: Event type for discriminator (matches parent event_type)
         correlation_id:
           type: string
@@ -4060,9 +4094,24 @@ components:
           example: "ea-restart-payment-api-abc123"
         component:
           type: string
-          enum: [health, alert, alert_decay, metrics, hash, scheduled, completed]
+          enum: [health, alert, alert_decay, metrics, hash, scheduled, completed, lifecycle]
           description: Assessment component that produced this event
           example: "health"
+        phase:
+          type: string
+          enum: [Pending, WaitingForPropagation, Stabilizing, Assessing, Cancelling, Completed, Failed, Cancelled]
+          description: |
+            EA-recorded lifecycle phase, carried verbatim from the CRD
+            vocabulary (only for effectiveness.phase.transitioned events).
+            Issue #2833 — the console verification projection requires the
+            eight-value CRD enum.
+        previous_phase:
+          type: string
+          enum: [Pending, WaitingForPropagation, Stabilizing, Assessing, Cancelling, Completed, Failed, Cancelled]
+          description: |
+            Phase the EffectivenessAssessment transitioned FROM (only for
+            effectiveness.phase.transitioned events). Verbatim CRD
+            vocabulary. Issue #2833 (crd_* discipline).
         assessed:
           type: boolean
           description: Whether the component was successfully assessed

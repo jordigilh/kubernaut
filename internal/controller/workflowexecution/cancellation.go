@@ -408,7 +408,26 @@ func (r *WorkflowExecutionReconciler) updateCancellationStatus(
 	if apiequality.Semantic.DeepEqual(before, wfe.Status) {
 		return nil
 	}
-	return r.Status().Update(ctx, wfe)
+	if err := r.Status().Update(ctx, wfe); err != nil {
+		return err
+	}
+
+	// Issue #2833 (BR-AUDIT-005, SOC2 CC7.2): the Cancelling/Cancelled
+	// transitions previously had no audit events, so the verification and
+	// execution projections were unreconstructable after CR cleanup for
+	// compensating-cancelled executions. Emitted exactly once per committed
+	// transition, AFTER the status update durably lands (#1597 discipline);
+	// only for the phases that lack dedicated terminal/start events.
+	if before.Phase != wfe.Status.Phase &&
+		(wfe.Status.Phase == workflowexecutionv1.PhaseCancelling ||
+			wfe.Status.Phase == workflowexecutionv1.PhaseCancelled) {
+		if r.AuditManager != nil {
+			if err := r.AuditManager.RecordPhaseTransitioned(ctx, wfe, before.Phase); err != nil {
+				return fmt.Errorf("mandatory phase-transition audit event failed: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 func mapRemediationRequestToWorkflowExecution(_ context.Context, rr *remediationv1.RemediationRequest) []ctrl.Request {

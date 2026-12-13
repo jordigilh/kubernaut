@@ -83,6 +83,7 @@ func (r *Reconciler) handleWaitingForPropagation(ctx context.Context, rctx *reco
 			logger.Error(err, "Failed to persist WaitingForPropagation phase")
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, true, err
 		}
+		r.emitPhaseTransitionAudit(ctx, ea, rctx.currentPhase)
 
 		r.emitScheduledEventIfFirst(ctx, ea)
 	}
@@ -135,6 +136,7 @@ func (r *Reconciler) handleStabilizing(ctx context.Context, rctx *reconcileConte
 			logger.Error(err, "Failed to persist WaitingForPropagation → Stabilizing transition")
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, true, err
 		}
+		r.emitPhaseTransitionAudit(ctx, ea, rctx.currentPhase)
 	}
 
 	// BR-EM-009: Persist derived timing during stabilization.
@@ -156,6 +158,7 @@ func (r *Reconciler) handleStabilizing(ctx context.Context, rctx *reconcileConte
 			logger.Error(err, "Failed to persist Stabilizing phase and derived timing")
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, true, err
 		}
+		r.emitPhaseTransitionAudit(ctx, ea, rctx.currentPhase)
 
 		r.emitScheduledEventIfFirst(ctx, ea)
 	}

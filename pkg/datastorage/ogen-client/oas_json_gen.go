@@ -23798,11 +23798,14 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
-	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
+	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
 		switch s.Type {
 		case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData:
 			e.FieldStart("event_type")
 			e.Str("workflowexecution.execution.started")
+		case AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData:
+			e.FieldStart("event_type")
+			e.Str("workflowexecution.phase.transitioned")
 		case AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData:
 			e.FieldStart("event_type")
 			e.Str("workflowexecution.selection.completed")
@@ -23847,6 +23850,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				s.Phase.Encode(e)
 			}
 			{
+				if s.PreviousPhase.Set {
+					e.FieldStart("previous_phase")
+					s.PreviousPhase.Encode(e)
+				}
+			}
+			{
 				e.FieldStart("container_image")
 				e.Str(s.ContainerImage)
 			}
@@ -23885,6 +23894,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 			{
+				if s.CreatedAt.Set {
+					e.FieldStart("created_at")
+					s.CreatedAt.Encode(e, json.EncodeDateTime)
+				}
+			}
+			{
 				if s.StartedAt.Set {
 					e.FieldStart("started_at")
 					s.StartedAt.Encode(e, json.EncodeDateTime)
@@ -23918,6 +23933,18 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.FailedTaskName.Set {
 					e.FieldStart("failed_task_name")
 					s.FailedTaskName.Encode(e)
+				}
+			}
+			{
+				if s.FailedStepName.Set {
+					e.FieldStart("failed_step_name")
+					s.FailedStepName.Encode(e)
+				}
+			}
+			{
+				if s.WasExecutionFailure.Set {
+					e.FieldStart("was_execution_failure")
+					s.WasExecutionFailure.Encode(e)
 				}
 			}
 			{
@@ -25966,7 +25993,7 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				e.Str(s.Message)
 			}
 		}
-	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData:
+	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData, AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData:
 		switch s.Type {
 		case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData:
 			e.FieldStart("event_type")
@@ -25989,6 +26016,9 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 		case AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData:
 			e.FieldStart("event_type")
 			e.Str("effectiveness.metrics.assessed")
+		case AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData:
+			e.FieldStart("event_type")
+			e.Str("effectiveness.phase.transitioned")
 		}
 		{
 			s := s.EffectivenessAssessmentAuditPayload
@@ -26009,6 +26039,18 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("component")
 				s.Component.Encode(e)
+			}
+			{
+				if s.Phase.Set {
+					e.FieldStart("phase")
+					s.Phase.Encode(e)
+				}
+			}
+			{
+				if s.PreviousPhase.Set {
+					e.FieldStart("previous_phase")
+					s.PreviousPhase.Encode(e)
+				}
 			}
 			{
 				if s.Assessed.Set {
@@ -28130,6 +28172,9 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 				case "workflowexecution.execution.started":
 					s.Type = AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData
 					found = true
+				case "workflowexecution.phase.transitioned":
+					s.Type = AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData
+					found = true
 				case "workflowexecution.selection.completed":
 					s.Type = AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData
 					found = true
@@ -28339,6 +28384,9 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 					found = true
 				case "effectiveness.metrics.assessed":
 					s.Type = AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData
+					found = true
+				case "effectiveness.phase.transitioned":
+					s.Type = AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData
 					found = true
 				case "datastorage.actiontype.created":
 					s.Type = ActionTypeCatalogCreatedPayloadAuditEventEventData
@@ -28616,7 +28664,7 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		if err := s.AIAnalysisAuditPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
+	case AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData, AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData, AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowCompletedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowFailedAuditEventEventData, AuditEventEventDataWorkflowexecutionWorkflowStartedAuditEventEventData:
 		if err := s.WorkflowExecutionAuditPayload.Decode(d); err != nil {
 			return err
 		}
@@ -28828,7 +28876,7 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		if err := s.AuthwebhookWorkflowRegistrationFailedPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData:
+	case AuditEventEventDataEffectivenessAlertAssessedAuditEventEventData, AuditEventEventDataEffectivenessAlertDecayDetectedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentCompletedAuditEventEventData, AuditEventEventDataEffectivenessAssessmentScheduledAuditEventEventData, AuditEventEventDataEffectivenessHashComputedAuditEventEventData, AuditEventEventDataEffectivenessHealthAssessedAuditEventEventData, AuditEventEventDataEffectivenessMetricsAssessedAuditEventEventData, AuditEventEventDataEffectivenessPhaseTransitionedAuditEventEventData:
 		if err := s.EffectivenessAssessmentAuditPayload.Decode(d); err != nil {
 			return err
 		}
@@ -30539,11 +30587,14 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
-	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
+	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
 		switch s.Type {
 		case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData:
 			e.FieldStart("event_type")
 			e.Str("workflowexecution.execution.started")
+		case AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData:
+			e.FieldStart("event_type")
+			e.Str("workflowexecution.phase.transitioned")
 		case AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData:
 			e.FieldStart("event_type")
 			e.Str("workflowexecution.selection.completed")
@@ -30588,6 +30639,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				s.Phase.Encode(e)
 			}
 			{
+				if s.PreviousPhase.Set {
+					e.FieldStart("previous_phase")
+					s.PreviousPhase.Encode(e)
+				}
+			}
+			{
 				e.FieldStart("container_image")
 				e.Str(s.ContainerImage)
 			}
@@ -30626,6 +30683,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 			{
+				if s.CreatedAt.Set {
+					e.FieldStart("created_at")
+					s.CreatedAt.Encode(e, json.EncodeDateTime)
+				}
+			}
+			{
 				if s.StartedAt.Set {
 					e.FieldStart("started_at")
 					s.StartedAt.Encode(e, json.EncodeDateTime)
@@ -30659,6 +30722,18 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.FailedTaskName.Set {
 					e.FieldStart("failed_task_name")
 					s.FailedTaskName.Encode(e)
+				}
+			}
+			{
+				if s.FailedStepName.Set {
+					e.FieldStart("failed_step_name")
+					s.FailedStepName.Encode(e)
+				}
+			}
+			{
+				if s.WasExecutionFailure.Set {
+					e.FieldStart("was_execution_failure")
+					s.WasExecutionFailure.Encode(e)
 				}
 			}
 			{
@@ -32707,7 +32782,7 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				e.Str(s.Message)
 			}
 		}
-	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData:
+	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData:
 		switch s.Type {
 		case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData:
 			e.FieldStart("event_type")
@@ -32730,6 +32805,9 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 		case AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData:
 			e.FieldStart("event_type")
 			e.Str("effectiveness.metrics.assessed")
+		case AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData:
+			e.FieldStart("event_type")
+			e.Str("effectiveness.phase.transitioned")
 		}
 		{
 			s := s.EffectivenessAssessmentAuditPayload
@@ -32750,6 +32828,18 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("component")
 				s.Component.Encode(e)
+			}
+			{
+				if s.Phase.Set {
+					e.FieldStart("phase")
+					s.Phase.Encode(e)
+				}
+			}
+			{
+				if s.PreviousPhase.Set {
+					e.FieldStart("previous_phase")
+					s.PreviousPhase.Encode(e)
+				}
 			}
 			{
 				if s.Assessed.Set {
@@ -34871,6 +34961,9 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 				case "workflowexecution.execution.started":
 					s.Type = AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData
 					found = true
+				case "workflowexecution.phase.transitioned":
+					s.Type = AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData
+					found = true
 				case "workflowexecution.selection.completed":
 					s.Type = AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData
 					found = true
@@ -35080,6 +35173,9 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 					found = true
 				case "effectiveness.metrics.assessed":
 					s.Type = AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData
+					found = true
+				case "effectiveness.phase.transitioned":
+					s.Type = AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData
 					found = true
 				case "datastorage.actiontype.created":
 					s.Type = ActionTypeCatalogCreatedPayloadAuditEventRequestEventData
@@ -35357,7 +35453,7 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		if err := s.AIAnalysisAuditPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
+	case AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowCompletedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowFailedAuditEventRequestEventData, AuditEventRequestEventDataWorkflowexecutionWorkflowStartedAuditEventRequestEventData:
 		if err := s.WorkflowExecutionAuditPayload.Decode(d); err != nil {
 			return err
 		}
@@ -35569,7 +35665,7 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		if err := s.AuthwebhookWorkflowRegistrationFailedPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData:
+	case AuditEventRequestEventDataEffectivenessAlertAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAlertDecayDetectedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessAssessmentScheduledAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHashComputedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessHealthAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessMetricsAssessedAuditEventRequestEventData, AuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData:
 		if err := s.EffectivenessAssessmentAuditPayload.Decode(d); err != nil {
 			return err
 		}
@@ -39541,6 +39637,18 @@ func (s *EffectivenessAssessmentAuditPayload) encodeFields(e *jx.Encoder) {
 		s.Component.Encode(e)
 	}
 	{
+		if s.Phase.Set {
+			e.FieldStart("phase")
+			s.Phase.Encode(e)
+		}
+	}
+	{
+		if s.PreviousPhase.Set {
+			e.FieldStart("previous_phase")
+			s.PreviousPhase.Encode(e)
+		}
+	}
+	{
 		if s.Assessed.Set {
 			e.FieldStart("assessed")
 			s.Assessed.Encode(e)
@@ -39696,37 +39804,39 @@ func (s *EffectivenessAssessmentAuditPayload) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfEffectivenessAssessmentAuditPayload = [30]string{
+var jsonFieldsNameOfEffectivenessAssessmentAuditPayload = [32]string{
 	0:  "event_type",
 	1:  "correlation_id",
 	2:  "namespace",
 	3:  "ea_name",
 	4:  "component",
-	5:  "assessed",
-	6:  "score",
-	7:  "details",
-	8:  "reason",
-	9:  "signal_name",
-	10: "components_assessed",
-	11: "completed_at",
-	12: "assessment_duration_seconds",
-	13: "validity_deadline",
-	14: "prometheus_check_after",
-	15: "alertmanager_check_after",
-	16: "hash_compute_after",
-	17: "hash_compute_delay",
-	18: "alert_check_delay",
-	19: "gitops_sync_delay",
-	20: "operator_reconcile_delay",
-	21: "total_propagation_delay",
-	22: "validity_window",
-	23: "stabilization_window",
-	24: "pre_remediation_spec_hash",
-	25: "post_remediation_spec_hash",
-	26: "hash_match",
-	27: "health_checks",
-	28: "metric_deltas",
-	29: "alert_resolution",
+	5:  "phase",
+	6:  "previous_phase",
+	7:  "assessed",
+	8:  "score",
+	9:  "details",
+	10: "reason",
+	11: "signal_name",
+	12: "components_assessed",
+	13: "completed_at",
+	14: "assessment_duration_seconds",
+	15: "validity_deadline",
+	16: "prometheus_check_after",
+	17: "alertmanager_check_after",
+	18: "hash_compute_after",
+	19: "hash_compute_delay",
+	20: "alert_check_delay",
+	21: "gitops_sync_delay",
+	22: "operator_reconcile_delay",
+	23: "total_propagation_delay",
+	24: "validity_window",
+	25: "stabilization_window",
+	26: "pre_remediation_spec_hash",
+	27: "post_remediation_spec_hash",
+	28: "hash_match",
+	29: "health_checks",
+	30: "metric_deltas",
+	31: "alert_resolution",
 }
 
 // Decode decodes EffectivenessAssessmentAuditPayload from json.
@@ -39791,6 +39901,26 @@ func (s *EffectivenessAssessmentAuditPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"component\"")
+			}
+		case "phase":
+			if err := func() error {
+				s.Phase.Reset()
+				if err := s.Phase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"phase\"")
+			}
+		case "previous_phase":
+			if err := func() error {
+				s.PreviousPhase.Reset()
+				if err := s.PreviousPhase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"previous_phase\"")
 			}
 		case "assessed":
 			if err := func() error {
@@ -40237,6 +40367,8 @@ func (s *EffectivenessAssessmentAuditPayloadComponent) Decode(d *jx.Decoder) err
 		*s = EffectivenessAssessmentAuditPayloadComponentScheduled
 	case EffectivenessAssessmentAuditPayloadComponentCompleted:
 		*s = EffectivenessAssessmentAuditPayloadComponentCompleted
+	case EffectivenessAssessmentAuditPayloadComponentLifecycle:
+		*s = EffectivenessAssessmentAuditPayloadComponentLifecycle
 	default:
 		*s = EffectivenessAssessmentAuditPayloadComponent(v)
 	}
@@ -40287,6 +40419,8 @@ func (s *EffectivenessAssessmentAuditPayloadEventType) Decode(d *jx.Decoder) err
 		*s = EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAssessmentCompleted
 	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected:
 		*s = EffectivenessAssessmentAuditPayloadEventTypeEffectivenessAlertDecayDetected
+	case EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned:
+		*s = EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned
 	default:
 		*s = EffectivenessAssessmentAuditPayloadEventType(v)
 	}
@@ -40905,6 +41039,110 @@ func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes EffectivenessAssessmentAuditPayloadPhase as json.
+func (s EffectivenessAssessmentAuditPayloadPhase) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes EffectivenessAssessmentAuditPayloadPhase from json.
+func (s *EffectivenessAssessmentAuditPayloadPhase) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode EffectivenessAssessmentAuditPayloadPhase to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch EffectivenessAssessmentAuditPayloadPhase(v) {
+	case EffectivenessAssessmentAuditPayloadPhasePending:
+		*s = EffectivenessAssessmentAuditPayloadPhasePending
+	case EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation:
+		*s = EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation
+	case EffectivenessAssessmentAuditPayloadPhaseStabilizing:
+		*s = EffectivenessAssessmentAuditPayloadPhaseStabilizing
+	case EffectivenessAssessmentAuditPayloadPhaseAssessing:
+		*s = EffectivenessAssessmentAuditPayloadPhaseAssessing
+	case EffectivenessAssessmentAuditPayloadPhaseCancelling:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCancelling
+	case EffectivenessAssessmentAuditPayloadPhaseCompleted:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCompleted
+	case EffectivenessAssessmentAuditPayloadPhaseFailed:
+		*s = EffectivenessAssessmentAuditPayloadPhaseFailed
+	case EffectivenessAssessmentAuditPayloadPhaseCancelled:
+		*s = EffectivenessAssessmentAuditPayloadPhaseCancelled
+	default:
+		*s = EffectivenessAssessmentAuditPayloadPhase(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s EffectivenessAssessmentAuditPayloadPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *EffectivenessAssessmentAuditPayloadPhase) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes EffectivenessAssessmentAuditPayloadPreviousPhase as json.
+func (s EffectivenessAssessmentAuditPayloadPreviousPhase) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes EffectivenessAssessmentAuditPayloadPreviousPhase from json.
+func (s *EffectivenessAssessmentAuditPayloadPreviousPhase) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode EffectivenessAssessmentAuditPayloadPreviousPhase to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch EffectivenessAssessmentAuditPayloadPreviousPhase(v) {
+	case EffectivenessAssessmentAuditPayloadPreviousPhasePending:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhasePending
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseFailed:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseFailed
+	case EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled
+	default:
+		*s = EffectivenessAssessmentAuditPayloadPreviousPhase(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s EffectivenessAssessmentAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *EffectivenessAssessmentAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -49689,6 +49927,72 @@ func (s *OptEffectivenessAssessmentAuditPayloadMetricDeltas) UnmarshalJSON(data 
 	return s.Decode(d)
 }
 
+// Encode encodes EffectivenessAssessmentAuditPayloadPhase as json.
+func (o OptEffectivenessAssessmentAuditPayloadPhase) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes EffectivenessAssessmentAuditPayloadPhase from json.
+func (o *OptEffectivenessAssessmentAuditPayloadPhase) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptEffectivenessAssessmentAuditPayloadPhase to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptEffectivenessAssessmentAuditPayloadPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptEffectivenessAssessmentAuditPayloadPhase) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes EffectivenessAssessmentAuditPayloadPreviousPhase as json.
+func (o OptEffectivenessAssessmentAuditPayloadPreviousPhase) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes EffectivenessAssessmentAuditPayloadPreviousPhase from json.
+func (o *OptEffectivenessAssessmentAuditPayloadPreviousPhase) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptEffectivenessAssessmentAuditPayloadPreviousPhase to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptEffectivenessAssessmentAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptEffectivenessAssessmentAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
 // Encode encodes ErrorDetails as json.
 func (o OptErrorDetails) Encode(e *jx.Encoder) {
 	if !o.Set {
@@ -52713,6 +53017,39 @@ func (s OptWorkflowExecutionAuditPayloadParameters) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowExecutionAuditPayloadParameters) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes WorkflowExecutionAuditPayloadPreviousPhase as json.
+func (o OptWorkflowExecutionAuditPayloadPreviousPhase) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes WorkflowExecutionAuditPayloadPreviousPhase from json.
+func (o *OptWorkflowExecutionAuditPayloadPreviousPhase) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptWorkflowExecutionAuditPayloadPreviousPhase to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptWorkflowExecutionAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptWorkflowExecutionAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -66295,6 +66632,12 @@ func (s *WorkflowExecutionAuditPayload) encodeFields(e *jx.Encoder) {
 		s.Phase.Encode(e)
 	}
 	{
+		if s.PreviousPhase.Set {
+			e.FieldStart("previous_phase")
+			s.PreviousPhase.Encode(e)
+		}
+	}
+	{
 		e.FieldStart("container_image")
 		e.Str(s.ContainerImage)
 	}
@@ -66330,6 +66673,12 @@ func (s *WorkflowExecutionAuditPayload) encodeFields(e *jx.Encoder) {
 		if s.RemediationRequestUID.Set {
 			e.FieldStart("remediation_request_uid")
 			s.RemediationRequestUID.Encode(e)
+		}
+	}
+	{
+		if s.CreatedAt.Set {
+			e.FieldStart("created_at")
+			s.CreatedAt.Encode(e, json.EncodeDateTime)
 		}
 	}
 	{
@@ -66369,6 +66718,18 @@ func (s *WorkflowExecutionAuditPayload) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.FailedStepName.Set {
+			e.FieldStart("failed_step_name")
+			s.FailedStepName.Encode(e)
+		}
+	}
+	{
+		if s.WasExecutionFailure.Set {
+			e.FieldStart("was_execution_failure")
+			s.WasExecutionFailure.Encode(e)
+		}
+	}
+	{
 		if s.ErrorDetails.Set {
 			e.FieldStart("error_details")
 			s.ErrorDetails.Encode(e)
@@ -66400,7 +66761,7 @@ func (s *WorkflowExecutionAuditPayload) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfWorkflowExecutionAuditPayload = [25]string{
+var jsonFieldsNameOfWorkflowExecutionAuditPayload = [29]string{
 	0:  "event_type",
 	1:  "workflow_id",
 	2:  "workflow_version",
@@ -66408,24 +66769,28 @@ var jsonFieldsNameOfWorkflowExecutionAuditPayload = [25]string{
 	4:  "action_type",
 	5:  "target_resource",
 	6:  "phase",
-	7:  "container_image",
-	8:  "execution_name",
-	9:  "execution_resource_kind",
-	10: "execution_resource_name",
-	11: "execution_resource_namespace",
-	12: "execution_cluster_id",
-	13: "remediation_request_uid",
-	14: "started_at",
-	15: "completed_at",
-	16: "duration",
-	17: "failure_reason",
-	18: "failure_message",
-	19: "failed_task_name",
-	20: "error_details",
-	21: "pipelinerun_name",
-	22: "parameters",
-	23: "parameter_evidence",
-	24: "retry_count",
+	7:  "previous_phase",
+	8:  "container_image",
+	9:  "execution_name",
+	10: "execution_resource_kind",
+	11: "execution_resource_name",
+	12: "execution_resource_namespace",
+	13: "execution_cluster_id",
+	14: "remediation_request_uid",
+	15: "created_at",
+	16: "started_at",
+	17: "completed_at",
+	18: "duration",
+	19: "failure_reason",
+	20: "failure_message",
+	21: "failed_task_name",
+	22: "failed_step_name",
+	23: "was_execution_failure",
+	24: "error_details",
+	25: "pipelinerun_name",
+	26: "parameters",
+	27: "parameter_evidence",
+	28: "retry_count",
 }
 
 // Decode decodes WorkflowExecutionAuditPayload from json.
@@ -66513,8 +66878,18 @@ func (s *WorkflowExecutionAuditPayload) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"phase\"")
 			}
+		case "previous_phase":
+			if err := func() error {
+				s.PreviousPhase.Reset()
+				if err := s.PreviousPhase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"previous_phase\"")
+			}
 		case "container_image":
-			requiredBitSet[0] |= 1 << 7
+			requiredBitSet[1] |= 1 << 0
 			if err := func() error {
 				v, err := d.Str()
 				s.ContainerImage = string(v)
@@ -66526,7 +66901,7 @@ func (s *WorkflowExecutionAuditPayload) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"container_image\"")
 			}
 		case "execution_name":
-			requiredBitSet[1] |= 1 << 0
+			requiredBitSet[1] |= 1 << 1
 			if err := func() error {
 				v, err := d.Str()
 				s.ExecutionName = string(v)
@@ -66586,6 +66961,16 @@ func (s *WorkflowExecutionAuditPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"remediation_request_uid\"")
+			}
+		case "created_at":
+			if err := func() error {
+				s.CreatedAt.Reset()
+				if err := s.CreatedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"created_at\"")
 			}
 		case "started_at":
 			if err := func() error {
@@ -66647,6 +67032,26 @@ func (s *WorkflowExecutionAuditPayload) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"failed_task_name\"")
 			}
+		case "failed_step_name":
+			if err := func() error {
+				s.FailedStepName.Reset()
+				if err := s.FailedStepName.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"failed_step_name\"")
+			}
+		case "was_execution_failure":
+			if err := func() error {
+				s.WasExecutionFailure.Reset()
+				if err := s.WasExecutionFailure.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"was_execution_failure\"")
+			}
 		case "error_details":
 			if err := func() error {
 				s.ErrorDetails.Reset()
@@ -66707,8 +67112,8 @@ func (s *WorkflowExecutionAuditPayload) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [4]uint8{
-		0b11100111,
-		0b00000001,
+		0b01100111,
+		0b00000011,
 		0b00000000,
 		0b00000000,
 	} {
@@ -66782,6 +67187,8 @@ func (s *WorkflowExecutionAuditPayloadEventType) Decode(d *jx.Decoder) error {
 		*s = WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionSelectionCompleted
 	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted:
 		*s = WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionExecutionStarted
+	case WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned:
+		*s = WorkflowExecutionAuditPayloadEventTypeWorkflowexecutionPhaseTransitioned
 	default:
 		*s = WorkflowExecutionAuditPayloadEventType(v)
 	}
@@ -66932,10 +67339,14 @@ func (s *WorkflowExecutionAuditPayloadPhase) Decode(d *jx.Decoder) error {
 		*s = WorkflowExecutionAuditPayloadPhasePending
 	case WorkflowExecutionAuditPayloadPhaseRunning:
 		*s = WorkflowExecutionAuditPayloadPhaseRunning
+	case WorkflowExecutionAuditPayloadPhaseCancelling:
+		*s = WorkflowExecutionAuditPayloadPhaseCancelling
 	case WorkflowExecutionAuditPayloadPhaseCompleted:
 		*s = WorkflowExecutionAuditPayloadPhaseCompleted
 	case WorkflowExecutionAuditPayloadPhaseFailed:
 		*s = WorkflowExecutionAuditPayloadPhaseFailed
+	case WorkflowExecutionAuditPayloadPhaseCancelled:
+		*s = WorkflowExecutionAuditPayloadPhaseCancelled
 	default:
 		*s = WorkflowExecutionAuditPayloadPhase(v)
 	}
@@ -66952,6 +67363,54 @@ func (s WorkflowExecutionAuditPayloadPhase) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *WorkflowExecutionAuditPayloadPhase) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes WorkflowExecutionAuditPayloadPreviousPhase as json.
+func (s WorkflowExecutionAuditPayloadPreviousPhase) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes WorkflowExecutionAuditPayloadPreviousPhase from json.
+func (s *WorkflowExecutionAuditPayloadPreviousPhase) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode WorkflowExecutionAuditPayloadPreviousPhase to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch WorkflowExecutionAuditPayloadPreviousPhase(v) {
+	case WorkflowExecutionAuditPayloadPreviousPhasePending:
+		*s = WorkflowExecutionAuditPayloadPreviousPhasePending
+	case WorkflowExecutionAuditPayloadPreviousPhaseRunning:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseRunning
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelling:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCancelling
+	case WorkflowExecutionAuditPayloadPreviousPhaseCompleted:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCompleted
+	case WorkflowExecutionAuditPayloadPreviousPhaseFailed:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseFailed
+	case WorkflowExecutionAuditPayloadPreviousPhaseCancelled:
+		*s = WorkflowExecutionAuditPayloadPreviousPhaseCancelled
+	default:
+		*s = WorkflowExecutionAuditPayloadPreviousPhase(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s WorkflowExecutionAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *WorkflowExecutionAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

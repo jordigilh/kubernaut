@@ -52,6 +52,10 @@ func (r *Reconciler) finalizeReconcile(ctx context.Context, rctx *reconcileConte
 		}
 
 		if rctx.pendingTransition {
+			// Issue #2833 (BR-AUDIT-005): the deferred Assessing transition
+			// commits here; emit the transition audit after the durable
+			// update (#1597 discipline), before the K8s breadcrumb events.
+			r.emitPhaseTransitionAudit(ctx, ea, rctx.currentPhase)
 			r.emitAssessingTransitionEvents(ea)
 		}
 		if completing {
