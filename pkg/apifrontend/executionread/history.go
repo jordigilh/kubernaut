@@ -515,13 +515,16 @@ func historyListState(rowCount, skipped int, eventsTruncated bool, filters Histo
 // Authorization runs before id classification so a denied caller can never
 // use the not_found path as an existence oracle. Because the DS route
 // exposes no execution-id-keyed lookup, the id is resolved by scanning the
-// windowed DS LIST (bounded by maxHistoryDetailScanPages) and matching the
-// execution name exactly; an id absent from the effective reconstruction
-// window fails closed not_found, and an exhausted scan budget fails closed
-// unavailable — never a fabricated row. When several reconstructions share
-// the execution name (cross-namespace namesakes), the newest row (DS
-// newest-first order) is served; the DS row's own contradictory-chain
-// error is carried verbatim.
+// windowed DS LIST (bounded by maxHistoryDetailScanPages, OR-ing the
+// window.events_truncated retrieval-cap signal across ALL pages — F7,
+// #4905419873) and matching the execution name exactly; an id absent from
+// the effective reconstruction window fails closed not_found, an exhausted
+// scan budget fails closed unavailable, and a truncated exhausted scan
+// fails closed unavailable too (the unread older events may carry the id —
+// never a fabricated not_found) — never a fabricated row. When several
+// reconstructions share the execution name (cross-namespace namesakes), the
+// newest row (DS newest-first order) is served; the DS row's own
+// contradictory-chain error is carried verbatim.
 func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdentity, executionID string) (detail ExecutionHistoryDetail, err error) {
 	state := inventory.StateUnavailable
 	defer func() {
@@ -546,7 +549,7 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		return stateOnlyHistoryDetail(state), err
 	}
 
-	row, err := s.findHistoryRow(ctx, executionID)
+	row, scanTruncated, err := s.findHistoryRow(ctx, executionID)
 	if err != nil {
 		state = projection.StateOf(err)
 		if state == "" {
@@ -555,6 +558,19 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		return stateOnlyHistoryDetail(state), err
 	}
 	if row == nil {
+		// F7 (#4905419873): a truncated scan can never prove absence — the
+		// unread older events (dropped by the DS retrieval cap on ANY
+		// scanned page) may carry the requested execution. Exhaustion with
+		// no match and any truncation fails closed unavailable (the
+		// 503-family), never a fabricated 404. A non-truncated clean miss
+		// keeps the exact-identity not_found.
+		if scanTruncated {
+			state = inventory.StateUnavailable
+			return stateOnlyHistoryDetail(state), &projection.StateError{
+				State: inventory.StateUnavailable,
+				Err:   errors.New("execution history reconstruction window was truncated: the execution cannot be proven absent"),
+			}
+		}
 		// Exact-identity binding: no reconstruction inside the effective
 		// window carries this execution name. Never a substitution.
 		state = inventory.StateNotFound
@@ -598,36 +614,43 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 // findHistoryRow resolves one execution id against the windowed DS LIST
 // reconstruction (bounded scan; newest-first match). A nil row means the
 // id does not exist inside the effective window; an exhausted scan budget
-// fails closed unavailable.
+// fails closed unavailable. F7 (#4905419873): window.events_truncated is
+// OR-ed across ALL scanned pages (the retrieval-cap signal is per DS
+// query, not last-page) — on cursor exhaustion with no match and any
+// truncation, the resolution returns the truncated flag so the caller can
+// fail closed unavailable instead of fabricating a not_found: the unread
+// older events may carry the requested execution.
 //
 // Follow-up (adjudicated, #2833 round 1): the DS remediation-history
 // executions route could expose an executionId query parameter so this
 // resolution becomes a single keyed DS query instead of a client-side
 // bounded scan — tracked for the DS lane, not implemented here.
-func (s *Service) findHistoryRow(ctx context.Context, executionID string) (*ds.ExecutionHistoryRow, error) {
+func (s *Service) findHistoryRow(ctx context.Context, executionID string) (row *ds.ExecutionHistoryRow, eventsTruncated bool, err error) {
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	cursor := ""
 	for scanPage := 0; scanPage < maxHistoryDetailScanPages; scanPage++ {
-		backendPage, err := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, ds.ExecutionHistoryQuery{
+		backendPage, listErr := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, ds.ExecutionHistoryQuery{
 			Limit:  ds.ExecutionHistoryMaxLimit,
 			Cursor: cursor,
 		})
-		if err != nil {
-			return nil, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", err)}
+		if listErr != nil {
+			return nil, false, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", listErr)}
 		}
+		// The cap signal is per DS query: any truncated page keeps the
+		// whole scan from claiming the window was fully read (AU-11).
+		eventsTruncated = eventsTruncated || backendPage.Window.EventsTruncated
 		for i := range backendPage.Rows {
 			if backendPage.Rows[i].ExecutionName == executionID {
-				row := backendPage.Rows[i]
-				return &row, nil
+				return &backendPage.Rows[i], eventsTruncated, nil
 			}
 		}
 		if backendPage.NextCursor == "" {
-			return nil, nil //nolint:nilnil // exhausted window: the honest not-found signal, never an error
+			return nil, eventsTruncated, nil //nolint:nilnil // exhausted window: the honest not-found signal, never an error
 		}
 		cursor = backendPage.NextCursor
 	}
-	return nil, &projection.StateError{
+	return nil, eventsTruncated, &projection.StateError{
 		State: inventory.StateUnavailable,
 		Err:   errors.New("history resolution scan budget exhausted before the execution was resolved"),
 	}

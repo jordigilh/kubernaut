@@ -671,6 +671,57 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(result.State).To(Equal(inventory.StateSuccess), "a truncated retrieval cannot confirm an empty population")
 		})
 
+		It("UT-AF-2833-028 [BR-AUDIT-005, AU-11, CR-F7]: an exhaustive scan with any truncated page fails closed unavailable, never a fabricated not_found", func() {
+			// The cap signal hits on the FIRST page (the reconstruction
+			// window was cut); the second page ends the scan with no match.
+			truncatedWindow := historyWindowFixture()
+			truncatedWindow.EventsTruncated = true
+			lastWindow := historyWindowFixture()
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:       []ds.ExecutionHistoryRow{historyRowFixture("we-other")},
+				Window:     truncatedWindow,
+				NextCursor: "Y3Vyc29y",
+			}, {
+				Rows:   []ds.ExecutionHistoryRow{},
+				Window: lastWindow,
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable),
+				"the unread older events may carry the requested execution — a truncated scan cannot prove absence")
+			Expect(detail.State).To(Equal(inventory.StateUnavailable))
+
+			By("Regression guard: a non-truncated clean miss keeps the exact-identity not_found (UT-013 discipline)")
+			clean := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-other")},
+				Window: historyWindowFixture(),
+			}}}
+			service2, err := newHistoryService(clean, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err2 := service2.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			Expect(executionread.StateOf(err2)).To(Equal(inventory.StateNotFound))
+			Expect(detail2.State).To(Equal(inventory.StateNotFound))
+		})
+
+		It("UT-AF-2833-029 [BR-AUDIT-005, CR-F7]: a matched row is served even when the scanned pages were truncated", func() {
+			truncatedWindow := historyWindowFixture()
+			truncatedWindow.EventsTruncated = true
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: truncatedWindow,
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred(), "truncation only poisons absence claims — a found row is served")
+			Expect(detail.ExecutionID).To(Equal("we-hist"))
+			Expect(detail.State).To(Equal(inventory.StatePartial))
+		})
+
 		It("UT-AF-2833-022 [BR-AUDIT-005]: cross-namespace namesakes resolve to the newest reconstruction with its namespace surfaced", func() {
 			// #2833 review round 1 (MINOR 3): the bounded-scan resolution
 			// owns newest-wins — DS serves rows newest-first, so the first
