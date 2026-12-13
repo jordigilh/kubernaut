@@ -698,7 +698,13 @@ func historyRowFor(row *ds.ExecutionHistoryRow) HistoryRow {
 // historyVerificationFor projects the reconstructed verification evidence
 // onto the separately qualified Console dimensions. Absent dimensions are
 // simply omitted here; their markers come from the row's DS missing_fields
-// (never back-filled).
+// (never back-filled). F5 (#4905419877): the component results (assessment
+// components and signal) are created only from component-event presence —
+// the EA phase or assessment reason alone is lifecycle evidence, never a
+// component result; a recorded assessed:false retains its recorded value.
+// F6 (#4905419879): recovery is presence-based on health evidence — a
+// recorded health pair yields recovery:{assessed:false} for a recorded
+// not-assessed outcome, and absent health evidence yields unknown (omitted).
 func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *HistoryVerificationRead {
 	projected := &HistoryVerificationRead{}
 	if verification.EaPhase != "" {
@@ -715,11 +721,10 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 			Outcome:      verification.RRApplication.CrdOutcome,
 		}
 	}
-	alert := historyComponentPair(verification, "alert")
-	health := historyComponentPair(verification, "health")
-	metrics := historyComponentPair(verification, "metrics")
-	if verification.EaPhase != "" || verification.AssessmentReason != "" ||
-		alert.Assessed || health.Assessed || metrics.Assessed || verification.Hash != nil {
+	alert, alertPresent := historyComponentPair(verification, "alert")
+	health, healthPresent := historyComponentPair(verification, "health")
+	metrics, metricsPresent := historyComponentPair(verification, "metrics")
+	if alertPresent || healthPresent || metricsPresent || verification.Hash != nil {
 		components := HistoryComponentsRead{
 			Health:  health,
 			Hash:    HistoryHashRead{},
@@ -738,7 +743,7 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 			Components:       components,
 		}
 	}
-	if verification.Signal != nil || alert.Assessed {
+	if verification.Signal != nil || alertPresent {
 		signal := HistorySignalRead{ComponentScoreRead: alert}
 		if verification.Signal != nil {
 			signal.Name = verification.Signal.Name
@@ -747,7 +752,10 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 		}
 		projected.Signal = &signal
 	}
-	if health.Assessed {
+	if healthPresent {
+		// F6: recovery mirrors the recorded health evidence verbatim —
+		// including an honest assessed:false; no health evidence means the
+		// recovery dimension is unknown and stays omitted.
 		recovery := health
 		projected.Recovery = &recovery
 	}
@@ -755,25 +763,31 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 }
 
 // historyComponentPair extracts one recorded component pair (health, alert
-// or metrics) from the reconstructed evidence, verbatim. An unrecorded
-// component stays unassessed — never a fabricated score.
-func historyComponentPair(verification *ds.ExecutionHistoryVerification, component string) ComponentScoreRead {
+// or metrics) from the reconstructed evidence, verbatim, reporting whether
+// a component event recorded it at all. presence is component-event
+// presence (the DS mapper only creates a pair from a
+// effectiveness.*.assessed event — F5, #4905419877): a recorded
+// assessed:false pair returns {assessed:false} (a recorded fact, never
+// upgraded to an unknown and never fabricated a score); an unrecorded
+// component returns ok=false so its callers never create a component
+// result from lifecycle evidence alone.
+func historyComponentPair(verification *ds.ExecutionHistoryVerification, component string) (read ComponentScoreRead, present bool) {
 	for i := range verification.ComponentAssessments {
 		pair := &verification.ComponentAssessments[i]
 		if pair.Component != component {
 			continue
 		}
 		if !pair.Assessed {
-			return ComponentScoreRead{Assessed: false}
+			return ComponentScoreRead{Assessed: false}, true
 		}
 		if pair.Score != nil && (*pair.Score < 0 || *pair.Score > 1) {
 			// Out-of-range stored score: assessed but unrepresentable —
 			// same rule as the live read, never clamped (#2776).
-			return ComponentScoreRead{Assessed: true}
+			return ComponentScoreRead{Assessed: true}, true
 		}
-		return ComponentScoreRead{Assessed: true, Score: pair.Score}
+		return ComponentScoreRead{Assessed: true, Score: pair.Score}, true
 	}
-	return ComponentScoreRead{}
+	return ComponentScoreRead{}, false
 }
 
 // historyMarkersFor renders the row's per-dimension absence markers: the

@@ -549,6 +549,84 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.State).To(Equal(inventory.StatePartial))
 		})
 
+		It("UT-AF-2833-026 [BR-AUDIT-005, CR-F5]: component results are created only from component-event presence; a recorded assessed:false retains its value", func() {
+			By("EaPhase + AssessmentReason alone (no component events) project NO assessment components")
+			lifecycleOnly := historyRowFixture("we-hist")
+			lifecycleOnly.Verification.ComponentAssessments = nil
+			lifecycleOnly.Verification.Hash = nil
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{lifecycleOnly}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.Execution.Verification.Lifecycle.Phase).To(Equal("Completed"), "the lifecycle dimension stands on its own evidence")
+			Expect(detail.Execution.Verification.Assessment).To(BeNil(),
+				"EA phase/reason alone is lifecycle evidence — never a component result (hash evidence cleared in this variant too)")
+
+			By("A recorded assessed:false component retains its recorded value, never upgraded or fabricated")
+			healthScore := 0.9
+			recorded := historyRowFixture("we-hist")
+			recorded.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "health", Assessed: true, Score: &healthScore},
+				{Component: "alert", Assessed: false},
+			}
+			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recorded}, Window: historyWindowFixture()}}}
+			service2, err := newHistoryService(source2, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			assessment := detail2.Execution.Verification.Assessment
+			Expect(assessment).NotTo(BeNil())
+			Expect(assessment.Components.Alert).To(Equal(executionread.ComponentScoreRead{Assessed: false}),
+				"a recorded not-assessed outcome is carried as recorded")
+			Expect(assessment.Components.Metrics).To(Equal(executionread.ComponentScoreRead{Assessed: false}),
+				"an unrecorded component carries no fabricated result")
+			Expect(assessment.Components.Health.Score).NotTo(BeNil())
+
+			By("The signal dimension too: presence of the alert evidence alone carries the alert pair")
+			signalOnly := historyRowFixture("we-hist")
+			signalOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "alert", Assessed: false},
+			}
+			signalOnly.Verification.Signal = nil
+			source3 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{signalOnly}, Window: historyWindowFixture()}}}
+			service3, err := newHistoryService(source3, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail3, err := service3.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail3.Execution.Verification.Signal).NotTo(BeNil())
+			Expect(detail3.Execution.Verification.Signal.Assessed).To(BeFalse())
+		})
+
+		It("UT-AF-2833-027 [BR-AUDIT-005, CR-F6]: recovery is presence-based on health evidence — recorded false stays a fact, absent evidence stays unknown", func() {
+			By("A recorded health pair with assessed=false yields recovery:{assessed:false} (a recorded fact)")
+			recordedFalse := historyRowFixture("we-hist")
+			recordedFalse.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "health", Assessed: false},
+			}
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recordedFalse}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.Execution.Verification.Recovery).NotTo(BeNil(),
+				"a recorded health assessment IS recovery evidence, whatever the outcome")
+			Expect(detail.Execution.Verification.Recovery.Assessed).To(BeFalse())
+
+			By("Absent health evidence yields unknown: the recovery dimension stays omitted")
+			noHealth := historyRowFixture("we-hist")
+			noHealth.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "alert", Assessed: true},
+			}
+			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{noHealth}, Window: historyWindowFixture()}}}
+			service2, err := newHistoryService(source2, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail2.Execution.Verification.Recovery).To(BeNil(), "no health evidence means recovery is unknown, not false")
+		})
+
 		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
