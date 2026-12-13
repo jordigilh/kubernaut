@@ -199,7 +199,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		// No execution identity anywhere: all correlation-level evidence
 		// belongs to the one honest marker row.
 		lifecycle, eaContradiction := buildLifecycleEvidence(ordered)
-		row := buildMarkerOnlyRow(correlationID, lifecycle, observedAt, existenceUncertain, eaContradiction)
+		row := buildMarkerOnlyRow(correlationID, rowBuildContext{
+			lifecycle:          lifecycle,
+			observedAt:         observedAt,
+			existenceUncertain: existenceUncertain,
+			eaContradiction:    eaContradiction,
+		})
 		applySelectionIdentity(&row, identityEvents)
 		applyUndecodableMarkers(&row, chain)
 		return []ogenclient.ExecutionHistoryProjection{row}
@@ -208,9 +213,9 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// Row and its group's sort key travel together so the newest-first
 	// order stays keyed on the composite group identity (D6).
 	type rowWithKey struct {
-		row  ogenclient.ExecutionHistoryProjection
-		key  executionKey
-		at   time.Time
+		row ogenclient.ExecutionHistoryProjection
+		key executionKey
+		at  time.Time
 	}
 	keyed := make([]rowWithKey, 0, len(groups))
 	multiGroup := len(groups) > 1
@@ -221,7 +226,13 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		// same-name request on another cluster neither pollutes this row's
 		// verification dimensions nor can contradict its EA chain.
 		lifecycle, eaContradiction := buildLifecycleEvidence(lifecycleEventsForGroup(ordered, group))
-		row := buildExecutionRow(correlationID, group, identityEvents, lifecycle, observedAt, existenceUncertain, eaContradiction, multiGroup)
+		row := buildExecutionRow(correlationID, group, identityEvents, rowBuildContext{
+			lifecycle:          lifecycle,
+			observedAt:         observedAt,
+			existenceUncertain: existenceUncertain,
+			eaContradiction:    eaContradiction,
+			multiGroup:         multiGroup,
+		})
 		applyUndecodableMarkers(&row, chain)
 		keyed = append(keyed, rowWithKey{row: row, key: group.key, at: group.firstEventAt})
 	}
@@ -681,7 +692,9 @@ func groupExecutionEvents(events []ExecutionChainEvent) ([]executionGroup, []Exe
 // has lifecycle evidence but no WorkflowExecution events at all: identity
 // dimensions are marked missing rather than fabricated (CC7.2). A
 // contradictory EA transition chain fails the row closed (D1 f2/f3).
-func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string) ogenclient.ExecutionHistoryProjection {
+func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.ExecutionHistoryProjection {
+	lifecycle, observedAt := ctx.lifecycle, ctx.observedAt
+	existenceUncertain, eaContradiction := ctx.existenceUncertain, ctx.eaContradiction
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
@@ -702,15 +715,29 @@ func buildMarkerOnlyRow(correlationID string, lifecycle *lifeEvidence, observedA
 	return row
 }
 
+// rowBuildContext bundles the per-correlation row-building inputs so the
+// builders stay under the argument-limit anti-pattern threshold (revive;
+// Go anti-pattern checklist: 8+ parameters).
+type rowBuildContext struct {
+	lifecycle          *lifeEvidence
+	observedAt         time.Time
+	existenceUncertain bool
+	eaContradiction    string
+	// multiGroup reports that the chain carries more than one execution:
+	// only then can a fully-unqualified legacy evidence event be ambiguous
+	// across same-name executions, so only then does its taint mark the
+	// row (review R1 on D6, #4905414516).
+	multiGroup bool
+}
+
 // buildExecutionRow reconstructs one execution's trajectory and merges the
 // shared lifecycle evidence into a projection row. identityEvents is the
 // defensive correlation-level WFE identity evidence (payloads without an
 // execution name — see groupExecutionEvents) shared by every row of the
-// correlation. multiGroup reports that the chain carries more than one
-// execution: only then can a fully-unqualified legacy evidence event be
-// ambiguous across same-name executions, so only then does its taint mark
-// the row (review R1 on D6, #4905414516).
-func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, lifecycle *lifeEvidence, observedAt time.Time, existenceUncertain bool, eaContradiction string, multiGroup bool) ogenclient.ExecutionHistoryProjection {
+// correlation.
+func buildExecutionRow(correlationID string, group executionGroup, identityEvents []ExecutionChainEvent, ctx rowBuildContext) ogenclient.ExecutionHistoryProjection {
+	lifecycle, observedAt := ctx.lifecycle, ctx.observedAt
+	existenceUncertain, eaContradiction, multiGroup := ctx.existenceUncertain, ctx.eaContradiction, ctx.multiGroup
 	row := ogenclient.ExecutionHistoryProjection{
 		Source:        ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
 		ObservedAt:    observedAt,
