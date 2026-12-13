@@ -48,6 +48,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
@@ -438,5 +439,95 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 			cond := weconditions.GetCondition(&got, weconditions.ConditionTransitionAuditRecorded)
 			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
 		})
+	})
+})
+
+var _ = Describe("Terminal phase preservation on stop-verification exhaustion (Issue #2833 remediation A4, CodeRabbit #4905414496)", func() {
+	var (
+		ctx context.Context
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	buildDeletingWFE := func(name, phase string) *workflowexecutionv1alpha1.WorkflowExecution {
+		deletionTime := metav1.Now()
+		w := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "system",
+				DeletionTimestamp: &deletionTime,
+				Finalizers:        []string{FinalizerName},
+			},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				WorkflowRef: workflowexecutionv1alpha1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase:                  phase,
+				ExecutionRef:           &corev1.LocalObjectReference{Name: "job-1"},
+				CancellationRetryCount: workflowExecutionCancellationMaxRetries - 1,
+			},
+		}
+		return w
+	}
+
+	runExhaustedDelete := func(w *workflowexecutionv1alpha1.WorkflowExecution, st *controllableTransitionAuditStore) (client.Client, error) {
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(w).WithObjects(w).Build()
+		executorMock := &cancellationExecutor{verification: executor.StopVerification{State: executor.StopStateRunning, Message: "job still active"}}
+		registry := executor.NewRegistry()
+		registry.Register("job", executorMock)
+		r := &WorkflowExecutionReconciler{
+			Client:             c,
+			ExecutorRegistry:   registry,
+			ExecutionNamespace: "system",
+			AuditManager:       weaudit.NewManager(st, logr.Discard()),
+			Recorder:           record.NewFakeRecorder(8),
+		}
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: w.Name, Namespace: w.Namespace}})
+		return c, err
+	}
+
+	fetchWFE := func(c client.Client, name string) *workflowexecutionv1alpha1.WorkflowExecution {
+		fetched := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(c.Get(ctx, types.NamespacedName{Name: name, Namespace: "system"}, fetched)).To(Succeed())
+		return fetched
+	}
+
+	It("UT-WFE-2833-109: a TERMINAL WFE keeps its terminal phase when delete stop-verification exhausts — no false Completed→Cancelling trajectory", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-terminal-exhausted", workflowexecutionv1alpha1.PhaseCompleted)
+		c, err := runExhaustedDelete(w, store)
+		Expect(err).NotTo(HaveOccurred())
+
+		fetched := fetchWFE(c, w.Name)
+		Expect(fetched.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseCompleted),
+			"BUSINESS OUTCOME: the business outcome (Completed) is preserved — a Cancelling overwrite would emit a false trajectory and fail the reconstruction closed")
+		Expect(cancellation.IsFailed(fetched.Status.Conditions)).To(BeTrue(),
+			"the failed stop verification is recorded in the existing cancellation condition")
+		Expect(fetched.Status.FailureReason).NotTo(BeEmpty())
+		Expect(fetched.Finalizers).To(ContainElement(FinalizerName),
+			"the deletion finalizer is retained — the backend was never verified stopped")
+		Expect(store.events).To(BeEmpty(),
+			"no transition event is emitted: the terminal phase was never overwritten, so no false pair can exist in the reconstruction")
+	})
+	It("UT-WFE-2833-110: a NONTERMINAL WFE still enters Cancelling with its transition audited on the same exhaustion path", func() {
+		store := &controllableTransitionAuditStore{}
+		w := buildDeletingWFE("wfe-running-exhausted", workflowexecutionv1alpha1.PhaseRunning)
+		c, err := runExhaustedDelete(w, store)
+		Expect(err).NotTo(HaveOccurred())
+
+		fetched := fetchWFE(c, w.Name)
+		Expect(fetched.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseCancelling),
+			"nonterminal WFEs retain current behavior (enter Cancelling)")
+		Expect(cancellation.IsFailed(fetched.Status.Conditions)).To(BeTrue())
+		Expect(store.events).To(HaveLen(1),
+			"the Running→Cancelling commit emits exactly one transition event")
+		payload, ok := store.events[0].EventData.GetWorkflowExecutionAuditPayload()
+		Expect(ok).To(BeTrue())
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(workflowexecutionv1alpha1.PhaseRunning))
+		Expect(string(payload.Phase)).To(Equal(workflowexecutionv1alpha1.PhaseCancelling))
 	})
 })

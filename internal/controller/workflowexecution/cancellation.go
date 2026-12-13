@@ -363,7 +363,18 @@ func (r *WorkflowExecutionReconciler) finalizeCancellationRetryExhaustion(
 }
 
 func finalizeCancellationFailure(wfe *workflowexecutionv1.WorkflowExecution, message string) {
-	wfe.Status.Phase = workflowexecutionv1.PhaseCancelling
+	// Issue #2833 remediation A4 (CodeRabbit #4905414496): a terminal
+	// (Completed/Failed/Cancelled) WFE whose stop verification exhausted its
+	// budget KEEPS its terminal phase. Rewriting it to Cancelling would
+	// commit a false Completed→Cancelling trajectory event and make the
+	// reconstruction fail closed. The failed stop verification is recorded
+	// by the cancellation condition below; no overwrite means no transition
+	// commit and therefore no transition event (both exhaustion call sites —
+	// reconcileParentCancellation and persistDeleteExecutionStopRetry —
+	// inherit this guard). Nonterminal WFEs retain current behavior.
+	if !isTerminalWFEPhase(wfe.Status.Phase) {
+		wfe.Status.Phase = workflowexecutionv1.PhaseCancelling
+	}
 	if wfe.Status.FailureReason == "" {
 		wfe.Status.FailureReason = message
 	}
