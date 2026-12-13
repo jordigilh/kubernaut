@@ -19,6 +19,8 @@ package controller
 import (
 	"context"
 
+	logr "github.com/go-logr/logr"
+
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -50,24 +52,44 @@ func (r *Reconciler) finalizeReconcile(ctx context.Context, rctx *reconcileConte
 			)
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 		}
-
-		if rctx.pendingTransition {
-			// Issue #2833 (BR-AUDIT-005): the deferred Assessing transition
-			// commits here; emit the transition audit after the durable
-			// update (#1597 discipline), before the K8s breadcrumb events.
-			r.emitAssessingTransitionEvents(ea)
-		}
-		if completing {
-			r.emitCommittedTransitionAudits(ctx, rctx)
-			r.emitCompletionMetricsAndEvents(ctx, ea, ea.Status.AssessmentReason)
-			logger.Info("Assessment completed",
-				"reason", ea.Status.AssessmentReason,
-				"correlationID", ea.Spec.CorrelationID,
-			)
+		if r.postCommitActions(ctx, rctx, completing, logger) {
 			return ctrl.Result{}, nil
 		}
 	}
 
 	// Step 10: Requeue for remaining components (BR-EM-007, Issue #591).
 	return ctrl.Result{RequeueAfter: r.capRequeueAtDeadline(ea, r.Config.RequeueAssessmentInProgress)}, nil
+}
+
+// postCommitActions runs the audit/emission sequence for the transitions and
+// completion committed by the Step 9 atomic status update — called ONLY after
+// that update durably landed (#1597 discipline). Returns done=true when the
+// reconcile is complete (terminal), false to fall through to the requeue.
+func (r *Reconciler) postCommitActions(
+	ctx context.Context,
+	rctx *reconcileContext,
+	completing bool,
+	logger logr.Logger,
+) bool {
+	// Issue #2833 review round 2, finding 1 (BLOCKER regression): the
+	// deferred commit (pendingTransition) MUST emit its transition audit in
+	// EVERY committed combination — pending-only (components span reconciles,
+	// the production norm), completing-only (steady-state terminal), and both
+	// — not only when completion co-occurs. emitCommittedTransitionAudits
+	// emits exactly once per commit in all three cases (#1597 discipline).
+	if rctx.pendingTransition || completing {
+		r.emitCommittedTransitionAudits(ctx, rctx)
+		if rctx.pendingTransition {
+			r.emitAssessingTransitionEvents(rctx.ea)
+		}
+	}
+	if !completing {
+		return false
+	}
+	r.emitCompletionMetricsAndEvents(ctx, rctx.ea, rctx.ea.Status.AssessmentReason)
+	logger.Info("Assessment completed",
+		"reason", rctx.ea.Status.AssessmentReason,
+		"correlationID", rctx.ea.Spec.CorrelationID,
+	)
+	return true
 }

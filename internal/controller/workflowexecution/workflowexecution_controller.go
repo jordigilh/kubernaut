@@ -301,6 +301,17 @@ func (r *WorkflowExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		"phase", wfe.Status.Phase,
 	)
 
+	// Issue #2833 review round 2, finding 4: recover an unrecorded mandatory
+	// transition audit BEFORE the parent-cancellation gate — a parent that
+	// stops looking cancelled (or a lost controller ownerRef on a NotFound
+	// parent) must not strand the unrecorded event: BR-AUDIT-005's recovery
+	// contract is "retried until true" for EVERY Cancelling/Cancelled WFE,
+	// independent of why the reconcile happened. Failure returns an error so
+	// controller-runtime keeps requeueing with backoff.
+	if err := r.retryUnrecordedTransitionAudit(ctx, &wfe, logger); err != nil {
+		return ctrl.Result{}, err
+	}
+
 	if result, handled, err := r.reconcileParentCancellation(ctx, &wfe, logger); err != nil {
 		return result, err
 	} else if handled {

@@ -16,6 +16,7 @@ import (
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
 	"github.com/jordigilh/kubernaut/pkg/shared/cancellation"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
@@ -38,15 +39,6 @@ func (r *WorkflowExecutionReconciler) reconcileParentCancellation(
 	}
 	if !parentStopRequested {
 		return ctrl.Result{}, false, nil
-	}
-
-	// Issue #2833 review finding #3: recover a mandatory transition audit that
-	// failed at commit time (e.g. transient DS outage). Every cancellation
-	// requeue passes through here before the DeepEqual-guarded status paths,
-	// so the unrecorded condition is retried until true or the pre-transition
-	// phase proves unrecoverable.
-	if err := r.retryUnrecordedTransitionAudit(ctx, wfe, logger); err != nil {
-		return ctrl.Result{}, true, err
 	}
 
 	if cancellationAlreadyAcknowledged(wfe) {
@@ -455,7 +447,7 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 ) error {
 	logger := log.FromContext(ctx)
 	succeeded, reason, message := true, weconditions.ReasonTransitionAuditSucceeded,
-		fmt.Sprintf("Phase transition audit %s -> %s recorded to DataStorage", previous, wfe.Status.Phase)
+		fmt.Sprintf("Phase transition audit %q -> %s recorded to DataStorage", previous, wfe.Status.Phase)
 	var auditErr error
 	if r.AuditManager == nil {
 		// Misconfigured controller: mandatory event lost. Fail observably —
@@ -508,14 +500,29 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 	if cond == nil || cond.Status == metav1.ConditionTrue {
 		return nil
 	}
+	// Once terminally unrecoverable, do not warn or requeue again (round 2
+	// finding #5): the persistent condition reason IS the alarm.
+	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable {
+		return nil
+	}
 	// cond.Message is the pre-transition phase recorded by the failed attempt.
 	// Absent message (e.g. a WFE upgraded mid-flight into Cancelling with no
-	// condition written): the previous phase is unrecoverable — log and skip
-	// rather than fabricate one.
+	// condition written): the previous phase is unrecoverable — mark the
+	// condition terminally with a distinct reason and warn once, never a
+	// permanent silent hole and never an endless Info log.
 	previous := cond.Message
 	if previous == "" {
-		logger.Info("Cannot retry phase transition audit: pre-transition phase unknown",
+		logger.Info("Phase transition audit unrecoverable: pre-transition phase unknown",
 			"phase", wfe.Status.Phase, "wfe", wfe.Name)
+		weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
+			metav1.ConditionFalse, weconditions.ReasonTransitionAuditUnrecoverable, "")
+		if err := r.Status().Update(ctx, wfe); err != nil {
+			return fmt.Errorf("persist unrecoverable PhaseTransitionAuditRecorded condition: %w", err)
+		}
+		if r.Recorder != nil {
+			r.Recorder.Event(wfe, corev1.EventTypeWarning, "PhaseTransitionAuditUnrecoverable",
+				"Mandatory phase-transition audit cannot be re-emitted: pre-transition phase unrecoverable")
+		}
 		return nil
 	}
 	logger.Info("Retrying phase transition audit after earlier failure",

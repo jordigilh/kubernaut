@@ -169,6 +169,12 @@ const (
 	// condition message carries the pre-transition phase so a later
 	// reconcile can re-emit the identical deterministic event.
 	ReasonTransitionAuditFailed = "TransitionAuditFailed"
+
+	// ReasonTransitionAuditUnrecoverable - the pre-transition phase cannot be
+	// reconstructed (e.g. no condition was written before an upgrade), so the
+	// mandatory transition audit can never be re-emitted. Terminal alarm
+	// state: distinct from ReasonTransitionAuditFailed's retryable state.
+	ReasonTransitionAuditUnrecoverable = "TransitionAuditUnrecoverable"
 )
 
 // Ready condition reasons
