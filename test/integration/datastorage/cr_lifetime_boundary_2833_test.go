@@ -137,7 +137,8 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 					normalized[i].ObservedAt = time.Time{}
 				}
 				encoder := &jx.Encoder{}
-				ogenclient.ExecutionHistoryResponse{Rows: normalized}.Encode(encoder)
+				encoded := ogenclient.ExecutionHistoryResponse{Rows: normalized}
+				encoded.Encode(encoder)
 				return encoder.String()
 			}
 			Expect(encodeRows(after.Rows)).To(Equal(encodeRows(before.Rows)),
