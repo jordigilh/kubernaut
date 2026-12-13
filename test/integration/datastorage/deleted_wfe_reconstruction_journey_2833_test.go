@@ -114,11 +114,13 @@ import (
 const recon2833SeededWindow = 30 * time.Minute
 
 // recon2833EventSpacing spaces consecutive seeded events 1 second apart:
-// the audit_events.event_timestamp column truncates to second precision, so
-// sub-second spacing collapses into timestamp ties whose event_id tie-break
-// reorders the chain and the mapper correctly fails the row closed as
-// contradictory. One-second spacing keeps the chain order stable
-// end-to-end.
+// the JSON wire format encodes event_timestamp as RFC3339 second-precision
+// date-time (ogen json/time.go EncodeDateTime, invoked from
+// oas_json_gen.go's EventTimestamp.Encode — the PostgreSQL timestamptz
+// column itself keeps microsecond precision), so sub-second spacing collapses
+// into timestamp ties whose event_id tie-break reorders the chain and the
+// mapper correctly fails the row closed as contradictory. One-second spacing
+// keeps the chain order stable end-to-end.
 const recon2833EventSpacing = time.Second
 
 // recon2833Harness is the real-producer journey harness: one DataStorage
@@ -549,6 +551,15 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(row.PhaseHistory).To(HaveLen(2))
 			Expect(string(row.PhaseHistory[0].Phase)).To(Equal(wfev1.PhaseRunning))
 			Expect(string(row.PhaseHistory[1].Phase)).To(Equal(wfev1.PhaseCompleted))
+			// review round 1 finding 3: PhaseEntry.timestamp is a REQUIRED
+			// schema field (data-storage-v1.yaml) — assert its presence on
+			// the wire, not just the phase vocabulary. Values are proven by
+			// the -040 full-row boundary compare.
+			Expect(row.PhaseHistory[0].Timestamp).NotTo(BeZero(), "phase_history entries must carry their recorded event timestamps (required field)")
+			Expect(row.PhaseHistory[1].Timestamp).NotTo(BeZero())
+			// review round 1 finding 3: absence of failure on a success row
+			// is itself a reconstructable fact.
+			Expect(row.Failure.IsSet()).To(BeFalse(), "no failure dimension on a success journey — absence is reconstructable, never fabricated")
 
 			By("Timestamps are the RECORDED values carried by the events, never re-emitted clocks")
 			Expect(row.CreatedAt.IsSet()).To(BeTrue(), "created_at survives CR cleanup via the terminal payloads")
@@ -576,6 +587,21 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(v.AssessmentCompletedAt.Value).To(BeTemporally("==", base.Add(7*time.Minute)))
 			Expect(v.ValidityDeadline.Value).To(BeTemporally("==", base.Add(6*time.Hour)))
 			Expect(v.ComponentAssessments).To(HaveLen(3))
+			// review round 1 finding 3: assert the seeded component contents,
+			// not just the count (0.9 health / 0.8 alert / 0.7 metrics, all
+			// assessed — see seedFullChain).
+			scores := map[string]float64{}
+			for i := range v.ComponentAssessments {
+				ca := v.ComponentAssessments[i]
+				Expect(ca.Assessed.Value).To(BeTrue(), "every seeded component was assessed")
+				Expect(ca.Score.Set).To(BeTrue())
+				Expect(ca.Score.Null).To(BeFalse(), "scored components carry a recorded value, not null")
+				scores[string(ca.Component)] = ca.Score.Value
+			}
+			Expect(scores).To(HaveLen(3))
+			Expect(scores["health"]).To(BeNumerically("==", 0.9))
+			Expect(scores["alert"]).To(BeNumerically("==", 0.8))
+			Expect(scores["metrics"]).To(BeNumerically("==", 0.7))
 			Expect(v.Hash.Value.PreRemediationSpecHash.Value).To(Equal("sha256:pre-" + correlation))
 			Expect(v.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-" + correlation))
 			Expect(v.Hash.Value.HashMatch.Value).To(BeTrue())
@@ -583,18 +609,26 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(v.RrApplication.Value.CrdOutcome.Value).To(Equal(rrv1.OutcomeRemediated))
 			Expect(v.Signal.Value.Name.Value).To(Equal("HighCPUUsage"))
 			Expect(v.Signal.Value.AlertResolved.Value).To(BeTrue())
+			Expect(v.Signal.Value.ActiveCount.Value).To(Equal(int32(0)),
+				"review round 1 finding 3: the seeded active_count (0) is part of the reconstructable signal dimension")
 
 			By("The markers are exactly the always-missing pair — the started_at gap is closed")
 			Expect(row.MissingFields).To(HaveLen(2))
-			Expect(row.MissingFields[0].Dimension).To(Equal("current_spec_hash"))
-			Expect(row.MissingFields[0].Reason).To(Equal("requires live assessment"))
-			Expect(row.MissingFields[1].Dimension).To(Equal("signal_target"))
-			Expect(row.MissingFields[1].Reason).To(Equal("no audit event carries it"))
+			// review round 1 finding 4: set form (their order is an
+			// implementation detail, not the contract).
+			markerDims := map[string]string{}
+			for i := range row.MissingFields {
+				markerDims[row.MissingFields[i].Dimension] = row.MissingFields[i].Reason
+			}
+			Expect(markerDims).To(Equal(map[string]string{
+				"current_spec_hash": "requires live assessment",
+				"signal_target":    "no audit event carries it",
+			}))
 			// Flipped with the mapper fix (terminal started_at fold): with no
 			// pinned gap left, every recordable dimension reconstructs and
 			// the row is honestly complete (CC7.2).
 			Expect(string(row.Completeness)).To(Equal("complete"))
-			Expect(row.Error.IsSet()).To(BeFalse(), "the chain is consistent — only the timeline gap is marked")
+			Expect(row.Error.IsSet()).To(BeFalse(), "the reconstructed chain is fully consistent")
 			Expect(body.Window.Applied).To(BeFalse())
 		})
 

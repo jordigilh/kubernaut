@@ -100,7 +100,7 @@ var _ = Describe("BR-AUDIT-005: CRD vocabulary-fidelity regressions (#2833 Miles
 			GinkgoHelper()
 			wfe.Status.Phase = wfev1.PhaseRunning
 			wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: "pipelinerun-" + wfe.Name}
-			wfe.Status.StartTime = &metav1.Time{Time: wfe.CreationTimestamp.Time.Add(1 * time.Minute)}
+			wfe.Status.StartTime = &metav1.Time{Time: wfe.CreationTimestamp.Add(1 * time.Minute)}
 			Expect(h.wfe.RecordExecutionWorkflowStarted(ctx, wfe, wfe.Status.ExecutionRef.Name, "kubernaut-exec")).To(Succeed())
 		}
 
