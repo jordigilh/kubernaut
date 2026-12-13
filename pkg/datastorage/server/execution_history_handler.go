@@ -42,6 +42,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -176,8 +177,20 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 // parseExecutionHistoryRequest parses and validates the query parameters,
 // writing an RFC 7807 error and returning ok=false on any validation
 // failure (SI-10: fail closed, mirror the context route's error shapes).
+// The raw query string is parsed STRICTLY first (D7, #4905414532): a
+// malformed percent-encoding is a 400 problem+json BEFORE any scope
+// selection — the lenient r.URL.Query() silently drops the undecodable
+// pairs and would have served a request whose real content was discarded.
+// An omitted correlationId and an explicitly-empty cursor remain valid
+// (they mean "windowed LIST" and "first page").
 func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Request) (executionHistoryRequest, bool) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			"malformed query encoding", h.logger)
+		return executionHistoryRequest{}, false
+	}
 
 	req := executionHistoryRequest{
 		correlationID: q.Get("correlationId"),

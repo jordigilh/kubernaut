@@ -566,6 +566,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				"/api/v1/remediation-history/executions?limit=0":                    "limit",
 				"/api/v1/remediation-history/executions?cursor=%21%21":              "cursor",
 				"/api/v1/remediation-history/executions?correlationId=INVALID_NAME": "correlationId",
+				// CR-D7 (#4905414532): malformed percent-encoding rejects
+				// 400 BEFORE scope selection — the strict RawQuery parse
+				// never serves a request whose real content was silently
+				// discarded.
+				"/api/v1/remediation-history/executions?correlationId=rr-x%2": "malformed query encoding",
 			} {
 				resp := authedGet(path)
 				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest), "path: %s", path)
