@@ -19,6 +19,7 @@ package executionread_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -139,6 +140,12 @@ func historyRowFixture(name string) ds.ExecutionHistoryRow {
 }
 
 func ptrTime(value time.Time) *time.Time { return &value }
+
+// errorsJoinInvalidHistoryQuery models the ds layer's F2 sentinel wrap (the
+// exact error chain OgenClient.ListExecutionHistory returns for a DS 400).
+func errorsJoinInvalidHistoryQuery() error {
+	return fmt.Errorf("%w: ds 400", ds.ErrInvalidExecutionHistoryQuery)
+}
 
 func historyWindowFixture() ds.ExecutionHistoryWindow {
 	return ds.ExecutionHistoryWindow{
@@ -263,6 +270,29 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
 			Expect(err).To(HaveOccurred())
 			Expect(result.State).To(Equal(inventory.StateUnavailable))
+		})
+
+		It("UT-AF-2833-025 [SI-10, CR-F2]: a DS caller-input rejection maps to ErrInvalidHistoryQuery (handler 400); a runtime failure stays unavailable", func() {
+			By("A DS 400 caller-input rejection (bad cursor syntax behind a validation drift)")
+			rejected := &stubExecutionHistorySource{
+				err: errorsJoinInvalidHistoryQuery(),
+			}
+			service, err := newHistoryService(rejected, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{Cursor: "ds-would-reject"})
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, executionread.ErrInvalidHistoryQuery)).To(BeTrue(),
+				"the handler maps this sentinel to RFC 7807 400")
+			Expect(result.State).To(Equal(inventory.StateUnavailable))
+
+			By("A transport/server failure keeps the unavailable classification (regression guard)")
+			runtime := &stubExecutionHistorySource{err: errors.New("connection refused")}
+			service, err = newHistoryService(runtime, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, executionread.ErrInvalidHistoryQuery)).To(BeFalse())
 		})
 
 		It("UT-AF-2833-007 [BR-AUDIT-005]: an unidentifiable row (no reconstructable execution name) degrades the page to partial instead of shrinking it", func() {

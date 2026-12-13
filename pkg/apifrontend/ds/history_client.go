@@ -18,7 +18,9 @@ package ds
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -182,6 +184,13 @@ type ExecutionHistoryPage struct {
 	Window     ExecutionHistoryWindow
 }
 
+// ErrInvalidExecutionHistoryQuery marks a DS CALLER-INPUT rejection on the
+// execution-history route (HTTP 400: bad cursor syntax, window inversions —
+// F2, #4905419864). Transport and server failures stay ordinary errors so
+// the Console history seam can fail closed unavailable for those; this
+// sentinel alone maps to a Console 400.
+var ErrInvalidExecutionHistoryQuery = errors.New("ds: invalid execution history query")
+
 // ListExecutionHistory queries the DS audit-reconstructed execution-history
 // projection through the ogen client (Issue #2833 Milestone C: the Console
 // history routes' backend read). It fails closed on every DS error; an
@@ -214,6 +223,17 @@ func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHis
 	resp, err := c.client.ListExecutionHistory(ctx, params)
 	err = ogenx.ToError(resp, err)
 	if err != nil {
+		// F2 (#4905419864): a DS 400 problem+json is a caller-input
+		// rejection (bad cursor syntax, window inversions) — the very
+		// defects the Console query validation exists to catch before the
+		// call. Discriminated via the ogen HTTPError status already used
+		// throughout this adapter; every other status (transport, server)
+		// stays an ordinary error so the Console seam fails closed
+		// unavailable for those.
+		var httpErr *ogenx.HTTPError
+		if errors.As(err, &httpErr) && httpErr.StatusCode == http.StatusBadRequest {
+			return ExecutionHistoryPage{}, fmt.Errorf("%w: %w", ErrInvalidExecutionHistoryQuery, err)
+		}
 		return ExecutionHistoryPage{}, fmt.Errorf("ds: list execution history: %w", err)
 	}
 

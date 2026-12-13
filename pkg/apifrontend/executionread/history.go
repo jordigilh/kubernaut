@@ -378,6 +378,20 @@ func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdent
 		Cursor:        filters.Cursor,
 	})
 	if err != nil {
+		// F2 (#4905419864): a DS caller-input rejection (bad cursor syntax,
+		// window inversions the Console could not pre-validate — e.g. a
+		// drift between the two validations) is a permanent caller defect:
+		// it maps to ErrInvalidHistoryQuery so the handler answers RFC 7807
+		// 400, distinct from every fail-closed read state. Transport and
+		// server failures stay unavailable.
+		if errors.Is(err, ds.ErrInvalidExecutionHistoryQuery) {
+			s.dependencies.Logger.Info("DataStorage execution-history query rejected as invalid for Console history list read",
+				"error", err.Error())
+			err = &projection.StateError{State: inventory.StateUnavailable,
+				Err: fmt.Errorf("%w: datastorage rejected the history query: %w", ErrInvalidHistoryQuery, err)}
+			state = inventory.StateUnavailable
+			return stateOnlyHistoryList(state), err
+		}
 		s.dependencies.Logger.Error(err, "DataStorage execution-history reconstruction unavailable for Console history list read")
 		err = &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("list execution history: %w", err)}
 		state = inventory.StateUnavailable
