@@ -67,6 +67,17 @@ func newExecutionHistoryDSServer() *httptest.Server {
 		}
 		since := observedAt.Add(-2160 * time.Hour)
 		until := observedAt
+		// F7 (#4905419873) made the gone-id outcome depend on the scan's
+		// truncation evidence, so the stub must model the two real query
+		// shapes it receives. The console LIST sends its own paging limit
+		// (the handler default 50 here), while the detail scan
+		// (findHistoryRow) always sends limit=ds.ExecutionHistoryMaxLimit
+		// (200) with ONLY limit+cursor set. A cap cut is per DS query:
+		// model the list's explicit page as truncated (the AU-11 echo pin
+		// below) and the scan walk as complete — which is what makes the
+		// gone-id a provable clean miss (404) rather than the F7
+		// unprovable-absence unavailable.
+		eventsTruncated := r.URL.Query().Get("limit") != "200"
 		resp := ogenclient.ExecutionHistoryResponse{
 			Rows: []ogenclient.ExecutionHistoryProjection{row},
 			Window: ogenclient.ExecutionHistoryWindow{
@@ -74,7 +85,7 @@ func newExecutionHistoryDSServer() *httptest.Server {
 				Tier2Window:     "2160h",
 				EffectiveWindow: "2160h",
 				Applied:         true,
-				EventsTruncated: true,
+				EventsTruncated: eventsTruncated,
 				Since:           ogenclient.NewOptDateTime(since),
 				Until:           ogenclient.NewOptDateTime(until),
 			},
