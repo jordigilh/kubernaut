@@ -269,7 +269,8 @@ func (h *recon2833Harness) Close() {
 // authedGetRecon2833 GETs the DS route with the harness bearer token.
 func (h *recon2833Harness) authedGetRecon2833(path string) *http.Response {
 	GinkgoHelper()
-	req := httptest.NewRequest(http.MethodGet, h.ts.URL+path, nil)
+	req, err := http.NewRequest(http.MethodGet, h.ts.URL+path, nil)
+	ExpectWithOffset(1, err).ToNot(HaveOccurred())
 	req.Header.Set("Authorization", "Bearer it-recon-2833-token")
 	resp, err := h.client.Do(req)
 	ExpectWithOffset(1, err).ToNot(HaveOccurred())
