@@ -16,95 +16,169 @@ limitations under the License.
 
 package controller
 
-// Issue #2833 review finding #1 (BLOCKER) regression guard: the steady-state
-// terminal completion (EA durably in Assessing from an EARLIER reconcile —
-// the production norm when components span reconciles) must emit its own
-// effectiveness.phase.transitioned (Assessing -> Completed/Failed), and the
-// single-reconcile deferred path must NOT emit a second event for one commit.
-// BR-AUDIT-005 / SOC2 CC7.2: without the steady-state emission the lifecycle
-// trajectory is broken after EA CR cleanup for the most common completion.
+// Issue #2833 review round 3, finding 1 (MAJOR): the round-2 regression guard
+// tested the callee (emitCommittedTransitionAudits) only, leaving the exact
+// re-nesting failure invisible. These specs pin the CALLERS: postCommitActions
+// per committed combination (pending-only / completing-only / both), and the
+// alert-deferral early-return commit path. A re-nest of the emit under the
+// completing branch fails UT-EM-2833-005; a dropped deferral-path call fails
+// UT-EM-2833-009. Control objectives: BR-AUDIT-005 reconstruction (SOC2
+// CC7.2), FedRAMP AU-2/AU-3.
 
 import (
 	"context"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/alert"
 	emaudit "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/audit"
+	emmetrics "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/metrics"
 )
 
-// spyTransitionStore captures the last transition event for the call-flow
-// regression tests (round 2 finding 1 demanded coverage that discriminates
-// the pending-only commit, which the pure-function pair cannot).
+// spyTransitionStore captures ALL events for the caller-level regression
+// tests — postCommitActions' completing branches also emit
+// assessment.completed, which a single-event spy would let overwrite the
+// transition event under assertion.
 type spyTransitionStore struct {
-	event *ogenclient.AuditEventRequest
+	events []*ogenclient.AuditEventRequest
 }
 
 func (s *spyTransitionStore) StoreAudit(_ context.Context, e *ogenclient.AuditEventRequest) error {
 	cp := *e
-	s.event = &cp
+	s.events = append(s.events, &cp)
 	return nil
 }
 
 func (s *spyTransitionStore) Close() error                { return nil }
 func (s *spyTransitionStore) Flush(context.Context) error { return nil }
 
-var _ = Describe("emitCommittedTransitionAudits call flow (BR-AUDIT-005, CC7.2)", func() {
-	It("UT-EM-2833-007: deferred-only commit (pendingTransition, NOT completing) emits its transition audit", func() {
-		// SCENARIO (round 2 finding 1, the regression the pure-function pair
-		// could not catch): components span reconciles, Step 9 commits the
-		// deferred Stabilizing→Assessing transition, and completion happens in a
-		// LATER reconcile. This commit MUST emit its own audit event or the
-		// pre-terminal trajectory is permanently absent from the durable record.
-		store := &spyTransitionStore{}
-		r := &Reconciler{AuditManager: emaudit.NewManager(store, logr.Discard())}
-		ea := &eav1.EffectivenessAssessment{
-			ObjectMeta: metav1.ObjectMeta{Name: "ea-2833-007", Namespace: "default"},
-			Spec:       eav1.EffectivenessAssessmentSpec{CorrelationID: "rr-2833-007"},
-			Status:     eav1.EffectivenessAssessmentStatus{Phase: eav1.PhaseAssessing},
+// transitionEvent returns the (first) effectiveness.phase.transitioned event.
+func (s *spyTransitionStore) transitionEvent() *ogenclient.AuditEventRequest {
+	for _, e := range s.events {
+		if e.EventType == "effectiveness.phase.transitioned" {
+			return e
 		}
+	}
+	return nil
+}
+
+var _ = Describe("postCommitActions call flow (BR-AUDIT-005, CC7.2 — round 3 finding 1)", func() {
+	newEA := func(phase string) *eav1.EffectivenessAssessment {
+		return &eav1.EffectivenessAssessment{
+			ObjectMeta: metav1.ObjectMeta{Name: "ea-2833-flow", Namespace: "default"},
+			Spec:       eav1.EffectivenessAssessmentSpec{CorrelationID: "rr-2833-flow"},
+			Status:     eav1.EffectivenessAssessmentStatus{Phase: phase},
+		}
+	}
+
+	It("UT-EM-2833-005: pending-only commit (NOT completing) emits its audit and returns not-done", func() {
+		store := &spyTransitionStore{}
+		recorder := record.NewFakeRecorder(8)
+		r := &Reconciler{AuditManager: emaudit.NewManager(store, logr.Discard()), Recorder: recorder}
 		rctx := &reconcileContext{
-			ea:                ea,
+			ea:                newEA(eav1.PhaseAssessing),
 			rawPhase:          eav1.PhaseStabilizing,
 			currentPhase:      eav1.PhaseStabilizing,
 			pendingTransition: true,
 		}
 
-		r.emitCommittedTransitionAudits(context.Background(), rctx)
+		done := r.postCommitActions(context.Background(), rctx, false, logr.Discard())
 
-		Expect(store.event).NotTo(BeNil(),
-			"BUSINESS OUTCOME: the deferred-only commit must record its transition — the phase trajectory after CR cleanup depends on it (SOC2 CC7.2)")
-		Expect(store.event.EventType).To(Equal("effectiveness.phase.transitioned"))
-		payload, ok := store.event.EventData.GetEffectivenessAssessmentAuditPayload()
-		Expect(ok).To(BeTrue())
-		Expect(string(payload.Phase.Value)).To(Equal("Assessing"),
-			"verbatim CRD vocabulary of the committed transition")
-		Expect(payload.PreviousPhase.IsSet()).To(BeTrue())
-		Expect(string(payload.PreviousPhase.Value)).To(Equal("Stabilizing"),
-			"rawPhase (recorded pre-transition value), not a fabricated one")
-	})
-})
-
-var _ = Describe("terminalTransitionEmitFrom (BR-AUDIT-005, CC7.2 — steady-state terminal emission)", func() {
-	It("UT-EM-2833-005: steady-state completion (no pending transition) emits from the durable pre-terminal phase", func() {
-		from, emit := terminalTransitionEmitFrom(false, "Assessing")
-
-		Expect(emit).To(BeTrue(),
-			"BUSINESS OUTCOME: an EA that was durably Assessing before Step 8 completed it in this reconcile MUST record the Assessing->Completed transition — the projection's lifecycle dimension depends on it after CR cleanup")
-		Expect(from).To(Equal("Assessing"),
-			"the pre-transition phase is the durably recorded one, carried verbatim (AU-3)")
+		Expect(done).To(BeFalse(), "pending-only commit requeues for the remaining components, never terminal")
+		Expect(store.transitionEvent()).NotTo(BeNil(),
+			"BUSINESS OUTCOME: the deferred-only commit must record its transition — re-nesting this emit under the completing branch is exactly the round-2 BLOCKER; this spec fails if it recurs")
+		Expect(store.transitionEvent().EventType).To(Equal("effectiveness.phase.transitioned"))
+		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
+		Expect(string(payload.Phase.Value)).To(Equal(eav1.PhaseAssessing))
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(eav1.PhaseStabilizing))
+		Expect(recorder.Events).ToNot(BeEmpty(),
+			"the AssessmentStarted K8s breadcrumb rides the deferred commit (round 3 finding 2)")
 	})
 
-	It("UT-EM-2833-006: single-reconcile deferred completion does not emit twice for one commit", func() {
-		from, emit := terminalTransitionEmitFrom(true, "Assessing")
+	It("UT-EM-2833-006: completing-only (steady state) emits currentPhase→terminal and returns done", func() {
+		store := &spyTransitionStore{}
+		r := &Reconciler{AuditManager: emaudit.NewManager(store, logr.Discard()), Recorder: record.NewFakeRecorder(8), Metrics: emmetrics.NewMetricsWithRegistry(prometheus.NewRegistry())}
+		rctx := &reconcileContext{
+			ea:           newEA(eav1.PhaseCompleted),
+			rawPhase:     eav1.PhaseStabilizing,
+			currentPhase: eav1.PhaseAssessing,
+		}
 
-		Expect(emit).To(BeFalse(),
-			"#1597 discipline: the pendingTransition branch already emitted Assessing->terminal for this same committed update; a second event would double-audit one transition")
-		Expect(from).To(Equal("Assessing"),
-			"the already-emitted event carries this pre-transition phase")
+		done := r.postCommitActions(context.Background(), rctx, true, logr.Discard())
+
+		Expect(done).To(BeTrue())
+		Expect(store.transitionEvent()).NotTo(BeNil(),
+			"the steady-state terminal transition (the round-1 BLOCKER) must be recorded")
+		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(eav1.PhaseAssessing),
+			"from the durable pre-terminal phase — the EA was durably Assessing before this reconcile completed it")
+	})
+
+	It("UT-EM-2833-008: pending + completing co-commit emits exactly ONE event (rawPhase→terminal) and returns done", func() {
+		store := &spyTransitionStore{}
+		r := &Reconciler{AuditManager: emaudit.NewManager(store, logr.Discard()), Recorder: record.NewFakeRecorder(8), Metrics: emmetrics.NewMetricsWithRegistry(prometheus.NewRegistry())}
+		rctx := &reconcileContext{
+			ea:                newEA(eav1.PhaseCompleted),
+			rawPhase:          eav1.PhaseStabilizing,
+			currentPhase:      eav1.PhaseStabilizing,
+			pendingTransition: true,
+		}
+
+		done := r.postCommitActions(context.Background(), rctx, true, logr.Discard())
+
+		Expect(done).To(BeTrue())
+		Expect(store.transitionEvent()).NotTo(BeNil())
+		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
+		Expect(string(payload.PreviousPhase.Value)).To(Equal(eav1.PhaseStabilizing),
+			"the single update committed one logical transition: the deferred intermediate phase never durably landed")
+		Expect(string(payload.Phase.Value)).To(Equal(eav1.PhaseCompleted))
+	})
+
+	It("UT-EM-2833-009: alert-deferral deferred commit emits its audit + breadcrumb via postCommitActions", func() {
+		// The EARLY-RETURN path in reconcile_components must not silently
+		// drop the deferred commit's audit (round-2 same-class hole) nor its
+		// AssessmentStarted breadcrumb (round 3 finding 2). Drive
+		// handleAlertDeferralRequeue through the commit branch and assert BOTH.
+		store := &spyTransitionStore{}
+		recorder := record.NewFakeRecorder(8)
+		ea := newEA(eav1.PhaseAssessing)
+		ea.Status.Components.HealthAssessed = true
+		ea.Status.Components.HashComputed = true
+		ea.Status.Components.MetricsAssessed = true
+		scheme := runtime.NewScheme()
+		Expect(eav1.AddToScheme(scheme)).To(Succeed())
+		r := &Reconciler{
+			Client:       fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(ea).Build(),
+			AuditManager: emaudit.NewManager(store, logr.Discard()),
+			Recorder:     recorder,
+		}
+		Expect(r.Client.Create(context.Background(), ea)).To(Succeed())
+		rctx := &reconcileContext{
+			ea:                ea,
+			rawPhase:          eav1.PhaseStabilizing,
+			currentPhase:      eav1.PhaseStabilizing,
+			pendingTransition: true,
+			alertDeferred:     alert.AlertDeferralResult{ShouldDefer: true, RequeueAfter: time.Minute},
+		}
+
+		_, _, err := r.handleAlertDeferralRequeue(context.Background(), rctx)
+
+		Expect(err).NotTo(HaveOccurred())
+		Expect(store.transitionEvent()).NotTo(BeNil(),
+			"the deferral early-return path owns the same after-commit emission discipline as Step 9 — a dropped call here is the round-2 BLOCKER class")
+		payload, _ := store.transitionEvent().EventData.GetEffectivenessAssessmentAuditPayload()
+		Expect(string(payload.Phase.Value)).To(Equal(eav1.PhaseAssessing))
+		Expect(recorder.Events).ToNot(BeEmpty(),
+			"the AssessmentStarted breadcrumb must ride the deferral commit too (round 3 finding 2)")
 	})
 })

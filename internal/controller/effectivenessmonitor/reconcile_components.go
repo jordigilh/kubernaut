@@ -313,14 +313,13 @@ func (r *Reconciler) handleAlertDeferralRequeue(ctx context.Context, rctx *recon
 			logger.Error(err, "Failed to persist status before alert deferral requeue")
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, true, err
 		}
-		// Issue #2833 review round 2, finding 1 (same class): this
-		// early-return path also commits the deferred Assessing transition —
-		// it MUST emit the transition audit like finalizeReconcile's Step 9
-		// (#1597 discipline: after the durable update). Components-only
-		// commits (pendingTransition=false, no phase change) are absorbed by
-		// emitPhaseTransitionAudit's from==current no-op guard, so the
-		// unconditional call is safe.
-		r.emitCommittedTransitionAudits(ctx, rctx)
+		// Issue #2833 review rounds 2/3: same after-commit emission discipline
+		// as finalizeReconcile's Step 9 — this early-return path also commits
+		// the deferred Assessing transition. postCommitActions owns the
+		// discipline once (#1597: after the durable update), so it cannot
+		// diverge between the two commit sites; the round 3 MINOR (missing
+		// AssessmentStarted breadcrumb here) is closed by the same reuse.
+		r.postCommitActions(ctx, rctx, false, logger)
 	}
 	capped := r.capRequeueAtDeadline(ea, rctx.alertDeferred.RequeueAfter)
 	logger.Info("All components except alert done; precise requeue for alert deferral (#277)",

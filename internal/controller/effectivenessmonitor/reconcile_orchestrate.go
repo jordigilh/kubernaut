@@ -56,26 +56,6 @@ type reconcileContext struct {
 	targetReader client.Reader
 }
 
-// terminalTransitionEmitFrom decides the pre-transition phase a terminal
-// (completing) transition audit must carry, and whether the completing branch
-// should emit it at all:
-//   - pendingTransition=true: the deferred transition (e.g. Assessing) commits
-//     AND completes in this reconcile — the pendingTransition branch already
-//     emits rctx.currentPhase→{now-in-memory terminal}, so the completing
-//     branch must NOT emit a second event for one commit (#1597 discipline).
-//   - pendingTransition=false (steady state, the production norm when
-//     components span multiple reconciles): the EA was durably in
-//     rctx.currentPhase (e.g. Assessing) before Step 8 set the terminal phase
-//     in memory — the completing branch emits currentPhase→terminal.
-//
-// Issue #2833 review finding #1: without this, the most common terminal
-// transition (steady-state Assessing → Completed) had no emitter and the
-// lifecycle trajectory was broken for production full assessments
-// (BR-AUDIT-005, SOC2 CC7.2).
-func terminalTransitionEmitFrom(pendingTransition bool, currentPhase string) (from string, emit bool) {
-	return currentPhase, !pendingTransition
-}
-
 // reconcileActive is the main orchestration method for non-terminal EAs.
 // Called after fetch, validation, and terminal checks in Reconcile.
 func (r *Reconciler) reconcileActive(ctx context.Context, rctx *reconcileContext) (ctrl.Result, error) {

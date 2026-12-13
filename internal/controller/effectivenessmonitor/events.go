@@ -43,30 +43,28 @@ import (
 // reconcile — matching the EM's surrounding audit-emission error policy.
 // emitCommittedTransitionAudits records the phase-transition audit event for
 // a transition committed by this reconcile's atomic status update, and is
-// called ONLY after that update durably landed (#1597 discipline). It emits
-// exactly one event for every committed combination (review round 2, finding
-// 1 — the deferred-only commit previously lost its emitter):
-//   - pendingTransition only (the production norm when components span
-//     reconciles): the deferred transition (e.g. → Assessing) committed —
+// called ONLY after that update durably landed (#1597 discipline). Exactly
+// one event per committed combination (the early return below is the both-case
+// dedup — round 3 finding #4 removed the redundant pure-function):
+//   - pendingTransition (deferred transition committed; when completion
+//     co-occurs, the single update committed one logical transition
+//     rawPhase → terminal, the intermediate phase never durably landing):
 //     emitted rawPhase → ea.Status.Phase. rawPhase is the recorded value
 //     BEFORE the ""→Pending normalization, so a fresh EA that never durably
 //     recorded a phase emits previous_phase UNSET, never a fabricated
 //     "Pending" (round 1 finding #4).
-//   - completing only (steady state): the EA was durably in
-//     rctx.currentPhase (e.g. Assessing) before Step 8 set the terminal
-//     phase in memory — emitted currentPhase → terminal (round 1 finding #1:
-//     without this the most common terminal transition had no emitter).
-//   - both: the single update committed one logical transition
-//     rawPhase → terminal (the deferred intermediate phase never durably
-//     landed) — one event, no second (dedup via terminalTransitionEmitFrom).
+//   - otherwise (steady-state completing commit — the production norm when
+//     components span reconciles): the EA was durably in rctx.currentPhase
+//     (e.g. Assessing) before Step 8 set the terminal phase in memory —
+//     emitted currentPhase → terminal (round 1 finding #1). Components-only
+//     commits present from == ea.Status.Phase and are absorbed by
+//     emitPhaseTransitionAudit's no-op guard.
 func (r *Reconciler) emitCommittedTransitionAudits(ctx context.Context, rctx *reconcileContext) {
 	if rctx.pendingTransition {
 		r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.rawPhase)
 		return
 	}
-	if from, emit := terminalTransitionEmitFrom(rctx.pendingTransition, rctx.currentPhase); emit {
-		r.emitPhaseTransitionAudit(ctx, rctx.ea, from)
-	}
+	r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.currentPhase)
 }
 
 func (r *Reconciler) emitPhaseTransitionAudit(ctx context.Context, ea *eav1.EffectivenessAssessment, from string) {
