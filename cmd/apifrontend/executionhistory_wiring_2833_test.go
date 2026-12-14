@@ -38,8 +38,13 @@ import (
 // Milestone B GET /api/v1/remediation-history/executions wire contract:
 // one reconstructed execution row ("we-wired") inside the tier-2 window,
 // encoded with the same jx serializer the DS production handler uses.
-func newExecutionHistoryDSServer() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+// The second return value records every execution-history raw query the
+// Console sends (the C5 scoped-detail wiring assertion reads it).
+func newExecutionHistoryDSServer() (*httptest.Server, *[]string) {
+	// lastQueries records every execution-history query the Console sends
+	// (the C5 scoped-detail wiring assertion reads it).
+	var lastQueries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/v1/effectiveness/") {
 			// The per-correlation effectiveness seam: DS 404 is the
 			// explicit-absence signal (nil score + missing_fields marker).
@@ -47,6 +52,7 @@ func newExecutionHistoryDSServer() *httptest.Server {
 			return
 		}
 		Expect(r.URL.Path).To(Equal("/api/v1/remediation-history/executions"))
+		lastQueries = append(lastQueries, r.URL.RawQuery)
 		observedAt := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 		row := ogenclient.ExecutionHistoryProjection{
 			Source:          ogenclient.ExecutionHistoryProjectionSourceAuditReconstruction,
@@ -95,6 +101,7 @@ func newExecutionHistoryDSServer() *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(encoder.Bytes())
 	}))
+	return srv, &lastQueries
 }
 
 func executionHistoryRouterParams(dsServerURL string) routerBuildParams {
@@ -120,7 +127,7 @@ func executionHistoryRouterParams(dsServerURL string) routerBuildParams {
 // BR-CRD-001 wiring manifest, AC-6).
 var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production wiring (Issue #2833 Milestone C)", func() {
 	It("IT-AF-2833-WIRING-ROUTER [BR-CRD-001]: buildRouterConfig registers the history routes and serves the reconstruction through the production ds.OgenClient", func() {
-		dsServer := newExecutionHistoryDSServer()
+		dsServer, dsQueries := newExecutionHistoryDSServer()
 		defer dsServer.Close()
 
 		routerCfg, router, err := buildRouterConfig(executionHistoryRouterParams(dsServer.URL))
@@ -146,6 +153,19 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 		getBody := getRecorder.Body.String()
 		Expect(getBody).To(ContainSubstring(`"execution_id":"we-wired"`))
 		Expect(getBody).To(ContainSubstring(`"phase":"Completed"`))
+
+		By("Scoped exact read: the qualified row address reaches the DS scan (C5-L4/L5 wiring)")
+		scopedRecorder := httptest.NewRecorder()
+		router.ServeHTTP(scopedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired?correlationId=rr-wired", http.NoBody))
+		Expect(scopedRecorder.Code).To(Equal(http.StatusOK))
+		Expect(scopedRecorder.Body.String()).To(ContainSubstring(`"execution_id":"we-wired"`))
+		Expect(*dsQueries).To(ContainElement(ContainSubstring("correlationId=rr-wired")),
+			"the correlation scope flows through the production dispatch into the DS scan query")
+
+		By("An unsupported query parameter on the exact read is rejected 400 (closed parameter set)")
+		rejectedRecorder := httptest.NewRecorder()
+		router.ServeHTTP(rejectedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired?unexpected=1", http.NoBody))
+		Expect(rejectedRecorder.Code).To(Equal(http.StatusBadRequest))
 
 		By("Not-found fails closed through the production dispatch")
 		goneRecorder := httptest.NewRecorder()
@@ -175,7 +195,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 	})
 
 	It("IT-AF-2833-WIRING-LIVEROUTES [BR-CRD-001]: the live execution routes keep their own wiring, dispatch and source const (no behavior change)", func() {
-		dsServer := newExecutionHistoryDSServer()
+		dsServer, _ := newExecutionHistoryDSServer()
 		defer dsServer.Close()
 		params := executionHistoryRouterParams(dsServer.URL)
 		// Wire the K8s CRD source for the live family so the dispatcher's

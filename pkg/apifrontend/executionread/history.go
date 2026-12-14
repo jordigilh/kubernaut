@@ -92,8 +92,13 @@ const (
 	// maxHistoryClusterIDLength bounds an accepted clusterId filter value
 	// (SI-10): fleet cluster identities are DNS-like names.
 	maxHistoryClusterIDLength = 253
-	// maxHistoryCursorLength bounds an accepted opaque cursor (SI-10).
-	maxHistoryCursorLength = 512
+	// maxHistoryCursorLength bounds an accepted opaque cursor (SI-10). The
+	// bound is derived from the maximum token Data Storage can mint
+	// (C5-L2, #4908387186): base64url(JSON{t RFC3339Nano, cl ≤253, n ≤63,
+	// e ≤253, c ≤253, z bool, s/u RFC3339 bounds}) — the raw JSON worst case
+	// is ≈975 chars (with the C5-L6 s/u bound fields), ≈1300 base64url.
+	// 2048 accepts every token DS can return while staying a bounded check.
+	maxHistoryCursorLength = 2048
 	// maxHistoryDetailScanPages bounds the exact-read resolution scan:
 	// the DS route exposes only the LIST/correlation query (no
 	// execution-id-keyed lookup exists yet), so the exact read resolves
@@ -146,6 +151,18 @@ type HistoryFilters struct {
 	ClusterID     string
 	Limit         int
 	Cursor        string
+}
+
+// HistoryDetailScope is the optional QUALIFIED ROW ADDRESS of an exact
+// history read (C5-L4/L5, #4908387197/#4908387205): the row identity a
+// correlation-scoped or fleet list surfaced. Every field is optional; a
+// supplied field must match the resolved row exactly — a mismatch is a
+// clean not_found, never a substitution. An unscoped read keeps the
+// documented name-only newest-wins rule.
+type HistoryDetailScope struct {
+	CorrelationID string
+	ClusterID     string
+	Namespace     string
 }
 
 // HistoryWindowRead is the echoed effective window actually served (AU-11:
@@ -245,11 +262,16 @@ type HistoryHashRead struct {
 // HistoryComponentsRead projects the recorded per-component
 // assessed/score pairs (health/alert/metrics) onto the same
 // separately-qualified component-score vocabulary the live read uses.
+// C5-L3 (#4908387191): each pair is OPTIONAL and present only when a
+// component event recorded it — an absent pair is omitted entirely, never
+// serialized as a zero {assessed:false} (which would fabricate a recorded
+// not-assessed classification, violating the #2833 honesty contract).
+// A recorded assessed:false still serializes verbatim (F5).
 type HistoryComponentsRead struct {
-	Health  ComponentScoreRead `json:"health"`
-	Hash    HistoryHashRead    `json:"hash"`
-	Alert   ComponentScoreRead `json:"alert"`
-	Metrics ComponentScoreRead `json:"metrics"`
+	Health  *ComponentScoreRead `json:"health,omitempty"`
+	Hash    HistoryHashRead     `json:"hash"`
+	Alert   *ComponentScoreRead `json:"alert,omitempty"`
+	Metrics *ComponentScoreRead `json:"metrics,omitempty"`
 }
 
 // HistoryAssessmentRead is the separately qualified reconstructed
@@ -261,9 +283,16 @@ type HistoryAssessmentRead struct {
 
 // HistorySignalRead is the reconstructed signal (alert resolution)
 // dimension: the alert component's assessed/score pair plus the recorded
-// signal evidence, never merged into one status.
+// signal evidence, never merged into one status. C5-L3 (#4908387191): the
+// embedded pair is a POINTER present only when an alert.assessed event
+// recorded it — the signal evidence itself derives from INDEPENDENT event
+// classes (assessment.completed carries signal_name,
+// execution_projection.go:1219-1230; alert.assessed carries the pair,
+// :1944-1953), so a signal dimension can exist without an alert pair and
+// must not serialize a zero {assessed:false}. The embedded-pointer shape
+// keeps the wire layout unchanged for present pairs (fields inline).
 type HistorySignalRead struct {
-	ComponentScoreRead
+	*ComponentScoreRead
 	Name          string `json:"name,omitempty"`
 	AlertResolved *bool  `json:"alert_resolved,omitempty"`
 	ActiveCount   *int32 `json:"active_count,omitempty"`
@@ -515,21 +544,35 @@ func historyListState(rowCount, skipped int, eventsTruncated bool, filters Histo
 // Authorization runs before id classification so a denied caller can never
 // use the not_found path as an existence oracle. Because the DS route
 // exposes no execution-id-keyed lookup, the id is resolved by scanning the
-// windowed DS LIST (bounded by maxHistoryDetailScanPages, OR-ing the
+// DS LIST (bounded by maxHistoryDetailScanPages, OR-ing the
 // window.events_truncated retrieval-cap signal across ALL pages — F7,
-// #4905419873) and matching the execution name exactly; an id absent from
-// the effective reconstruction window fails closed not_found, an exhausted
-// scan budget fails closed unavailable, and a truncated exhausted scan
-// fails closed unavailable too (the unread older events may carry the id —
-// never a fabricated not_found) — never a fabricated row. When several
-// reconstructions share the execution name (cross-namespace namesakes), the
-// newest row (DS newest-first order) is served; the DS row's own
-// contradictory-chain error is carried verbatim.
-func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdentity, executionID string) (detail ExecutionHistoryDetail, err error) {
+// #4908387205 note: same truncation discipline as #4905419873) and matching
+// the execution name exactly; an id absent from the scanned population fails
+// closed not_found, an exhausted scan budget fails closed unavailable, and a
+// truncated exhausted scan fails closed unavailable too (the unread older
+// events may carry the id — never a fabricated not_found) — never a
+// fabricated row.
+//
+// C5-L4/L5 (#4908387197/#4908387205): the optional scope is the QUALIFIED
+// ROW ADDRESS. A correlationId scope switches the DS query to correlation
+// mode (unbounded — matching the list scope that surfaced the row, so a
+// retained row older than the default 90-day window is still resolvable);
+// a clusterId scope narrows the DS query fleet-side; a namespace scope
+// narrows the client-side match. Every supplied field must match the row —
+// a scope mismatch is a clean not_found, never a substitution. UNSCOPED
+// calls keep the documented name-only newest-wins rule (several
+// reconstructions sharing the name: the newest row is served). A malformed
+// scope is a permanent caller defect (400) audited WITHOUT the scope (F1
+// mirror).
+func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdentity, executionID string, scope HistoryDetailScope) (detail ExecutionHistoryDetail, err error) {
 	state := inventory.StateUnavailable
+	// F1 mirror (C5-L4/L5): an invalid scope audits without it — the typed
+	// audit payload must never carry an unvalidated identity.
+	auditClusterID := ""
+	scopeValidated := false
 	defer func() {
 		if !projection.AuditBoundaryRequested(ctx) {
-			s.emitHistoryRead(ctx, user, audit.EventConsoleExecutionHistoryGetRead, state, "", resourceFingerprint(executionID), "")
+			s.emitHistoryRead(ctx, user, audit.EventConsoleExecutionHistoryGetRead, state, "", scopedResourceFingerprint(executionID, scope, scopeValidated), auditClusterID)
 		}
 	}()
 
@@ -543,13 +586,20 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		// Console read uses for rejected requests.
 		return stateOnlyHistoryDetail(inventory.StateUnavailable), err
 	}
+	if err := ValidateHistoryDetailScope(scope); err != nil {
+		return stateOnlyHistoryDetail(inventory.StateUnavailable), err
+	}
+	// The scope validated: the cluster identity is trusted audit material
+	// again (F1 mirror).
+	scopeValidated = true
+	auditClusterID = scope.ClusterID
 	if s.dependencies.ExecutionHistory == nil {
 		err = &projection.StateError{State: inventory.StateUnavailable, Err: errors.New("execution history source unavailable")}
 		state = inventory.StateUnavailable
 		return stateOnlyHistoryDetail(state), err
 	}
 
-	row, scanTruncated, err := s.findHistoryRow(ctx, executionID)
+	row, scanTruncated, err := s.findHistoryRow(ctx, executionID, scope)
 	if err != nil {
 		state = projection.StateOf(err)
 		if state == "" {
@@ -595,11 +645,12 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	}
 	// F3+F4 (#4905419868/#4905419870): the history lane NEVER attaches an
 	// effectiveness score — the DS score query is cluster-unqualified while
-	// the row scan is windowed, so no row on this seam can be proven safe
-	// from cross-cluster/window pollution. Every reconstructed detail row
-	// carries the explicit absence marker instead, until the cluster-
-	// qualified DS score query (the recorded DS-lane follow-up) ships and
-	// the seam can pass the cluster. Never fabricated.
+	// the row scan is population-scoped (unscoped windowed mode or a
+	// correlation-scoped read, C5-L4), so no row on this seam can be proven
+	// safe from cross-cluster/population pollution. Every reconstructed
+	// detail row carries the explicit absence marker instead, until the
+	// cluster-qualified DS score query (the recorded DS-lane follow-up)
+	// ships and the seam can pass the cluster. Never fabricated.
 	detail.MissingFields = append(detail.MissingFields, historyEffectivenessSeamMarker)
 	if detail.Completeness == inventory.CompletenessPartial {
 		// completeness=partial appears together with state=partial on an
@@ -611,42 +662,53 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	return detail, nil
 }
 
-// findHistoryRow resolves one execution id against the windowed DS LIST
+// findHistoryRow resolves one execution id against the DS LIST
 // reconstruction (bounded scan; newest-first match). A nil row means the
-// id does not exist inside the effective window; an exhausted scan budget
-// fails closed unavailable. F7 (#4905419873): window.events_truncated is
-// OR-ed across ALL scanned pages (the retrieval-cap signal is per DS
-// query, not last-page) — on cursor exhaustion with no match and any
-// truncation, the resolution returns the truncated flag so the caller can
-// fail closed unavailable instead of fabricating a not_found: the unread
-// older events may carry the requested execution.
+// id does not exist in the scanned population; an exhausted scan budget
+// fails closed unavailable. F7: window.events_truncated is OR-ed across
+// ALL scanned pages (the retrieval-cap signal is per DS query, not
+// last-page) — on cursor exhaustion with no match and any truncation, the
+// resolution returns the truncated flag so the caller can fail closed
+// unavailable instead of fabricating a not_found: the unread older events
+// may carry the requested execution.
+//
+// C5-L4/L5 (#4908387197/#4908387205): a correlation scope switches the DS
+// query to correlation mode (unbounded — the population the correlation-
+// scoped list served); a cluster scope narrows it DS-side; the namespace
+// scope narrows the match client-side. DS-rejection semantics: every DS
+// error on the detail path maps to unavailable (the F2 caller-defect→400
+// mapping is list-only — the detail scan's inputs are server-controlled
+// except the scope, which is pre-validated).
 //
 // Follow-up (adjudicated, #2833 round 1): the DS remediation-history
 // executions route could expose an executionId query parameter so this
 // resolution becomes a single keyed DS query instead of a client-side
 // bounded scan — tracked for the DS lane, not implemented here.
-func (s *Service) findHistoryRow(ctx context.Context, executionID string) (row *ds.ExecutionHistoryRow, eventsTruncated bool, err error) {
+func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope HistoryDetailScope) (row *ds.ExecutionHistoryRow, eventsTruncated bool, err error) {
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	cursor := ""
 	for scanPage := 0; scanPage < maxHistoryDetailScanPages; scanPage++ {
-		backendPage, listErr := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, ds.ExecutionHistoryQuery{
-			Limit:  ds.ExecutionHistoryMaxLimit,
-			Cursor: cursor,
-		})
+		query := ds.ExecutionHistoryQuery{
+			CorrelationID: scope.CorrelationID,
+			ClusterID:     scope.ClusterID,
+			Limit:         ds.ExecutionHistoryMaxLimit,
+			Cursor:        cursor,
+		}
+		backendPage, listErr := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, query)
 		if listErr != nil {
 			return nil, false, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", listErr)}
 		}
 		// The cap signal is per DS query: any truncated page keeps the
-		// whole scan from claiming the window was fully read (AU-11).
+		// whole scan from claiming the population was fully read (AU-11).
 		eventsTruncated = eventsTruncated || backendPage.Window.EventsTruncated
 		for i := range backendPage.Rows {
-			if backendPage.Rows[i].ExecutionName == executionID {
+			if historyRowMatchesScope(&backendPage.Rows[i], executionID, scope) {
 				return &backendPage.Rows[i], eventsTruncated, nil
 			}
 		}
 		if backendPage.NextCursor == "" {
-			return nil, eventsTruncated, nil //nolint:nilnil // exhausted window: the honest not-found signal, never an error
+			return nil, eventsTruncated, nil //nolint:nilnil // exhausted population: the honest not-found signal, never an error
 		}
 		cursor = backendPage.NextCursor
 	}
@@ -654,6 +716,27 @@ func (s *Service) findHistoryRow(ctx context.Context, executionID string) (row *
 		State: inventory.StateUnavailable,
 		Err:   errors.New("history resolution scan budget exhausted before the execution was resolved"),
 	}
+}
+
+// historyRowMatchesScope reports whether a reconstructed row satisfies the
+// exact read's qualified address (C5-L4/L5): the execution name always
+// matches, and every SUPPLIED scope field must match too — a scope mismatch
+// is never a substitution. A supplied namespace never matches a row with an
+// unset namespace (marker rows).
+func historyRowMatchesScope(row *ds.ExecutionHistoryRow, executionID string, scope HistoryDetailScope) bool {
+	if row.ExecutionName != executionID {
+		return false
+	}
+	if scope.CorrelationID != "" && row.CorrelationID != scope.CorrelationID {
+		return false
+	}
+	if scope.ClusterID != "" && row.ClusterID != scope.ClusterID {
+		return false
+	}
+	if scope.Namespace != "" && row.Namespace != scope.Namespace {
+		return false
+	}
+	return true
 }
 
 // historyRowFor maps one DS reconstruction row onto the sanitized Console
@@ -748,26 +831,16 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 	health, healthPresent := historyComponentPair(verification, "health")
 	metrics, metricsPresent := historyComponentPair(verification, "metrics")
 	if alertPresent || healthPresent || metricsPresent || verification.Hash != nil {
-		components := HistoryComponentsRead{
-			Health:  health,
-			Hash:    HistoryHashRead{},
-			Alert:   alert,
-			Metrics: metrics,
-		}
-		if verification.Hash != nil {
-			components.Hash = HistoryHashRead{
-				PreRemediationSpecHash:  verification.Hash.PreRemediationSpecHash,
-				PostRemediationSpecHash: verification.Hash.PostRemediationSpecHash,
-				HashMatch:               verification.Hash.HashMatch,
-			}
-		}
 		projected.Assessment = &HistoryAssessmentRead{
 			AssessmentReason: verification.AssessmentReason,
-			Components:       components,
+			Components:       historyComponentsFor(verification, alert, alertPresent, health, healthPresent, metrics, metricsPresent),
 		}
 	}
 	if verification.Signal != nil || alertPresent {
-		signal := HistorySignalRead{ComponentScoreRead: alert}
+		signal := HistorySignalRead{}
+		if alertPresent {
+			signal.ComponentScoreRead = &alert
+		}
 		if verification.Signal != nil {
 			signal.Name = verification.Signal.Name
 			signal.AlertResolved = verification.Signal.AlertResolved
@@ -783,6 +856,36 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 		projected.Recovery = &recovery
 	}
 	return projected
+}
+
+// historyComponentsFor assembles the assessment components block (C5-L3,
+// #4908387191): only PRESENT pairs attach — an absent component is omitted
+// entirely, never serialized as a zero {assessed:false} (which would
+// fabricate a recorded not-assessed classification). A recorded
+// assessed:false still serializes verbatim (F5). The hash sub-block carries
+// the recorded hash evidence when present.
+func historyComponentsFor(verification *ds.ExecutionHistoryVerification, alert ComponentScoreRead, alertPresent bool, health ComponentScoreRead, healthPresent bool, metrics ComponentScoreRead, metricsPresent bool) HistoryComponentsRead {
+	components := HistoryComponentsRead{Hash: HistoryHashRead{}}
+	if healthPresent {
+		h := health
+		components.Health = &h
+	}
+	if alertPresent {
+		a := alert
+		components.Alert = &a
+	}
+	if metricsPresent {
+		m := metrics
+		components.Metrics = &m
+	}
+	if verification.Hash != nil {
+		components.Hash = HistoryHashRead{
+			PreRemediationSpecHash:  verification.Hash.PreRemediationSpecHash,
+			PostRemediationSpecHash: verification.Hash.PostRemediationSpecHash,
+			HashMatch:               verification.Hash.HashMatch,
+		}
+	}
+	return components
 }
 
 // historyComponentPair extracts one recorded component pair (health, alert
@@ -872,6 +975,36 @@ func ValidateHistoryFilters(filters HistoryFilters) error {
 		return fmt.Errorf("%w: limit must be between 0 and %d", ErrInvalidHistoryQuery, HistoryMaxLimit)
 	}
 	return validateHistoryCursor(filters.Cursor)
+}
+
+// ValidateHistoryDetailScope validates the optional qualified row address of
+// an exact history read (C5-L4/L5, #4908387197/#4908387205): correlationId
+// and clusterId follow the list route's rules; namespace is a DNS-1123 label
+// (≤63 chars) defined fresh — the list route has no namespace param. All
+// fields optional; empty means unscoped (name-only resolution).
+func ValidateHistoryDetailScope(scope HistoryDetailScope) error {
+	if err := validateHistoryCorrelationID(scope.CorrelationID); err != nil {
+		return err
+	}
+	if err := validateHistoryClusterID(scope.ClusterID); err != nil {
+		return err
+	}
+	if scope.Namespace != "" {
+		if len(scope.Namespace) > 63 {
+			return fmt.Errorf("%w: namespace exceeds 63 characters", ErrInvalidHistoryQuery)
+		}
+		for i := 0; i < len(scope.Namespace); i++ {
+			c := scope.Namespace[i]
+			isAlnum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+			if !isAlnum && c != '-' {
+				return fmt.Errorf("%w: namespace must be a DNS-1123 label", ErrInvalidHistoryQuery)
+			}
+		}
+		if scope.Namespace[0] == '-' || scope.Namespace[len(scope.Namespace)-1] == '-' {
+			return fmt.Errorf("%w: namespace must be a DNS-1123 label", ErrInvalidHistoryQuery)
+		}
+	}
+	return nil
 }
 
 // isLowercaseNameByte is the accepted character set of a lowercase
@@ -977,6 +1110,24 @@ func historyFilterFingerprint(filters HistoryFilters) string {
 	}, "\x00"))
 }
 
+// scopedResourceFingerprint fingerprints the exact read's fully-qualified
+// reference (C5-L4/L5, #4908387197/#4908387205): the execution name plus
+// every VALIDATED scope field, so the CC7.2 audit trail names the qualified
+// address that determined the resolved/not_found outcome. An unvalidated
+// scope (a rejected read, F1 mirror) fingerprints the bare name — the typed
+// audit payload never carries unvalidated identity.
+func scopedResourceFingerprint(executionID string, scope HistoryDetailScope, validated bool) string {
+	if !validated {
+		return resourceFingerprint(executionID)
+	}
+	return fingerprint(strings.Join([]string{
+		executionID,
+		scope.CorrelationID,
+		scope.ClusterID,
+		scope.Namespace,
+	}, "\x00"))
+}
+
 func stateOnlyHistoryList(state inventory.State) ExecutionHistoryListPage {
 	return ExecutionHistoryListPage{State: state}
 }
@@ -1035,4 +1186,19 @@ func (s *Service) EmitHistoryReadAudit(ctx context.Context, user *auth.UserIdent
 		auditClusterID = ""
 	}
 	s.emitHistoryRead(ctx, user, eventType, state, filterHash, resourceHash, auditClusterID)
+}
+
+// EmitHistoryReadAuditScoped emits the exact read's audit event with the
+// qualified resource fingerprint (C5-L4/L5, #4908387197/#4908387205): every
+// VALIDATED scope field folds into the opaque fingerprint, so the CC7.2
+// trail names the qualified address that determined the resolved/not_found
+// outcome. An unvalidated scope (a rejected read) fingerprints the bare name
+// — the typed audit payload never carries unvalidated identity (F1 mirror).
+func (s *Service) EmitHistoryReadAuditScoped(ctx context.Context, user *auth.UserIdentity, eventType audit.EventType, scope HistoryDetailScope, scopeValidated bool, id string, state inventory.State) {
+	resourceHash := scopedResourceFingerprint(id, scope, scopeValidated)
+	auditClusterID := scope.ClusterID
+	if auditClusterID != "" && validateHistoryClusterID(auditClusterID) != nil {
+		auditClusterID = ""
+	}
+	s.emitHistoryRead(ctx, user, eventType, state, "", resourceHash, auditClusterID)
 }

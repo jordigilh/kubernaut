@@ -1523,10 +1523,14 @@ paths:
           description: |
             Opaque continuation cursor from a previous page's
             next_cursor (the DS-issued token). Malformed cursors are
-            rejected with 400 (SI-10).
+            rejected with 400 (SI-10). The bound is derived from the
+            maximum token Data Storage can mint (identity + sort key +
+            window-bound fields, base64url of a JSON payload): 2048
+            characters accepts every server-issued token.
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]+$"
+            maxLength: 2048
       responses:
         "200":
           description: |
@@ -1632,6 +1636,49 @@ paths:
             minLength: 1
             maxLength: 253
             pattern: "^[a-z0-9._-]+$"
+        - name: correlationId
+          in: query
+          required: false
+          description: |
+            Optional qualified row address (C5, #4908387197/#4908387205 —
+            use the recorded correlation_id of the listed row): switches
+            the resolution scan to correlation mode, the same UNBOUNDED
+            population the correlation-scoped list served, so a retained
+            row older than the default 90-day list window is still
+            resolvable. Every supplied scope field must match the row
+            exactly; a mismatch is a clean not_found, never a substitution.
+            A supplied-but-empty value is rejected 400 (SI-10).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+        - name: clusterId
+          in: query
+          required: false
+          description: |
+            Optional fleet scoping of the qualified row address: narrows
+            the resolution scan DS-side. With two fleet clusters sharing
+            the same RR+WFE names, a cluster-scoped read addresses that
+            cluster's row specifically; an unscoped read keeps the
+            documented name-only newest-wins rule.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+        - name: namespace
+          in: query
+          required: false
+          description: |
+            Optional namespace scoping of the qualified row address,
+            matched against the row's recorded namespace (a DNS-1123
+            label). A supplied namespace never matches a row without a
+            recorded namespace (marker rows).
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 63
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
       responses:
         "200":
           description: |
@@ -3402,15 +3449,21 @@ components:
       type: object
       required: [components]
       additionalProperties: false
-      description: Separately qualified reconstructed assessment dimension; per-component scores only, never aggregated
+      description: |
+        Separately qualified reconstructed assessment dimension;
+        per-component scores only, never aggregated. Each component pair
+        is present ONLY when a component audit event recorded it — an
+        absent component is omitted entirely, never serialized as
+        {assessed:false} (a fabricated recorded-false classification).
+        A recorded assessed:false serializes verbatim.
       properties:
         assessment_reason:
           type: string
           enum: [Full, Partial, NoExecution, MetricsTimedOut, Expired, SpecDrift, AlertDecayTimeout, Unrecoverable]
         components:
           type: object
-          required: [health, hash, alert, metrics]
           additionalProperties: false
+          description: Only recorded component pairs appear; absent components are omitted
           properties:
             health:
               $ref: "#/components/schemas/ConsoleExecutionComponentScore"
@@ -3423,12 +3476,15 @@ components:
 
     ConsoleExecutionHistorySignal:
       type: object
-      required: [assessed]
       additionalProperties: false
       description: |
         Reconstructed signal (alert resolution) dimension: the alert
         component's assessed/score pair plus the recorded signal evidence,
-        never merged into one status.
+        never merged into one status. The assessed/score pair is present
+        ONLY when an alert-assessed audit event recorded it — the signal
+        evidence (name, resolution, count) derives from independent event
+        classes, so a signal dimension without an alert pair carries no
+        assessed field at all (never a fabricated {assessed:false}).
       properties:
         assessed:
           type: boolean

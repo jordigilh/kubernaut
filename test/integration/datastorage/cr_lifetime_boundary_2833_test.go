@@ -58,7 +58,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	wfev1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
-	afauth "github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	afds "github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	execread "github.com/jordigilh/kubernaut/pkg/apifrontend/executionread"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -165,13 +165,13 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			Expect(err).ToNot(HaveOccurred())
 
 			ctx := context.Background()
-			user := &afauth.UserIdentity{Username: "recon-2833-user"}
+			user := &auth.UserIdentity{Username: "recon-2833-user"}
 			_, liveErr := service.GetExecution(ctx, user, execName)
 			Expect(liveErr).To(HaveOccurred(), "the live read must fail for a correlation whose CR is gone")
 			Expect(execread.StateOf(liveErr)).To(Equal(inventory.StateNotFound),
 				"the live family's answer to a gone CR is not_found — it has no reconstruction equivalent")
 
-			history, histErr := service.GetExecutionHistory(ctx, user, execName)
+			history, histErr := service.GetExecutionHistory(ctx, user, execName, execread.HistoryDetailScope{})
 			Expect(histErr).ToNot(HaveOccurred())
 			Expect(history.Source).To(Equal(execread.HistorySourceName))
 			Expect(history.Execution).ToNot(BeNil())

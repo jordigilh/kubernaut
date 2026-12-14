@@ -18,6 +18,8 @@ package executionread_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -411,7 +413,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.Source).To(Equal("workflow-execution-history"))
 			Expect(detail.ObservedAt).To(Equal(match.ObservedAt))
@@ -420,7 +422,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.Execution.Verification).NotTo(BeNil())
 			Expect(detail.Execution.Verification.Lifecycle.Phase).To(Equal("Completed"))
 			Expect(detail.Execution.Verification.Application.Outcome).To(Equal("Remediated"), "crd_outcome is carried verbatim onto the outcome dimension")
-			Expect(detail.Execution.Verification.Assessment.Components.Health).To(Equal(executionread.ComponentScoreRead{Assessed: true, Score: match.Verification.ComponentAssessments[0].Score}))
+			Expect(detail.Execution.Verification.Assessment.Components.Health).To(Equal(&executionread.ComponentScoreRead{Assessed: true, Score: match.Verification.ComponentAssessments[0].Score}))
 			Expect(detail.Execution.Verification.Signal.Name).To(Equal("HighCPU"))
 			Expect(detail.Execution.Failure.WasExecutionFailure).NotTo(BeNil())
 			Expect(detail.State).To(Equal(inventory.StatePartial), "a row with recordable missing dimensions degrades the exact read")
@@ -432,7 +434,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(authorizer.lastCaps).To(ConsistOf("kubernaut_get_workflow_execution_history"))
 			Expect(authorizer.lastCaps).NotTo(ContainElement("kubernaut_get_workflow_execution"))
@@ -447,7 +449,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
 			Expect(err).To(HaveOccurred())
 			Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
 			Expect(detail.State).To(Equal(inventory.StateNotFound))
@@ -458,7 +460,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "../escape")
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "../escape", executionread.HistoryDetailScope{})
 			Expect(err).To(MatchError(executionread.ErrInvalidExecutionID))
 			Expect(source.queries).To(BeEmpty())
 		})
@@ -468,7 +470,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).To(HaveOccurred())
 			Expect(detail.State).To(Equal(inventory.StateUnavailable))
 			Expect(source.calls).To(Equal(25), "the bounded scan stops at the page budget")
@@ -486,7 +488,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.State).To(Equal(inventory.StatePartial))
 			Expect(detail.Execution.Error.Code).To(Equal("contradictory-events"))
@@ -502,7 +504,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(effectiveness.calls).To(BeEmpty(), "the cluster-unqualified score seam is NEVER queried on a reconstruction (F3+F4)")
 			Expect(effectiveness.forwardedNamespaces).To(BeEmpty())
@@ -518,7 +520,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			effectiveness2 := &stubEffectivenessSource{}
 			service2, err := newHistoryService(source2, effectiveness2, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(effectiveness2.calls).To(BeEmpty())
 			Expect(detail2.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"))
@@ -540,7 +542,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(effectiveness.calls).To(BeEmpty(), "no call is made on the history lane")
 			Expect(detail.Execution.Verification.Effectiveness).To(BeNil())
@@ -558,7 +560,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.Execution.Verification.Lifecycle.Phase).To(Equal("Completed"), "the lifecycle dimension stands on its own evidence")
 			Expect(detail.Execution.Verification.Assessment).To(BeNil(),
@@ -574,14 +576,16 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recorded}, Window: historyWindowFixture()}}}
 			service2, err := newHistoryService(source2, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			assessment := detail2.Execution.Verification.Assessment
 			Expect(assessment).NotTo(BeNil())
-			Expect(assessment.Components.Alert).To(Equal(executionread.ComponentScoreRead{Assessed: false}),
+			Expect(assessment.Components.Alert).To(Equal(&executionread.ComponentScoreRead{Assessed: false}),
 				"a recorded not-assessed outcome is carried as recorded")
-			Expect(assessment.Components.Metrics).To(Equal(executionread.ComponentScoreRead{Assessed: false}),
-				"an unrecorded component carries no fabricated result")
+			// C5-L3 (#4908387191): an UNRECORDED component is omitted
+			// entirely — never a fabricated zero {assessed:false}.
+			Expect(assessment.Components.Metrics).To(BeNil(),
+				"an unrecorded component is absent from the wire, never fabricated")
 			Expect(assessment.Components.Health.Score).NotTo(BeNil())
 
 			By("The signal dimension too: presence of the alert evidence alone carries the alert pair")
@@ -593,7 +597,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			source3 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{signalOnly}, Window: historyWindowFixture()}}}
 			service3, err := newHistoryService(source3, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail3, err := service3.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail3, err := service3.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail3.Execution.Verification.Signal).NotTo(BeNil())
 			Expect(detail3.Execution.Verification.Signal.Assessed).To(BeFalse())
@@ -608,7 +612,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recordedFalse}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.Execution.Verification.Recovery).NotTo(BeNil(),
 				"a recorded health assessment IS recovery evidence, whatever the outcome")
@@ -622,9 +626,140 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{noHealth}, Window: historyWindowFixture()}}}
 			service2, err := newHistoryService(source2, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail2.Execution.Verification.Recovery).To(BeNil(), "no health evidence means recovery is unknown, not false")
+		})
+
+		It("UT-AF-2833-028 [BR-AUDIT-005, CC7.2, CR-4908387197/4908387205]: the exact read accepts a qualified row address — correlation scope unbounds the scan, every supplied field must match", func() {
+			By("A correlation scope switches the scan to correlation mode (the unbounded population the correlation-scoped list served)")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{CorrelationID: "rr-we-hist"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.Execution.ID).To(Equal("we-hist"))
+			Expect(source.queries[0].CorrelationID).To(Equal("rr-we-hist"),
+				"the scan runs in correlation mode — a retained row older than the default 90-day window is resolvable")
+			Expect(source.queries[0].ClusterID).To(BeEmpty(), "an unclustered scope does not filter DS-side")
+
+			By("A scope mismatch is a clean not_found, never a substitution")
+			detail2, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{CorrelationID: "rr-other"})
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+			Expect(detail2.State).To(Equal(inventory.StateNotFound))
+
+			By("A cluster scope addresses one fleet cluster's same-name row; the unscoped read keeps newest-wins")
+			rowB := historyRowFixture("we-hist")
+			rowB.ClusterID = "cluster-b"
+			rowB.CorrelationID = "rr-b"
+			rowA := historyRowFixture("we-hist")
+			rowA.ClusterID = "cluster-a"
+			rowA.CorrelationID = "rr-a"
+			// DS newest-first order: cluster B's row is newer and wins unscoped.
+			fleet := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{rowB, rowA}, Window: historyWindowFixture()}}}
+			serviceFleet, err := newHistoryService(fleet, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			unscoped, err := serviceFleet.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(unscoped.Execution.ClusterID).To(Equal("cluster-b"), "unscoped keeps the documented name-only newest-wins rule")
+
+			scoped, err := serviceFleet.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(scoped.Execution.ClusterID).To(Equal("cluster-a"), "the qualified address resolves cluster A's row, not the newest same-name row")
+			Expect(fleet.queries[len(fleet.queries)-1].ClusterID).To(Equal("cluster-a"), "the cluster scope narrows the DS query fleet-side")
+
+			By("A namespace scope narrows the match; a supplied namespace never matches an unset-namespace row")
+			namespaced := historyRowFixture("we-hist")
+			namespaced.Namespace = "team-x"
+			nsSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{namespaced}, Window: historyWindowFixture()}}}
+			serviceNS, err := newHistoryService(nsSource, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = serviceNS.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{Namespace: "team-x"})
+			Expect(err).NotTo(HaveOccurred())
+			_, err = serviceNS.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{Namespace: "other-ns"})
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateNotFound))
+
+			By("An invalid scope is a permanent caller defect audited WITHOUT the scope (F1 mirror)")
+			oversize := "cluster-" + strings.Repeat("a", 300)
+			serviceInvalid, err := newHistoryService(&stubExecutionHistorySource{}, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			eventsBefore := len(auditor.events)
+			_, err = serviceInvalid.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: oversize})
+			Expect(err).To(MatchError(executionread.ErrInvalidHistoryQuery))
+			Expect(auditor.events).To(HaveLen(eventsBefore+1), "the rejected read is still audited")
+			Expect(auditor.events[eventsBefore].Detail).NotTo(HaveKey("cluster_id"), "the unvalidated scope never rides the audit payload")
+			// The scoped fingerprint differs from the bare one: the validated
+			// scope names the qualified address in the CC7.2 trail.
+			Expect(auditor.events[eventsBefore].Detail["resource_fingerprint"]).NotTo(BeEmpty())
+		})
+
+		It("UT-AF-2833-029 [BR-AUDIT-005, AU-3, CR-4908387191]: absent component evidence is omitted from the wire, never fabricated — including inside the signal dimension", func() {
+			healthOnly := historyRowFixture("we-hist")
+			healthScore := 0.9
+			healthOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "health", Assessed: true, Score: &healthScore},
+			}
+			// Signal evidence WITHOUT an alert-assessed pair (independent event
+			// classes: assessment.completed carries signal_name,
+			// execution_projection.go:1219-1230; alert.assessed carries the pair).
+			healthOnly.Verification.Signal = &ds.ExecutionHistorySignalEvidence{Name: "HighCPU"}
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{healthOnly}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			assessment := detail.Execution.Verification.Assessment
+			Expect(assessment).NotTo(BeNil())
+			Expect(assessment.Components.Health).NotTo(BeNil())
+			Expect(assessment.Components.Alert).To(BeNil(), "no alert.assessed event → no alert pair, never a zero {assessed:false}")
+			Expect(assessment.Components.Metrics).To(BeNil())
+
+			By("The wire shape: absent pairs serialize absent")
+			encoded, err := json.Marshal(detail.Execution.Verification)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring(`"alert"`))
+			Expect(string(encoded)).NotTo(ContainSubstring(`"metrics"`))
+
+			By("Signal without an alert pair carries the recorded signal evidence and no fabricated assessed")
+			signal := detail.Execution.Verification.Signal
+			Expect(signal).NotTo(BeNil())
+			Expect(signal.Name).To(Equal("HighCPU"))
+			Expect(signal.ComponentScoreRead).To(BeNil(), "no alert pair → no embedded assessed/score on the signal dimension")
+			encodedSignal, err := json.Marshal(signal)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encodedSignal)).NotTo(ContainSubstring("assessed"))
+		})
+
+		It("UT-AF-2833-030 [SI-10, CR-4908387186]: the cursor bound derives from the maximum token Data Storage can mint — a >512 server-shaped token round-trips", func() {
+			By("A 600-char base64url token (valid charset) is accepted")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: strings.Repeat("A", 600)})).To(Succeed())
+
+			By("A genuine max-identity DS-minted token round-trips the Console validation")
+			long := strings.Repeat("e", 253)
+			raw, err := json.Marshal(map[string]any{
+				"t":  "2026-12-14T04:21:24.8748197Z",
+				"cl": strings.Repeat("c", 253),
+				"n":  strings.Repeat("n", 63),
+				"e":  long,
+				"c":  long,
+				"z":  false,
+				"s":  "2026-12-13T04:21:24Z",
+				"u":  "2026-12-14T04:21:24Z",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			token := base64.RawURLEncoding.EncodeToString(raw)
+			Expect(len(token)).To(BeNumerically(">", 512), "the worst-case DS token exceeds the old bound")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: token})).To(Succeed(),
+				"the Console accepts every token DS can return")
+
+			By("The bound stays a bounded check (SI-10)")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: strings.Repeat("A", 2049)})).
+				To(MatchError(executionread.ErrInvalidHistoryQuery))
 		})
 
 		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
@@ -632,7 +767,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(auditor.events).To(HaveLen(1))
 			Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleExecutionHistoryGetRead))
@@ -646,7 +781,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, denying, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).To(HaveOccurred())
 			Expect(detail.State).To(Equal(inventory.StateForbidden))
 			Expect(source.queries).To(BeEmpty())
@@ -688,7 +823,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
 			Expect(err).To(HaveOccurred())
 			Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable),
 				"the unread older events may carry the requested execution — a truncated scan cannot prove absence")
@@ -701,7 +836,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			}}}
 			service2, err := newHistoryService(clean, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
-			detail2, err2 := service2.GetExecutionHistory(context.Background(), historyUser(), "we-gone")
+			detail2, err2 := service2.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
 			Expect(executionread.StateOf(err2)).To(Equal(inventory.StateNotFound))
 			Expect(detail2.State).To(Equal(inventory.StateNotFound))
 		})
@@ -716,7 +851,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred(), "truncation only poisons absence claims — a found row is served")
 			Expect(detail.ExecutionID).To(Equal("we-hist"))
 			Expect(detail.State).To(Equal(inventory.StatePartial))
@@ -738,7 +873,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
-			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.ExecutionID).To(Equal("we-hist"))
 			Expect(detail.Execution.Namespace).To(Equal("kubernaut-newest"), "the newest namesake wins and its namespace is surfaced")

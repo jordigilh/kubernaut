@@ -1070,6 +1070,14 @@ jobs:
       - name: Load pre-built images (artifact-based, no registry)
         uses: ./.github/actions/load-ci-images
       - name: Run ${{ matrix.service }} integration tests
+        # C5-L1 (#4908387179): the datastorage job's cap was raised to 20m
+        # (RCA #2: 209 specs run ~8min on a 40-core host, ~2x on a shared CI
+        # runner ≈16min), but the Ginkgo timeout stayed at the 15m default —
+        # a suite needing 16-19m was Ginkgo-killed with job budget unused.
+        # The env override (Makefile TEST_TIMEOUT_INTEGRATION ?=) gives the
+        # datastorage lane 18m; every other lane keeps the 15m default.
+        env:
+          TEST_TIMEOUT_INTEGRATION: ${{ matrix.service == 'datastorage' && '18m' || '15m' }}
         run: |
           make test-integration-${{ matrix.service }} 2>&1 | tee integration-${{ matrix.service }}.log
           exit ${PIPESTATUS[0]}

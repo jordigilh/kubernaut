@@ -84,13 +84,29 @@ type executionHistoryRequest struct {
 // other key). Marker rows have no recorded execution time (zero key); the
 // zero flag marks such cursors as server-minted so decode can still reject
 // garbage (#2833 round 1 Major 3).
+//
+// C5-L6 (#4908387212): Since/Until carry the FIRST page's window bounds for
+// windowed-mode continuations, so the lower bound is computed once per page
+// sequence instead of per request (elapsed time between pages used to move
+// the bound forward and silently drop boundary rows). They are minted only
+// in windowed mode (correlation mode applies no bounds) and are validated
+// on continuation (width == the request's tier2 window, until not in the
+// future). They are QUERY bounds only: cursorKeysEqual never compares them
+// — position equality is sort-key-only.
 type executionHistoryCursor struct {
-	Time         time.Time `json:"t"`
-	ClusterID    string    `json:"cl,omitempty"`
-	Namespace    string    `json:"n"`
-	ExecutionKey string    `json:"e"`
-	Correlation  string    `json:"c"`
-	Zero         bool      `json:"z,omitempty"`
+	Time         time.Time  `json:"t"`
+	ClusterID    string     `json:"cl,omitempty"`
+	Namespace    string     `json:"n"`
+	ExecutionKey string     `json:"e"`
+	Correlation  string     `json:"c"`
+	Zero         bool       `json:"z,omitempty"`
+	Since        *time.Time `json:"s,omitempty"`
+	Until        *time.Time `json:"u,omitempty"`
+}
+
+// hasBounds reports whether the cursor carries first-page window bounds.
+func (c executionHistoryCursor) hasBounds() bool {
+	return c.Since != nil && c.Until != nil
 }
 
 // encodeCursor renders the cursor as an opaque base64url token.
@@ -128,7 +144,9 @@ func decodeExecutionHistoryCursor(raw string) (executionHistoryCursor, error) {
 // cursorKeysEqual reports whether two sort keys are the same served position.
 // Explicit field-wise comparison with time.Time.Equal (instant equality):
 // structurally comparing time.Time would distinguish the same instant stored
-// with different monotonic/location internals (#2833 R2 Finding 5).
+// with different monotonic/location internals (#2833 R2 Finding 5). The
+// C5-L6 Since/Until bounds are DELIBERATELY excluded: position equality is
+// sort-key-only; the bounds only feed the audit-event query.
 func cursorKeysEqual(a, b executionHistoryCursor) bool {
 	if !a.Time.Equal(b.Time) {
 		return false
@@ -160,7 +178,16 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 	now := time.Now().UTC()
 	ctx := r.Context()
 
-	chains, eventsTruncated, ok := h.queryExecutionHistoryChains(w, ctx, req, now)
+	// C5-L6 (#4908387212): resolve the window bounds ONCE per page sequence:
+	// windowed continuations reuse the cursor's first-page bounds instead of
+	// recomputing from a later clock reading (which silently dropped boundary
+	// rows between pages). Correlation mode applies no bounds.
+	since, until, ok := h.resolveHistoryBounds(w, req, now)
+	if !ok {
+		return
+	}
+
+	chains, eventsTruncated, ok := h.queryExecutionHistoryChains(w, ctx, req, since, until)
 	if !ok {
 		return
 	}
@@ -169,9 +196,52 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 	allRows := h.projectExecutionRows(chains, observedAt)
 	sortExecutionHistoryRows(allRows)
 
-	page, nextCursor := pageExecutionHistoryRows(allRows, req)
+	page, nextCursor := pageExecutionHistoryRows(allRows, req, since, until)
 
-	h.writeExecutionHistoryResponse(w, req, page, nextCursor, now, eventsTruncated)
+	h.writeExecutionHistoryResponse(w, req, page, nextCursor, since, until, eventsTruncated)
+}
+
+// cursorBoundFreshnessTolerance bounds how far a cursor's first-page upper
+// bound may sit in the future: the bound is minted from the serving clock, so
+// clock skew between mint and continuation of more than this is a forged or
+// foreign token (SI-10).
+const cursorBoundFreshnessTolerance = time.Minute
+
+// resolveHistoryBounds computes the audit-event query bounds for one request
+// (C5-L6, #4908387212): correlation mode is unbounded; a windowed first page
+// computes from now; a windowed CONTINUATION must carry the first page's
+// bounds on its cursor and they must match the requested window width, with
+// an upper bound not in the future beyond the skew tolerance. A windowed
+// continuation without cursor bounds is a malformed or cross-mode token —
+// 400, never a silent recompute (which would move the bound and drop rows).
+func (h *Handler) resolveHistoryBounds(w http.ResponseWriter, req executionHistoryRequest, now time.Time) (time.Time, time.Time, bool) {
+	if req.correlationID != "" {
+		return time.Time{}, time.Time{}, true
+	}
+	cursorPresent := !req.cursor.Time.IsZero() || req.cursor.Zero
+	if !cursorPresent {
+		return now.Add(-req.tier2Window), now, true
+	}
+	if !req.cursor.hasBounds() {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			"cursor does not carry the window bounds of its page sequence", h.logger)
+		return time.Time{}, time.Time{}, false
+	}
+	since, until := *req.cursor.Since, *req.cursor.Until
+	if until.Sub(since) != req.tier2Window {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			"cursor window bounds do not match the requested tier2Window", h.logger)
+		return time.Time{}, time.Time{}, false
+	}
+	if until.After(now.Add(cursorBoundFreshnessTolerance)) {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			"cursor window bounds extend into the future", h.logger)
+		return time.Time{}, time.Time{}, false
+	}
+	return since, until, true
 }
 
 // parseExecutionHistoryRequest parses and validates the query parameters,
@@ -249,16 +319,18 @@ func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Re
 // queryExecutionHistoryChains executes the audit-event query for the
 // requested mode, writing the RFC 7807 error response on failure. The
 // eventsTruncated return value reports whether the audit-event query reached
-// its retrieval cap (AU-11 signal threaded to the response window).
-func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context.Context, req executionHistoryRequest, now time.Time) (map[string]reconstruction.ExecutionChain, bool, bool) {
+// its retrieval cap (AU-11 signal threaded to the response window). The
+// bounds come from resolveHistoryBounds — first-page bounds on a windowed
+// request, the cursor's first-page bounds on a continuation (C5-L6).
+func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context.Context, req executionHistoryRequest, since, until time.Time) (map[string]reconstruction.ExecutionChain, bool, bool) {
 	params := reconstruction.ExecutionHistoryQuery{
 		ClusterID: req.clusterID,
 	}
 	if req.correlationID != "" {
 		params.CorrelationID = req.correlationID
 	} else {
-		params.Since = now.Add(-req.tier2Window)
-		params.Until = now
+		params.Since = since
+		params.Until = until
 	}
 
 	chains, eventsTruncated, err := reconstruction.QueryExecutionHistoryEvents(ctx, h.sqlDB, h.logger, params)
@@ -348,8 +420,10 @@ func sortExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection) {
 // no next page). Rows are ordered newest first, so resumption skips every
 // row whose sort key is newer than, or equal to, the cursor key (already
 // served — including ALL rows sharing the cursor key, so tied keys cannot
-// loop), and the page starts at the first row strictly below it.
-func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req executionHistoryRequest) ([]ogenclient.ExecutionHistoryProjection, string) {
+// loop), and the page starts at the first row strictly below it. In windowed
+// mode the minted next cursor carries the page sequence's bounds (C5-L6,
+// #4908387212) so the continuation reuses them instead of recomputing.
+func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req executionHistoryRequest, since, until time.Time) ([]ogenclient.ExecutionHistoryProjection, string) {
 	start := 0
 	if !req.cursor.Time.IsZero() || req.cursor.Zero {
 		for start < len(rows) {
@@ -372,7 +446,11 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 	page := rows[start:end]
 
 	if end < len(rows) {
-		return page, executionHistorySortKey(rows[end-1]).encode()
+		next := executionHistorySortKey(rows[end-1])
+		if req.correlationID == "" {
+			next.Since, next.Until = &since, &until
+		}
+		return page, next.encode()
 	}
 	return page, ""
 }
@@ -381,9 +459,10 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 // generated type is serialized with its jx encoder, the same serializer the
 // ogen HTTP layer uses (unset Opt fields are omitted; encoding/json would
 // fail on unset Opt fields). AU-11: the window object echoes the bounds
-// actually served, the retrieval-cap truncation signal, and the response
-// never carries a total row count.
-func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, now time.Time, eventsTruncated bool) {
+// actually served (first-page bounds on a continuation, C5-L6), the
+// retrieval-cap truncation signal, and the response never carries a total
+// row count.
+func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, since, until time.Time, eventsTruncated bool) {
 	window := ogenclient.ExecutionHistoryWindow{
 		Tier1Window:     req.tier1Window.String(),
 		Tier2Window:     req.tier2Window.String(),
@@ -392,8 +471,8 @@ func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req execu
 	}
 	if req.correlationID == "" {
 		window.Applied = true
-		window.Since = ogenclient.NewOptDateTime(now.Add(-req.tier2Window))
-		window.Until = ogenclient.NewOptDateTime(now)
+		window.Since = ogenclient.NewOptDateTime(since)
+		window.Until = ogenclient.NewOptDateTime(until)
 	}
 
 	resp := ogenclient.ExecutionHistoryResponse{

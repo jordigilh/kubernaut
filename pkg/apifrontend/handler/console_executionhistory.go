@@ -89,13 +89,23 @@ func (h *ConsoleExecutionHistoryHandler) ServeHTTP(w http.ResponseWriter, r *htt
 	eventType := consoleExecutionHistoryEventType(r.URL.Path, executionID)
 	state := inventory.StateUnavailable
 	filters := executionread.HistoryFilters{}
+	// C5-L4/L5: the exact read's qualified row address — parsed and validated
+	// before the service call; an INVALID scope audits as unscoped (F1
+	// mirror) so the typed audit payload never carries unvalidated identity.
+	getScope := executionread.HistoryDetailScope{}
+	getScopeValid := false
 	ctx := projection.WithAuditBoundary(r.Context())
 	ctx = projection.WithRequestID(ctx, requestid.FromContext(r.Context()))
 	r = r.WithContext(ctx)
 	defer func() {
-		if eventType != "" {
-			h.service.EmitHistoryReadAudit(ctx, user, eventType, filters, executionID, state)
+		if eventType == "" {
+			return
 		}
+		if eventType == audit.EventConsoleExecutionHistoryGetRead {
+			h.service.EmitHistoryReadAuditScoped(ctx, user, eventType, getScope, getScopeValid, executionID, state)
+			return
+		}
+		h.service.EmitHistoryReadAudit(ctx, user, eventType, filters, "", state)
 	}()
 
 	switch {
@@ -108,11 +118,14 @@ func (h *ConsoleExecutionHistoryHandler) ServeHTTP(w http.ResponseWriter, r *htt
 		filters = parsed
 		state = h.serveHistoryList(w, r, user, filters)
 	case executionID != "":
-		if err := rejectAnyConsoleQueryParam(r.URL.RawQuery, executionread.ErrInvalidHistoryQuery, "exact execution history"); err != nil {
+		scope, err := parseExecutionHistoryGetScope(r)
+		if err != nil {
 			state = h.writeInvalidQuery(w, r)
 			return
 		}
-		state = h.serveHistoryGet(w, r, user, executionID)
+		getScope = scope
+		getScopeValid = true
+		state = h.serveHistoryGet(w, r, user, executionID, scope)
 	default:
 		h.writeProblem(w, r, http.StatusNotFound, "Not Found", "Console execution history route not found")
 	}
@@ -126,16 +139,48 @@ func (h *ConsoleExecutionHistoryHandler) serveHistoryList(w http.ResponseWriter,
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
 }
 
-func (h *ConsoleExecutionHistoryHandler) serveHistoryGet(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, executionID string) inventory.State {
-	result, err := h.service.GetExecutionHistory(r.Context(), user, executionID)
+func (h *ConsoleExecutionHistoryHandler) serveHistoryGet(w http.ResponseWriter, r *http.Request, user *auth.UserIdentity, executionID string, scope executionread.HistoryDetailScope) inventory.State {
+	result, err := h.service.GetExecutionHistory(r.Context(), user, executionID, scope)
 	if err != nil {
-		if errors.Is(err, executionread.ErrInvalidExecutionID) {
-			h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid execution id")
+		if errors.Is(err, executionread.ErrInvalidExecutionID) || errors.Is(err, executionread.ErrInvalidHistoryQuery) {
+			h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid execution history request")
 			return inventory.StateUnavailable
 		}
 		return h.writeServiceError(w, r, err)
 	}
 	return h.writeJSON(w, r, http.StatusOK, result, result.State)
+}
+
+// parseExecutionHistoryGetScope parses the exact read's optional qualified
+// row address (C5-L4/L5, #4908387197/#4908387205): correlationId,
+// clusterId and namespace — a closed parameter set; any other query
+// parameter, or a supplied-but-empty or malformed value, is a 400 (SI-10
+// fail-closed, mirroring the list route's discipline). All three are
+// optional: an unscoped read keeps the name-only newest-wins rule.
+func parseExecutionHistoryGetScope(r *http.Request) (executionread.HistoryDetailScope, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return executionread.HistoryDetailScope{}, fmt.Errorf("%w: malformed query encoding", executionread.ErrInvalidHistoryQuery)
+	}
+	scope := executionread.HistoryDetailScope{}
+	allowed := map[string]bool{"correlationId": true, "clusterId": true, "namespace": true}
+	for name := range values {
+		if !allowed[name] {
+			return executionread.HistoryDetailScope{}, fmt.Errorf("%w: unsupported query parameter %q on the exact execution history read", executionread.ErrInvalidHistoryQuery, name)
+		}
+	}
+	for _, name := range []string{"correlationId", "clusterId", "namespace"} {
+		if raw, present := values[name]; present && raw[0] == "" {
+			return executionread.HistoryDetailScope{}, fmt.Errorf("%w: %s must not be empty when supplied", executionread.ErrInvalidHistoryQuery, name)
+		}
+	}
+	scope.CorrelationID = values.Get("correlationId")
+	scope.ClusterID = values.Get("clusterId")
+	scope.Namespace = values.Get("namespace")
+	if err := executionread.ValidateHistoryDetailScope(scope); err != nil {
+		return executionread.HistoryDetailScope{}, err
+	}
+	return scope, nil
 }
 
 // parseExecutionHistoryListFilters accepts only the v1 server-side history
