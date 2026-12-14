@@ -32,7 +32,14 @@ import (
 // completeAssessment finalizes the EA with Completed phase and assessment reason.
 // It performs a single atomic status update and emits completion events.
 // Used by both the normal completion path (Step 8-9) and the expired path (Step 4).
-func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment) (ctrl.Result, error) {
+//
+// fromPhase is the reconcile-entry recorded phase (rctx.rawPhase), NOT
+// ea.Status.Phase captured at method entry: runComponentPipeline can complete
+// in the SAME reconcile that set Assessing in memory, and the audit must carry
+// the DURABLE predecessor (Issue #2833 remediation E1, CodeRabbit #4905419860)
+// — a fresh EA emits previous_phase unset; a durably-committed Assessing
+// reports Assessing.
+func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, fromPhase string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	reason := r.determineAssessmentReason(ea)
@@ -44,6 +51,7 @@ func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.Effectiven
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.emitCompletionMetricsAndEvents(ctx, ea, reason)
 
 	logger.Info("Assessment completed",
@@ -60,7 +68,11 @@ func (r *Reconciler) completeAssessment(ctx context.Context, ea *eav1.Effectiven
 // condition (e.g. "ValidationFailed" for spec defects, "FleetReaderUnavailable"
 // for the #2792 fleet-disabled mismatch) so the condition does not mislabel
 // the actual failure class.
-func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason, conditionReason string) (ctrl.Result, error) {
+//
+// fromPhase is the reconcile-entry recorded phase (E1, #4905419860): the
+// Reconcile-entry failures (spec validation, fleet reader) pass the durable
+// ea.Status.Phase, which nothing has mutated at that point.
+func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessAssessment, reason, conditionReason, fromPhase string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	if conditionReason == "" {
@@ -91,6 +103,7 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.Recorder.Event(ea, corev1.EventTypeWarning, "AssessmentFailed", ea.Status.Message)
 	logger.Info("Assessment failed due to unrecoverable condition",
 		"reason", reason,
@@ -102,8 +115,13 @@ func (r *Reconciler) failAssessment(ctx context.Context, ea *eav1.EffectivenessA
 
 // completeAssessmentWithReason finalizes the EA with an explicit assessment reason.
 // Unlike completeAssessment, which computes the reason from component state, this
-// method uses the provided reason directly. Used by the spec drift guard (DD-EM-002 v1.1).
-func (r *Reconciler) completeAssessmentWithReason(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) (ctrl.Result, error) {
+// method uses the provided reason directly. Used by the spec drift guard (DD-EM-002 v1.1)
+// and the component-pipeline early-completion paths (no_execution, partial scope).
+//
+// fromPhase is the reconcile-entry recorded phase (rctx.rawPhase) per E1
+// (#4905419860): runComponentPipeline's early completions run in the SAME
+// reconcile that may have set Assessing only in memory.
+func (r *Reconciler) completeAssessmentWithReason(ctx context.Context, ea *eav1.EffectivenessAssessment, reason, fromPhase string) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
 	r.setCompletionFields(ea, reason)
@@ -114,6 +132,7 @@ func (r *Reconciler) completeAssessmentWithReason(ctx context.Context, ea *eav1.
 		return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, err
 	}
 
+	r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 	r.emitCompletionMetricsAndEvents(ctx, ea, reason)
 
 	logger.Info("Assessment completed",

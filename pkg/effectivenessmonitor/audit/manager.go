@@ -700,6 +700,75 @@ func (m *Manager) RecordAssessmentScheduled(ctx context.Context, ea *eav1.Effect
 	return nil
 }
 
+// RecordPhaseTransitioned records an effectiveness.phase.transitioned audit
+// event when the EA transitions between CRD lifecycle phases. The eight-value
+// CRD lifecycle previously had NO audit events (Issue #2833) — the console
+// verification projection's lifecycle dimension (phase, completed_at) is
+// unreconstructable after EA CR cleanup without them (BR-AUDIT-005, SOC2
+// CC7.2 reconstruction completeness; AU-3 record-content fidelity).
+//
+// The phase pair travels in the verbatim CRD vocabulary (crd_* discipline).
+// Per the #1597 dedup discipline the caller MUST invoke this exactly once per
+// committed transition, after the status update durably lands.
+func (m *Manager) RecordPhaseTransitioned(ctx context.Context, ea *eav1.EffectivenessAssessment, previous string) error {
+	if m.store == nil {
+		m.logger.V(1).Info("AuditStore is nil, skipping phase transition audit event")
+		return nil
+	}
+
+	payload := ogenclient.EffectivenessAssessmentAuditPayload{
+		EventType:     ogenclient.EffectivenessAssessmentAuditPayloadEventTypeEffectivenessPhaseTransitioned,
+		CorrelationID: ea.Spec.CorrelationID,
+		Namespace:     ea.Namespace,
+		EaName:        ogenclient.NewOptString(ea.Name),
+		Component:     ogenclient.EffectivenessAssessmentAuditPayloadComponentLifecycle,
+		Phase:         ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(ogenclient.EffectivenessAssessmentAuditPayloadPhase(ea.Status.Phase)),
+		Assessed:      ogenclient.NewOptBool(false),
+	}
+	// An empty previous phase (CR created directly in a phase) leaves
+	// previous_phase unset — an absent value, never a fabricated one.
+	if previous != "" {
+		payload.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase(previous))
+	}
+	// The recorded terminal completion time must survive CR cleanup (AU-3):
+	// the verification projection's lifecycle.completed_at reads from here.
+	if ea.Status.CompletedAt != nil {
+		payload.CompletedAt = ogenclient.NewOptDateTime(ea.Status.CompletedAt.Time)
+	}
+	payload.Details = ogenclient.NewOptString(fmt.Sprintf("EA lifecycle transitioned %s -> %s", previous, ea.Status.Phase))
+
+	event := pkgaudit.NewAuditEventRequest()
+	pkgaudit.SetEventType(event, string(emtypes.AuditPhaseTransitioned))
+	pkgaudit.SetEventCategory(event, CategoryEffectiveness)
+	pkgaudit.SetEventAction(event, "transitioned")
+	pkgaudit.SetEventOutcome(event, pkgaudit.OutcomeSuccess)
+	pkgaudit.SetActor(event, "service", ServiceName)
+	pkgaudit.SetResource(event, "EffectivenessAssessment", ea.Name)
+	pkgaudit.SetCorrelationID(event, ea.Spec.CorrelationID)
+	event.Namespace = ogenclient.NewOptNilString(ea.Namespace)
+	// DD-AUDIT-003 v2.2: Fleet cluster provenance (CC8.1)
+	if ea.Spec.ClusterID != "" {
+		pkgaudit.SetClusterID(event, ea.Spec.ClusterID)
+	}
+	event.EventData = ogenclient.NewAuditEventRequestEventDataEffectivenessPhaseTransitionedAuditEventRequestEventData(payload)
+
+	if err := m.store.StoreAudit(ctx, event); err != nil {
+		m.logger.Error(err, "Failed to store phase transition audit event",
+			"correlationID", ea.Spec.CorrelationID,
+			"previous", previous,
+			"phase", ea.Status.Phase,
+		)
+		return err
+	}
+
+	m.logger.V(2).Info("Phase transition audit event stored",
+		"correlationID", ea.Spec.CorrelationID,
+		"previous", previous,
+		"phase", ea.Status.Phase,
+	)
+	return nil
+}
+
 // RecordAssessmentCompleted records the final assessment.completed audit event.
 // This is called when the EA transitions to the Completed phase.
 //

@@ -991,7 +991,20 @@ jobs:
             # already given to the other envtest+Podman integration suites in
             # this same matrix (aianalysis/effectivenessmonitor/workflowexecution
             # /apifrontend all run at 15) rather than datastorage's outlier 10.
-            timeout: 15
+            # CI RCA #2 (PR #2837, run 49134093061, job 151151516778): the 15min
+            # cap cancelled the test step at 15m19s after #2837 added 18 specs to
+            # this suite (execution-history projection queries + real-producer
+            # reconstruction journeys; 206 specs now run ~8min on a 40-core
+            # host, ~2x that on a shared CI runner). 20min matches the margin
+            # already granted to gateway/kubernautagent in this matrix.
+            # C6 (#4908387179 follow-up): the Ginkgo timeout is raised to 18m
+            # via TEST_TIMEOUT_INTEGRATION in the test step below — the job cap
+            # must cover cold-cache setup (~4-5m, RCA above), a generated-code
+            # cache miss running `make generate`, up to 18m of Ginkgo, and the
+            # coverage/upload steps, so a cold run reports its Ginkgo timeout
+            # or result before GitHub cancels the job. 28m = 18m Ginkgo + ~10m
+            # of setup/teardown margin.
+            timeout: 28
           - service: effectivenessmonitor
             service_name: "Effectiveness Monitor"
             timeout: 15
@@ -1064,6 +1077,14 @@ jobs:
       - name: Load pre-built images (artifact-based, no registry)
         uses: ./.github/actions/load-ci-images
       - name: Run ${{ matrix.service }} integration tests
+        # C5-L1 (#4908387179): the datastorage job's cap was raised to 20m
+        # (RCA #2: 209 specs run ~8min on a 40-core host, ~2x on a shared CI
+        # runner ≈16min), but the Ginkgo timeout stayed at the 15m default —
+        # a suite needing 16-19m was Ginkgo-killed with job budget unused.
+        # The env override (Makefile TEST_TIMEOUT_INTEGRATION ?=) gives the
+        # datastorage lane 18m; every other lane keeps the 15m default.
+        env:
+          TEST_TIMEOUT_INTEGRATION: ${{ matrix.service == 'datastorage' && '18m' || '15m' }}
         run: |
           make test-integration-${{ matrix.service }} 2>&1 | tee integration-${{ matrix.service }}.log
           exit ${PIPESTATUS[0]}
@@ -1971,7 +1992,7 @@ jobs:
         # regardless of token permissions; this step is just the inline-PR-
         # comment convenience for same-repo PRs.
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3
+        uses: marocchino/sticky-pull-request-comment@ce9fea08e4be7d9049893dc16adce10d344b6b2c # v3
         with:
           header: coverage-report
           path: coverage-summary.md

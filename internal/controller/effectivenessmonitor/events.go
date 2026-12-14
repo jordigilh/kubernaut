@@ -30,6 +30,61 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 )
 
+// emitPhaseTransitionAudit emits the effectiveness.phase.transitioned audit
+// event for a durably committed phase change. Issue #2833 (BR-AUDIT-005, SOC2
+// CC7.2 reconstruction completeness): the eight-value EA CRD lifecycle
+// previously had NO audit events, so the verification projection's lifecycle
+// dimension was unreconstructable after EA CR cleanup.
+//
+// #1597 discipline: callers invoke this exactly once per committed
+// transition, AFTER the status update durably landed, passing the
+// pre-transition phase captured before mutating ea.Status.Phase. Failures
+// are logged, never silent (fail-open observability), but do not fail the
+// reconcile — matching the EM's surrounding audit-emission error policy.
+// emitCommittedTransitionAudits records the phase-transition audit event for
+// a transition committed by this reconcile's atomic status update, and is
+// called ONLY after that update durably landed (#1597 discipline). Exactly
+// one event per committed combination (the early return below is the both-case
+// dedup — round 3 finding #4 removed the redundant pure-function):
+//   - pendingTransition (deferred transition committed; when completion
+//     co-occurs, the single update committed one logical transition
+//     rawPhase → terminal, the intermediate phase never durably landing):
+//     emitted rawPhase → ea.Status.Phase. rawPhase is the recorded value
+//     BEFORE the ""→Pending normalization, so a fresh EA that never durably
+//     recorded a phase emits previous_phase UNSET, never a fabricated
+//     "Pending" (round 1 finding #4).
+//   - otherwise (steady-state completing commit — the production norm when
+//     components span reconciles): the EA was durably in rctx.currentPhase
+//     (e.g. Assessing) before Step 8 set the terminal phase in memory —
+//     emitted currentPhase → terminal (round 1 finding #1). The no-op guard
+//     in emitPhaseTransitionAudit (from == current) is defense-in-depth
+//     only: both callers gate on pendingTransition || completing before
+//     reaching here, so a components-only commit never invokes this.
+func (r *Reconciler) emitCommittedTransitionAudits(ctx context.Context, rctx *reconcileContext) {
+	if rctx.pendingTransition {
+		r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.rawPhase)
+		return
+	}
+	r.emitPhaseTransitionAudit(ctx, rctx.ea, rctx.currentPhase)
+}
+
+func (r *Reconciler) emitPhaseTransitionAudit(ctx context.Context, ea *eav1.EffectivenessAssessment, from string) {
+	if r.AuditManager == nil {
+		// Misconfigured controller: match emitAuditEvent's fail-observability
+		// floor — log, never silently drop (round 2 finding #3).
+		log.FromContext(ctx).Info("AuditManager is nil: skipping EA phase transition audit event",
+			"from", from, "phase", ea.Status.Phase, "correlationID", ea.Spec.CorrelationID)
+		return
+	}
+	if from == ea.Status.Phase {
+		return
+	}
+	if err := r.AuditManager.RecordPhaseTransitioned(ctx, ea, from); err != nil {
+		log.FromContext(ctx).Error(err, "Failed to record EA phase transition audit event",
+			"from", from, "phase", ea.Status.Phase, "correlationID", ea.Spec.CorrelationID)
+	}
+}
+
 // emitValidityExtendedEvent emits a warning K8s event when the runtime guard
 // extends the ValidityDeadline because StabilizationWindow >= ValidityWindow.
 func (r *Reconciler) emitValidityExtendedEvent(ea *eav1.EffectivenessAssessment) {

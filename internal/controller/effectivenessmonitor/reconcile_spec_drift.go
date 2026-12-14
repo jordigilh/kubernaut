@@ -87,7 +87,7 @@ func (r *Reconciler) handleSpecDrift(ctx context.Context, rctx *reconcileContext
 		r.Recorder.Event(ea, corev1.EventTypeWarning, events.EventReasonSpecDriftDetected,
 			fmt.Sprintf("Target resource spec modified during assessment (correlation: %s)", ea.Spec.CorrelationID))
 
-		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonSpecDrift)
+		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonSpecDrift, rctx.rawPhase)
 		return result, true, err
 	}
 

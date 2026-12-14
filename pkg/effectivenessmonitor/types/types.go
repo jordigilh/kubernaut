@@ -72,6 +72,10 @@ const (
 	// (resource healthy but alert still firing). Subsequent re-checks are silent.
 	// Reference: Issue #369, BR-EM-012
 	AuditAlertDecayDetected AuditEventType = "effectiveness.alert_decay.detected"
+	// AuditPhaseTransitioned is emitted when the EA transitions between CRD
+	// lifecycle phases, carrying the phase pair in the verbatim CRD vocabulary.
+	// Reference: Issue #2833 (post-CR-cleanup reconstruction; crd_* discipline)
+	AuditPhaseTransitioned AuditEventType = "effectiveness.phase.transitioned"
 )
 
 // AuditEventTypeForComponent returns the audit event type for a given component name.
