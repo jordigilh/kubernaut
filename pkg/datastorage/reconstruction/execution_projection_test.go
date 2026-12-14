@@ -2446,6 +2446,74 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"Pending→Running reorder on a workflow.failed event would publish the malformed phase as latest — gated")
 	})
 
+	It("UT-DS-2833-057 [BR-AUDIT-005, CC7.2, C7-round6-4916597837]: a terminal event with a non-terminal phase fails the FOLD path closed in both retrieval orders, for both terminal types", func() {
+		const execName = "wfe-fold-malformed-terminal-001"
+		tied := baseTimestamp
+		later := baseTimestamp.Add(time.Minute)
+
+		malformedFailed := func(ts time.Time) reconstruction.ExecutionChainEvent {
+			// workflow.failed carrying phase Running: enum-valid but a
+			// shape no producer path commits (manager.go:553 records
+			// Failed). Reorder-path sibling: UT-DS-2833-055.
+			return wfeEvent("workflowexecution.workflow.failed", ts, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName,
+				Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+			})
+		}
+		malformedCompleted := func(ts time.Time) reconstruction.ExecutionChainEvent {
+			// workflow.completed carrying phase Running: the completed
+			// twin (manager.go:710 records Completed).
+			return wfeEvent("workflowexecution.workflow.completed", ts, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName,
+				Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+			})
+		}
+		started := func(ts time.Time) reconstruction.ExecutionChainEvent {
+			return executionStarted(ts, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending)
+		}
+
+		assertFailClosed := func(rows []ogenclient.ExecutionHistoryProjection, because string) {
+			ExpectWithOffset(1, rows).To(HaveLen(1))
+			ExpectWithOffset(1, rows[0].Error.IsSet()).To(BeTrue(), because)
+			ExpectWithOffset(1, rows[0].Error.Value.Code).To(Equal(
+				ogenclient.ExecutionHistoryRowErrorCodeContradictoryEvents))
+			ExpectWithOffset(1, rows[0].LatestPhase.IsSet()).To(BeFalse(),
+				"a malformed terminal phase is never published as latest_phase")
+		}
+
+		By("Failed, start-first: a Pending start followed by workflow.failed(Running) — the fold must not publish latest_phase=Running")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{started(later.Add(time.Second)), malformedFailed(later.Add(2 * time.Second))}, nil),
+			"the fold path must validate the terminal event's phase against its type — the malformed phase is not trajectory evidence")
+
+		By("Failed, terminal-first retrieval: the same shape fails closed whichever order retrieval returns")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{malformedFailed(later.Add(2 * time.Second)), started(later.Add(time.Second))}, nil),
+			"timestamp order makes the malformed failure terminal in the fold — the same type/phase gate applies")
+
+		By("Completed, start-first: the completed twin of the same gate")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{started(later.Add(time.Second)), malformedCompleted(later.Add(2 * time.Second))}, nil),
+			"workflow.completed(Running) is equally malformed — the fold path validates both terminal types")
+
+		By("Completed, terminal-first retrieval")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{malformedCompleted(later.Add(2 * time.Second)), started(later.Add(time.Second))}, nil),
+			"the completed twin fails closed in both retrieval orders")
+
+		By("Tied start-first order reaches the same gate: the reorder path leaves a start-first tie untouched, the fold must still catch the malformed terminal")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{started(tied), malformedFailed(tied)}, nil),
+			"start-first tie + malformed terminal must fail closed — UT-DS-2833-055 covers only the failure-first tie")
+		assertFailClosed(buildRows([]reconstruction.ExecutionChainEvent{started(tied), malformedCompleted(tied)}, nil),
+			"the completed twin of the tied start-first shape")
+
+		By("Well-formed terminals still fold: the gate must not over-close the real producer shapes")
+		rows := buildRows([]reconstruction.ExecutionChainEvent{
+			executionStarted(later, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			workflowFailed(later.Add(time.Minute), execName),
+		}, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse(),
+			"a workflow.failed carrying Failed is the real producer shape — never a contradiction")
+		Expect(string(rows[0].LatestPhase.Value)).To(Equal("Failed"))
+	})
+
 	It("UT-DS-2833-051 [BR-AUDIT-005, AU-3, C7-round4-4915496481]: completion evidence without a terminal EA phase discloses the staleness", func() {
 		const execName = "wfe-ea-stale-phase-001"
 		chain := []reconstruction.ExecutionChainEvent{

@@ -1977,10 +1977,21 @@ func (f *trajectoryFold) foldTransition(p *ogenclient.WorkflowExecutionAuditPayl
 }
 
 // foldTerminalEvent folds one terminal workflow.completed/failed event.
-// Returns a non-empty contradiction when a terminal was already recorded.
-func (f *trajectoryFold) foldTerminalEvent(p *ogenclient.WorkflowExecutionAuditPayload, at time.Time) string {
+// Returns a non-empty contradiction when a terminal was already recorded,
+// or when the event's recorded phase does not match its type — the same
+// round-5 gate the tied-window reorder path applies
+// (terminalPhaseMatchesEventType, #4916597837): a terminal event carrying a
+// non-terminal phase is a shape no producer path commits, and its phase is
+// not trajectory evidence. On the fold path there is no retrieval order
+// left to preserve, so the malformed terminal fails the row closed instead
+// of publishing its phase as latest_phase (C7 round 6, CodeRabbit residual
+// on PRRT_kwDOP2u0hs7D7I_J).
+func (f *trajectoryFold) foldTerminalEvent(eventType string, p *ogenclient.WorkflowExecutionAuditPayload, at time.Time) string {
 	if f.terminal {
 		return "more than one terminal workflow event recorded"
+	}
+	if !terminalPhaseMatchesEventType(eventType, string(p.Phase)) {
+		return "terminal workflow event recorded with a phase that does not match its event type"
 	}
 	f.entries = append(f.entries, ogenclient.ExecutionHistoryPhaseEntry{
 		Phase:     ogenclient.ExecutionHistoryPhaseEntryPhase(p.Phase),
@@ -2023,7 +2034,7 @@ func reconstructTrajectory(events []ExecutionChainEvent) ([]ogenclient.Execution
 			}
 
 		case evtWFCompleted, evtWFFailed:
-			if contradiction := fold.foldTerminalEvent(p, event.Timestamp); contradiction != "" {
+			if contradiction := fold.foldTerminalEvent(event.EventType, p, event.Timestamp); contradiction != "" {
 				return fold.entries, contradiction, fold.gaps
 			}
 		}
