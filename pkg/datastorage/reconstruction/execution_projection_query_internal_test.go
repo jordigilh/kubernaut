@@ -208,6 +208,51 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 		Expect(decoded).To(BeTrue())
 	})
 
+	It("UT-DS-2842-001 [BR-AUDIT-005, CC7.2]: executionId keyed mode narrows candidate correlations via the execution-name subquery and applies no window", func() {
+		// Issue #2842 (DS-lane follow-up from #2837): the AF detail
+		// resolution needs a name-keyed unbounded query. The subquery keeps
+		// the WHOLE correlation chain in scope (RO/EM verification evidence
+		// carries no execution_name) so the named execution's row still
+		// reconstructs completely; the handler filters the projected rows
+		// by execution_name.
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+
+		By("executionId alone: the subquery binds $2 and no window predicate applies")
+		keyed := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"}))
+		Expect(keyed).To(ContainSubstring("AND correlation_id IN (SELECT correlation_id FROM audit_events WHERE event_data->>'execution_name' = $2)"))
+		Expect(keyed).NotTo(ContainSubstring("event_timestamp >="), "keyed mode is unbounded like correlation mode")
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"})
+		Expect(args).To(HaveLen(2), "$1 event types, $2 execution name")
+		Expect(args[1]).To(Equal("wfe-alpha-001"))
+
+		By("Regression guard: windowed LIST mode is unchanged when no identity key is given")
+		windowed := compact(executionHistorySQL(ExecutionHistoryQuery{ClusterID: "cluster-b"}))
+		Expect(windowed).NotTo(ContainSubstring("correlation_id IN ("))
+		Expect(windowed).To(ContainSubstring("event_timestamp >= $2 AND event_timestamp < $3"))
+	})
+
+	It("UT-DS-2842-002 [BR-AUDIT-005, AC-4]: keyed mode composes the clusterId fleet scope on both the subquery and the outer predicate with one bind", func() {
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+		scoped := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"}))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_data->>'execution_name' = $2 AND cluster_id = $3)"))
+		Expect(scoped).To(ContainSubstring("WHERE event_type = ANY($1::text[]) AND correlation_id IN"))
+		Expect(strings.Count(scoped, "cluster_id = $3")).To(Equal(2), "the subquery and the outer predicate reuse one $3 bind")
+		// $3 is REUSED (subquery + outer) — three args, not four.
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"})
+		Expect(args).To(HaveLen(3))
+		Expect(args[1]).To(Equal("wfe-alpha-001"))
+		Expect(args[2]).To(Equal("cluster-b"))
+	})
+
+	It("UT-DS-2842-003 [BR-AUDIT-005, CC7.2]: executionId with correlationId keeps the exact-identity chain read; the name filter stays row-level", func() {
+		combined := executionHistorySQL(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ExecutionID: "wfe-alpha-001"})
+		Expect(combined).To(ContainSubstring("AND correlation_id = $2"))
+		Expect(combined).NotTo(ContainSubstring("correlation_id IN ("), "one correlation needs no subquery — the chain is already bounded")
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ExecutionID: "wfe-alpha-001"})
+		Expect(args).To(HaveLen(2))
+		Expect(args[1]).To(Equal("rr-alpha"))
+	})
+
 	It("UT-DS-2833-020 [BR-AUDIT-005, CR-D5]: correlation mode applies the clusterId predicate with aligned binds", func() {
 		By("correlationId + clusterId: both predicates bind ($2 correlation, $3 cluster)")
 		scoped := executionHistorySQL(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ClusterID: "cluster-b"})

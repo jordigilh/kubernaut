@@ -32,14 +32,13 @@ limitations under the License.
 // (Milestone B's GET /api/v1/remediation-history/executions). observed_at
 // is the time of reconstruction. No dimension is ever fabricated: every
 // dimension that could not be reconstructed is carried as an explicit
-// missing_fields marker ("dimension: reason"). The effectiveness score is
-// NEVER attached on this seam (F3+F4, #4905419868/#4905419870): the DS
-// score query is cluster-unqualified while the row scan is windowed, so
-// each reconstructed row carries the explicit absence marker instead
-// until the cluster-qualified DS query (the recorded DS-lane follow-up)
-// ships — the LIVE execution read keeps its effectiveness dimension
-// (current_spec_hash requires a live assessment and is therefore always
-// marked missing on a reconstruction).
+// missing_fields marker ("dimension: reason"). The row-qualified
+// effectiveness score (#2842) rides the DS row's verification block —
+// derived from exactly the row's provenance-qualified component evidence,
+// so it is cluster-qualified by construction; a withheld or absent score
+// carries its per-case marker instead. The LIVE execution read keeps its
+// own effectiveness seam (current_spec_hash requires a live assessment
+// and is therefore always marked missing on a reconstruction).
 
 package executionread
 
@@ -112,32 +111,32 @@ const (
 	// shape (~2800 chars, the round-4 bound of 2048 rejected it) — while
 	// staying a bounded check.
 	maxHistoryCursorLength = 16384
-	// maxHistoryDetailScanPages bounds the exact-read resolution scan:
-	// the DS route exposes only the LIST/correlation query (no
-	// execution-id-keyed lookup exists yet), so the exact read resolves
-	// the id by scanning windowed DS pages until a matching
-	// execution_name row is found. The bound keeps a hostile or degraded
-	// backend from holding the read open; exhausting it fails closed
-	// unavailable (never a fabricated not_found).
-	maxHistoryDetailScanPages = 25
+	// maxHistoryDetailQueryPages bounds the exact-read keyed resolution
+	// against a misbehaving backend (#2842): the DS executionId param makes
+	// the resolution a single keyed query, but a hostile or degraded backend
+	// can still push the read across endless continuation pages. Exhausting
+	// the bound fails closed unavailable (never a fabricated not_found).
+	maxHistoryDetailQueryPages = 25
 
-	// reasonEffectivenessSeam is the honest absence reason for the
-	// effectiveness dimension on the reconstruction seam (F3+F4,
-	// #4905419868/#4905419870): the DS score query is cluster-unqualified
-	// while the reconstruction row scan is windowed, so no reconstructed
-	// row can be proven safe from cross-cluster/window score pollution
-	// until the cluster-qualified DS score query (the recorded DS-lane
-	// follow-up) ships. The score stays absent-by-seam — the LIVE read
-	// keeps its ConsoleExecutionEffectiveness dimension.
-	reasonEffectivenessSeam = "cluster-unqualified effectiveness seam — see DS follow-up"
+	// reasonEffectivenessNotReconstructed is the AF-side defense-in-depth
+	// absence reason for the effectiveness dimension (#2842): the DS
+	// projection now attaches the row-qualified score (or its own explicit
+	// marker with the honest per-case reason), so this fallback fires only
+	// against a DS deployment that neither attaches nor marks the
+	// dimension — the Console still never fabricates a score.
+	reasonEffectivenessNotReconstructed = "no cluster-qualified effectiveness score was reconstructed from the audit events present"
 	// dimEffectiveness is the marked dimension name.
 	dimEffectiveness = "effectiveness"
 )
 
-// historyEffectivenessSeamMarker is the structured per-dimension marker
-// carried by every reconstructed row's missing_fields ("dimension:
-// reason" — the schema-supported form).
-const historyEffectivenessSeamMarker = dimEffectiveness + ": " + reasonEffectivenessSeam
+// historyEffectivenessFallbackMarker is the structured per-dimension
+// marker carried by a reconstructed row's missing_fields when the DS
+// projection attached no row-qualified score and marked no reason of its
+// own ("dimension: reason" — the schema-supported form). With the #2842
+// cluster-qualified score query shipped, this is defense-in-depth only:
+// DS itself either attaches verification.effectiveness or marks the
+// dimension with the per-case honest reason.
+const historyEffectivenessFallbackMarker = dimEffectiveness + ": " + reasonEffectivenessNotReconstructed
 
 // ErrInvalidHistoryQuery marks a malformed Console history request. The
 // handler maps it to RFC 7807 400, distinct from every fail-closed read
@@ -321,11 +320,10 @@ type HistorySignalRead struct {
 // HistoryVerificationRead is the separately qualified reconstructed
 // verification dimension set. Every dimension is independently sourced and
 // optional: an absent dimension is carried on the row's missing_fields,
-// never coerced. Effectiveness is schema-declared but NEVER populated on a
-// reconstruction (F3+F4, #4905419868/#4905419870) — the history lane's
-// enrichment path is removed and the dimension surfaces as the explicit
-// row marker; the field stays because the Console schema declares it and
-// the live lane's ConsoleExecutionEffectiveness keeps its own surface.
+// never coerced. Effectiveness carries the row-qualified score (#2842)
+// when the DS row's evidence was recorded and attributable — otherwise
+// the row's markers keep the per-case honest reason; the field stays in
+// the Console schema alongside the live lane's ConsoleExecutionEffectiveness.
 type HistoryVerificationRead struct {
 	Lifecycle     *HistoryLifecycleRead   `json:"lifecycle,omitempty"`
 	Application   *HistoryApplicationRead `json:"application,omitempty"`
@@ -562,15 +560,17 @@ func historyListState(rowCount, skipped int, eventsTruncated bool, filters Histo
 // GetExecutionHistory returns the exact audit-reconstructed history row for
 // one referenced execution (detail plus the verification dimensions).
 // Authorization runs before id classification so a denied caller can never
-// use the not_found path as an existence oracle. Because the DS route
-// exposes no execution-id-keyed lookup, the id is resolved by scanning the
-// DS LIST (bounded by maxHistoryDetailScanPages, OR-ing the
-// window.events_truncated retrieval-cap signal across ALL pages — F7,
-// #4908387205 note: same truncation discipline as #4905419873) and matching
-// the execution name exactly; an id absent from the scanned population fails
-// closed not_found, an exhausted scan budget fails closed unavailable, and a
-// truncated exhausted scan fails closed unavailable too (the unread older
-// events may carry the id — never a fabricated not_found) — never a
+// use the not_found path as an existence oracle. The id is resolved by ONE
+// keyed DS query (the #2842 executionId param): the query carries the
+// execution id plus every supplied scope field (correlation, cluster), and
+// the namespace scope narrows the client-side match. The resolution remains
+// bounded (maxHistoryDetailQueryPages) against a misbehaving backend and
+// ORs the window.events_truncated retrieval-cap signal across ALL pages it
+// did read (F7, #4908387205 note: same truncation discipline as
+// #4905419873): an id absent from the keyed population fails closed
+// not_found, an exhausted page budget fails closed unavailable, and a
+// truncated exhausted resolution fails closed unavailable too (the unread
+// older events may carry the id — never a fabricated not_found) — never a
 // fabricated row.
 //
 // C5-L4/L5 (#4908387197/#4908387205): the optional scope is the QUALIFIED
@@ -658,15 +658,18 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	if detail.Execution.Error != nil || detail.Execution.Completeness == string(inventory.CompletenessPartial) {
 		detail.Completeness = inventory.CompletenessPartial
 	}
-	// F3+F4 (#4905419868/#4905419870): the history lane NEVER attaches an
-	// effectiveness score — the DS score query is cluster-unqualified while
-	// the row scan is population-scoped (unscoped windowed mode or a
-	// correlation-scoped read, C5-L4), so no row on this seam can be proven
-	// safe from cross-cluster/population pollution. Every reconstructed
-	// detail row carries the explicit absence marker instead, until the
-	// cluster-qualified DS score query (the recorded DS-lane follow-up)
-	// ships and the seam can pass the cluster. Never fabricated.
-	detail.MissingFields = append(detail.MissingFields, historyEffectivenessSeamMarker)
+	// #2842: the row-qualified effectiveness score rides the DS
+	// reconstruction row (verification.effectiveness) — derived from
+	// exactly the row's provenance-qualified component evidence, so the
+	// F3+F4 cross-cluster/window pollution concern is structurally
+	// resolved. A row whose score was withheld or absent carries the DS
+	// missing_fields marker verbatim on the row; the detail envelope
+	// mirrors that marker (or the AF defense-in-depth fallback when the
+	// DS deployment marked nothing) so the exact read always discloses
+	// the dimension — never a fabricated score.
+	if mappedRow.Verification == nil || mappedRow.Verification.Effectiveness == nil {
+		detail.MissingFields = append(detail.MissingFields, historyEffectivenessMarkerFor(&mappedRow))
+	}
 	// C7 (#4911065715): the newest-wins limitation disclosure (extracted to
 	// keep this read within the cognitive-complexity budget).
 	applyHistorySelectionDisclosure(&detail, scan, scope)
@@ -680,15 +683,15 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	return detail, nil
 }
 
-// historyScan carries the exact-read resolution scan's honesty signals
+// historyScan carries the exact-read keyed resolution's honesty signals
 // (C7 #4911065715/#4911065731 + C7 round 2 #4913101229/#4913101263):
-// eventsTruncated ORs the DS retrieval-cap flag across all scanned pages
-// (F7); identityLoss ORs the DS identity-evidence-loss signal across all
-// scanned pages — any in-scope chain skipped WFE-family events whose
-// payload could not be accepted, so the unread events may carry the
-// requested execution (or a newer namesake) that this scan cannot see.
-// The signal is QUERY-level: a marker's position on this page or a later
-// page cannot hide it.
+// eventsTruncated ORs the DS retrieval-cap flag across all read pages (F7);
+// identityLoss ORs the DS identity-evidence-loss signal across all read
+// pages — any in-scope chain skipped WFE-family events whose payload could
+// not be accepted, so the unread events may carry the requested execution
+// (or a newer namesake) that this resolution cannot see. The signal is
+// QUERY-level: a marker's position on this page or a later page cannot
+// hide it.
 type historyScan struct {
 	eventsTruncated bool
 	identityLoss    bool
@@ -760,34 +763,43 @@ func historyMissDetail(scan historyScan) (ExecutionHistoryDetail, error) {
 	return stateOnlyHistoryDetail(inventory.StateNotFound), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 }
 
-// findHistoryRow resolves one execution id against the DS LIST
-// reconstruction (bounded scan; newest-first match). A nil row means the
-// id does not exist in the scanned population; an exhausted scan budget
-// fails closed unavailable. F7: window.events_truncated is OR-ed across
-// ALL scanned pages (the retrieval-cap signal is per DS query, not
-// last-page) — on cursor exhaustion with no match and any truncation, the
-// resolution returns the truncated flag so the caller can fail closed
-// unavailable instead of fabricating a not_found: the unread older events
-// may carry the requested execution.
+// findHistoryRow resolves one execution id via the DS keyed query (#2842:
+// the executionId param makes this a single name-keyed lookup instead of a
+// windowed page scan). The query carries the execution id plus the
+// correlation/cluster scope; the namespace scope narrows the client-side
+// match (historyRowMatchesScope also re-verifies the name — a misbehaving
+// backend that ignores the keyed filter can never serve a substitution).
+// A nil row means the id does not exist in the keyed population; an
+// exhausted page budget fails closed unavailable. F7:
+// window.events_truncated is OR-ed across ALL read pages (the retrieval-cap
+// signal is per DS query, not last-page) — on cursor exhaustion with no
+// match and any truncation, the resolution returns the truncated flag so
+// the caller can fail closed unavailable instead of fabricating a
+// not_found: the unread older events may carry the requested execution.
 //
 // C5-L4/L5 (#4908387197/#4908387205): a correlation scope switches the DS
 // query to correlation mode (unbounded — the population the correlation-
 // scoped list served); a cluster scope narrows it DS-side; the namespace
 // scope narrows the match client-side. DS-rejection semantics: every DS
 // error on the detail path maps to unavailable (the F2 caller-defect→400
-// mapping is list-only — the detail scan's inputs are server-controlled
+// mapping is list-only — the detail query's inputs are server-controlled
 // except the scope, which is pre-validated).
 //
-// Follow-up (adjudicated, #2833 round 1): the DS remediation-history
-// executions route could expose an executionId query parameter so this
-// resolution becomes a single keyed DS query instead of a client-side
-// bounded scan — tracked for the DS lane, not implemented here.
+// DECISION RECORD (#2842, closing the #2833 round-1 adjudicated follow-up):
+// the execution-id-keyed lookup is an executionId QUERY PARAM on the
+// existing GET /api/v1/remediation-history/executions route, not a new
+// dedicated route. The param composes with the route's existing mode
+// matrix (correlationId, clusterId, cursor) and its honesty machinery
+// (window echo, events_truncated, identity_loss) which a sibling route
+// would have to duplicate; AF keeps one backend seam (ListExecutionHistory)
+// and its capability model is unchanged (AC-6).
 func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope HistoryDetailScope) (row *ds.ExecutionHistoryRow, scan historyScan, err error) {
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	cursor := ""
-	for scanPage := 0; scanPage < maxHistoryDetailScanPages; scanPage++ {
+	for queryPage := 0; queryPage < maxHistoryDetailQueryPages; queryPage++ {
 		query := ds.ExecutionHistoryQuery{
+			ExecutionID:   executionID,
 			CorrelationID: scope.CorrelationID,
 			ClusterID:     scope.ClusterID,
 			Limit:         ds.ExecutionHistoryMaxLimit,
@@ -798,7 +810,8 @@ func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope 
 			return nil, scan, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", listErr)}
 		}
 		// The cap signal is per DS query: any truncated page keeps the
-		// whole scan from claiming the population was fully read (AU-11).
+		// whole resolution from claiming the population was fully read
+		// (AU-11).
 		scan.eventsTruncated = scan.eventsTruncated || backendPage.Window.EventsTruncated
 		// C7 round 2 (#4913101263): the identity-loss signal is QUERY-level
 		// — OR it across pages BEFORE any match returns, so a marker's
@@ -816,7 +829,7 @@ func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope 
 	}
 	return nil, scan, &projection.StateError{
 		State: inventory.StateUnavailable,
-		Err:   errors.New("history resolution scan budget exhausted before the execution was resolved"),
+		Err:   errors.New("history resolution page budget exhausted before the execution was resolved"),
 	}
 }
 
@@ -965,7 +978,28 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 		recovery := health
 		projected.Recovery = &recovery
 	}
+	// #2842: the row-qualified effectiveness score rides the DS row; a
+	// nil Score is an explicit absence (never fabricated), and the status
+	// carries the recorded reason verbatim.
+	projected.Effectiveness = historyEffectivenessFor(verification.Effectiveness)
 	return projected
+}
+
+// historyEffectivenessFor maps the DS row-qualified effectiveness block
+// (#2842) onto the Console vocabulary; nil input (withheld, absent or
+// unattributable evidence) maps to nil — the row's markers keep the
+// per-case honest reason.
+func historyEffectivenessFor(evidence *ds.ExecutionHistoryEffectiveness) *EffectivenessRead {
+	if evidence == nil {
+		return nil
+	}
+	effectiveness := &EffectivenessRead{
+		Score:            evidence.Score,
+		AssessmentStatus: evidence.AssessmentStatus,
+	}
+	computedAt := evidence.ComputedAt
+	effectiveness.ComputedAt = &computedAt
+	return effectiveness
 }
 
 // historyComponentsFor assembles the assessment components block (C5-L3,
@@ -1066,12 +1100,37 @@ func historyMarkersFor(row *ds.ExecutionHistoryRow, mapped HistoryRow) []string 
 	if mapped.Target == nil {
 		add("target", "no audit event carries it")
 	}
-	// F3+F4 (#4905419868/#4905419870): the history lane never attaches an
-	// effectiveness score — every reconstructed row carries the explicit
-	// seam marker (the live read keeps its effectiveness dimension).
-	add(dimEffectiveness, reasonEffectivenessSeam)
+	// F3+F4 amendment (#2842): the AF fallback marker fires only for a row
+	// that carries neither the score nor a DS-marked absence — the DS
+	// projection owns the per-case honest reason now.
+	if (mapped.Verification == nil || mapped.Verification.Effectiveness == nil) && !hasMarker(mapped.MissingFields, dimEffectiveness) {
+		add(dimEffectiveness, reasonEffectivenessNotReconstructed)
+	}
 	sort.Strings(markers)
 	return markers
+}
+
+// hasMarker reports whether the marker list carries a dimension.
+func hasMarker(markers []string, dimension string) bool {
+	for _, marker := range markers {
+		if strings.HasPrefix(marker, dimension+":") {
+			return true
+		}
+	}
+	return false
+}
+
+// historyEffectivenessMarkerFor renders the effectiveness absence marker
+// for a row that carries no score: the row's own DS marker verbatim (the
+// per-case honest reason), or the AF defense-in-depth fallback when the
+// DS deployment neither attached nor marked the dimension.
+func historyEffectivenessMarkerFor(row *HistoryRow) string {
+	for _, marker := range row.MissingFields {
+		if strings.HasPrefix(marker, dimEffectiveness+":") {
+			return marker
+		}
+	}
+	return historyEffectivenessFallbackMarker
 }
 
 // ValidateHistoryFilters checks the server-side history list filters

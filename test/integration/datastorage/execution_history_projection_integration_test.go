@@ -42,6 +42,10 @@ limitations under the License.
 //	IT-DS-2833-090 identity-bearing zero-time cursor pages without a 400 (R3)
 //	IT-DS-2833-110 a terminal event landing mid-sequence never re-serves the execution behind its own cursor (C7, #4911065797)
 //	IT-DS-2833-100 fleet: two clusters sharing RR+WFE names return two rows; correlation+cluster filters one (CR D5/D6)
+//	IT-DS-2842-010 name-keyed mode resolves ONE execution's complete row across correlations — no window, no scan (#2842)
+//	IT-DS-2842-020 keyed mode composes the clusterId fleet scope and the correlation composition; the row-qualified score rides the wire (#2842)
+//	IT-DS-2842-030 a malformed executionId fails closed 400 problem+json before any query (#2842, SI-10)
+//	IT-DS-2842-040 each fleet cluster's row carries its OWN cluster-qualified effectiveness score (#2842, CC7.2/AC-4)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -61,6 +65,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1156,5 +1161,176 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			}
 			Expect(scopedOwned).To(HaveLen(1), "the clusterId predicate filters the same-name cluster-a copy out")
 			Expect(scopedOwned[0].ClusterID.Value).To(Equal("cluster-b"))
+		})
+
+		It("IT-DS-2842-010 [BR-AUDIT-005, CC7.2, AU-11]: name-keyed mode resolves ONE execution's complete row across correlations — no window, no scan", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// Two lifecycles: the named execution lives in lc-1; lc-2 carries
+			// a differently-named execution seeded OUTSIDE any realistic
+			// tier-1/tier-2 window (older than 90d) to prove keyed mode is
+			// UNBOUNDED like correlation mode.
+			lc1 := newLifecycle()
+			target := executionName(lc1, "-target")
+			seedFullChain(lc1, target, now.Add(-10*time.Minute))
+			lc2 := newLifecycle()
+			seedFullChain(lc2, executionName(lc2, ""), now.Add(-2000*time.Hour))
+
+			resp := authedGet("/api/v1/remediation-history/executions?executionId=" + target)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(1), "only the named execution's row is served")
+			row := body.Rows[0]
+			Expect(row.ExecutionName.Value).To(Equal(target))
+			Expect(row.CorrelationID).To(Equal(lc1.correlationID))
+			Expect(string(row.LatestPhase.Value)).To(Equal("Completed"))
+			Expect(row.Error.IsSet()).To(BeFalse())
+			By("The whole correlation chain fed reconstruction: verification dimensions are present")
+			Expect(row.Verification.IsSet()).To(BeTrue())
+			Expect(row.Verification.Value.ComponentAssessments).To(HaveLen(3), "the RO/EM verification events (no execution_name) stayed in scope")
+			Expect(body.Window.Applied).To(BeFalse(), "keyed mode is unbounded — no window is claimed (AU-11)")
+			Expect(body.Window.EventsTruncated).To(BeFalse())
+
+			By("A name absent from every correlation is a confirmed empty keyed read")
+			gone := authedGet("/api/v1/remediation-history/executions?executionId=wfe-2842-no-such-execution")
+			defer gone.Body.Close()
+			Expect(gone.StatusCode).To(Equal(http.StatusOK))
+			var goneBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(gone.Body).Decode(&goneBody)).To(Succeed())
+			Expect(goneBody.Rows).To(BeEmpty())
+			Expect(goneBody.Window.Applied).To(BeFalse())
+		})
+
+		It("IT-DS-2842-020 [BR-AUDIT-005, AC-4]: keyed mode composes the clusterId fleet scope and the correlation composition", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// One correlation, two clusters, one shared execution name.
+			lc := newLifecycle()
+			const fleetExecName = "wfe-2842-fleet-same-name"
+			seedFullChain(lc, fleetExecName, now.Add(-10*time.Minute))
+			onClusterB := lc
+			onClusterB.clusterID = "cluster-b"
+			seedFullChain(onClusterB, fleetExecName, now.Add(-9*time.Minute))
+
+			By("Keyed without cluster: both same-name copies are served")
+			resp := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(2))
+			clusters := map[string]bool{}
+			for _, row := range body.Rows {
+				Expect(row.ExecutionName.Value).To(Equal(fleetExecName))
+				clusters[row.ClusterID.Value] = true
+			}
+			Expect(clusters).To(HaveLen(2), "the same name on two clusters resolves as two independent rows")
+
+			By("Keyed + clusterId: only the named cluster's copy is served")
+			scoped := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName + "&clusterId=cluster-b")
+			defer scoped.Body.Close()
+			Expect(scoped.StatusCode).To(Equal(http.StatusOK))
+			var scopedBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(scoped.Body).Decode(&scopedBody)).To(Succeed())
+			Expect(scopedBody.Rows).To(HaveLen(1))
+			Expect(scopedBody.Rows[0].ClusterID.Value).To(Equal("cluster-b"))
+			// #2842: the row-qualified score rides the wire with the row.
+			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue())
+			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
+			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.AssessmentStatus).To(Equal("full"))
+
+			By("Keyed + correlationId: the chain read stays correlation-exact and only the named row is served")
+			composed := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName + "&correlationId=" + lc.correlationID)
+			defer composed.Body.Close()
+			Expect(composed.StatusCode).To(Equal(http.StatusOK))
+			var composedBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(composed.Body).Decode(&composedBody)).To(Succeed())
+			Expect(composedBody.Rows).To(HaveLen(2), "both same-name rows of the correlation carry the name; the filter keeps them")
+			for _, row := range composedBody.Rows {
+				Expect(row.ExecutionName.Value).To(Equal(fleetExecName))
+			}
+		})
+
+		It("IT-DS-2842-040 [BR-AUDIT-005, CC7.2, AC-4]: each fleet cluster's row carries its OWN cluster-qualified effectiveness score", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// Two clusters sharing the RR+WFE name, each with its OWN
+			// health evidence (different scores): the row-qualified score
+			// must derive from each row's provenance slice — cross-cluster
+			// pollution is structurally impossible.
+			lc := newLifecycle()
+			const fleetExecName = "wfe-2842-score-fleet"
+			seedCluster := func(clusterID string, score float64, base time.Time) {
+				// Real producer shape (fixture ground-truth fidelity, AGENTS.md):
+				// the strict ogen decoder + Validate() require the payload's
+				// schema-required fields; the shapes mirror seedFullChain's
+				// execution.started and health.assessed seeds.
+				insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, "prod", clusterID,
+					map[string]interface{}{
+						"event_type":       "workflowexecution.execution.started",
+						"workflow_id":      "restart-deployment",
+						"workflow_version": "v1.0.0",
+						"target_resource":  "prod/Deployment/payment-api",
+						"phase":            "Running",
+						"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+						"execution_name":   fleetExecName,
+						"created_at":       base.Format(time.RFC3339),
+					}, base)
+				insertExecutionEvent("effectiveness.health.assessed", "effectiveness", lc.correlationID, "prod", clusterID,
+					map[string]interface{}{
+						"event_type":     "effectiveness.health.assessed",
+						"correlation_id": lc.correlationID,
+						"namespace":      "prod",
+						"component":      "health",
+						"assessed":       true,
+						"score":          score,
+					}, base.Add(time.Minute))
+			}
+			seedCluster("cluster-a", 0.9, now.Add(-10*time.Minute))
+			seedCluster("cluster-b", 0.1, now.Add(-9*time.Minute))
+
+			resp := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(2))
+
+			scores := map[string]float64{}
+			for _, row := range body.Rows {
+				eff := row.Verification.Value.Effectiveness
+				Expect(eff.IsSet()).To(BeTrue(), "each cluster's row carries its own score")
+				Expect(eff.Value.AssessmentStatus).To(Equal("in_progress"))
+				Expect(eff.Value.ComputedAt.IsZero()).To(BeFalse())
+				scores[row.ClusterID.Value] = eff.Value.Score.Value
+			}
+			Expect(scores["cluster-a"]).To(BeNumerically("~", 0.9, 1e-9))
+			Expect(scores["cluster-b"]).To(BeNumerically("~", 0.1, 1e-9),
+				"the cluster-b row must reflect cluster-b's OWN evidence — a cluster-a score must never leak in")
+		})
+
+		It("IT-DS-2842-030 [BR-AUDIT-005, SI-10]: a malformed executionId fails closed 400 problem+json before any query", func() {
+			GinkgoHelper()
+			// The OpenAPI validation middleware (SI-11: raw schema errors are
+			// logged, not exposed) rejects pattern/maxLength violations
+			// before the handler; the handler-level validation messages are
+			// pinned by UT-DS-2842-004. Both must be 400 problem+json.
+			for _, raw := range []string{
+				"executionId=INVALID_NAME",
+				"executionId=" + strings.Repeat("w", 254),
+			} {
+				resp := authedGet("/api/v1/remediation-history/executions?" + raw)
+				defer resp.Body.Close()
+				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
+				Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("application/problem+json"))
+				body, _ := io.ReadAll(resp.Body)
+				Expect(string(body)).To(ContainSubstring("validation"))
+			}
 		})
 	})

@@ -1263,6 +1263,21 @@ type ListExecutionHistoryParams struct {
 	// record: a lowercase DNS-1123 subdomain (dot-separated labels,
 	// each starting and ending alphanumeric).
 	CorrelationId OptString `json:",omitempty,omitzero"`
+	// Name-keyed mode (Issue #2842, DS-lane follow-up from #2837):
+	// restricts the response to execution rows whose reconstructed
+	// execution_name equals this value. Without correlationId the
+	// candidate correlations are narrowed server-side to those whose
+	// audit events record this execution name and NO window filter is
+	// applied (a retained row older than the tier windows stays
+	// resolvable, matching the correlation-mode discipline); the whole
+	// correlation chain still feeds reconstruction so the named
+	// execution's verification dimensions are complete. Composable with
+	// correlationId (chain read stays correlation-exact; only the named
+	// execution's rows are served) and clusterId (fleet scope).
+	// Malformed values fail closed with 400 (SI-10). The value is the
+	// WorkflowExecution CRD metadata.name: a lowercase DNS-1123
+	// subdomain, at most 253 characters.
+	ExecutionId OptString `json:",omitempty,omitzero"`
 	// Tier 1 lookback window (default 24h). Accepts Go duration strings.
 	Tier1Window OptString `json:",omitempty,omitzero"`
 	// Tier 2 lookback window (default 2160h / 90d) — the effective LIST
@@ -1288,6 +1303,15 @@ func unpackListExecutionHistoryParams(packed middleware.Parameters) (params List
 		}
 		if v, ok := packed[key]; ok {
 			params.CorrelationId = v.(OptString)
+		}
+	}
+	{
+		key := middleware.ParameterKey{
+			Name: "executionId",
+			In:   "query",
+		}
+		if v, ok := packed[key]; ok {
+			params.ExecutionId = v.(OptString)
 		}
 	}
 	{
@@ -1404,6 +1428,74 @@ func decodeListExecutionHistoryParams(args [0]string, argsEscaped bool, r *http.
 	}(); err != nil {
 		return params, &ogenerrors.DecodeParamError{
 			Name: "correlationId",
+			In:   "query",
+			Err:  err,
+		}
+	}
+	// Decode query: executionId.
+	if err := func() error {
+		cfg := uri.QueryParameterDecodingConfig{
+			Name:    "executionId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.HasParam(cfg); err == nil {
+			if err := q.DecodeParam(cfg, func(d uri.Decoder) error {
+				var paramsDotExecutionIdVal string
+				if err := func() error {
+					val, err := d.DecodeValue()
+					if err != nil {
+						return err
+					}
+
+					c, err := conv.ToString(val)
+					if err != nil {
+						return err
+					}
+
+					paramsDotExecutionIdVal = c
+					return nil
+				}(); err != nil {
+					return err
+				}
+				params.ExecutionId.SetTo(paramsDotExecutionIdVal)
+				return nil
+			}); err != nil {
+				return err
+			}
+			if err := func() error {
+				if value, ok := params.ExecutionId.Get(); ok {
+					if err := func() error {
+						if err := (validate.String{
+							MinLength:     0,
+							MinLengthSet:  false,
+							MaxLength:     253,
+							MaxLengthSet:  true,
+							Email:         false,
+							Hostname:      false,
+							Regex:         regexMap["^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"],
+							MinNumeric:    0,
+							MinNumericSet: false,
+							MaxNumeric:    0,
+							MaxNumericSet: false,
+						}).Validate(string(value)); err != nil {
+							return errors.Wrap(err, "string")
+						}
+						return nil
+					}(); err != nil {
+						return err
+					}
+				}
+				return nil
+			}(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}(); err != nil {
+		return params, &ogenerrors.DecodeParamError{
+			Name: "executionId",
 			In:   "query",
 			Err:  err,
 		}

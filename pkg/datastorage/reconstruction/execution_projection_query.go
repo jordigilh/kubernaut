@@ -31,15 +31,23 @@ import (
 )
 
 // ExecutionHistoryQuery selects the audit events feeding the
-// execution-history projection. Exactly one mode applies:
+// execution-history projection. Exactly one primary mode applies:
 //   - CorrelationID non-empty: exact-identity mode (the CC7.2 reconstruction
 //     join key); no window is applied.
-//   - CorrelationID empty: windowed LIST mode; Since (inclusive) and Until
+//   - CorrelationID empty and ExecutionID non-empty: name-keyed mode (Issue
+//     #2842, DS-lane follow-up from #2837); no window is applied. The SQL
+//     narrows candidate correlations to those carrying a WFE event whose
+//     payload records this execution_name; the handler additionally filters
+//     the PROJECTED rows by execution_name so keyed semantics hold even in
+//     correlation mode (RO/EM verification events carry no execution_name,
+//     so the whole chain must stay in scope for complete rows).
+//   - Both empty: windowed LIST mode; Since (inclusive) and Until
 //     (exclusive) bound the executed events. ClusterID optionally restricts
 //     provenance (fleet scope, Issue #1802).
 type ExecutionHistoryQuery struct {
 	CorrelationID string
 	ClusterID     string
+	ExecutionID   string
 	Since         time.Time
 	Until         time.Time
 }
@@ -241,10 +249,15 @@ var executionHistoryEventTypesSet = func() map[string]bool {
 }()
 
 // executionHistorySQL builds the parameterized audit_events query for the
-// requested mode. Keep exact-identity and LIST in one statement so both use
-// the same event-type filter and ordering; only the MATCHING predicate binds
-// different arguments. Newest-first ordering keeps the newest events when the
-// retrieval cap truncates (AU-11; the truncated flag reports it).
+// requested mode. Keep the identity modes and LIST in one statement so all
+// use the same event-type filter and ordering; only the MATCHING predicate
+// binds different arguments. Newest-first ordering keeps the newest events
+// when the retrieval cap truncates (AU-11; the truncated flag reports it).
+
+// sqlAndClusterID is the clusterId fleet predicate with its bound
+// placeholder; correlation mode and keyed mode both bind cluster_id at $3.
+const sqlAndClusterID = ` AND cluster_id = $3`
+
 func executionHistorySQL(query ExecutionHistoryQuery) string {
 	sql := `
 		SELECT
@@ -253,15 +266,32 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		FROM audit_events
 		WHERE event_type = ANY($1::text[])
 	`
-	if query.CorrelationID != "" {
+	switch {
+	case query.CorrelationID != "":
 		sql += ` AND correlation_id = $2`
 		// D5 (#4905419880): correlation mode honors the clusterId fleet
 		// predicate when supplied (the $3 bind alignment); an absent
 		// clusterId stays the unfiltered exact-correlation read.
 		if query.ClusterID != "" {
-			sql += ` AND cluster_id = $3`
+			sql += sqlAndClusterID
 		}
-	} else {
+	case query.ExecutionID != "":
+		// Name-keyed mode (#2842): narrow candidate correlations to those
+		// with a WFE event recording this execution_name. The subquery's
+		// clusterId composition uses the SAME bind as the outer predicate
+		// ($3) so a cluster-scoped keyed read finds the correlation via a
+		// name-bearing event ON that cluster and scopes the chain to that
+		// cluster's events.
+		sql += ` AND correlation_id IN (SELECT correlation_id FROM audit_events
+			WHERE event_data->>'execution_name' = $2`
+		if query.ClusterID != "" {
+			sql += sqlAndClusterID
+		}
+		sql += `)`
+		if query.ClusterID != "" {
+			sql += sqlAndClusterID
+		}
+	default:
 		sql += ` AND event_timestamp >= $2 AND event_timestamp < $3`
 		if query.ClusterID != "" {
 			sql += ` AND cluster_id = $4`
@@ -275,17 +305,26 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 
 func executionHistorySQLArgs(query ExecutionHistoryQuery) []interface{} {
 	args := []interface{}{executionHistoryEventTypes}
-	if query.CorrelationID != "" {
+	switch {
+	case query.CorrelationID != "":
 		if query.ClusterID != "" {
 			return append(args, query.CorrelationID, query.ClusterID)
 		}
 		return append(args, query.CorrelationID)
+	case query.ExecutionID != "":
+		if query.ClusterID != "" {
+			// $3 is bound once and referenced twice in the SQL (subquery +
+			// outer predicate).
+			return append(args, query.ExecutionID, query.ClusterID)
+		}
+		return append(args, query.ExecutionID)
+	default:
+		args = append(args, query.Since, query.Until)
+		if query.ClusterID != "" {
+			args = append(args, query.ClusterID)
+		}
+		return args
 	}
-	args = append(args, query.Since, query.Until)
-	if query.ClusterID != "" {
-		args = append(args, query.ClusterID)
-	}
-	return args
 }
 
 // scannedExecutionEvent is one scanned row's outcome: the decoded chain

@@ -27041,6 +27041,72 @@ func (s *ExecutionHistoryComponentAssessmentComponent) UnmarshalText(data []byte
 	}
 }
 
+// Cluster-qualified effectiveness score for ONE reconstructed
+// execution row (Issue #2842, DS-lane follow-up from #2837). The
+// DD-017 v2.1 weighted score is computed from exactly the
+// provenance-qualified component evidence this row was reconstructed
+// from — the mapper's per-(cluster, namespace) evidence slice — never
+// a correlation-wide aggregate, so a same-name request on another
+// cluster cannot pollute it and a window cut cannot mismatch it.
+// Derive, never fabricate: the block is present only when component
+// evidence was recorded and attributable; a tainted (legacy
+// unqualified or multi-match) or empty evidence set leaves an
+// explicit missing_fields marker instead. SpecDrift short-circuits
+// to a RECORDED 0.0 (DD-EM-002 v1.1): a recorded zero is
+// attribution-invalid drift data, never missing data.
+// Ref: #/components/schemas/ExecutionHistoryEffectiveness
+type ExecutionHistoryEffectiveness struct {
+	// Weighted effectiveness score (0.0 to 1.0) per DD-017 v2.1:
+	// (health * 0.40 + alert * 0.35 + metrics * 0.25) over the total
+	// weight of assessed components with a recorded score (weight
+	// redistributed over the assessed subset). Null when no component
+	// score was recorded. SpecDrift: forced to 0.0.
+	Score OptNilFloat64 `json:"score"`
+	// The recorded assessment completion reason, verbatim CRD
+	// vocabulary (Full, Partial, NoExecution, MetricsTimedOut,
+	// Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the
+	// derived in_progress / no_data when no completion was recorded
+	// (in_progress = component evidence without a completion event;
+	// no_data = no scored component evidence). SpecDrift is terminal
+	// and takes priority over later recorded reasons (DD-EM-002
+	// v1.1).
+	AssessmentStatus string `json:"assessment_status"`
+	// Time the score was computed. A reconstruction derives the score
+	// at read time from the immutable audit trail, so this equals the
+	// row's observed_at (time of reconstruction).
+	ComputedAt time.Time `json:"computed_at"`
+}
+
+// GetScore returns the value of Score.
+func (s *ExecutionHistoryEffectiveness) GetScore() OptNilFloat64 {
+	return s.Score
+}
+
+// GetAssessmentStatus returns the value of AssessmentStatus.
+func (s *ExecutionHistoryEffectiveness) GetAssessmentStatus() string {
+	return s.AssessmentStatus
+}
+
+// GetComputedAt returns the value of ComputedAt.
+func (s *ExecutionHistoryEffectiveness) GetComputedAt() time.Time {
+	return s.ComputedAt
+}
+
+// SetScore sets the value of Score.
+func (s *ExecutionHistoryEffectiveness) SetScore(val OptNilFloat64) {
+	s.Score = val
+}
+
+// SetAssessmentStatus sets the value of AssessmentStatus.
+func (s *ExecutionHistoryEffectiveness) SetAssessmentStatus(val string) {
+	s.AssessmentStatus = val
+}
+
+// SetComputedAt sets the value of ComputedAt.
+func (s *ExecutionHistoryEffectiveness) SetComputedAt(val time.Time) {
+	s.ComputedAt = val
+}
+
 // Failure classification reconstructed from the workflow.failed event,
 // carried verbatim from the CRD FailureDetails vocabulary (AU-3).
 // Ref: #/components/schemas/ExecutionHistoryFailure
@@ -28090,6 +28156,7 @@ func (s *ExecutionHistorySignal) SetActiveCount(val OptInt32) {
 // listed on the row's missing_fields, never fabricated.
 // Ref: #/components/schemas/ExecutionHistoryVerification
 type ExecutionHistoryVerification struct {
+	Effectiveness OptExecutionHistoryEffectiveness `json:"effectiveness"`
 	// Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue.
 	EaPhase OptExecutionHistoryVerificationEaPhase `json:"ea_phase"`
 	// Assessment completion reason, verbatim CRD enum (e.g. Full, Partial, NoExecution, MetricsTimedOut,
@@ -28104,6 +28171,11 @@ type ExecutionHistoryVerification struct {
 	Hash                 OptExecutionHistoryHashComparison     `json:"hash"`
 	RrApplication        OptExecutionHistoryRRApplication      `json:"rr_application"`
 	Signal               OptExecutionHistorySignal             `json:"signal"`
+}
+
+// GetEffectiveness returns the value of Effectiveness.
+func (s *ExecutionHistoryVerification) GetEffectiveness() OptExecutionHistoryEffectiveness {
+	return s.Effectiveness
 }
 
 // GetEaPhase returns the value of EaPhase.
@@ -28144,6 +28216,11 @@ func (s *ExecutionHistoryVerification) GetRrApplication() OptExecutionHistoryRRA
 // GetSignal returns the value of Signal.
 func (s *ExecutionHistoryVerification) GetSignal() OptExecutionHistorySignal {
 	return s.Signal
+}
+
+// SetEffectiveness sets the value of Effectiveness.
+func (s *ExecutionHistoryVerification) SetEffectiveness(val OptExecutionHistoryEffectiveness) {
+	s.Effectiveness = val
 }
 
 // SetEaPhase sets the value of EaPhase.
@@ -33711,6 +33788,52 @@ func (o OptErrorDetails) Get() (v ErrorDetails, ok bool) {
 
 // Or returns value if set, or given parameter if does not.
 func (o OptErrorDetails) Or(d ErrorDetails) ErrorDetails {
+	if v, ok := o.Get(); ok {
+		return v
+	}
+	return d
+}
+
+// NewOptExecutionHistoryEffectiveness returns new OptExecutionHistoryEffectiveness with value set to v.
+func NewOptExecutionHistoryEffectiveness(v ExecutionHistoryEffectiveness) OptExecutionHistoryEffectiveness {
+	return OptExecutionHistoryEffectiveness{
+		Value: v,
+		Set:   true,
+	}
+}
+
+// OptExecutionHistoryEffectiveness is optional ExecutionHistoryEffectiveness.
+type OptExecutionHistoryEffectiveness struct {
+	Value ExecutionHistoryEffectiveness
+	Set   bool
+}
+
+// IsSet returns true if OptExecutionHistoryEffectiveness was set.
+func (o OptExecutionHistoryEffectiveness) IsSet() bool { return o.Set }
+
+// Reset unsets value.
+func (o *OptExecutionHistoryEffectiveness) Reset() {
+	var v ExecutionHistoryEffectiveness
+	o.Value = v
+	o.Set = false
+}
+
+// SetTo sets value to v.
+func (o *OptExecutionHistoryEffectiveness) SetTo(v ExecutionHistoryEffectiveness) {
+	o.Set = true
+	o.Value = v
+}
+
+// Get returns value and boolean that denotes whether value was set.
+func (o OptExecutionHistoryEffectiveness) Get() (v ExecutionHistoryEffectiveness, ok bool) {
+	if !o.Set {
+		return v, false
+	}
+	return o.Value, true
+}
+
+// Or returns value if set, or given parameter if does not.
+func (o OptExecutionHistoryEffectiveness) Or(d ExecutionHistoryEffectiveness) ExecutionHistoryEffectiveness {
 	if v, ok := o.Get(); ok {
 		return v
 	}

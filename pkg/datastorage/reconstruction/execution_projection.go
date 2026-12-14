@@ -38,6 +38,7 @@ import (
 	"time"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/effectiveness"
 	eaphase "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/phase"
 	wfephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
@@ -106,6 +107,16 @@ const (
 	missingDimHash          = "hash"
 	missingDimRRApplication = "rr_application"
 	missingDimSignal        = "signal"
+
+	// missingDimEffectiveness (#2842): the row-qualified effectiveness
+	// score. The marker fires when no EM evidence exists (certain/uncertain
+	// reason pair) or when the recorded evidence is unattributable
+	// (withheld wording, never an absence claim — AU-3).
+	missingDimEffectiveness          = "effectiveness"
+	reasonNoEffectiveness            = "no effectiveness audit event recorded"
+	reasonNoEffectivenessUncertain   = "no decodable effectiveness audit event read for this window/page"
+	reasonScoreWithheldLegacy        = "the effectiveness score is withheld: part of the component evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
+	reasonScoreWithheldAmbiguous     = "the effectiveness score is withheld: part of the component evidence derives from an event whose recorded provenance matches more than one execution in this chain — another execution's evidence cannot be excluded"
 
 	reasonNoWFEStarted          = "no workflowexecution.execution.started event recorded"
 	reasonNoWFEStartedUncertain = "no decodable workflowexecution.execution.started event read for this window/page"
@@ -1529,7 +1540,15 @@ func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAsses
 	// optional CompletedAt timestamp was recorded (round 5, #4916597854).
 	ev.ea.completionEventSeen = true
 	if p.Reason.IsSet() {
-		ev.ea.completionRsn = p.Reason.Value
+		// DD-EM-002 v1.1 (mirrors the live route's
+		// applyAssessmentCompletedEvent discipline): SpecDrift is terminal
+		// and takes priority over all later reasons — an EA re-assessment
+		// completing "Full" after a SpecDrift completion must not
+		// overwrite it, or the derived effectiveness score would report
+		// component-weighted data the CRD already declared unreliable.
+		if !effectiveness.IsSpecDrift(ev.ea.completionRsn) {
+			ev.ea.completionRsn = p.Reason.Value
+		}
 	}
 	if p.CompletedAt.IsSet() {
 		ev.ea.completionAt = p.CompletedAt.Value
@@ -1730,7 +1749,7 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 		// gap-marker interplay — I2).
 		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
 	}
-	attachLifecycleEvidence(&row, lifecycle, missing, "", eaWithholdReason(eaWithheld), existenceUncertain)
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{ea: eaWithholdReason(eaWithheld)}, existenceUncertain)
 	return row
 }
 
@@ -1850,7 +1869,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 
 	applyTerminalEvidence(&row, groupEvents, missing, existenceUncertain)
 	applyProvenanceTaintMarker(missing, lifecycle, multiGroup)
-	attachLifecycleEvidence(&row, lifecycle, missing, "", "", existenceUncertain)
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{score: scoreTaintReason(lifecycle, multiGroup)}, existenceUncertain)
 	appendAbsentByDesign(&row)
 	return row
 }
@@ -1911,7 +1930,7 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 	missing := &row.MissingFields
 	addMissing(missing, missingDimPhaseTraj, contradiction)
 	addMissing(missing, missingDimFailure, contradiction)
-	attachLifecycleEvidence(row, lifecycle, missing, contradiction, "", existenceUncertain)
+	attachLifecycleEvidence(row, lifecycle, missing, withholdReasons{row: contradiction}, existenceUncertain)
 	// C7 round 3 (#4914389299): appendAbsentByDesign is NOT called here —
 	// the CALLERS finalize the absent-by-design markers after their identity
 	// enrichment (applySelectionIdentity), so a recorded action_type can
@@ -2196,26 +2215,42 @@ func buildFailure(p *ogenclient.WorkflowExecutionAuditPayload) ogenclient.Execut
 	return failure
 }
 
+// withholdReasons bundles the row-level evidence-withhold inputs of
+// attachLifecycleEvidence (#2842: the score-withhold taint joined the two
+// pre-existing reasons, and the anti-pattern parameter budget applies).
+type withholdReasons struct {
+	// row is the contradictory-row reason: every dimension is withheld.
+	row string
+	// ea is the I2 multi-identity marker-row reason: EA-derived dimensions
+	// are withheld, the RO application evidence still attaches.
+	ea string
+	// score is the #2842 multi-group provenance-taint reason: the
+	// row-qualified effectiveness score alone is withheld.
+	score string
+}
+
 // attachLifecycleEvidence merges the correlation-level verification evidence
 // into the row, turning each absent dimension into an explicit missing_fields
-// marker. When withholdReason is non-empty (contradictory row), the evidence
-// is withheld and every dimension is marked with that reason. When
-// eaWithholdReason is non-empty (I2 multi-identity marker row), only the
-// EA-derived dimensions are withheld with that reason — the RO application
-// evidence still attaches.
-func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason, eaWithholdReason string, existenceUncertain bool) {
+// marker. When reasons.row is non-empty (contradictory row), the evidence
+// is withheld and every dimension is marked with that reason. When reasons.ea
+// is non-empty (I2 multi-identity marker row), only the EA-derived dimensions
+// are withheld with that reason — the RO application evidence still attaches.
+// reasons.score (#2842) withholds the row-qualified effectiveness score alone
+// (multi-group provenance taint).
+func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, reasons withholdReasons, existenceUncertain bool) {
 	verification := ogenclient.ExecutionHistoryVerification{}
 	anySet := false
-	eaReason := withholdReason
+	eaReason := reasons.row
 	if eaReason == "" {
-		eaReason = eaWithholdReason
+		eaReason = reasons.ea
 	}
 
 	anySet = attachEAEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 	anySet = attachComponentEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 	anySet = attachHashEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
-	anySet = attachRREvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
+	anySet = attachRREvidence(&verification, ev, missing, reasons.row, existenceUncertain) || anySet
 	anySet = attachSignalEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
+	anySet = attachEffectivenessScore(&verification, ev, missing, reasons, existenceUncertain, row.ObservedAt) || anySet
 
 	if anySet {
 		row.Verification = ogenclient.NewOptExecutionHistoryVerification(verification)
@@ -2439,6 +2474,94 @@ func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEv
 	}, missing, missingDimSignal, emMissingPair(ev.emSeen,
 		"effectiveness audit events were recorded but none carries signal evidence",
 		"no decodable effectiveness audit event read for this window/page carries signal evidence"), existenceUncertain)
+}
+
+// attachEffectivenessScore derives the row-qualified DD-017 v2.1
+// effectiveness score (#2842): the weighted score over exactly this row's
+// provenance-qualified component evidence — never a correlation aggregate.
+// Precedence: a contradictory row withholds everything (withholdReason);
+// the multi-group provenance taint (scoreWithholdReason) and the I2
+// multi-identity withhold (eaWithholdReason) withhold the score alone with
+// their reasons. Untainted EM evidence attaches the block; no EM evidence
+// at all marks the dimension with the certain/uncertain reason pair (AU-3).
+//
+// DECISION RECORD (#2842, adjudicated at plan approval): the
+// cluster-qualified score query is implemented INSIDE the execution-history
+// projection (this mapper) rather than as a clusterId param on the existing
+// GET /api/v1/effectiveness/{correlation_id} route (the alternative the
+// issue's review note (a) offered). The mapper-side shape is strictly
+// stronger: it derives the score from exactly the events read for this row
+// (eliminating the F3+F4 window-mismatch objection, not just the
+// cross-cluster one), it inherits this mapper's provenance-association and
+// taint discipline (legacy unqualified / multi-match ambiguity withheld
+// with honest reasons), it serves LIST and detail rows without N+1
+// per-correlation calls, and the DD-017 v2.1 formula is shared with the
+// existing route through pkg/datastorage/effectiveness so the two read
+// shapes can never drift apart.
+func attachEffectivenessScore(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, reasons withholdReasons, existenceUncertain bool, observedAt time.Time) bool {
+	switch {
+	case reasons.row != "":
+		addMissing(missing, missingDimEffectiveness, reasons.row)
+		return false
+	case reasons.score != "":
+		addMissing(missing, missingDimEffectiveness, reasons.score)
+		return false
+	case reasons.ea != "":
+		addMissing(missing, missingDimEffectiveness, reasons.ea)
+		return false
+	case ev.emSeen:
+		score, status := effectiveness.Score(ev.ea.completionRsn,
+			componentObservation(ev.components, "health"),
+			componentObservation(ev.components, "alert"),
+			componentObservation(ev.components, "metrics"))
+		block := ogenclient.ExecutionHistoryEffectiveness{
+			AssessmentStatus: status,
+			ComputedAt:       observedAt,
+		}
+		if score != nil {
+			block.Score = ogenclient.NewOptNilFloat64(*score)
+		}
+		v.Effectiveness = ogenclient.NewOptExecutionHistoryEffectiveness(block)
+		return true
+	default:
+		addMissing(missing, missingDimEffectiveness,
+			reasonPair{certain: reasonNoEffectiveness, uncertain: reasonNoEffectivenessUncertain}.qualified(existenceUncertain))
+		return false
+	}
+}
+
+// componentObservation extracts one component's recorded assessed/score
+// pair from the folded evidence, in the shared scoring kernel's input
+// shape (an unset Opt means not recorded — never a fabricated zero).
+func componentObservation(components map[string]ogenclient.ExecutionHistoryComponentAssessment, component string) effectiveness.ComponentObservation {
+	ca, ok := components[component]
+	if !ok || !ca.Assessed.IsSet() || !ca.Assessed.Value {
+		return effectiveness.ComponentObservation{}
+	}
+	observation := effectiveness.ComponentObservation{Assessed: true}
+	if ca.Score.Set && !ca.Score.Null {
+		score := ca.Score.Value
+		observation.Score = &score
+	}
+	return observation
+}
+
+// scoreTaintReason returns the effectiveness-score withhold reason for a
+// multi-group row whose evidence set mixed qualified provenance with an
+// unattributable contribution (#2842, review note (b)): the same taint
+// predicate as applyProvenanceTaintMarker (fully-unqualified legacy
+// wildcard / multi-match ambiguity), with score-specific withheld
+// wording. Single-group chains attribute ALL their evidence to the one
+// execution by construction (identity by exhaustion) — no taint, the
+// score publishes.
+func scoreTaintReason(lifecycle *lifeEvidence, multiGroup bool) string {
+	if !multiGroup || (!lifecycle.legacyTainted && !lifecycle.ambiguousTainted) {
+		return ""
+	}
+	if lifecycle.legacyTainted {
+		return reasonScoreWithheldLegacy
+	}
+	return reasonScoreWithheldAmbiguous
 }
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest
