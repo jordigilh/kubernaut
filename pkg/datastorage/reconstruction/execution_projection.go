@@ -223,7 +223,11 @@ var (
 )
 
 // unionEdges returns the base graph plus the explicitly listed
-// controller-committed additions (K1 union sets, #4906841706).
+// controller-committed additions (K1 union sets, #4906841706). Additions
+// must be edges the base graph LACKS — a duplicate would silently append
+// twice; the UT-DS-2833-034 pair tables pin every member edge exactly
+// once, so a duplicated addition changes no behavior but should be caught
+// in review.
 func unionEdges(base map[string][]string, additions [][2]string) map[string][]string {
 	merged := make(map[string][]string, len(base))
 	for from, targets := range base {

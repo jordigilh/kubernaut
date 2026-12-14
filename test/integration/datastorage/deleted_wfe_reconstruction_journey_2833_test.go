@@ -173,9 +173,10 @@ func (t recon2833BearerTransport) RoundTrip(req *http.Request) (*http.Response, 
 //
 // Two knobs exist for the K2 tie spec (IT-RECON-2833-024, CR-4906841708):
 //
-//   - hold: when set, the NEXT StoreBatch reuses the current sequence
-//     offset instead of advancing — a genuine same-second tie between two
-//     consecutive commits.
+//   - hold: when set, the next StoreBatch event reuses the current
+//     sequence offset instead of advancing — a genuine same-second tie.
+//     Consumed per event (the journey producers store one event per
+//     batch, so batch and event granularity coincide today).
 //   - overrideIDs: caller-supplied event IDs (DD-AUDIT-010's production
 //     idempotency seam, helpers.SetEventID) consumed FIFO, letting the
 //     spec arrange the (event_timestamp, event_id) retrieval tie-break to
