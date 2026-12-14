@@ -1450,8 +1450,14 @@ func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPa
 		return foldEAPhaseTransition(ev, p, legacy, ambiguous)
 	case evtEMAssessmentCompleted:
 		applyAssessmentCompleted(ev, p)
-		markProvenanceContribution(ev, legacy, ambiguous,
-			p.Reason.IsSet() || p.CompletedAt.IsSet() || p.SignalName.IsSet())
+		// C7 round 6 (#4917499667): the event itself is completion evidence
+		// (completionEventSeen, round 5 #4916597854) even when NO optional
+		// field was recorded — every accepted completion event counts as a
+		// provenance contribution. Otherwise an ambiguous namespace-only
+		// empty completion folds into every matching group, produces the
+		// phase_gap staleness marker on each row, and leaves the
+		// unattributable contribution undisclosed (no verification_provenance).
+		markProvenanceContribution(ev, legacy, ambiguous, true)
 	case evtEMAssessmentScheduled:
 		if p.ValidityDeadline.IsSet() {
 			ev.ea.validityUntil = p.ValidityDeadline.Value

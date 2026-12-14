@@ -2514,6 +2514,76 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(string(rows[0].LatestPhase.Value)).To(Equal("Failed"))
 	})
 
+	It("UT-DS-2833-058 [BR-AUDIT-005, AU-3, C7-round6-4917499667]: an accepted completion event always counts as a provenance contribution — the unattributable empty completion is disclosed", func() {
+		// The completion event itself is completion evidence
+		// (completionEventSeen, round 5 #4916597854) even when no optional
+		// field was recorded. An ambiguous namespace-only EMPTY completion
+		// folds into every matching group and produces phase_gap on both
+		// rows — the verification_provenance marker must disclose the
+		// unattributable contribution too, or the gap's cause is hidden.
+		const fleetSharedNamespace = "prod"
+		execName := "wfe-ambiguous-empty-completion-001"
+		clusterA, clusterB := "fleet-cluster-a", "fleet-cluster-b"
+		startedAt := func(cluster string, ts time.Time) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "workflowexecution.execution.started", Timestamp: ts,
+				Namespace: fleetSharedNamespace, ClusterID: cluster,
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{
+					ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+				},
+			}
+		}
+		emptyCompletion := emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), nil)
+
+		By("Two-group chain: the namespace-only empty completion taints BOTH rows it folds into")
+		rows := buildRows([]reconstruction.ExecutionChainEvent{
+			startedAt(clusterA, baseTimestamp),
+			startedAt(clusterB, baseTimestamp.Add(time.Minute)),
+			emptyCompletion,
+		}, nil)
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			_, gap := missingField(row, "phase_gap")
+			Expect(gap).To(BeTrue(),
+				"row %s: the accepted completion event is completion evidence without a terminal EA transition — the staleness gap discloses", row.ClusterID.Value)
+			mf, ok := missingField(row, "verification_provenance")
+			Expect(ok).To(BeTrue(),
+				"row %s: the ambiguous empty completion still CONTRIBUTED (completionEventSeen) — the unattributable contribution must be disclosed", row.ClusterID.Value)
+			Expect(mf.Reason).To(ContainSubstring("provenance"))
+		}
+
+		By("Single-group chain: the same namespace-only completion is unambiguous — gap yes, provenance marker no")
+		singleRows := buildRows([]reconstruction.ExecutionChainEvent{
+			startedAt(clusterA, baseTimestamp),
+			emptyCompletion,
+		}, nil)
+		Expect(singleRows).To(HaveLen(1))
+		_, marked := missingField(singleRows[0], "verification_provenance")
+		Expect(marked).To(BeFalse(),
+			"single-group: only one execution exists, the namespace-only completion is not ambiguous")
+
+		By("A QUALIFIED completion on the two-group chain stays unchanged: value published, no provenance marker")
+		qualified := emEvent("effectiveness.assessment.completed", baseTimestamp.Add(3*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+			p.Reason = ogenclient.NewOptString("Full")
+			p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(3 * time.Minute))
+		})
+		qualified.ClusterID = clusterA
+		rows = buildRows([]reconstruction.ExecutionChainEvent{
+			startedAt(clusterA, baseTimestamp),
+			startedAt(clusterB, baseTimestamp.Add(time.Minute)),
+			qualified,
+		}, nil)
+		Expect(rows).To(HaveLen(2))
+		byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			byCluster[row.ClusterID.Value] = row
+		}
+		Expect(byCluster[clusterA].Verification.Value.AssessmentReason.Value).To(Equal("Full"),
+			"the qualified completion publishes its values unchanged")
+		_, marked = missingField(byCluster[clusterA], "verification_provenance")
+		Expect(marked).To(BeFalse(), "a qualified completion is never ambiguous")
+	})
+
 	It("UT-DS-2833-051 [BR-AUDIT-005, AU-3, C7-round4-4915496481]: completion evidence without a terminal EA phase discloses the staleness", func() {
 		const execName = "wfe-ea-stale-phase-001"
 		chain := []reconstruction.ExecutionChainEvent{
