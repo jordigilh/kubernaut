@@ -80,6 +80,12 @@ var _ = Describe("Issue #2843: emitTimeoutAudit inline-payload crd_outcome (BR-A
 		capture := &timeoutAuditCaptureStore{}
 		r := newReconcilerWithCapture(capture)
 
+		// Synthetic wiring probe: both production timeout paths
+		// (timeout_handling.go, timeout_management.go) record no completion
+		// Outcome — a timed-out RR cannot carry one — so this shape cannot
+		// occur in production. It isolates the inline-payload wiring exactly
+		// as the amendment-3(b) CHECKPOINT W row requires; UT-RO-2843-007b
+		// pins the production shape (empty Outcome → unset crd_outcome).
 		rr := &remediationv1.RemediationRequest{
 			ObjectMeta: metav1.ObjectMeta{Name: "rr-2843-timeout-001", Namespace: "test-ns"},
 		}

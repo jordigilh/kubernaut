@@ -1203,8 +1203,10 @@ type lifeEvidence struct {
 
 // rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
 // lifecycleSeen distinguishes "no lifecycle events recorded" from "lifecycle
-// events recorded but crd_outcome not emitted on this path" — distinct TRUE
-// marker reasons (AU-3 honesty, #2833 round 1 Major 4).
+// events recorded but none carries crd_outcome" — distinct TRUE marker
+// reasons (AU-3 honesty, #2833 round 1 Major 4). Since the #2843 producer
+// fix, the latter means an outcome-less path OR pre-fix events (see the
+// hedged reasonNoCrdOutcome); never a producer under-emission claim.
 type rrApplicationEvidence struct {
 	overallPhase  string
 	crdOutcome    string

@@ -712,10 +712,8 @@ func (r *Reconciler) emitTimeoutAudit(ctx context.Context, rr *remediationv1.Rem
 	// Issue #2843 (BR-AUDIT-005, crd_* discipline): capture the RR CRD's
 	// recorded completion Outcome verbatim; an empty outcome stays unset —
 	// never fabricated (AU-3).
-	payload.CrdOutcome = api.OptString{
-		Value: rr.Status.EnsureCompletionStatus().Outcome,
-		Set:   rr.Status.EnsureCompletionStatus().Outcome != "",
-	}
+	crOutcome := rr.Status.EnsureCompletionStatus().Outcome
+	payload.CrdOutcome = api.OptString{Value: crOutcome, Set: crOutcome != ""}
 
 	event.EventData = api.NewAuditEventRequestEventDataOrchestratorLifecycleCompletedAuditEventRequestEventData(payload)
 
