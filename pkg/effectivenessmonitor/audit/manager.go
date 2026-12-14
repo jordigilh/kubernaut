@@ -33,6 +33,12 @@ import (
 // Follows naming convention: "<service>-controller"
 const ServiceName = "effectivenessmonitor-controller"
 
+// emAuditFlushTimeout bounds the write-verification Flush in
+// RecordAssessmentCompleted so a DataStorage outage degrades to an
+// observable error instead of parking the reconcile worker for the store's
+// full retry budget (issue #2844 adversarial review finding 6).
+const emAuditFlushTimeout = 10 * time.Second
+
 // Event category for EM audit events (ADR-034 v1.7: Service-level category).
 const CategoryEffectiveness = "effectiveness"
 
@@ -820,7 +826,15 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	// guarantees the just-enqueued event is durably written before Flush
 	// returns (the same sequential write-verification WFE's
 	// storeMandatoryAudit already relies on — pkg/workflowexecution/audit).
-	if err := m.store.Flush(ctx); err != nil {
+	//
+	// The flush is bounded by a per-call deadline so a hard DataStorage
+	// outage cannot park the EM reconcile worker for the store's full
+	// retry budget (~90s). On a bounded timeout the event stays buffered
+	// and is retried by the store's tick loop — degraded, observable, and
+	// never lost (adversarial review finding 6).
+	flushCtx, cancelFlush := context.WithTimeout(ctx, emAuditFlushTimeout)
+	defer cancelFlush()
+	if err := m.store.Flush(flushCtx); err != nil {
 		m.logger.Error(err, "Failed to flush assessment completed audit event",
 			"correlationID", ea.Spec.CorrelationID,
 			"reason", reason)

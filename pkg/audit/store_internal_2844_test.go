@@ -81,6 +81,10 @@ var _ = Describe("drainBuffer vs closed buffer (Issue #2844)", func() {
 			Fail("drain never terminated: hot-spinning on the closed buffer channel")
 		}
 
+		// Clean up the store lifecycle without re-closing s.buffer (the
+		// test closed it directly above): release the store-scoped context.
+		defer store.ctxCancel()
+
 		// The background writer exits on its own via the closed buffer.
 		writerDone := make(chan struct{})
 		go func() {

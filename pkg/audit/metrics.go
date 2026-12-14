@@ -15,16 +15,19 @@ import (
 // Key metrics (external-facing):
 // - audit_events_dropped_total: Total events dropped due to buffer full (counter)
 var (
-	// auditEventsDropped tracks the total number of audit events dropped due to buffer full.
+	// auditEventsDropped tracks the total number of events rejected at
+	// admission (buffer stayed full beyond the admission wait limit, the
+	// caller context was cancelled while blocked, or the store was closed).
 	//
-	// This counter increments when the buffer is full and a new event cannot be buffered.
-	// This indicates system overload and should trigger alerts.
+	// Issue #2844 AC1: admission is bounded blocking; this counter fires
+	// only after the bound is exhausted — it indicates sustained overload
+	// and should trigger alerts.
 	//
 	// Alert threshold: >1% drop rate (audit_events_dropped_total / total events)
 	auditEventsDropped = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "audit_events_dropped_total",
-			Help: "Total number of audit events dropped (buffer full)",
+			Help: "Total number of audit events rejected at admission (buffer full beyond the admission wait limit)",
 		},
 		[]string{"service"},
 	)

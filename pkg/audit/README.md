@@ -421,10 +421,10 @@ Integration tests should verify:
 ## ❓ **FAQ**
 
 ### **Q: What happens if the buffer is full?**
-**A**: Events are dropped (graceful degradation). The service continues operating normally. Monitor `audit_events_dropped_total` metric to detect buffer overruns.
+**A**: Admission blocks up to the configured `AdmissionWaitLimit` (default 5s, max 30s), honoring the caller's context (issue #2844). Only after the bound is exhausted is the event rejected with an observable error and the `audit_events_dropped_total` metric incremented — an open store never silently drops an event. Monitor `audit_events_dropped_total` to detect sustained buffer overruns.
 
 ### **Q: What happens if audit writes fail?**
-**A**: The library retries with exponential backoff (default: 3 attempts). After max retries, the batch is dropped and logged. Monitor `audit_events_dropped_total` to detect persistent failures. Business logic is never blocked.
+**A**: The library retries with exponential backoff (default: 3 attempts). Retryable failures (5xx, network) retain the batch in memory for a later retry. Non-retryable (4xx) rejections are isolated by bisection: only the minimal rejecting events are moved to a bounded forensic quarantine (`audit_events_quarantined_total`), so one malformed event cannot wedge the lane or destroy valid batch-mates (issue #2844). Quarantined events are logged with their event and correlation IDs; they are accepted-loss on crash (in-memory only).
 
 ### **Q: How do I tune buffer size for my service?**
 **A**: Use `audit.RecommendedConfig(serviceName)` for service-specific defaults. Monitor `audit_events_dropped_total` -- if events are being dropped, consider increasing the buffer size.

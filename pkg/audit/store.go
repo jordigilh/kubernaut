@@ -14,30 +14,39 @@ import (
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
-// AuditStore provides non-blocking audit event storage with asynchronous buffered writes.
+// AuditStore provides bounded audit event storage with asynchronous buffered writes.
 //
 // Authority: DD-AUDIT-002 (Audit Shared Library Design)
 // Related: ADR-038 (Asynchronous Buffered Audit Ingestion)
 //
 // All services MUST use this interface for audit event storage to ensure:
 // - Consistent behavior across all services
-// - Non-blocking business logic (audit failures don't block operations)
+// - Bounded-impact business logic (audit failures degrade observably, never silently)
 // - Efficient batching and retry logic
-// - Graceful degradation (drop events if buffer full, don't crash)
+// - Admission durability (issue #2844): an open store never silently drops an
+//   event — a full buffer blocks up to the configured admission bound before
+//   degrading to an observable rejection)
 //
 // Implementation: BufferedAuditStore (see NewBufferedStore)
 type AuditStore interface {
-	// StoreAudit adds an event to the buffer (non-blocking).
+	// StoreAudit adds an event to the buffer.
 	//
-	// This method returns immediately and does NOT wait for the write to complete.
-	// The event is added to an in-memory buffer and written asynchronously by a background worker.
+	// The event is added to an in-memory buffer and written asynchronously by a
+	// background worker. When the buffer is full, the call blocks up to the
+	// configured admission bound (Config.AdmissionWaitLimit, default 5s),
+	// honoring the caller's context; on exhaustion the event is rejected with
+	// an observable error and the dropped-events metric (issue #2844 AC1).
 	//
-	// Returns an error only if:
+	// Returns an error if:
 	// - The event fails validation (missing required fields)
-	// - The buffer is full (graceful degradation - event is dropped)
+	// - The buffer stays full beyond the admission bound (or the caller context
+	//   is cancelled while blocked) — the event is NOT accepted, and the caller
+	//   MUST handle the error (ADR-032: no silent loss)
+	// - The store is closed (event not accepted)
 	//
-	// IMPORTANT: This method NEVER blocks business logic. If the buffer is full,
-	// the event is dropped and an error is returned, but the service continues operating.
+	// IMPORTANT: This method never blocks indefinitely. Callers on request
+	// goroutines (e.g. authwebhook admission handlers) are bounded by
+	// AdmissionWaitLimit and their own context deadline.
 	//
 	// DD-AUDIT-002 V2.0: Updated to use OpenAPI types directly
 	StoreAudit(ctx context.Context, event *ogenclient.AuditEventRequest) error
@@ -90,12 +99,14 @@ type DataStorageClient interface {
 // BufferedAuditStore implements AuditStore with asynchronous buffered writes.
 //
 // This implementation:
-// - Buffers events in memory (non-blocking)
+// - Buffers events in memory (bounded blocking admission, issue #2844 AC1)
 // - Batches events for efficient writes
 // - Retries failed writes with exponential backoff
 // - Flushes partial batches periodically
-// - Drops events if buffer is full (graceful degradation)
-// - Retains failed batches in memory and reports persistence errors to Flush/Close
+// - Isolates non-retryable (4xx-rejected) events into a bounded forensic
+//   quarantine by bisection so one poison event cannot wedge the lane
+//   (issue #2844 AC2) nor destroy valid batch-mates
+// - Retains retryable-failed batches in memory and reports persistence errors to Flush/Close
 //
 // Authority: DD-AUDIT-002 (Audit Shared Library Design)
 // Related: ADR-032 ("No Audit Loss" - server-side DLQ in DataStorage handles persistence failures)
@@ -208,14 +219,19 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 	return store, nil
 }
 
-// StoreAudit adds an event to the buffer (non-blocking).
+// StoreAudit adds an event to the buffer.
 //
-// This method validates the event and adds it to the buffer.
-// If the buffer is full, the event is dropped (graceful degradation).
+// This method validates the event and adds it to the buffer. The fast path
+// is a non-blocking channel send. If the buffer is full, the call blocks up
+// to Config.AdmissionWaitLimit (default 5s), honoring the caller's context;
+// after the bound the event is rejected with an observable error (issue
+// #2844 AC1) — never silently dropped while the store is open.
 //
 // Returns an error if:
 // - The event fails validation (missing required fields)
-// - The buffer is full (event is dropped, but service continues)
+// - The buffer stays full beyond the admission bound (event not accepted,
+//   dropped-events metric incremented; the service continues operating)
+// - The store is closed (event not accepted)
 func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.AuditEventRequest) error {
 	if event == nil {
 		return fmt.Errorf("audit event is nil")
@@ -340,6 +356,11 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 	}
 }
 
+// flushCloseGracePeriod is how long a Flush woken by store closure waits for
+// an in-flight flush result before reporting the closed-store error (issue
+// #2844 adversarial review finding 5).
+const flushCloseGracePeriod = 500 * time.Millisecond
+
 // Close flushes remaining events and stops the background worker.
 //
 // This method blocks until all buffered events are written or the max timeout is reached.
@@ -405,16 +426,18 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 
 	case <-s.closedCh:
 		// Issue #2844 §4 (Flush-vs-Close race): Close() closed the store
-		// while this flush was pending. Prefer a ready flush result (the
-		// writer may have served it before exiting); otherwise the
-		// shutdown drain in Close() has taken over the remaining events.
+		// while this flush was pending. The writer may be concurrently
+		// serving this very flush (and about to deliver success), so give
+		// it a brief grace window before reporting the closed-store error —
+		// a completed durable write must not be reported as a failure
+		// (adversarial review finding 5).
 		select {
 		case err := <-done:
 			if err != nil {
 				return fmt.Errorf("flush failed: %w", err)
 			}
 			return nil
-		default:
+		case <-time.After(flushCloseGracePeriod):
 		}
 		return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 	}
@@ -456,12 +479,14 @@ func (s *BufferedAuditStore) Close() error {
 
 		dropped := atomic.LoadInt64(&s.droppedCount)
 		failedBatches := atomic.LoadInt64(&s.failedBatchCount)
+		quarantined := atomic.LoadInt64(&s.quarantinedCount)
 
 		s.logger.Info("Audit store closed",
 			"buffered_count", atomic.LoadInt64(&s.bufferedCount),
 			"written_count", atomic.LoadInt64(&s.writtenCount),
 			"dropped_count", dropped,
 			"failed_batch_count", failedBatches,
+			"quarantined_count", quarantined,
 		)
 
 		// GAP-12: ADR-032 requires callers to know if events were lost
@@ -807,13 +832,22 @@ func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventReque
 	)
 }
 
-// errQuarantinedChunk signals that a chunk was evicted into the quarantine
-// (consumed from the lane) rather than retained for retry (issue #2844).
-var errQuarantinedChunk = errors.New("audit batch chunk quarantined (non-retryable rejection)")
+// nonRetryableRejectionError signals that DataStorage rejected a chunk with
+// a non-retryable (4xx) error (issue #2844 AC2). The caller isolates the
+// poison events by bisection instead of retaining the whole chunk.
+type nonRetryableRejectionError struct {
+	cause error
+}
+
+func (e *nonRetryableRejectionError) Error() string {
+	return fmt.Sprintf("audit batch rejected by DataStorage: %v", e.cause)
+}
+
+func (e *nonRetryableRejectionError) Unwrap() error { return e.cause }
 
 // writeBatchWithRetry writes a batch in DataStorage-sized chunks. It returns
 // the number of events consumed from the head of the batch — either durably
-// written or, for non-retryable 4xx rejections, evicted into the quarantine
+// written or, for non-retryable 4xx rejections, isolated and quarantined
 // (issue #2844 AC2) — and leaves the caller responsible for removing that
 // prefix from its in-memory batch. A retryable failure returns the consumed
 // prefix and an error; the remainder is retained by the caller for retry.
@@ -824,19 +858,52 @@ func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventR
 		if end > len(batch) {
 			end = len(batch)
 		}
-		err := s.writeBatchChunkWithRetry(batch[written:end])
+		consumed, err := s.writeChunkQuarantineAware(batch[written:end])
+		written += consumed
 		if err != nil {
-			if errors.Is(err, errQuarantinedChunk) {
-				// Chunk consumed by quarantine; continue with the rest so a
-				// poison chunk cannot wedge the lane (issue #2844 AC2).
-				written = end
-				continue
-			}
 			return written, err
 		}
-		written = end
 	}
 	return written, nil
+}
+
+// writeChunkQuarantineAware writes one chunk, isolating non-retryable
+// (poison) events by bisection (issue #2844 AC2 + adversarial review
+// finding: chunk-wide quarantine would destroy valid events sharing the
+// batch with a single malformed one). On the first non-retryable rejection
+// the chunk is split in half and each half re-attempted recursively, until
+// only the minimal rejecting single events are quarantined. Valid events
+// sharing the batch are written, not lost.
+//
+// Returns the number of events consumed from the head of the chunk (written
+// or quarantined) and the first retryable error encountered, if any.
+// Recursion depth is bounded by log2(maxDataStorageAuditBatchSize) ≈ 9.
+func (s *BufferedAuditStore) writeChunkQuarantineAware(chunk []*ogenclient.AuditEventRequest) (int, error) {
+	err := s.writeBatchChunkWithRetry(chunk)
+	if err == nil {
+		return len(chunk), nil
+	}
+
+	var rej *nonRetryableRejectionError
+	if !errors.As(err, &rej) {
+		// Retryable failure: nothing from this chunk was consumed.
+		return 0, err
+	}
+
+	if len(chunk) == 1 {
+		// Minimal poison event isolated: quarantine it (bounded, observable)
+		// and let the lane continue (BR-AUDIT-005, ADR-032, FedRAMP AU-9).
+		s.quarantineChunk(chunk, rej.cause)
+		return 1, nil
+	}
+
+	mid := len(chunk) / 2
+	leftConsumed, err := s.writeChunkQuarantineAware(chunk[:mid])
+	if err != nil {
+		return leftConsumed, err
+	}
+	rightConsumed, err := s.writeChunkQuarantineAware(chunk[mid:])
+	return leftConsumed + rightConsumed, err
 }
 
 // writeBatchChunkWithRetry writes one API-sized batch with exponential
@@ -881,22 +948,19 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 			// 5xx and network errors ARE retryable
 			// Other 4xx errors (400, 422) are NOT retryable (invalid request data)
 			if !IsRetryable(err) {
-				atomic.AddInt64(&s.failedBatchCount, 1)
-
-				// Issue #2844 AC2: evict the non-retryable chunk into the
-				// bounded forensic quarantine instead of retaining it forever
-				// at the head of the lane. Retention wedges every subsequent
-				// event behind a batch that can never succeed; eviction with
-				// observability lets the lane continue (BR-AUDIT-005,
-				// ADR-032, FedRAMP AU-9 — no silent loss: logged + metric +
-				// retained for inspection).
-				s.quarantineChunk(batch, err)
-
+				// Issue #2844 AC2: surface the non-retryable rejection to
+				// the caller so it can isolate the poison events via
+				// bisection (writeChunkQuarantineAware) instead of
+				// retaining the batch forever at the head of the lane.
+				// Quarantine is NOT counted in failedBatchCount: it is a
+				// processed, observable outcome (logged + metric + forensic
+				// retention), not an unacknowledged retained batch — Close
+				// must only error on genuine loss.
 				s.logger.Error(nil, "Audit batch rejected by DataStorage due to non-retryable client error",
 					"batch_size", len(batch),
 					"is_4xx_error", Is4xxError(err),
 				)
-				return fmt.Errorf("%w: audit batch rejected by DataStorage: %w", errQuarantinedChunk, err)
+				return &nonRetryableRejectionError{cause: err}
 			}
 
 			if attempt < s.config.MaxRetries {

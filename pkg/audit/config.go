@@ -14,12 +14,14 @@ import (
 //
 // All services MUST use the same configuration defaults to ensure consistent behavior.
 type Config struct {
-	// BufferSize is the maximum number of events to buffer in memory before blocking or dropping.
+	// BufferSize is the maximum number of events to buffer in memory before
+	// admission blocks.
 	//
 	// Default: 10000
 	// Recommendation: 10 seconds of peak traffic
 	//
-	// When the buffer is full, new events will be dropped (graceful degradation).
+	// When the buffer is full, new events block up to AdmissionWaitLimit and
+	// are then rejected with an observable error (issue #2844 AC1).
 	// Monitor audit_events_dropped_total metric to detect buffer overruns.
 	BufferSize int
 
@@ -76,6 +78,12 @@ type Config struct {
 // deadlines so an overloaded audit lane degrades to a logged rejection
 // instead of stalling request handlers.
 const DefaultAdmissionWaitLimit = 5 * time.Second
+
+// MaxAdmissionWaitLimit caps Config.AdmissionWaitLimit. A blocked StoreAudit
+// sender holds the store's buffer read-lock for the whole admission wait, so
+// an oversized bound would delay Close()'s channel-close (and graceful
+// shutdown) by the same amount (issue #2844 adversarial review finding 4).
+const MaxAdmissionWaitLimit = 30 * time.Second
 
 // DefaultConfig returns the recommended default configuration for all services.
 //
@@ -242,11 +250,16 @@ func (c Config) Validate() error {
 	}
 	// Issue #2844: backpressure knob validation. Zero means "use the
 	// default" (applied in NewBufferedStore); negative is a configuration
-	// error. One production profile uses a 500ms FlushInterval
-	// (kubernaut-agent), so this knob is deliberately independent of
-	// FlushInterval.
+	// error, and values above MaxAdmissionWaitLimit are rejected so a
+	// blocked sender can never delay Close()'s buffer-close step (and
+	// hence shutdown) by an arbitrary amount. One production profile uses
+	// a 500ms FlushInterval (kubernaut-agent), so this knob is
+	// deliberately independent of FlushInterval.
 	if c.AdmissionWaitLimit < 0 {
 		return fmt.Errorf("admission_wait_limit must be non-negative, got %v", c.AdmissionWaitLimit)
+	}
+	if c.AdmissionWaitLimit > MaxAdmissionWaitLimit {
+		return fmt.Errorf("admission_wait_limit (%v) must be <= %v", c.AdmissionWaitLimit, MaxAdmissionWaitLimit)
 	}
 	return nil
 }

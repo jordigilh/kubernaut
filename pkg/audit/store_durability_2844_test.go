@@ -25,6 +25,7 @@ import (
 	. "github.com/onsi/gomega"
 
 	audit "github.com/jordigilh/kubernaut/pkg/audit"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // Issue #2844: BufferedAuditStore admission durability, poison-batch wedge
@@ -147,6 +148,33 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 	})
 
 	Describe("AC2: poison-batch eviction and quarantine", func() {
+		// rejectIfPoisonClient rejects any batch containing a marked poison
+		// event with a non-retryable 4xx, mimicking DataStorage schema
+		// validation. Used to prove bisection isolates the poison event
+		// without destroying valid batch-mates (adversarial review finding 1).
+		// UT-AU-2844-015.
+		It("isolates a poison event by bisection and writes its valid batch-mates", func() {
+			inner := NewMockDataStorageClient()
+			poison := createTestEvent()
+			poison.CorrelationID = "poison-corr"
+			rejecting := &rejectIfPoisonClient{inner: inner, poisonCorrelationID: poison.CorrelationID}
+
+			store, err := audit.NewBufferedStore(rejecting, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed()) // good
+			Expect(store.StoreAudit(ctx, poison)).To(Succeed())           // poison
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed()) // good
+
+			Eventually(func() int { return inner.TotalEventsWritten() }, "10s").Should(Equal(2))
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)))
+			Expect(concrete.QuarantinedEvents()).To(HaveLen(1))
+			Expect(concrete.QuarantinedEvents()[0].CorrelationID).To(Equal("poison-corr"))
+		})
+
 		// UT-AU-2844-003: a non-retryable (4xx) chunk is evicted/quarantined
 		// and the lane continues processing subsequent events — one
 		// malformed event must not permanently wedge the lane.
@@ -295,6 +323,23 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		})
 	})
 })
+
+// rejectIfPoisonClient wraps a MockDataStorageClient and rejects any batch
+// containing an event with the poison correlation ID, mimicking DataStorage
+// schema validation (adversarial review finding 1).
+type rejectIfPoisonClient struct {
+	inner              *MockDataStorageClient
+	poisonCorrelationID string
+}
+
+func (c *rejectIfPoisonClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	for _, e := range events {
+		if e != nil && e.CorrelationID == c.poisonCorrelationID {
+			return audit.NewHTTPError(400, "schema violation: poison event")
+		}
+	}
+	return c.inner.StoreBatch(ctx, events)
+}
 
 // errorCaptureLogger bundles an errorCaptureSink (defined in store_test.go)
 // with its logr.Logger and exposes substring matching over captured errors.

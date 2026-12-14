@@ -70,15 +70,20 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 
 			if time.Now().Before(outageEnds) {
 				atomic.AddInt64(&rejected, 1)
-				w.Header().Set("Content-Type", "application/json")
+				// Wire-faithful 503 per the generated client's non-2xx
+				// decoder: RFC 7807 problem+json, so the adapter surfaces
+				// HTTPError{503} (retryable) instead of a NetworkError
+				// (adversarial review finding 2 — oas_response_decoders_gen.go
+				// only accepts application/problem+json for non-201).
+				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"message": "datastorage unavailable"}`))
+				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`))
 				return
 			}
 			atomic.AddInt64(&accepted, eventCount)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"message": "Batch created successfully", "events_created": 1}`))
+			_, _ = w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`))
 		}))
 	})
 

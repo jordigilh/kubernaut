@@ -560,8 +560,11 @@ var _ = Describe("BufferedAuditStore", func() {
 
 		// GAP-10: 4xx errors should NOT be retried (non-retryable)
 		// BEHAVIOR: Client errors indicate invalid data, retry won't help
-		// CORRECTNESS: Only 1 attempt should be made for 4xx errors
-		It("should NOT retry on 4xx client error (GAP-10)", func() {
+		// CORRECTNESS: A rejected subset is never re-sent as-is; issue #2844
+		// bisection splits the batch to isolate the poison events, so a
+		// uniformly-rejected 10-event batch costs exactly 2N-1 single-attempt
+		// probes (never MaxRetries per probe).
+		It("should NOT retry a 4xx-rejected subset (GAP-10, issue #2844 bisection)", func() {
 			// Set a 400 Bad Request error (non-retryable)
 			mockClient.SetCustomError(audit.NewHTTPError(400, "Bad Request"))
 
@@ -571,14 +574,16 @@ var _ = Describe("BufferedAuditStore", func() {
 				_ = store.StoreAudit(ctx, event)
 			}
 
-			// Wait for batch to be processed
+			// Wait for bisection to fully process the batch
 			Eventually(func() int {
 				return mockClient.AttemptCount()
-			}, "5s").Should(BeNumerically(">=", 1))
+			}, "5s").Should(Equal(2*10 - 1), "uniformly-rejected 10-event batch: every subset probed exactly once")
 
-			// GAP-10: Should NOT retry 4xx errors - only 1 attempt
-			Expect(mockClient.AttemptCount()).To(Equal(1), "4xx errors should NOT be retried")
-			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should be dropped (not written)")
+			// GAP-10: nothing was written and nothing was re-sent as-is
+			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should not be written")
+			// Issue #2844 AC2: the rejected events are quarantined, not retained
+			concrete := store.(*audit.BufferedAuditStore)
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(10)))
 		})
 
 		// GAP-10: 5xx errors SHOULD be retried (server errors)
