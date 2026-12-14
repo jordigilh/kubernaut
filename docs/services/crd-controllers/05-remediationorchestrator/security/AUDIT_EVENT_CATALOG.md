@@ -19,8 +19,8 @@ Authoritative reference for all structured audit events emitted by the `remediat
 | `orchestrator.lifecycle.started` | `EventTypeLifecycleStarted` | `started` | **`pending`** | Emitted once, immediately after a new RR is first initialized | `rr_name`, `namespace` |
 | `orchestrator.lifecycle.transitioned` | `EventTypeLifecycleTransitioned` | `transitioned` | `success` | Every successful RR phase transition (Pending→Processing→Analyzing→Executing→Verifying→Completed) | `from_phase`, `to_phase`, `namespace`, `rr_name` |
 | `orchestrator.lifecycle.verifying_started` | `EventTypeLifecycleVerifyingStarted` | `verifying_started` | `pending` | RR transitions Executing→Verifying after successful WorkflowExecution completion (Issue #280) | `rr_name`, `namespace` |
-| `orchestrator.lifecycle.verification_completed` | `EventTypeLifecycleVerificationCompleted` | `completed` | `success` | EA reaches a terminal phase; RR transitions Verifying→Completed | `rr_name`, `namespace`, `ea_name` (opt), `duration_ms` (opt) |
-| `orchestrator.lifecycle.verification_timed_out` | `EventTypeLifecycleVerificationTimedOut` | `expired` | `failure` | `VerificationDeadline` (or safety-net timeout) expires before EA reaches terminal phase | `rr_name`, `namespace`, `ea_name` (opt), `duration_ms` (opt) |
+| `orchestrator.lifecycle.verification_completed` | `EventTypeLifecycleVerificationCompleted` | `completed` | `success` | EA reaches a terminal phase; RR transitions Verifying→Completed | `rr_name`, `namespace`, `ea_name` (opt), `duration_ms` (opt), `crd_outcome` (opt, #2843: the RR CRD's recorded completion Outcome, verbatim; unset when the CRD outcome is empty) |
+| `orchestrator.lifecycle.verification_timed_out` | `EventTypeLifecycleVerificationTimedOut` | `expired` | `failure` | `VerificationDeadline` (or safety-net timeout) expires before EA reaches terminal phase | `rr_name`, `namespace`, `ea_name` (opt), `duration_ms` (opt), `crd_outcome` (opt, #2843: `VerificationTimedOut` — the handler commits it before emitting) |
 | `orchestrator.lifecycle.completed` | `EventTypeLifecycleCompleted` | `completed` (all 4 variants) | varies — see below | RR reaches a terminal state; reused across 4 distinct call sites | See "Reused Event" note below |
 | `orchestrator.ea.created` | `EventTypeEACreated` | `ea_created` | `success` | RO successfully creates an `EffectivenessAssessment` CRD (Issue #277, RO is source-of-truth for propagation-delay breakdown) | `rr_name`, `namespace`, `ea_name`, `hash_compute_delay`/`alert_check_delay`/`gitops_sync_delay`/`operator_reconcile_delay` (opt), `is_gitops_managed`, `is_crd`. **Resource is `EffectivenessAssessment`, not `RemediationRequest`.** |
 
@@ -29,8 +29,8 @@ Authoritative reference for all structured audit events emitted by the `remediat
 | Variant | Outcome | Trigger |
 |---|---|---|
 | Normal success | `success` | RR reaches terminal `Completed` phase (any CRD-level outcome — carried separately in `crd_outcome`) |
-| Failure | `failure` | RR reaches terminal `Failed` phase; includes standardized `error_details` (BR-AUDIT-005 Gap #7) |
-| Timeout | `failure` | Global or per-phase timeout fires (hand-built inline, not via a `Build*` method) |
+| Failure | `failure` | RR reaches terminal `Failed` phase; includes standardized `error_details` (BR-AUDIT-005 Gap #7) and `crd_outcome` (opt, #2843: set when the CRD records one, e.g. `ManualReviewRequired` on approval manual-review failures; unset on pure failures) |
+| Timeout | `failure` | Global or per-phase timeout fires (hand-built inline, not via a `Build*` method); carries `crd_outcome` (opt, #2843) when the CRD records one |
 | Retention cleanup | `success` | Expired terminal RR about to be deleted per TTL (Issue #265); uses literal action string `"retention_cleanup"`, not `ActionCompleted` |
 
 ---

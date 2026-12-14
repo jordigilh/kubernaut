@@ -32,7 +32,7 @@ limitations under the License.
 //	UT-DS-2833-007 one correlation with two executions produces two independent rows
 //	UT-DS-2833-008 correlation with no WFE events yields one honest marker row
 //	UT-DS-2833-009 undecodable events in the chain make the row NEVER complete [CRITICAL, R1]
-//	UT-DS-2833-010 RO failure path carries no crd_outcome: marker names the field, not the events [CRITICAL, R1]
+//	UT-DS-2833-010 outcome-less RO failure path carries no crd_outcome: marker names the field, not the events [CRITICAL, R1]
 //	UT-DS-2833-011 started event recorded after a terminal event fails the row closed [R1]
 //	UT-DS-2833-012 identity-only chain (selection event alone) yields one honest identity row [R2]
 //	UT-DS-2833-013 generic no-event reasons qualify when chain events may be dropped [R2]
@@ -272,9 +272,10 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
 					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
 			}),
-			// Real producer shape (manager.go:526-538): crd_outcome rides
-			// the lifecycle.completed SUCCESS payload (Outcome=Success,
-			// crd_outcome set when the CRD outcome is known).
+			// Real producer shape (manager.go BuildCompletionEvent):
+			// crd_outcome rides the lifecycle.completed SUCCESS payload
+			// (Outcome=Success, crd_outcome set when the CRD outcome is
+			// known).
 			roEvent("orchestrator.lifecycle.completed", baseTimestamp.Add(13*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.Outcome = ogenclient.NewOptRemediationOrchestratorAuditPayloadOutcome(
 					ogenclient.RemediationOrchestratorAuditPayloadOutcomeSuccess)
