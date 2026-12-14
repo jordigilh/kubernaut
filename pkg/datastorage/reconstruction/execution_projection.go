@@ -781,6 +781,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 			eaWithheld:         eaWithheld,
 		})
 		applySelectionIdentity(&row, identityEvents)
+		// C7 round 3 (#4914389299): finalize the absent-by-design markers
+		// AFTER identity enrichment — the empty-name fallback retains
+		// workflow identity evidence (including action_type), and a recorded
+		// value must never coexist with its absence marker on the marker row
+		// (both the normal and the contradictory path flow through here).
+		appendAbsentByDesign(&row)
 		applyUndecodableMarkers(&row, chain)
 		return []ogenclient.ExecutionHistoryProjection{row}
 	}
@@ -1501,6 +1507,10 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 
 	if eaContradiction != "" {
 		failRowClosed(&row, eaContradiction, lifecycle, existenceUncertain)
+		// C7 round 3 (#4914389299): absent-by-design finalization happens in
+		// the CALLER after applySelectionIdentity fills the identity
+		// evidence — never inside the builder where the recorded action
+		// type is not yet applied.
 		return row
 	}
 
@@ -1514,7 +1524,6 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
 	}
 	attachLifecycleEvidence(&row, lifecycle, missing, "", eaWithholdReason(eaWithheld), existenceUncertain)
-	appendAbsentByDesign(&row)
 	return row
 }
 
@@ -1605,6 +1614,11 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	}
 	if contradiction != "" {
 		failRowClosed(&row, contradiction, lifecycle, existenceUncertain)
+		// C7 round 3 (#4914389299): the absent-by-design markers (including
+		// workflow.action_type) are finalized AFTER the identity enrichment
+		// above — a recorded action type must never coexist with its
+		// absence marker on the fail-closed row either.
+		appendAbsentByDesign(&row)
 		return row
 	}
 
@@ -1691,7 +1705,10 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 	addMissing(missing, missingDimPhaseTraj, contradiction)
 	addMissing(missing, missingDimFailure, contradiction)
 	attachLifecycleEvidence(row, lifecycle, missing, contradiction, "", existenceUncertain)
-	appendAbsentByDesign(row)
+	// C7 round 3 (#4914389299): appendAbsentByDesign is NOT called here —
+	// the CALLERS finalize the absent-by-design markers after their identity
+	// enrichment (applySelectionIdentity), so a recorded action_type can
+	// never coexist with its absence marker on a fail-closed row.
 }
 
 // applySelectionIdentity fills workflow identity and target resource from any

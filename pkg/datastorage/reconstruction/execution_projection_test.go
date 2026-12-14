@@ -2238,6 +2238,58 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(ok).To(BeFalse())
 	})
 
+	It("UT-DS-2833-049 [BR-AUDIT-005, AU-3, C7-round3-4914389299]: a marker row's action_type is finalized AFTER identity enrichment — recorded value and marker never coexist", func() {
+		// An empty-execution-name WFE event (identity evidence) carrying
+		// action_type: the marker-row lane must apply identity BEFORE the
+		// absent-by-design finalization, or the row carries BOTH the
+		// recorded value and the "no audit event carries it" marker.
+		identityEvidence := func(withActionType bool) []reconstruction.ExecutionChainEvent {
+			payload := ogenclient.WorkflowExecutionAuditPayload{
+				WorkflowID:      "restart-deployment",
+				WorkflowVersion: "v1.0.0",
+				TargetResource:  "prod/Deployment/payment-api",
+				Phase:           ogenclient.WorkflowExecutionAuditPayloadPhasePending,
+			}
+			if withActionType {
+				payload.ActionType = ogenclient.NewOptString("ScaleReplicas")
+			}
+			ev := wfeEvent("workflowexecution.execution.started", baseTimestamp, payload)
+			ev.WFE.ExecutionName = ""
+			return []reconstruction.ExecutionChainEvent{ev}
+		}
+
+		By("Normal marker row: recorded action_type carries and no absence marker lands")
+		rows := buildRows(identityEvidence(true), nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].WorkflowActionType.Value).To(Equal("ScaleReplicas"),
+			"the empty-name identity event's recorded action type fills the row")
+		_, marker := missingField(rows[0], "workflow.action_type")
+		Expect(marker).To(BeFalse(), "a recorded action type must not also carry the absence marker")
+
+		By("Contradictory marker row: same finalization ordering after the fail-closed path")
+		single := append(append([]reconstruction.ExecutionChainEvent{}, identityEvidence(true)...),
+			// An out-of-terminal EA pair (terminal predecessor) fails the
+			// marker row closed through failRowClosed.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelled)
+			}))
+		rows = buildRows(single, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeTrue(), "the out-of-terminal pair fails the row closed")
+		Expect(rows[0].WorkflowActionType.Value).To(Equal("ScaleReplicas"),
+			"identity enrichment still applies to the contradictory marker row")
+		_, marker = missingField(rows[0], "workflow.action_type")
+		Expect(marker).To(BeFalse(), "the fail-closed path finalizes the marker after identity too")
+
+		By("No recorded action_type: both paths keep the absence marker")
+		rows = buildRows(identityEvidence(false), nil)
+		_, marker = missingField(rows[0], "workflow.action_type")
+		Expect(marker).To(BeTrue(), "a genuinely absent action type keeps the marker")
+	})
+
 	It("UT-DS-2833-048 [BR-AUDIT-005, CC7.2, C7-4913101229/#4913101263]: HasUndecodableWFEEvents reports the query-level identity-loss signal", func() {
 		By("A skipped WFE event type reports identity loss")
 		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{"workflowexecution.execution.started": 1}}.HasUndecodableWFEEvents()).To(BeTrue())

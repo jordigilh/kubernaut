@@ -77,12 +77,15 @@ var _ = Describe("BR-AUDIT-005: CRD vocabulary-fidelity regressions (#2833 Miles
 		})
 
 		AfterEach(func() {
-			h.Close()
+			// C7 round 3 (#4914389316): deletion before the close-error
+			// assertion, mirroring the sibling teardown's ordering.
+			closeErr := h.Close()
 			for _, correlationID := range seeded {
 				_, err := db.ExecContext(context.Background(),
 					"DELETE FROM audit_events WHERE correlation_id = $1", correlationID)
 				Expect(err).ToNot(HaveOccurred())
 			}
+			Expect(closeErr).NotTo(HaveOccurred())
 		})
 
 		newCorrelation := func(prefix string) string {

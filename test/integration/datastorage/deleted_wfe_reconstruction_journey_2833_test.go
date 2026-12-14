@@ -335,20 +335,22 @@ func newRecon2833Harness() *recon2833Harness {
 	}
 }
 
-func (h *recon2833Harness) Close() {
+// Close tears the harness down: the sync store, the test listener, and the
+// production Server (whose internal audit store needs Shutdown — C7 M19).
+// C7 round 3 (#4914389316): the shutdown error is RETURNED, never silently
+// discarded — callers delete their seeded rows before asserting it, so a
+// DLQ-drain or audit-flush failure is both observable and teardown-safe.
+func (h *recon2833Harness) Close() error {
 	if h.store != nil {
 		_ = h.store.Close()
 	}
 	if h.ts != nil {
 		h.ts.Close()
 	}
-	// C7 (M19) + round 2 (#4913101300): httptest.Server.Close only closes the
-	// test listener — the production Server's internal audit store needs
-	// Shutdown. Callers delete their own seeded fixtures independent of this
-	// error; keep it deferred-friendly (never panic mid-teardown).
 	if h.srv != nil {
-		_ = h.srv.Shutdown(context.Background())
+		return h.srv.Shutdown(context.Background())
 	}
+	return nil
 }
 
 // authedGetRecon2833 GETs the DS route with the harness bearer token.
@@ -547,7 +549,11 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 		})
 
 		AfterEach(func() {
-			h.Close()
+			// C7 round 3 (#4914389316): delete the seeded rows BEFORE asserting
+			// the harness close error — a failed shutdown must be observable
+			// without stranding fixtures for later specs (the sibling
+			// teardown's ordering).
+			closeErr := h.Close()
 			// The specs share the public schema with the sibling suites:
 			// remove exactly the audit events this spec's producers wrote.
 			for _, correlationID := range seeded {
@@ -555,6 +561,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 					"DELETE FROM audit_events WHERE correlation_id = $1", correlationID)
 				Expect(err).ToNot(HaveOccurred())
 			}
+			Expect(closeErr).NotTo(HaveOccurred())
 		})
 
 		track := func(correlation string) string {

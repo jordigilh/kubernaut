@@ -92,12 +92,15 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 		})
 
 		AfterEach(func() {
-			h.Close()
+			// C7 round 3 (#4914389316): deletion before the close-error
+			// assertion, mirroring the sibling teardown's ordering.
+			closeErr := h.Close()
 			for _, correlationID := range seeded {
 				_, err := db.ExecContext(context.Background(),
 					"DELETE FROM audit_events WHERE correlation_id = $1", correlationID)
 				Expect(err).ToNot(HaveOccurred())
 			}
+			Expect(closeErr).NotTo(HaveOccurred())
 		})
 
 		It("IT-RECON-2833-040 [BR-AUDIT-005, CC7.2, AU-11]: the reconstruction is identical across simulated CR cleanup and the live read fails closed not_found while the history read serves the full row", func() {
