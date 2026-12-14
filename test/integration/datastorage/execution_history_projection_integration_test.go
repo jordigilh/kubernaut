@@ -40,7 +40,7 @@ limitations under the License.
 //	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
 //	IT-DS-2833-080 corrupt event_data flows through the skip path to honest rows (R2)
 //	IT-DS-2833-090 identity-bearing zero-time cursor pages without a 400 (R3)
-//	IT-DS-2833-100 a terminal event landing mid-sequence never re-serves the execution behind its own cursor (C7, #4911065797)
+//	IT-DS-2833-110 a terminal event landing mid-sequence never re-serves the execution behind its own cursor (C7, #4911065797)
 //	IT-DS-2833-100 fleet: two clusters sharing RR+WFE names return two rows; correlation+cluster filters one (CR D5/D6)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
@@ -744,7 +744,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(pages).To(BeNumerically(">=", 2), "three executions at limit=2 require more than one page")
 		})
 
-		It("IT-DS-2833-100 [BR-AUDIT-005, AU-11, C7-4911065797]: a terminal event landing mid-sequence never re-serves the execution behind its own cursor", func() {
+		It("IT-DS-2833-110 [BR-AUDIT-005, AU-11, C7-4911065797]: a terminal event landing mid-sequence never re-serves the execution behind its own cursor", func() {
 			GinkgoHelper()
 			now := time.Now().UTC()
 
