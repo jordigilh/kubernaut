@@ -301,17 +301,37 @@ func (r *WorkflowExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		"phase", wfe.Status.Phase,
 	)
 
-	if result, handled, err := r.reconcileParentCancellation(ctx, &wfe, logger); err != nil {
-		return result, err
-	} else if handled {
-		return result, nil
+	// Issue #2833 review round 2, finding 4: recover an unrecorded mandatory
+	// transition audit BEFORE the parent-cancellation gate — a parent that
+	// stops looking cancelled (or a lost controller ownerRef on a NotFound
+	// parent) must not strand the unrecorded event: BR-AUDIT-005's recovery
+	// contract is "retried until true" for EVERY Cancelling/Cancelled WFE,
+	// independent of why the reconcile happened.
+	//
+	// Issue #2833 remediation A3 (CodeRabbit #4905414488): the hoisted retry
+	// is NON-FATAL — a fatal return here aborted the reconcile and stalled
+	// backend stop-verification during a DS outage. A failed retry is logged
+	// and the reconcile continues; the F-04 bounded requeue (applied at the
+	// exit points below via withTransitionAuditRequeue) guarantees the
+	// pending condition cannot stall at False: an exhausted-budget Cancelling
+	// WFE has no other requeue source (GenerationChangedPredicate filters
+	// status-only updates; exhaustion returns handled without error).
+	auditRetryErr := r.retryUnrecordedTransitionAudit(ctx, &wfe, logger)
+	if auditRetryErr != nil {
+		logger.Error(auditRetryErr, "Retrying unrecorded phase-transition audit failed; continuing reconcile (non-fatal)",
+			"phase", wfe.Status.Phase, "wfe", wfe.Name)
+	}
+
+	if result, handled, err := r.reconcileParentCancellation(ctx, &wfe, logger); err != nil || handled {
+		return withTransitionAuditRequeue(result, err, auditRetryErr)
 	}
 
 	// ========================================
 	// Handle Deletion
 	// ========================================
 	if !wfe.DeletionTimestamp.IsZero() {
-		return r.ReconcileDelete(ctx, &wfe)
+		result, err := r.ReconcileDelete(ctx, &wfe)
+		return withTransitionAuditRequeue(result, err, auditRetryErr)
 	}
 
 	if err := r.verifyPendingWorkflowIdentity(ctx, &wfe); err != nil {
@@ -358,8 +378,11 @@ func (r *WorkflowExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 		workflowexecutionv1alpha1.PhaseCancelled:
 		// Cancellation is handled before phase dispatch so backend termination
 		// is verified before the child reaches Cancelled. Keep these explicit
-		// cases total for status-only events and restarts.
-		return ctrl.Result{}, nil
+		// cases total for status-only events and restarts. A failed hoisted
+		// audit retry carries its bounded requeue here (A3 [F-04]): this
+		// dispatch is the only exit a Cancelling WFE reaches when its parent
+		// no longer reports a stop request.
+		return withTransitionAuditRequeue(ctrl.Result{}, nil, auditRetryErr)
 	case workflowexecutionv1alpha1.PhaseCompleted, workflowexecutionv1alpha1.PhaseFailed:
 		// P1: Terminal State Logic - ReconcileTerminal handles cooldown, then returns
 		// This prevents unnecessary reconciliation of terminal resources
@@ -374,6 +397,29 @@ func (r *WorkflowExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 
 	// Should never reach here
 	return ctrl.Result{}, nil
+}
+
+// transitionAuditRequeueInterval bounds the requeue carried by a failed
+// hoisted transition-audit retry (Issue #2833 remediation A3, plan F-04):
+// long enough not to hot-loop against a DS outage, short enough that the
+// pending PhaseTransitionAuditRecorded condition's "retried until true"
+// contract stays responsive.
+const transitionAuditRequeueInterval = 2 * time.Minute
+
+// withTransitionAuditRequeue applies the F-04 bounded requeue to an otherwise
+// requeue-less successful result when the hoisted transition-audit retry
+// failed: without it, an exhausted-budget Cancelling WFE (whose status-only
+// updates GenerationChangedPredicate filters, and whose exhaustion path
+// returns handled without error) would never reconcile again and the pending
+// condition would stall at False forever. Errors keep controller-runtime's
+// own exponential backoff; an existing Requeue/RequeueAfter is never
+// downgraded.
+func withTransitionAuditRequeue(result ctrl.Result, reconcileErr, auditRetryErr error) (ctrl.Result, error) {
+	if auditRetryErr == nil || reconcileErr != nil || result.Requeue || result.RequeueAfter > 0 {
+		return result, reconcileErr
+	}
+	result.RequeueAfter = transitionAuditRequeueInterval
+	return result, nil
 }
 
 // verifyPendingWorkflowIdentity protects the first reconciliation of an

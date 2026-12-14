@@ -264,6 +264,11 @@ func (s *Server) registerAuditRoutes(r chi.Router, writeAuthMiddleware, mutateAu
 	// BR-KA-016: Remediation history context for LLM prompt enrichment (DD-KA-016 v1.1)
 	s.logger.V(1).Info("Registering GET /api/v1/remediation-history/context handler")
 	r.Get("/remediation-history/context", s.handler.HandleGetRemediationHistoryContext)
+
+	// BR-AUDIT-005 v2.0: audit-sourced execution-history projection query
+	// (#2833 Milestone B). SOC2 CC7.2 reconstruction; FedRAMP AU-3/AU-11.
+	s.logger.V(1).Info("Registering GET /api/v1/remediation-history/executions handler")
+	r.Get("/remediation-history/executions", s.handler.HandleGetExecutionHistory)
 }
 
 // registerWorkflowRoutes previously registered the workflow catalog and

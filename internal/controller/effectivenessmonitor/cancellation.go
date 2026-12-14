@@ -72,6 +72,7 @@ func (r *Reconciler) reconcileParentCancellation(
 	}
 
 	if ea.Status.Phase != eav1.PhaseCancelling {
+		fromPhase := ea.Status.Phase
 		ea.Status.Phase = eav1.PhaseCancelling
 		ea.Status.Message = message
 		ea.Status.CancellationRetryCount++
@@ -80,6 +81,7 @@ func (r *Reconciler) reconcileParentCancellation(
 			logger.Error(updateErr, "Failed to record EA cancellation request")
 			return ctrl.Result{}, true, updateErr
 		}
+		r.emitPhaseTransitionAudit(ctx, ea, fromPhase)
 		return ctrl.Result{RequeueAfter: cancellation.RetryBackoff(ea.Status.CancellationRetryCount)}, true, nil
 	}
 
@@ -91,6 +93,7 @@ func (r *Reconciler) reconcileParentCancellation(
 		logger.Error(updateErr, "Failed to acknowledge EA cancellation")
 		return ctrl.Result{}, true, updateErr
 	}
+	r.emitPhaseTransitionAudit(ctx, ea, eav1.PhaseCancelling)
 	return ctrl.Result{}, true, nil
 }
 

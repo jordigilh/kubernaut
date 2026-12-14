@@ -123,6 +123,15 @@ const (
 	EventConsoleExecutionListRead         EventType = "console.execution_list_read"
 	EventConsoleExecutionGetRead          EventType = "console.execution_get_read"
 	EventConsoleExecutionVerificationRead EventType = "console.execution_verification_read"
+
+	// Authenticated, read-only Console audit-reconstructed
+	// execution-HISTORY projections (Issue #2833 Milestone C,
+	// BR-API-021/BR-AUDIT-005 v2.0; AU-2/AU-3 attribution, AC-6 scoped
+	// capabilities). Deliberately DISTINCT from the live CR read events
+	// above: a reconstruction must never be conflated with a live read in
+	// the CC7.2 remediation-reconstruction trail.
+	EventConsoleExecutionHistoryListRead EventType = "console.execution_history_list_read"
+	EventConsoleExecutionHistoryGetRead  EventType = "console.execution_history_get_read"
 )
 
 // Event represents a SOC2-compatible audit event.
