@@ -131,6 +131,39 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 		Expect(event.WFE.Phase).To(Equal(ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted))
 	})
 
+	It("UT-DS-2833-053 [BR-AUDIT-005, SI-10, C7-round5-4916597824]: an execution_name beyond the K8s CRD bound is unacceptable, routed to skip-and-count", func() {
+		// The real WFE producer records the CRD's metadata.name (K8s API
+		// bound: 253 chars, DNS subdomain — pkg/workflowexecution/audit/
+		// manager.go:493/:552/:709). A longer name can only come from a
+		// non-K8s writer through the loosely-typed JSONB ingest; accepting
+		// it would mint a continuation cursor exceeding the Console's
+		// accepted bound (16384) and 400 the page sequence on replay.
+		oversized := []byte(`{
+			"event_type": "workflowexecution.execution.started",
+			"workflow_id": "restart-deployment",
+			"workflow_version": "v1.0.0",
+			"target_resource": "prod/Deployment/payment-api",
+			"phase": "Running",
+			"container_image": "ghcr.io/kubernaut/kubectl-actions:v1.28",
+			"execution_name": "` + strings.Repeat("w", 254) + `"
+		}`)
+		_, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtWFExecutionStarted, timestamp, sql.NullString{String: "prod", Valid: true},
+			sql.NullString{String: "cluster-a", Valid: true}, oversized)
+		Expect(decoded).To(BeFalse(), "an over-bound execution_name must never enter the chain — the window discloses it via identity_loss")
+		Expect(decodeErr).To(HaveOccurred())
+		Expect(decodeErr.Error()).To(ContainSubstring("execution_name exceeds 253 characters"))
+
+		By("Regression guard: the same payload at exactly the 253-char bound decodes")
+		atBound := []byte(strings.Replace(string(oversized), strings.Repeat("w", 254), strings.Repeat("w", 253), 1))
+		event, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtWFExecutionStarted, timestamp, sql.NullString{String: "prod", Valid: true},
+			sql.NullString{String: "cluster-a", Valid: true}, atBound)
+		Expect(decodeErr).NotTo(HaveOccurred())
+		Expect(decoded).To(BeTrue())
+		Expect(event.WFE.ExecutionName).To(HaveLen(253))
+	})
+
 	It("UT-DS-2833-042 [BR-AUDIT-005, CC7.2, C7-4911065755]: an EM phase.transitioned without its destination phase is unacceptable; the initial-transition shape stays valid", func() {
 		// Both phase and previous_phase omitted: generated validation passes
 		// (Phase is optional on the EM payload) and the fold would silently

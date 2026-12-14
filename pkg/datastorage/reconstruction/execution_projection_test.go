@@ -2408,6 +2408,44 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"a start recording a terminal phase the failure cannot follow is a genuine contradiction — no chain order exists, and the fail-closed discipline stands")
 	})
 
+	It("UT-DS-2833-055 [BR-AUDIT-005, CC7.2, C7-round5-4916597837]: a terminal event with a non-terminal phase is never chain evidence — the tie stays fail-closed", func() {
+		const execName = "wfe-tied-malformed-terminal-001"
+		tied := baseTimestamp
+
+		malformedFailed := func() reconstruction.ExecutionChainEvent {
+			// A workflow.failed row carrying phase Running: enum-valid
+			// (Running is in the vocabulary) but a shape no producer path
+			// commits — workflow.failed records Failed
+			// (pkg/workflowexecution/audit/manager.go:552). Its phase must
+			// not order a tie.
+			return wfeEvent("workflowexecution.workflow.failed", tied, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName,
+				Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+			})
+		}
+
+		By("Three-event tie: the malformed failure sorting first stays a contradiction, never reordered to publish latest_phase=Running")
+		failedFirst := []reconstruction.ExecutionChainEvent{
+			malformedFailed(),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			selectionCompleted(tied, execName),
+		}
+		rows := buildRows(failedFirst, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeTrue(),
+			"the malformed terminal's phase is not chain evidence — the retrieval order stands and the start-after-terminal contradiction fails the row closed")
+
+		By("Two-event tie: the same gate holds for the round-4 pair shape")
+		pair := []reconstruction.ExecutionChainEvent{
+			malformedFailed(),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+		}
+		rows = buildRows(pair, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeTrue(),
+			"Pending→Running reorder on a workflow.failed event would publish the malformed phase as latest — gated")
+	})
+
 	It("UT-DS-2833-051 [BR-AUDIT-005, AU-3, C7-round4-4915496481]: completion evidence without a terminal EA phase discloses the staleness", func() {
 		const execName = "wfe-ea-stale-phase-001"
 		chain := []reconstruction.ExecutionChainEvent{
@@ -2457,5 +2495,45 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			Expect(gap.Reason).NotTo(ContainSubstring("no terminal EA phase transition evidence was read"),
 				"a recorded terminal transition leaves no staleness marker")
 		}
+	})
+
+	It("UT-DS-2833-056 [BR-AUDIT-005, AU-3, C7-round5-4916597854]: completion EVIDENCE without a recorded timestamp still discloses the stale EA phase", func() {
+		const execName = "wfe-ea-stale-no-time-001"
+		// The EM producer's log-only transition failure leaves the last
+		// recorded phase Assessing; the completion commit writes
+		// assessment.completed with Reason but — per the finding — the
+		// optional CompletedAt may be absent. The EVENT is the completion
+		// evidence; the timestamp's absence must not suppress the
+		// staleness marker.
+		chain := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("Full")
+				// CompletedAt deliberately NOT set.
+			}),
+		}
+
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The recorded reason publishes verbatim next to the recorded phase, and the timestamp stays absent")
+		Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("Full"))
+		Expect(row.Verification.Value.AssessmentCompletedAt.IsSet()).To(BeFalse(),
+			"an unrecorded completion time stays absent — never synthesized")
+		Expect(string(row.Verification.Value.EaPhase.Value)).To(Equal("Assessing"))
+
+		By("The stale phase is disclosed with the phase_gap vocabulary and forces partial")
+		mf, ok := missingField(row, "phase_gap")
+		Expect(ok).To(BeTrue(),
+			"a completion event without a timestamp is still completion evidence — the stale Assessing phase must be disclosed")
+		Expect(mf.Reason).To(ContainSubstring("no terminal EA phase transition evidence was read"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
 	})
 })

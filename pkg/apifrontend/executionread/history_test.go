@@ -42,6 +42,20 @@ import (
 // models a paged DS backend: each element is one page; a page's cursor is
 // returned as next_cursor and the next element is served for it. An empty
 // next cursor on a page ends the listing.
+// dsCursorFixture mirrors the DS executionHistoryCursor wire shape
+// (pkg/datastorage/server executionHistoryCursor json tags — z is omitted
+// exactly like the encoder's omitempty; s/u carry the C5-L6 window bounds).
+// Typed, not map[string]any: the anti-pattern checklist forbids any.
+type dsCursorFixture struct {
+	T  string `json:"t"`
+	CL string `json:"cl"`
+	N  string `json:"n"`
+	E  string `json:"e"`
+	C  string `json:"c"`
+	S  string `json:"s"`
+	U  string `json:"u"`
+}
+
 type stubExecutionHistorySource struct {
 	pages   []ds.ExecutionHistoryPage
 	err     error
@@ -764,15 +778,14 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 
 			By("A genuine max-identity DS-minted token round-trips the Console validation")
 			long := strings.Repeat("e", 253)
-			raw, err := json.Marshal(map[string]any{
-				"t":  "2026-12-14T04:21:24.8748197Z",
-				"cl": strings.Repeat("c", 253),
-				"n":  strings.Repeat("n", 63),
-				"e":  long,
-				"c":  long,
-				"z":  false,
-				"s":  "2026-12-13T04:21:24Z",
-				"u":  "2026-12-14T04:21:24Z",
+			raw, err := json.Marshal(dsCursorFixture{
+				T:  "2026-12-14T04:21:24.8748197Z",
+				CL: strings.Repeat("c", 253),
+				N:  strings.Repeat("n", 63),
+				E:  long,
+				C:  long,
+				S:  "2026-12-13T04:21:24Z",
+				U:  "2026-12-14T04:21:24Z",
 			})
 			Expect(err).NotTo(HaveOccurred())
 			token := base64.RawURLEncoding.EncodeToString(raw)
@@ -786,15 +799,14 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			// escapes every < as \u003c (6 bytes), so the minted token is far
 			// longer than the unescaped arithmetic suggests — the round-4 bound
 			// of 2048 400'd this token on replay.
-			escRaw, err := json.Marshal(map[string]any{
-				"t":  "2026-12-14T23:59:59.999999999Z",
-				"cl": strings.Repeat("<", 253),
-				"n":  strings.Repeat("n", 63),
-				"e":  strings.Repeat("e", 200),
-				"c":  strings.Repeat("c", 200),
-				"z":  false,
-				"s":  "2026-12-13T23:59:59.999999999Z",
-				"u":  "2026-12-14T23:59:59.999999999Z",
+			escRaw, err := json.Marshal(dsCursorFixture{
+				T:  "2026-12-14T23:59:59.999999999Z",
+				CL: strings.Repeat("<", 253),
+				N:  strings.Repeat("n", 63),
+				E:  strings.Repeat("e", 200),
+				C:  strings.Repeat("c", 200),
+				S:  "2026-12-13T23:59:59.999999999Z",
+				U:  "2026-12-14T23:59:59.999999999Z",
 			})
 			Expect(err).NotTo(HaveOccurred())
 			escToken := base64.RawURLEncoding.EncodeToString(escRaw)
@@ -803,19 +815,31 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: escToken})).To(Succeed(),
 				"the Console accepts every token DS can return, escaped bytes included")
 
-			By("A first page's returned next_cursor replays through the Console validation unchanged")
+			By("A first page's returned next_cursor replays through the Console validation unchanged and retrieves page two")
+			// #4916597812: the replay must be proven to ADVANCE — a dropped
+			// cursor silently serves page one again, an unknown one yields an
+			// empty page; both regressions must fail here. Page two carries a
+			// distinct row and the stub records the query it was served for.
 			escSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{
 				{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-esc-cursor")}, NextCursor: escToken, Window: historyWindowFixture()},
-				{Rows: []ds.ExecutionHistoryRow{}, Window: historyWindowFixture()},
+				{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-page-two")}, Window: historyWindowFixture()},
 			}}
 			escService, err := newHistoryService(escSource, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 			firstPage, err := escService.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(firstPage.Paging.NextCursor).To(Equal(escToken))
-			_, err = escService.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{Cursor: firstPage.Paging.NextCursor})
+			Expect(firstPage.Executions).To(HaveLen(1))
+			secondPage, err := escService.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{Cursor: firstPage.Paging.NextCursor})
 			Expect(err).NotTo(HaveOccurred(),
 				"replaying the DS-issued next_cursor through the Console must not 400 (C5 round-5)")
+			Expect(secondPage.Executions).To(HaveLen(1), "the replay advanced to page two")
+			Expect(secondPage.Executions[0].ID).To(Equal("we-page-two"),
+				"page two's distinct row is served — a dropped or unknown cursor regression fails here")
+			Expect(escSource.queries).To(HaveLen(2))
+			Expect(escSource.queries[0].Cursor).To(BeEmpty(), "the first page is cursor-less")
+			Expect(escSource.queries[1].Cursor).To(Equal(escToken),
+				"the second DS query receives the token unchanged")
 
 			By("The raised bound stays a bounded check (SI-10)")
 			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: strings.Repeat("A", 16385)})).

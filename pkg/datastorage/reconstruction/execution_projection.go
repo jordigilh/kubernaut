@@ -52,6 +52,13 @@ const (
 	evtWFCompleted          = "workflowexecution.workflow.completed"
 	evtWFFailed             = "workflowexecution.workflow.failed"
 
+	// maxWFExecutionNameLength is the K8s object-name bound on the
+	// WorkflowExecution CRD's metadata.name — the only value the real
+	// producer records as execution_name (round 5, #4916597824). It bounds
+	// the identity the projection accepts so the minted continuation cursor
+	// can never exceed the Console's accepted cursor bound.
+	maxWFExecutionNameLength = 253
+
 	evtROWorkflowCreated          = "remediation.workflow_created"
 	evtROLifecycleTransitioned    = "orchestrator.lifecycle.transitioned"
 	evtROLifecycleCompleted       = "orchestrator.lifecycle.completed"
@@ -614,13 +621,36 @@ func classifyStartTerminalWindow(events []ExecutionChainEvent, start, end, membe
 	return selectionIdx, startIdx, terminalIdx, true
 }
 
+// terminalPhaseMatchesEventType reports whether a terminal event's
+// recorded phase matches its event type — the real producers record exactly
+// these pairs (workflow.completed → Completed, manager.go:709;
+// workflow.failed → Failed, manager.go:552; the cancellation collapse lands
+// as a phase.transitioned, never a terminal event with phase Cancelled).
+// A terminal event carrying any other phase is malformed: enum checks pass
+// (Running is a valid enum value) but its phase is NOT chain evidence —
+// reordering on it would move a malformed failure after the start and
+// publish its phase as the row's latest (#4916597837).
+func terminalPhaseMatchesEventType(eventType, phase string) bool {
+	switch eventType {
+	case evtWFCompleted:
+		return phase == string(ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted)
+	case evtWFFailed:
+		return phase == string(ogenclient.WorkflowExecutionAuditPayloadPhaseFailed)
+	}
+	return false
+}
+
 // reorderTiedStartTerminal applies the round-4 two-member phase-path
 // reorder: the start event's recorded phase snapshot must REACH the
-// terminal event's phase through the accepted WFE graph.
+// terminal event's phase through the accepted WFE graph, and the terminal
+// event's phase must match its type (round 5, #4916597837).
 func reorderTiedStartTerminal(events []ExecutionChainEvent, start, startIdx, terminalIdx int) {
 	startPhase := string(events[startIdx].WFE.Phase)
 	terminalPhase := string(events[terminalIdx].WFE.Phase)
 	if startPhase == "" || terminalPhase == "" {
+		return
+	}
+	if !terminalPhaseMatchesEventType(events[terminalIdx].EventType, terminalPhase) {
 		return
 	}
 	if !wfePhaseReach.fromTo(startPhase, terminalPhase) {
@@ -645,6 +675,9 @@ func reorderTiedSelectionStartTerminal(events []ExecutionChainEvent, start, end,
 	startPhase := string(events[startIdx].WFE.Phase)
 	terminalPhase := string(events[terminalIdx].WFE.Phase)
 	if selectionPhase == "" || startPhase == "" || terminalPhase == "" {
+		return
+	}
+	if !terminalPhaseMatchesEventType(events[terminalIdx].EventType, terminalPhase) {
 		return
 	}
 	chainOrdered := (selectionPhase == startPhase || wfePhaseReach.fromTo(selectionPhase, startPhase)) &&
@@ -1179,9 +1212,16 @@ type eaLifecycleEvidence struct {
 	phase         string
 	completionAt  time.Time
 	completionSet bool
-	completionRsn string
-	validityUntil time.Time
-	validitySet   bool
+	// completionEventSeen reports that an effectiveness.assessment.completed
+	// event was folded (round 5, #4916597854): completion EVIDENCE is the
+	// event itself, distinct from its optional CompletedAt timestamp — a
+	// completed event without a recorded time still proves the assessment
+	// committed, so the stale-phase guard keys on this, not on the
+	// timestamp's presence.
+	completionEventSeen bool
+	completionRsn       string
+	validityUntil       time.Time
+	validitySet         bool
 }
 
 // hashEvidence is the effectiveness.hash.computed recorded state.
@@ -1479,6 +1519,9 @@ func markProvenanceContribution(ev *lifeEvidence, legacy, ambiguous, wrote bool)
 }
 
 func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) {
+	// The event itself is completion evidence, independent of whether the
+	// optional CompletedAt timestamp was recorded (round 5, #4916597854).
+	ev.ea.completionEventSeen = true
 	if p.Reason.IsSet() {
 		ev.ea.completionRsn = p.Reason.Value
 	}
@@ -2223,10 +2266,14 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 	// log-only on failure while the completion commit still writes
 	// assessment.completed — a row can therefore carry the completion
 	// reason/time with a stale last-recorded EA phase and no terminal
-	// transition evidence. Disclose the staleness with the phase_gap
+	// transition evidence. Round 5 (#4916597854): the completion EVIDENCE is
+	// the assessment.completed event itself, not its optional CompletedAt
+	// timestamp — a completed event with Reason but no recorded time still
+	// proves the assessment committed, so the guard fires on either signal.
+	// Disclose the staleness with the phase_gap
 	// vocabulary (additive marker, forces partial); never synthesize
 	// Completed and never overwrite the recorded phase.
-	if withholdReason == "" && ev.ea.completionSet && !isTerminalEAPhase(ev.ea.phase) {
+	if withholdReason == "" && (ev.ea.completionSet || ev.ea.completionEventSeen) && !isTerminalEAPhase(ev.ea.phase) {
 		addMissing(missing, missingDimPhaseGap, reasonEACompletionPhaseGap)
 	}
 

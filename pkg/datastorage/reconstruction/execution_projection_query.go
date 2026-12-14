@@ -409,6 +409,20 @@ func decodeExecutionHistoryEvent(
 		return ExecutionChainEvent{}, false, fmt.Errorf(
 			"effectiveness.phase.transitioned payload carries no destination phase")
 	}
+	// Round 5 (#4916597824): execution_name is the WorkflowExecution CRD's
+	// metadata.name — the K8s API bounds it to 253 characters (DNS
+	// subdomain), and the real WFE producer copies wfe.Name verbatim
+	// (pkg/workflowexecution/audit/manager.go:493/:552/:709). A longer name
+	// can only reach the trail through the loosely-typed JSONB ingest from a
+	// non-K8s writer; accepting it would let the projection mint a
+	// continuation cursor exceeding the Console's accepted bound (16384) and
+	// 400 the page sequence on replay. An over-bound name is an unacceptable
+	// event: skip-and-count (the window discloses it via identity_loss),
+	// never paged on.
+	if event.WFE != nil && len(event.WFE.ExecutionName) > maxWFExecutionNameLength {
+		return ExecutionChainEvent{}, false, fmt.Errorf(
+			"payload execution_name exceeds %d characters", maxWFExecutionNameLength)
+	}
 	return event, true, nil
 }
 
