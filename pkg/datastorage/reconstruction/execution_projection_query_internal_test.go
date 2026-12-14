@@ -217,13 +217,21 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 		// by execution_name.
 		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
 
-		By("executionId alone: the subquery binds $2 and no window predicate applies")
+		By("executionId alone: the subquery binds $2 (name) and $3 (WFE-family types); no window predicate applies")
 		keyed := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"}))
-		Expect(keyed).To(ContainSubstring("AND correlation_id IN (SELECT correlation_id FROM audit_events WHERE event_data->>'execution_name' = $2)"))
+		Expect(keyed).To(ContainSubstring("AND correlation_id IN (SELECT correlation_id FROM audit_events WHERE event_type = ANY($3::text[]) AND event_data->>'execution_name' = $2)"))
 		Expect(keyed).NotTo(ContainSubstring("event_timestamp >="), "keyed mode is unbounded like correlation mode")
 		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"})
-		Expect(args).To(HaveLen(2), "$1 event types, $2 execution name")
+		Expect(args).To(HaveLen(3), "$1 event types, $2 execution name, $3 WFE-family types")
 		Expect(args[1]).To(Equal("wfe-alpha-001"))
+		Expect(args[2]).To(Equal([]string{
+			"workflowexecution.selection.completed",
+			"workflowexecution.execution.started",
+			"workflowexecution.workflow.started",
+			"workflowexecution.phase.transitioned",
+			"workflowexecution.workflow.completed",
+			"workflowexecution.workflow.failed",
+		}), "the subquery scans only the name-bearing WFE family — its candidate set cannot diverge from the mapper's identity set")
 
 		By("Regression guard: windowed LIST mode is unchanged when no identity key is given")
 		windowed := compact(executionHistorySQL(ExecutionHistoryQuery{ClusterID: "cluster-b"}))
@@ -234,12 +242,12 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 	It("UT-DS-2842-002 [BR-AUDIT-005, AC-4]: keyed mode composes the clusterId fleet scope on both the subquery and the outer predicate with one bind", func() {
 		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
 		scoped := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"}))
-		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_data->>'execution_name' = $2 AND cluster_id = $3)"))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type = ANY($4::text[]) AND event_data->>'execution_name' = $2 AND cluster_id = $3)"))
 		Expect(scoped).To(ContainSubstring("WHERE event_type = ANY($1::text[]) AND correlation_id IN"))
 		Expect(strings.Count(scoped, "cluster_id = $3")).To(Equal(2), "the subquery and the outer predicate reuse one $3 bind")
-		// $3 is REUSED (subquery + outer) — three args, not four.
+		// $3 is REUSED (subquery + outer); $4 is the WFE-family filter.
 		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"})
-		Expect(args).To(HaveLen(3))
+		Expect(args).To(HaveLen(4))
 		Expect(args[1]).To(Equal("wfe-alpha-001"))
 		Expect(args[2]).To(Equal("cluster-b"))
 	})

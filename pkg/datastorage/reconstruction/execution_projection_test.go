@@ -281,7 +281,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				p.CrdOutcome = ogenclient.NewOptString("Remediated")
 			}),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(14*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 				p.SignalName = ogenclient.NewOptString("HighCPUUsage")
 				p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(14 * time.Minute))
 			}),
@@ -334,7 +334,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(row.Verification.IsSet()).To(BeTrue())
 		v := row.Verification.Value
 		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
-		Expect(v.AssessmentReason.Value).To(Equal("full"))
+		Expect(v.AssessmentReason.Value).To(Equal("Full"))
 		Expect(v.AssessmentCompletedAt.IsSet()).To(BeTrue())
 		Expect(v.ValidityDeadline.IsSet()).To(BeTrue())
 		Expect(v.ComponentAssessments).To(HaveLen(3))
@@ -517,7 +517,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			executionStarted(baseTimestamp.Add(2*time.Minute), "wfe-retry-001", ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 			workflowCompleted(baseTimestamp.Add(3*time.Minute), "wfe-retry-001"),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 			}),
 		}
 
@@ -539,7 +539,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		By("Correlation-level verification dims are shared by both rows")
 		for _, row := range rows {
 			Expect(row.Verification.IsSet()).To(BeTrue())
-			Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("full"))
+			Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("Full"))
 		}
 
 		By("One contradictory execution does not fail its sibling")
@@ -1076,7 +1076,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
 			}),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 			}),
 		}
 
@@ -1087,7 +1087,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
 		v := row.Verification.Value
 		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
-		Expect(v.AssessmentReason.Value).To(Equal("full"))
+		Expect(v.AssessmentReason.Value).To(Equal("Full"))
 
 		By("Non-terminal EA phases never trip the terminal rule (regression guard, late-window first-visible Stabilizing→Assessing)")
 		late := []reconstruction.ExecutionChainEvent{
@@ -2687,7 +2687,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(eff.IsSet()).To(BeTrue(), "a chain whose component evidence was recorded and attributable carries the score")
 		// (0.9*0.40 + 0.8*0.35 + 0.7*0.25) / (0.40+0.35+0.25) = 0.815
 		Expect(eff.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
-		Expect(eff.Value.AssessmentStatus).To(Equal("full"), "the recorded completion reason carries verbatim as the status")
+		Expect(eff.Value.AssessmentStatus).To(Equal("Full"), "the recorded completion reason carries verbatim as the status")
 		Expect(eff.Value.ComputedAt).To(Equal(observedAt), "computed_at is the reconstruction time (read-time derivation)")
 
 		By("No effectiveness missing_fields marker coexists with the attached score")

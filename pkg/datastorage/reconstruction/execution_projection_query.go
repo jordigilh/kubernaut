@@ -248,6 +248,22 @@ var executionHistoryEventTypesSet = func() map[string]bool {
 	return set
 }()
 
+// executionHistoryNameBearingEventTypes is the closed set of event types
+// whose payloads record execution_name — the WFE family
+// (pkg/workflowexecution/audit/manager.go; the only producer that records
+// the field). The keyed-mode subquery restricts its candidate scan to this
+// set (#2842 review round 1, findings 1a/5): it keeps the subquery's
+// candidate semantics identical to the mapper's identity set and lets the
+// partial expression index (migrations/021) serve the whole predicate.
+var executionHistoryNameBearingEventTypes = []string{
+	evtWFSelectionCompleted,
+	evtWFExecutionStarted,
+	evtWFStarted,
+	evtWFPhaseTransitioned,
+	evtWFCompleted,
+	evtWFFailed,
+}
+
 // executionHistorySQL builds the parameterized audit_events query for the
 // requested mode. Keep the identity modes and LIST in one statement so all
 // use the same event-type filter and ordering; only the MATCHING predicate
@@ -277,13 +293,22 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		}
 	case query.ExecutionID != "":
 		// Name-keyed mode (#2842): narrow candidate correlations to those
-		// with a WFE event recording this execution_name. The subquery's
-		// clusterId composition uses the SAME bind as the outer predicate
-		// ($3) so a cluster-scoped keyed read finds the correlation via a
-		// name-bearing event ON that cluster and scopes the chain to that
-		// cluster's events.
+		// with a name-bearing WFE event recording this execution_name. The
+		// subquery restricts to the WFE family (the only payloads carrying
+		// execution_name) so its candidate set cannot diverge from the
+		// mapper's identity set, and the partial expression index
+		// (migrations/021) serves the predicate. Bind layout: $1 outer
+		// event types, $2 the name, $3 the cluster when supplied (bound
+		// once, referenced twice — subquery + outer predicate), and the
+		// name-bearing types fill the next position ($3 without a cluster,
+		// $4 with one — every referenced placeholder must have a bound
+		// argument).
+		nameBearingBind := "$3"
+		if query.ClusterID != "" {
+			nameBearingBind = "$4"
+		}
 		sql += ` AND correlation_id IN (SELECT correlation_id FROM audit_events
-			WHERE event_data->>'execution_name' = $2`
+			WHERE event_type = ANY(` + nameBearingBind + `::text[]) AND event_data->>'execution_name' = $2`
 		if query.ClusterID != "" {
 			sql += sqlAndClusterID
 		}
@@ -314,10 +339,10 @@ func executionHistorySQLArgs(query ExecutionHistoryQuery) []interface{} {
 	case query.ExecutionID != "":
 		if query.ClusterID != "" {
 			// $3 is bound once and referenced twice in the SQL (subquery +
-			// outer predicate).
-			return append(args, query.ExecutionID, query.ClusterID)
+			// outer predicate); $4 is the subquery's WFE-family type filter.
+			return append(args, query.ExecutionID, query.ClusterID, executionHistoryNameBearingEventTypes)
 		}
-		return append(args, query.ExecutionID)
+		return append(args, query.ExecutionID, executionHistoryNameBearingEventTypes)
 	default:
 		args = append(args, query.Since, query.Until)
 		if query.ClusterID != "" {

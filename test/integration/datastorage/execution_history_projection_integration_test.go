@@ -406,7 +406,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"correlation_id": lc.correlationID,
 					"namespace":      lc.namespace,
 					"component":      "completed",
-					"reason":         "full",
+					"reason":         "Full",
 					"signal_name":    "HighCPUUsage",
 					"completed_at":   base.Add(7 * time.Minute).Format(time.RFC3339),
 				}, base.Add(7*time.Minute))
@@ -437,7 +437,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				"correlation_id": lc.correlationID,
 				"namespace":      lc.namespace,
 				"component":      "completed",
-				"reason":         "full",
+				"reason":         "Full",
 			})
 			Expect(err).ToNot(HaveOccurred())
 
@@ -508,7 +508,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(row.Verification.IsSet()).To(BeTrue())
 			v := row.Verification.Value
 			Expect(string(v.EaPhase.Value)).To(Equal("Completed"))
-			Expect(v.AssessmentReason.Value).To(Equal("full"))
+			Expect(v.AssessmentReason.Value).To(Equal("Full"))
 			Expect(v.ValidityDeadline.IsSet()).To(BeTrue())
 			Expect(v.Hash.Value.PostRemediationSpecHash.Value).To(Equal("sha256:post-" + lc.correlationID))
 			Expect(v.Hash.Value.HashMatch.Value).To(BeFalse())
@@ -1242,7 +1242,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// #2842: the row-qualified score rides the wire with the row.
 			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue())
 			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
-			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.AssessmentStatus).To(Equal("full"))
+			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.AssessmentStatus).To(Equal("Full"))
 
 			By("Keyed + correlationId: the chain read stays correlation-exact and only the named row is served")
 			composed := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName + "&correlationId=" + lc.correlationID)

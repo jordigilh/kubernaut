@@ -2524,6 +2524,14 @@ func attachEffectivenessScore(v *ogenclient.ExecutionHistoryVerification, ev *li
 		v.Effectiveness = ogenclient.NewOptExecutionHistoryEffectiveness(block)
 		return true
 	default:
+		// Completeness invariant (#2842 review round 1, finding 3): this
+		// marker only fires when NO EM event was folded (emSeen=false) —
+		// and such a row was ALREADY partial pre-#2842 (every EM-derived
+		// recordable dimension carries its own "no effectiveness audit
+		// event recorded" marker from the same fold). No previously-complete
+		// row can lose completeness: a complete row has all EM dimensions,
+		// which implies emSeen, which attaches the score (untainted) or
+		// withholds it under a taint that already forced partial.
 		addMissing(missing, missingDimEffectiveness,
 			reasonPair{certain: reasonNoEffectiveness, uncertain: reasonNoEffectivenessUncertain}.qualified(existenceUncertain))
 		return false

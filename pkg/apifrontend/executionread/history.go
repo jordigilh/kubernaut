@@ -758,8 +758,10 @@ func historyMissDetail(scan historyScan) (ExecutionHistoryDetail, error) {
 			Err:   errors.New("execution history scan contains undecodable execution identity evidence: the execution cannot be proven absent"),
 		}
 	}
-	// Exact-identity binding: no reconstruction inside the effective
-	// window carries this execution name. Never a substitution.
+	// Exact-identity binding: no reconstruction the keyed query read
+	// carries this execution name (the keyed read is unbounded like the
+	// correlation mode, so this is a whole-trail miss, not a window miss).
+	// Never a substitution.
 	return stateOnlyHistoryDetail(inventory.StateNotFound), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 }
 
