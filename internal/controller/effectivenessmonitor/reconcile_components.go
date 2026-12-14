@@ -44,7 +44,7 @@ func (r *Reconciler) runComponentPipeline(ctx context.Context, rctx *reconcileCo
 	if rctx.scope == scopeNoExecution {
 		logger.Info("No workflow execution started for this correlation ID — completing as no_execution",
 			"correlationID", ea.Spec.CorrelationID)
-		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonNoExecution)
+		result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonNoExecution, rctx.rawPhase)
 		return result, true, err
 	}
 	if rctx.scope == scopePartial {
@@ -175,7 +175,7 @@ func (r *Reconciler) handlePartialScope(ctx context.Context, rctx *reconcileCont
 		return ctrl.Result{RequeueAfter: 5 * time.Second}, true, nil
 	}
 
-	result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonPartial)
+	result, err := r.completeAssessmentWithReason(ctx, ea, eav1.AssessmentReasonPartial, rctx.rawPhase)
 	return result, true, err
 }
 
@@ -313,6 +313,13 @@ func (r *Reconciler) handleAlertDeferralRequeue(ctx context.Context, rctx *recon
 			logger.Error(err, "Failed to persist status before alert deferral requeue")
 			return ctrl.Result{RequeueAfter: r.Config.RequeueGenericError}, true, err
 		}
+		// Issue #2833 review rounds 2/3: same after-commit emission discipline
+		// as finalizeReconcile's Step 9 — this early-return path also commits
+		// the deferred Assessing transition. postCommitActions owns the
+		// discipline once (#1597: after the durable update), so it cannot
+		// diverge between the two commit sites; the round 3 MINOR (missing
+		// AssessmentStarted breadcrumb here) is closed by the same reuse.
+		r.postCommitActions(ctx, rctx, false, logger)
 	}
 	capped := r.capRequeueAtDeadline(ea, rctx.alertDeferred.RequeueAfter)
 	logger.Info("All components except alert done; precise requeue for alert deferral (#277)",

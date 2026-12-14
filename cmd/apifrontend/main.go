@@ -828,11 +828,13 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 	// the route stays registered and fails closed unavailable.
 	consoleInvestigationCancelHandler := buildConsoleInvestigationCancelHandler(p, logger)
 
-	// #2766: Console execution-history and verification/outcome
-	// projection. Nil sources (bounded client unavailable, DS-less
-	// deployment) are valid constructions — the affected reads fail closed
-	// state-only unavailable, never a local fallback.
-	consoleExecutionReadHandler, err := buildConsoleExecutionReadHandler(p, logger)
+	// #2766 + #2833 Milestone C: Console execution reads — the live CR
+	// projection family AND the audit-reconstructed history siblings (one
+	// wiring seam, distinct capabilities and envelopes). Nil sources
+	// (bounded client unavailable, DS-less deployment) are valid
+	// constructions — the affected reads fail closed state-only
+	// unavailable, never a local fallback.
+	consoleExecutionReadHandler, consoleExecutionHistoryHandler, err := buildConsoleExecutionHandlers(p, logger)
 	if err != nil {
 		return handler.RouterConfig{}, nil, err
 	}
@@ -860,6 +862,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		ConsoleRemediationCaseHandler:     consoleRemediationCaseHandler,
 		ConsoleInvestigationCancelHandler: consoleInvestigationCancelHandler,
 		ConsoleExecutionReadHandler:       consoleExecutionReadHandler,
+		ConsoleExecutionHistoryHandler:    consoleExecutionHistoryHandler,
 		Draining:                          p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)
@@ -1085,6 +1088,31 @@ func buildConsoleInvestigationCancelHandler(p routerBuildParams, logger logr.Log
 // explicit missing_fields marker). Every nil source fails the
 // corresponding read closed unavailable.
 func buildConsoleExecutionReadHandler(p routerBuildParams, logger logr.Logger) (http.Handler, error) {
+	executionService, err := buildConsoleExecutionService(p, logger)
+	if err != nil {
+		return nil, err
+	}
+	return handler.NewConsoleExecutionReadHandler(executionService, logger), nil
+}
+
+// buildConsoleExecutionHandlers constructs both Console execution read
+// families from the one wired service: the #2766 live CR projection
+// handler and the #2833 audit-reconstructed history sibling handler (the
+// distinct capability/envelope split is enforced inside the service and
+// handlers; the backend wiring is shared).
+func buildConsoleExecutionHandlers(p routerBuildParams, logger logr.Logger) (readHandler, historyHandler http.Handler, err error) {
+	executionService, err := buildConsoleExecutionService(p, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return handler.NewConsoleExecutionReadHandler(executionService, logger),
+		handler.NewConsoleExecutionHistoryHandler(executionService, logger), nil
+}
+
+// buildConsoleExecutionService builds the shared executionread service:
+// one construction seam for the live #2766 reads and the #2833 history
+// sibling reads, so both route families see identical backend wiring.
+func buildConsoleExecutionService(p routerBuildParams, logger logr.Logger) (*executionread.Service, error) {
 	var execAuthorizer executionread.Authorizer
 	if capabilityAuthorizer, ok := p.HDeps.Authorizer.(executionread.Authorizer); ok {
 		execAuthorizer = capabilityAuthorizer
@@ -1101,10 +1129,11 @@ func buildConsoleExecutionReadHandler(p routerBuildParams, logger logr.Logger) (
 		// nil-source guard and panics on the first read instead of failing
 		// closed unavailable (CodeRabbit #2752 pattern). Note the asymmetry:
 		// the K8s sources are REQUIRED (nil fails every read closed
-		// unavailable), while the DS effectiveness source is deliberately
-		// OPTIONAL (nil is the valid nil-DS deployment — verification reads
-		// stay success with an effectiveness missing-fields marker; only
-		// runtime DS failures degrade to partial).
+		// unavailable), while the DS sources are deliberately OPTIONAL
+		// (nil is the valid nil-DS deployment — verification reads stay
+		// success with an effectiveness missing-fields marker and history
+		// reads fail closed unavailable; only runtime DS failures degrade
+		// to partial).
 		if p.HDeps.Backends.ExecutionHistorySource != nil {
 			deps.Executions = p.HDeps.Backends.ExecutionHistorySource
 			deps.Cases = p.HDeps.Backends.ExecutionHistorySource
@@ -1113,12 +1142,11 @@ func buildConsoleExecutionReadHandler(p routerBuildParams, logger logr.Logger) (
 		if effectivenessSource, ok := p.HDeps.Backends.DSClient.(executionread.EffectivenessSource); ok {
 			deps.Effectiveness = effectivenessSource
 		}
+		if historySource, ok := p.HDeps.Backends.DSClient.(executionread.ExecutionHistorySource); ok {
+			deps.ExecutionHistory = historySource
+		}
 	}
-	executionService, err := executionread.NewService(deps)
-	if err != nil {
-		return nil, fmt.Errorf("create Console execution-read service: %w", err)
-	}
-	return handler.NewConsoleExecutionReadHandler(executionService, logger), nil
+	return executionread.NewService(deps)
 }
 
 // buildHTTPServers constructs the three *http.Server instances (API/health/

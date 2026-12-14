@@ -149,6 +149,23 @@ func (v *OpenAPIValidator) Middleware(next http.Handler) http.Handler {
 			Options:    options,
 		}
 
+		// CR-D7 (#2837): ValidateRequest operates on the LIVE request
+		// object (Request: r above) and kin-openapi@v0.153.0 MUTATES it —
+		// openapi3filter/validate_request.go:221-223 re-encodes
+		// r.URL.RawQuery when a query parameter has a schema default the
+		// request did not send (limit/tier windows on the executions route,
+		// limit/offset on audit events/export): it parses with the LENIENT
+		// r.URL.Query() — silently dropping malformed percent-escapes — then
+		// overwrites r.URL.RawQuery with the defaults-injected encoding.
+		// Handlers receive the request exactly as the client sent it; every
+		// DS handler applies its own defaults at parse time, so the
+		// transport-level rewrite is not contracted for and it defeats the
+		// handlers' strict RawQuery parsing (IT-DS-2833-030: a malformed
+		// correlationId reached HandleGetExecutionHistory sanitized to
+		// well-formed defaults and served 200 instead of 400). Capture the
+		// original RawQuery and restore it after a successful validation.
+		origRawQuery := r.URL.RawQuery
+
 		// Validate request against OpenAPI spec
 		if err := openapi3filter.ValidateRequest(r.Context(), requestValidationInput); err != nil {
 			// Validation failed - return RFC 7807 error
@@ -166,6 +183,12 @@ func (v *OpenAPIValidator) Middleware(next http.Handler) http.Handler {
 			v.writeValidationError(w, r, err)
 			return
 		}
+
+		// Validation passed. Undo the kin-openapi default-injection RawQuery
+		// rewrite (see the capture comment above): downstream handlers must
+		// see — and strict-parse — the query exactly as the client sent it,
+		// applying their own defaults at parse time.
+		r.URL.RawQuery = origRawQuery
 
 		// Validation passed
 		v.logger.V(1).Info("Request validation passed",

@@ -62,7 +62,12 @@ type RouterConfig struct {
 	// reads (#2766). Registered only when non-nil, same authenticated
 	// middleware tier as the other Console reads.
 	ConsoleExecutionReadHandler http.Handler
-	Draining                    *atomic.Bool
+	// ConsoleExecutionHistoryHandler serves the authenticated
+	// audit-reconstructed execution-HISTORY sibling reads (#2833
+	// Milestone C). Registered only when non-nil, same authenticated
+	// middleware tier as the other Console reads.
+	ConsoleExecutionHistoryHandler http.Handler
+	Draining                       *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -326,25 +331,49 @@ func registerConsoleRemediationCaseRoutes(mux *http.ServeMux, cfg *RouterConfig,
 }
 
 // registerConsoleExecutionReadRoutes registers the #2766 Console
-// execution-history and verification/outcome reads on the same middleware
-// tier (auth, optional pre/post auth, body and deadline bounds) as the
-// other Console reads. GET only: the Go 1.22 method-pattern mux rejects
-// every other method with 405 before the handler runs (AU-9).
+// execution-history reads and the #2833 audit-reconstructed history
+// sibling reads on the same middleware tier (auth, optional pre/post
+// auth, body and deadline bounds) as the other Console reads. GET only:
+// the Go 1.22 method-pattern mux rejects every other method with 405
+// before the handler runs (AU-9).
+//
+// Route-shape note (C7, CodeRabbit router.go:377): the history routes use
+// their own prefix — /api/v1/console/execution-history (list) and
+// /api/v1/console/execution-history/{executionID} (detail) — which never
+// overlaps the live /api/v1/console/executions/{executionID} route
+// space. The earlier C5 shape (/executions/history and the three-segment
+// value dispatcher) put a literal segment inside the live wildcard route
+// space: Go's ServeMux preferred the literal /executions/history over
+// {executionID}, so a live execution literally named "history" lost BOTH
+// its live URLs (detail served the history list; its verification
+// sub-resource served a reconstruction of an execution named
+// "verification"). The dedicated prefix restores the live routes
+// verbatim and needs no dispatcher; the path change carries no
+// compatibility cost (no deployment, #2833 waiver).
 func registerConsoleExecutionReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
-	if cfg.ConsoleExecutionReadHandler == nil {
-		return
+	consoleChain := func(inner http.Handler) http.Handler {
+		chain := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, inner))
+		if cfg.PostAuthMiddleware != nil {
+			chain = cfg.PostAuthMiddleware(chain)
+		}
+		chain = cfg.AuthMiddleware(chain)
+		if cfg.PreAuthMiddleware != nil {
+			chain = cfg.PreAuthMiddleware(chain)
+		}
+		return chain
 	}
-	innerConsoleRead := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleExecutionReadHandler))
-	if cfg.PostAuthMiddleware != nil {
-		innerConsoleRead = cfg.PostAuthMiddleware(innerConsoleRead)
+
+	if cfg.ConsoleExecutionReadHandler != nil {
+		liveInner := cfg.ConsoleExecutionReadHandler
+		mux.Handle("GET /api/v1/console/executions", consoleChain(liveInner))
+		mux.Handle("GET /api/v1/console/executions/{executionID}", consoleChain(liveInner))
+		mux.Handle("GET /api/v1/console/executions/{executionID}/verification", consoleChain(liveInner))
 	}
-	consoleReadChain := cfg.AuthMiddleware(innerConsoleRead)
-	if cfg.PreAuthMiddleware != nil {
-		consoleReadChain = cfg.PreAuthMiddleware(consoleReadChain)
+	if cfg.ConsoleExecutionHistoryHandler != nil {
+		historyInner := cfg.ConsoleExecutionHistoryHandler
+		mux.Handle("GET /api/v1/console/execution-history", consoleChain(historyInner))
+		mux.Handle("GET /api/v1/console/execution-history/{executionID}", consoleChain(historyInner))
 	}
-	mux.Handle("GET /api/v1/console/executions", consoleReadChain)
-	mux.Handle("GET /api/v1/console/executions/{executionID}", consoleReadChain)
-	mux.Handle("GET /api/v1/console/executions/{executionID}/verification", consoleReadChain)
 }
 
 // maxBodyMiddleware limits request body size to prevent resource exhaustion.

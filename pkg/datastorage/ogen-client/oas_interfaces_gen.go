@@ -21,6 +21,10 @@ type GetRemediationHistoryContextRes interface {
 	getRemediationHistoryContextRes()
 }
 
+type ListExecutionHistoryRes interface {
+	listExecutionHistoryRes()
+}
+
 type PlaceLegalHoldRes interface {
 	placeLegalHoldRes()
 }

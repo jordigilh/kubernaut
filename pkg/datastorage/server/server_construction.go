@@ -129,6 +129,7 @@ func connectServerRedis(deps ServerDeps, appCfg *config.Config, logger logr.Logg
 	redisOpts := &redis.Options{
 		Addr:     deps.RedisAddr,
 		Password: deps.RedisPassword, // ADR-030: Password from mounted secret
+		DB:       deps.RedisDB,       // C7 round 4 (#4915496495): 0 in production; test harnesses isolate their DLQ stream
 	}
 	if appCfg.Redis.TLS.Enabled {
 		redisTLS, err := appCfg.Redis.TLS.BuildTLSConfig()

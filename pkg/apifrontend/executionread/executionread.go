@@ -142,16 +142,19 @@ type Authorizer interface {
 // effectiveness source is deliberately OPTIONAL: a nil DS client is the
 // valid nil-DS deployment — the verification read stays success with the
 // K8s-recorded states and an explicit missing_fields marker (only a
-// RUNTIME DS failure degrades the read to partial).
+// RUNTIME DS failure degrades the read to partial). The execution-history
+// source backs the #2833 reconstruction reads: nil is valid construction
+// (route registered, every history read fails closed unavailable).
 type Dependencies struct {
-	Executions    ExecutionSource
-	Cases         CaseSource
-	Assessments   AssessmentSource
-	Effectiveness EffectivenessSource
-	Authorizer    Authorizer
-	Auditor       audit.Emitter
-	Logger        logr.Logger
-	Namespace     string
+	Executions       ExecutionSource
+	Cases            CaseSource
+	Assessments      AssessmentSource
+	Effectiveness    EffectivenessSource
+	ExecutionHistory ExecutionHistorySource
+	Authorizer       Authorizer
+	Auditor          audit.Emitter
+	Logger           logr.Logger
+	Namespace        string
 	// OperationTimeout bounds one backend read. Zero selects
 	// DefaultOperationTimeout (workflowread/policyread pattern).
 	OperationTimeout time.Duration

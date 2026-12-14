@@ -1092,6 +1092,226 @@ func (s *Server) handleGetRemediationHistoryContextRequest(args [0]string, argsE
 	}
 }
 
+// handleListExecutionHistoryRequest handles listExecutionHistory operation.
+//
+// Returns sanitized execution-history projection rows reconstructed
+// SOLELY from audit events (unified audit_events table, ADR-034). No live
+// CR state is consulted: deleted WorkflowExecutions appear as long as
+// their audit events survive within the window.
+// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
+// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
+// input validation)
+// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
+// **Query modes**:
+// - **exact-identity**: pass `correlationId` to reconstruct every
+// execution row for one remediation lifecycle (the CC7.2 reconstruction
+// join key). No window is applied in this mode (`window.applied` is
+// false).
+// - **windowed LIST**: omit `correlationId` to list execution rows whose
+// events fall within the effective window (the tier 2 window, which
+// must be greater than the tier 1 window — mirroring the context
+// route's two-tier parameter contract).
+// **Per-row honesty markers** (ratified per-dimension-marker policy):
+// every row carries `source: "audit-reconstruction"`, `observed_at`
+// (time of reconstruction), and a `missing_fields` array listing each
+// dimension that could not be reconstructed from the events present.
+// Absent-by-design dimensions are marked, never fabricated with zero
+// values: `current_spec_hash` always reports "requires live assessment"
+// and `signal_target` is always marked "no audit event carries it" —
+// no recorded event type supplies that dimension today. Rows also mark
+// audit events that were present in the trail but failed strict payload
+// decoding (dimension = the event type): such a row is never `complete`.
+// A contradictory event chain (e.g. both workflow.completed and
+// workflow.failed present) fails the row closed with an explicit
+// per-row `error` state instead of a best-effort row.
+// **Effectiveness score**: NOT computed by this route. The rows carry
+// the RECORDED per-component assessed/score pairs (health/alert/
+// metrics) as recorded evidence observations only — this operation
+// does not provide and must not be read as a row-qualified
+// effectiveness score for a reconstructed execution.
+// **Window honesty (AU-11)**: the response echoes the window bounds
+// actually served and never implies a total row count. Rows are returned
+// newest-first; `next_cursor` is present when more rows exist. When the
+// audit-event query reached its retrieval cap, `window.events_truncated`
+// is `true` — the page was built from the NEWEST retained events and
+// must not be read as the complete in-window population.
+// **Authentication**: Protected by the Data Storage OAuth-proxy in
+// production/E2E: a Bearer token is required (401 without it) and the
+// authenticated principal must hold the `get` verb on
+// `services/data-storage-service` (403 otherwise) — the same
+// requirement the audit-write routes document. Integration tests use
+// mock Bearer tokens.
+//
+// GET /api/v1/remediation-history/executions
+func (s *Server) handleListExecutionHistoryRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {
+	statusWriter := &codeRecorder{ResponseWriter: w}
+	w = statusWriter
+	otelAttrs := []attribute.KeyValue{
+		otelogen.OperationID("listExecutionHistory"),
+		semconv.HTTPRequestMethodKey.String("GET"),
+		semconv.HTTPRouteKey.String("/api/v1/remediation-history/executions"),
+	}
+	// Add attributes from config.
+	otelAttrs = append(otelAttrs, s.cfg.Attributes...)
+
+	// Start a span for this request.
+	ctx, span := s.cfg.Tracer.Start(r.Context(), ListExecutionHistoryOperation,
+		trace.WithAttributes(otelAttrs...),
+		serverSpanKind,
+	)
+	defer span.End()
+
+	// Add Labeler to context.
+	labeler := &Labeler{attrs: otelAttrs}
+	ctx = contextWithLabeler(ctx, labeler)
+
+	// Run stopwatch.
+	startTime := time.Now()
+	defer func() {
+		elapsedDuration := time.Since(startTime)
+
+		attrSet := labeler.AttributeSet()
+		attrs := attrSet.ToSlice()
+		code := statusWriter.status
+		if code != 0 {
+			codeAttr := semconv.HTTPResponseStatusCode(code)
+			attrs = append(attrs, codeAttr)
+			span.SetAttributes(codeAttr)
+		}
+		attrOpt := metric.WithAttributes(attrs...)
+
+		// Increment request counter.
+		s.requests.Add(ctx, 1, attrOpt)
+
+		// Use floating point division here for higher precision (instead of Millisecond method).
+		s.duration.Record(ctx, float64(elapsedDuration)/float64(time.Millisecond), attrOpt)
+	}()
+
+	var (
+		recordError = func(stage string, err error) {
+			span.RecordError(err)
+
+			// https://opentelemetry.io/docs/specs/semconv/http/http-spans/#status
+			// Span Status MUST be left unset if HTTP status code was in the 1xx, 2xx or 3xx ranges,
+			// unless there was another error (e.g., network error receiving the response body; or 3xx codes with
+			// max redirects exceeded), in which case status MUST be set to Error.
+			code := statusWriter.status
+			if code < 100 || code >= 500 {
+				span.SetStatus(codes.Error, stage)
+			}
+
+			attrSet := labeler.AttributeSet()
+			attrs := attrSet.ToSlice()
+			if code != 0 {
+				attrs = append(attrs, semconv.HTTPResponseStatusCode(code))
+			}
+
+			s.errors.Add(ctx, 1, metric.WithAttributes(attrs...))
+		}
+		err          error
+		opErrContext = ogenerrors.OperationContext{
+			Name: ListExecutionHistoryOperation,
+			ID:   "listExecutionHistory",
+		}
+	)
+	params, err := decodeListExecutionHistoryParams(args, argsEscaped, r)
+	if err != nil {
+		err = &ogenerrors.DecodeParamsError{
+			OperationContext: opErrContext,
+			Err:              err,
+		}
+		defer recordError("DecodeParams", err)
+		s.cfg.ErrorHandler(ctx, w, r, err)
+		return
+	}
+
+	var rawBody []byte
+
+	var response ListExecutionHistoryRes
+	if m := s.cfg.Middleware; m != nil {
+		mreq := middleware.Request{
+			Context:          ctx,
+			OperationName:    ListExecutionHistoryOperation,
+			OperationSummary: "List audit-reconstructed WorkflowExecution history projections",
+			OperationID:      "listExecutionHistory",
+			Body:             nil,
+			RawBody:          rawBody,
+			Params: middleware.Parameters{
+				{
+					Name: "correlationId",
+					In:   "query",
+				}: params.CorrelationId,
+				{
+					Name: "tier1Window",
+					In:   "query",
+				}: params.Tier1Window,
+				{
+					Name: "tier2Window",
+					In:   "query",
+				}: params.Tier2Window,
+				{
+					Name: "clusterId",
+					In:   "query",
+				}: params.ClusterId,
+				{
+					Name: "limit",
+					In:   "query",
+				}: params.Limit,
+				{
+					Name: "cursor",
+					In:   "query",
+				}: params.Cursor,
+			},
+			Raw: r,
+		}
+
+		type (
+			Request  = struct{}
+			Params   = ListExecutionHistoryParams
+			Response = ListExecutionHistoryRes
+		)
+		response, err = middleware.HookMiddleware[
+			Request,
+			Params,
+			Response,
+		](
+			m,
+			mreq,
+			unpackListExecutionHistoryParams,
+			func(ctx context.Context, request Request, params Params) (response Response, err error) {
+				response, err = s.h.ListExecutionHistory(ctx, params)
+				return response, err
+			},
+		)
+	} else {
+		response, err = s.h.ListExecutionHistory(ctx, params)
+	}
+	if err != nil {
+		if errRes, ok := errors.Into[*RFC7807ProblemStatusCode](err); ok {
+			if err := encodeErrorResponse(errRes, w, span); err != nil {
+				defer recordError("Internal", err)
+			}
+			return
+		}
+		if errors.Is(err, ht.ErrNotImplemented) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+			return
+		}
+		if err := encodeErrorResponse(s.h.NewError(ctx, err), w, span); err != nil {
+			defer recordError("Internal", err)
+		}
+		return
+	}
+
+	if err := encodeListExecutionHistoryResponse(response, w, span); err != nil {
+		defer recordError("EncodeResponse", err)
+		if !errors.Is(err, ht.ErrInternalServerErrorResponse) {
+			s.cfg.ErrorHandler(ctx, w, r, err)
+		}
+		return
+	}
+}
+
 // handleListLegalHoldsRequest handles listLegalHolds operation.
 //
 // Returns a list of all active legal holds across all audit events.

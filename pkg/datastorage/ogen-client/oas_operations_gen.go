@@ -12,6 +12,7 @@ const (
 	ExportAuditEventsOperation             OperationName = "ExportAuditEvents"
 	GetEffectivenessScoreOperation         OperationName = "GetEffectivenessScore"
 	GetRemediationHistoryContextOperation  OperationName = "GetRemediationHistoryContext"
+	ListExecutionHistoryOperation          OperationName = "ListExecutionHistory"
 	ListLegalHoldsOperation                OperationName = "ListLegalHolds"
 	PlaceLegalHoldOperation                OperationName = "PlaceLegalHold"
 	QueryAuditEventsOperation              OperationName = "QueryAuditEvents"

@@ -465,8 +465,13 @@ func (s *Server) parseQueryFilters(r *http.Request) (*queryFilters, error) {
 		severity:      query.Get("severity"),
 		detailKey:     query.Get("detail_key"),   // Issue #1199
 		detailValue:   query.Get("detail_value"), // Issue #1199
-		limit:         100,                       // Default limit
-		offset:        0,                         // Default offset
+		// CR-D7 (#2837): the middleware no longer lets kin-openapi inject
+		// schema defaults into the query, so the handler carries the
+		// published contract's own default (spec: limit default 50). The
+		// previous 100 was never observable on the wire — kin's injection
+		// overrode it with 50 before the handler parsed.
+		limit:  50, // Default limit (the OpenAPI contract's limit default)
+		offset: 0,  // Default offset
 	}
 
 	// Issue #1199: detail_key and detail_value must be paired

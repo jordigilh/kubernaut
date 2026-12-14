@@ -140,6 +140,11 @@ func errorDetails(e *Event) ogenclient.ErrorDetails {
 	return converted
 }
 
+// registry/lookup-table pattern (DD-AUDIT-008): the typed-payload registry
+// below and the builder registry (eventDataBuilders) are deliberately
+// parallel maps over the same event-type set — two views of one registry,
+// not duplicated logic.
+//nolint:dupl // parallel registry maps over the same EventType set (DD-AUDIT-008)
 var typedPayloadEvents = map[EventType]bool{
 	EventAuthSuccess:                         true,
 	EventAuthFailure:                         true,
@@ -188,6 +193,8 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleExecutionListRead:            true,
 	EventConsoleExecutionGetRead:             true,
 	EventConsoleExecutionVerificationRead:    true,
+	EventConsoleExecutionHistoryListRead:     true,
+	EventConsoleExecutionHistoryGetRead:      true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -264,6 +271,13 @@ func isConsoleReadFailure(e *Event) bool {
 		// states -- the same honest-degradation precedent as #2749/#2757,
 		// not a failed read.
 		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
+	case EventConsoleExecutionHistoryListRead, EventConsoleExecutionHistoryGetRead:
+		// #2833 Milestone C: a partial reconstruction read (at least one
+		// recordable dimension missing from the audit events, or a
+		// degraded-optional DS effectiveness enrichment) still served the
+		// reconstructed states -- the same honest-degradation precedent as
+		// #2749/#2757/#2766, not a failed read.
+		return state != consoleReadSuccessState && state != consoleReadEmptyState && state != consoleReadPartialState
 	default:
 		return false
 	}
@@ -320,6 +334,8 @@ var actionMap = map[EventType]string{
 	EventConsoleExecutionListRead:            "read",
 	EventConsoleExecutionGetRead:             "read",
 	EventConsoleExecutionVerificationRead:    "read",
+	EventConsoleExecutionHistoryListRead:     "read",
+	EventConsoleExecutionHistoryGetRead:      "read",
 }
 
 func eventAction(t EventType) string {
@@ -335,6 +351,7 @@ func eventAction(t EventType) string {
 // same already-approved pattern to this package's own (distinct) dispatcher.
 type eventDataBuilder func(e *Event) ogenclient.AuditEventRequestEventData
 
+//nolint:dupl // parallel registry maps over the same EventType set (DD-AUDIT-008)
 var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventAuthSuccess:                         buildAuthSuccessPayload,
 	EventAuthFailure:                         buildAuthFailurePayload,
@@ -383,6 +400,8 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleExecutionListRead:            buildConsoleExecutionListReadPayload,
 	EventConsoleExecutionGetRead:             buildConsoleExecutionGetReadPayload,
 	EventConsoleExecutionVerificationRead:    buildConsoleExecutionVerificationReadPayload,
+	EventConsoleExecutionHistoryListRead:     buildConsoleExecutionHistoryListReadPayload,
+	EventConsoleExecutionHistoryGetRead:      buildConsoleExecutionHistoryGetReadPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -764,6 +783,35 @@ func buildConsoleExecutionVerificationReadPayload(e *Event) ogenclient.AuditEven
 			EventType:           ogenclient.ApifrontendConsoleExecutionVerificationReadPayloadEventTypeApifrontendConsoleExecutionVerificationRead,
 			ClusterID:           optionalConsoleClusterID(e),
 			ResultState:         ogenclient.ApifrontendConsoleExecutionVerificationReadPayloadResultState(consoleResultState(e)),
+			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
+			RequestID:           ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+// buildConsoleExecutionHistoryListReadPayload records the #2833
+// audit-reconstructed history LIST read. The clusterId request filter --
+// when supplied -- is the cluster identity of the read; an unfiltered
+// windowed read is dimension-less and records null (the emitRead boundary
+// writes detail key "cluster_id" only for a filtered read).
+func buildConsoleExecutionHistoryListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleExecutionHistoryListReadPayload{
+			EventType:         ogenclient.ApifrontendConsoleExecutionHistoryListReadPayloadEventTypeApifrontendConsoleExecutionHistoryListRead,
+			ClusterID:         optionalConsoleClusterID(e),
+			ResultState:       ogenclient.ApifrontendConsoleExecutionHistoryListReadPayloadResultState(consoleResultState(e)),
+			FilterFingerprint: optionalOpaqueFingerprint(detailStr(e.Detail, "filter_fingerprint")),
+			RequestID:         ogenclient.NewOptString(e.RequestID),
+		},
+	)
+}
+
+func buildConsoleExecutionHistoryGetReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	return ogenclient.NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData(
+		ogenclient.ApifrontendConsoleExecutionHistoryGetReadPayload{
+			EventType:           ogenclient.ApifrontendConsoleExecutionHistoryGetReadPayloadEventTypeApifrontendConsoleExecutionHistoryGetRead,
+			ClusterID:           optionalConsoleClusterID(e),
+			ResultState:         ogenclient.ApifrontendConsoleExecutionHistoryGetReadPayloadResultState(consoleResultState(e)),
 			ResourceFingerprint: opaqueFingerprint(detailStr(e.Detail, "resource_fingerprint")),
 			RequestID:           ogenclient.NewOptString(e.RequestID),
 		},
