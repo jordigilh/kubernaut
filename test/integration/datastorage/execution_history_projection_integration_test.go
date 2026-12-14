@@ -46,6 +46,7 @@ limitations under the License.
 //	IT-DS-2842-020 keyed mode composes the clusterId fleet scope and the correlation composition; the row-qualified score rides the wire (#2842)
 //	IT-DS-2842-030 a malformed executionId fails closed 400 problem+json before any query (#2842, SI-10)
 //	IT-DS-2842-040 each fleet cluster's row carries its OWN cluster-qualified effectiveness score (#2842, CC7.2/AC-4)
+//	IT-DS-2842-050 a keyed read pages across same-name rows with bounds-less cursors and window.applied=false (#2842, AU-11)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -414,6 +415,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 		// seedEMOnlyChain writes lifecycle evidence with NO WorkflowExecution
 		// events — the honest marker-row shape (zero recorded execution time).
+		// The completion reason uses real CRD vocabulary
+		// (AssessmentReasonExpired, effectivenessassessment_types.go:78) —
+		// #2842 surfaces it verbatim as Effectiveness.AssessmentStatus on
+		// single-identity marker rows, so the fixture must be
+		// producer-shaped (review round 2, B1).
 		seedEMOnlyChain := func(lc seedLifecycle, ts time.Time) {
 			GinkgoHelper()
 			insertExecutionEvent("effectiveness.assessment.completed", "effectiveness", lc.correlationID, lc.namespace, lc.clusterID,
@@ -422,7 +428,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"correlation_id": lc.correlationID,
 					"namespace":      lc.namespace,
 					"component":      "completed",
-					"reason":         "cancelled",
+					"reason":         "Expired",
 				}, ts)
 		}
 
@@ -1313,6 +1319,52 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(scores["cluster-a"]).To(BeNumerically("~", 0.9, 1e-9))
 			Expect(scores["cluster-b"]).To(BeNumerically("~", 0.1, 1e-9),
 				"the cluster-b row must reflect cluster-b's OWN evidence — a cluster-a score must never leak in")
+		})
+
+		It("IT-DS-2842-050 [BR-AUDIT-005, AU-11, review-2842-B3]: a keyed read pages across same-name rows without bounds on the cursor and window.applied=false on every page", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// Three correlations each carrying a same-name execution: the
+			// keyed read must page them newest-first with the standard
+			// opaque cursor, minted WITHOUT window bounds (keyed mode is
+			// unbounded), and never imply a total.
+			seededCorrelations := make([]string, 0, 3)
+			for i := 0; i < 3; i++ {
+				lc := newLifecycle()
+				seededCorrelations = append(seededCorrelations, lc.correlationID)
+				seedFullChain(lc, "wfe-2842-paged", now.Add(-time.Duration(10-i)*time.Minute))
+			}
+
+			path := "/api/v1/remediation-history/executions?executionId=wfe-2842-paged&limit=2"
+			resp := authedGet(path)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var first ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&first)).To(Succeed())
+			Expect(first.Rows).To(HaveLen(2))
+			Expect(first.Window.Applied).To(BeFalse(), "keyed mode claims no window on page 1 (AU-11)")
+			Expect(first.NextCursor.Set).To(BeTrue(), "more same-name rows exist — a continuation is minted")
+
+			resp2 := authedGet(path + "&cursor=" + first.NextCursor.Value)
+			defer resp2.Body.Close()
+			Expect(resp2.StatusCode).To(Equal(http.StatusOK))
+			var second ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp2.Body).Decode(&second)).To(Succeed())
+			Expect(second.Rows).To(HaveLen(1), "the third same-name row serves on the continuation page")
+			Expect(second.Window.Applied).To(BeFalse())
+			Expect(second.NextCursor.Set).To(BeFalse(), "no more rows — no continuation")
+
+			By("The served population is exactly the named execution across the seeded correlations, newest-first")
+			served := append(append([]ogenclient.ExecutionHistoryProjection{}, first.Rows...), second.Rows...)
+			Expect(served).To(HaveLen(3))
+			correlations := make([]string, 0, 3)
+			for _, row := range served {
+				Expect(row.ExecutionName.Value).To(Equal("wfe-2842-paged"))
+				correlations = append(correlations, row.CorrelationID)
+			}
+			Expect(correlations).To(ConsistOf(seededCorrelations))
+			Expect(correlations[0]).ToNot(Equal(correlations[len(correlations)-1]), "newest-first across distinct correlations")
 		})
 
 		It("IT-DS-2842-030 [BR-AUDIT-005, SI-10]: a malformed executionId fails closed 400 problem+json before any query", func() {

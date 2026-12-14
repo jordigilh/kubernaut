@@ -238,7 +238,12 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 
 // keyedMode reports whether the request selects an identity mode (correlation
 // or execution-name keyed, #2842): unbounded, window.applied=false, and
-// minted cursors carry no window bounds.
+// minted cursors carry no window bounds. A windowed-mode cursor (carrying
+// first-page bounds) replayed against a keyed request is accepted with its
+// bounds ignored — the pre-existing correlation-mode precedent (rows are
+// globally sort-key ordered, so pagination stays consistent); the inverse
+// (bounds-less keyed cursor into windowed mode) is rejected 400 by
+// resolveHistoryBounds.
 func (r executionHistoryRequest) keyedMode() bool {
 	return r.correlationID != "" || r.executionID != ""
 }
