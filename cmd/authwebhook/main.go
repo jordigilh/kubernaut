@@ -170,6 +170,25 @@ func wireAuthWebhookAuditStore(ctx context.Context, cfg *awconfig.Config) audit.
 		MaxRetries:    cfg.DataStorage.Buffer.MaxRetries,
 	}
 
+	// Issue #2844 (adversarial review finding 4): the admission backpressure
+	// bound must never outlive the apiserver's admission-webhook deadline
+	// (config/webhook/manifests.yaml, timeoutSeconds: 10) that wraps every
+	// StoreAudit call in the admission handlers. The default (5s) holds with
+	// 2x headroom; fail fast at construction if a future configurable knob
+	// breaks that, instead of silently converting buffer-full admissions
+	// into webhook timeouts (#2769 wedge precedent).
+	effectiveAdmissionWait := auditConfig.AdmissionWaitLimit
+	if effectiveAdmissionWait <= 0 {
+		effectiveAdmissionWait = audit.DefaultAdmissionWaitLimit
+	}
+	if effectiveAdmissionWait >= audit.AdmissionWebhookDeadline {
+		setupLog.Error(nil, "audit admission wait limit would exceed the admission webhook deadline",
+			"admission_wait_limit", effectiveAdmissionWait,
+			"webhook_deadline", audit.AdmissionWebhookDeadline,
+		)
+		os.Exit(1)
+	}
+
 	auditStore, err := audit.NewBufferedStore( //nolint:contextcheck // background audit writer goroutine is fire-and-forget by design; not tied to any single request
 		dsClient,
 		auditConfig,

@@ -25,7 +25,7 @@ import (
 // - Efficient batching and retry logic
 // - Admission durability (issue #2844): an open store never silently drops an
 //   event — a full buffer blocks up to the configured admission bound before
-//   degrading to an observable rejection)
+//   degrading to an observable rejection
 //
 // Implementation: BufferedAuditStore (see NewBufferedStore)
 type AuditStore interface {
@@ -128,6 +128,11 @@ type BufferedAuditStore struct {
 	// callers wake instead of parking forever on a reply the exiting
 	// background writer will never send (issue #2844 §4).
 	closedCh chan struct{}
+	// writerDone is closed when the background writer goroutine exits. It
+	// gives Flush's closed-store wait a provable terminal state (issue #2844
+	// adversarial review finding 2): the writer either delivers the pending
+	// flush result before exiting, or this close proves it never will.
+	writerDone chan struct{}
 	//nolint:containedctx // store-scoped lifecycle context for the background retry/flush
 	// loop, not a request-scoped context — reviewed and accepted in
 	// GO-ANTIPATTERN-AUDIT-2026-07-01 §6 (context.Context Stored in Struct Fields).
@@ -185,6 +190,11 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 	}
 	// Issue #2844 AC1: apply the default admission-wait bound unless the
 	// caller configured one. Zero is the "unset" sentinel (see Config).
+	// Oversized values never reach here: Validate() rejects values above
+	// MaxAdmissionWaitLimit, so NewBufferedStore falls back to
+	// DefaultConfig() — the established convention for invalid config —
+	// and the authwebhook constructor fails fast on the webhook-deadline
+	// pin (round-2 review finding 3).
 	if config.AdmissionWaitLimit <= 0 {
 		config.AdmissionWaitLimit = DefaultAdmissionWaitLimit
 	}
@@ -200,6 +210,7 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 		metrics:   MetricsLabels{Service: serviceName},
 		done:      make(chan struct{}),
 		closedCh:  make(chan struct{}),
+		writerDone: make(chan struct{}),
 		ctx:       storeCtx,
 		ctxCancel: storeCancel,
 	}
@@ -356,11 +367,6 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 	}
 }
 
-// flushCloseGracePeriod is how long a Flush woken by store closure waits for
-// an in-flight flush result before reporting the closed-store error (issue
-// #2844 adversarial review finding 5).
-const flushCloseGracePeriod = 500 * time.Millisecond
-
 // Close flushes remaining events and stops the background worker.
 //
 // This method blocks until all buffered events are written or the max timeout is reached.
@@ -398,49 +404,68 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 		return fmt.Errorf("flush cancelled: %w", ctx.Err())
 	}
 
-	// Wait for flush to complete
+	return s.waitFlushResult(done, ctx)
+}
+
+// waitFlushResult waits for the background writer's flush result, preferring
+// an already-delivered result over ctx cancellation or store closure
+// (issue #2844 §4 spurious Flush error; adversarial review findings 2 & 7).
+//
+// A ctx cancelled after the write durably completed must not fabricate a
+// failure, and a store closed while the writer is still serving the flush
+// must not give up on an arbitrary timer: it waits for the writer to either
+// deliver the result or provably exit (writerDone).
+func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Context) error {
 	select {
 	case err := <-done:
-		if err != nil {
-			s.logger.Error(err, "❌ Flush failed")
-			return fmt.Errorf("flush failed: %w", err)
-		}
-		s.logger.V(2).Info("✅ Explicit flush completed")
-		return nil
+		return s.reportFlushResult(err, "")
 
 	case <-ctx.Done():
-		// Issue #2844 §4 (spurious Flush error): a cancelled context must
-		// not win the select after the write already completed. Prefer a
-		// ready flush result over cancellation before reporting an error.
-		select {
-		case err := <-done:
-			if err != nil {
-				s.logger.Error(err, "❌ Flush failed")
-				return fmt.Errorf("flush failed: %w", err)
-			}
-			s.logger.V(2).Info("✅ Explicit flush completed (context cancelled after completion)")
-			return nil
-		default:
+		// Prefer an already-delivered result: a cancelled context must not
+		// win over a durable write that already completed.
+		if err, ok := readyFlushResult(done); ok {
+			return s.reportFlushResult(err, " (context cancelled after completion)")
 		}
 		return fmt.Errorf("flush timeout: %w", ctx.Err())
 
 	case <-s.closedCh:
-		// Issue #2844 §4 (Flush-vs-Close race): Close() closed the store
-		// while this flush was pending. The writer may be concurrently
-		// serving this very flush (and about to deliver success), so give
-		// it a brief grace window before reporting the closed-store error —
-		// a completed durable write must not be reported as a failure
-		// (adversarial review finding 5).
+		// Store closed mid-flush: the writer may still be serving this very
+		// flush. Wait for a provable terminal state — the delivered result,
+		// or the writer's exit — never an arbitrary grace window.
 		select {
 		case err := <-done:
-			if err != nil {
-				return fmt.Errorf("flush failed: %w", err)
+			return s.reportFlushResult(err, " (store closed after completion)")
+		case <-s.writerDone:
+			// The writer sends done before exiting, so re-check once more in
+			// case both became ready simultaneously.
+			if err, ok := readyFlushResult(done); ok {
+				return s.reportFlushResult(err, " (store closed after completion)")
 			}
-			return nil
-		case <-time.After(flushCloseGracePeriod):
+			return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 		}
-		return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 	}
+}
+
+// readyFlushResult returns the flush result if one has already been
+// delivered, without blocking (issue #2844 §4 prefer-done semantics).
+func readyFlushResult(done chan error) (error, bool) {
+	select {
+	case err := <-done:
+		return err, true
+	default:
+		return nil, false
+	}
+}
+
+// reportFlushResult logs and wraps a delivered flush result. suffix annotates
+// the success log when the result arrived despite cancellation/closure.
+func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
+	if err != nil {
+		s.logger.Error(err, "❌ Flush failed")
+		return fmt.Errorf("flush failed: %w", err)
+	}
+	s.logger.V(2).Info("✅ Explicit flush completed" + suffix)
+	return nil
 }
 
 func (s *BufferedAuditStore) Close() error {
@@ -536,6 +561,12 @@ const maxDataStorageAuditBatchSize = 500
 
 func (s *BufferedAuditStore) backgroundWriter() {
 	defer s.wg.Done()
+	// Issue #2844 (adversarial review finding 2): closing writerDone lets a
+	// Flush woken by store closure wait for a provable terminal state — the
+	// writer either delivers the pending flush result (send to done happens
+	// before this close) or has exited for good — instead of an arbitrary
+	// grace timer that can fabricate a failure for a durable write.
+	defer close(s.writerDone)
 
 	ticker := time.NewTicker(s.config.FlushInterval)
 	defer ticker.Stop()
@@ -581,9 +612,10 @@ func (s *BufferedAuditStore) handleShutdown(state *auditWriterLoopState) {
 		}
 		if err != nil {
 			s.logger.Error(err, "Shutdown audit flush failed; events remain unacknowledged")
+		} else {
+			s.logger.Info("✅ Shutdown flush completed",
+				"flushed_count", written)
 		}
-		s.logger.Info("✅ Shutdown flush completed",
-			"flushed_count", written)
 	}
 	s.logger.Info("🛑 Audit background writer stopped",
 		"total_runtime", time.Since(state.startTime),
@@ -883,7 +915,10 @@ func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventR
 //
 // Returns the number of events consumed from the head of the chunk (written
 // or quarantined) and the first retryable error encountered, if any.
-// Recursion depth is bounded by log2(maxDataStorageAuditBatchSize) ≈ 9.
+// Recursion depth is bounded by log2(maxDataStorageAuditBatchSize) ≈ 9, and
+// the worst-case probe count by 2N-1 ≈ 999 single-attempt probes per
+// 500-event chunk (each rejected subset is probed exactly once — never
+// retried).
 func (s *BufferedAuditStore) writeChunkQuarantineAware(chunk []*ogenclient.AuditEventRequest) (int, error) {
 	err := s.writeBatchChunkWithRetry(chunk)
 	if err == nil {
@@ -935,70 +970,28 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 		cancel()
 
 		if err != nil {
-			// #1056: Distinguish auth errors from data errors for observability
-			if IsAuthError(err) {
-				s.logger.Error(err, "Auth error writing audit batch (token expired or insufficient permissions, will retry)",
-					"attempt", attempt,
-					"max_retries", s.config.MaxRetries,
+			// Issue #2844 round-2 review finding 1: a 409 conflict from the
+			// batch endpoint means events with these deterministic IDs are
+			// ALREADY durably persisted (DataStorage server-side DLQ or a
+			// prior partially-acknowledged write). Per DD-AUDIT-010
+			// idempotency semantics this is a success-equivalent outcome:
+			// count the chunk as written, never retry it, and never
+			// quarantine events that are already in the unified audit
+			// table (SOC2 CC7.2 / FedRAMP AU-3: a false "poison" signal
+			// would corrupt forensic evidence and evict real evidence
+			// from the bounded quarantine).
+			if IsIdempotentConflict(err) {
+				atomic.AddInt64(&s.writtenCount, int64(len(batch)))
+				s.logger.Info("Audit batch already persisted (idempotent conflict); counted as written",
 					"batch_size", len(batch),
 				)
-			} else {
-				s.logger.Error(err, "Failed to write audit batch",
-					"attempt", attempt,
-					"batch_size", len(batch),
-				)
+				return nil
 			}
 
-			// GAP-10/GAP-11/#1056: Check if error is retryable
-			// 401/403 auth errors ARE retryable (token refresh will fix)
-			// 5xx and network errors ARE retryable
-			// Other 4xx errors (400, 422) are NOT retryable (invalid request data)
-			if !IsRetryable(err) {
-				// Issue #2844 AC2: surface the non-retryable rejection to
-				// the caller so it can isolate the poison events via
-				// bisection (writeChunkQuarantineAware) instead of
-				// retaining the batch forever at the head of the lane.
-				// Quarantine is NOT counted in failedBatchCount: it is a
-				// processed, observable outcome (logged + metric + forensic
-				// retention), not an unacknowledged retained batch — Close
-				// must only error on genuine loss.
-				s.logger.Error(nil, "Audit batch rejected by DataStorage due to non-retryable client error",
-					"batch_size", len(batch),
-					"is_4xx_error", Is4xxError(err),
-				)
-				return &nonRetryableRejectionError{cause: err}
+			if handledErr, retry := s.handleWriteAttemptError(err, attempt, len(batch)); !retry {
+				return handledErr
 			}
-
-			if attempt < s.config.MaxRetries {
-				delay := writeBatchWithRetryBackoff.Calculate(int32(attempt))
-				// Context-aware sleep: abort retry if store is shutting down
-				select {
-				case <-time.After(delay):
-				case <-s.ctx.Done():
-					// Shutdown requested, drop remaining retries
-					s.logger.Info("Shutdown during retry backoff; audit batch remains unacknowledged",
-						"batch_size", len(batch),
-						"attempt", attempt,
-					)
-					atomic.AddInt64(&s.failedBatchCount, 1)
-					return fmt.Errorf("audit batch retry cancelled: %w", s.ctx.Err())
-				}
-				continue
-			}
-
-			// Final failure after max retries
-			atomic.AddInt64(&s.failedBatchCount, 1)
-
-			// DD-AUDIT-002 V3.0: Transport failures indicate infrastructure problem
-			// Server-side DLQ (in DataStorage) handles persistence failures
-			// Client-side audit loss is acceptable for transport failures (fix infrastructure)
-			s.logger.Error(err, "Audit batch retained in memory after max retries (infrastructure unavailable)",
-				"batch_size", len(batch),
-				"max_retries", s.config.MaxRetries,
-				"error_type", "transport_failure",
-				"mitigation", "Fix DataStorage connectivity - ensure service is running and reachable",
-			)
-			return fmt.Errorf("audit batch write failed after %d attempts: %w", s.config.MaxRetries, err)
+			continue
 		}
 
 		// Success
@@ -1021,4 +1014,86 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 		return nil
 	}
 	return fmt.Errorf("audit batch write exhausted retries")
+}
+
+// handleWriteAttemptError classifies a failed write attempt and, for
+// retryable errors, sleeps the context-aware backoff. It returns the
+// terminal error (if any) and whether the caller should retry the attempt.
+func (s *BufferedAuditStore) handleWriteAttemptError(err error, attempt, batchSize int) (error, bool) {
+	// #1056: Distinguish auth errors from data errors for observability
+	if IsAuthError(err) {
+		s.logger.Error(err, "Auth error writing audit batch (token expired or insufficient permissions, will retry)",
+			"attempt", attempt,
+			"max_retries", s.config.MaxRetries,
+			"batch_size", batchSize,
+		)
+	} else {
+		s.logger.Error(err, "Failed to write audit batch",
+			"attempt", attempt,
+			"batch_size", batchSize,
+		)
+	}
+
+	// GAP-10/GAP-11/#1056: Check if error is retryable
+	// 401/403 auth errors ARE retryable (token refresh will fix)
+	// 5xx and network errors ARE retryable
+	// Other 4xx errors (400, 422) are NOT retryable (invalid request data)
+	if !IsRetryable(err) {
+		// Issue #2844 AC2: surface the non-retryable rejection so the
+		// caller can isolate the poison events via bisection
+		// (writeChunkQuarantineAware) instead of retaining the batch
+		// forever at the head of the lane. Quarantine is NOT counted in
+		// failedBatchCount: it is a processed, observable outcome (logged
+		// + metric + forensic retention), not an unacknowledged retained
+		// batch — Close must only error on genuine loss.
+		//
+		// V(1): bisection probes the same poisoned batch up to 2N-1
+		// times; per-probe errors are diagnostics, not incidents — the
+		// per-event quarantine log in quarantineChunk carries the
+		// actionable signal (round-2 review finding 4).
+		s.logger.V(1).Info("Audit batch probe rejected by DataStorage due to non-retryable client error",
+			"batch_size", batchSize,
+			"is_4xx_error", Is4xxError(err),
+		)
+		return &nonRetryableRejectionError{cause: err}, false
+	}
+
+	if attempt < s.config.MaxRetries {
+		if cancelledErr := s.retryBackoffSleep(attempt, batchSize); cancelledErr != nil {
+			return cancelledErr, false
+		}
+		return nil, true
+	}
+
+	// Final failure after max retries
+	atomic.AddInt64(&s.failedBatchCount, 1)
+
+	// DD-AUDIT-002 V3.0: Transport failures indicate infrastructure problem
+	// Server-side DLQ (in DataStorage) handles persistence failures
+	// Client-side audit loss is acceptable for transport failures (fix infrastructure)
+	s.logger.Error(err, "Audit batch retained in memory after max retries (infrastructure unavailable)",
+		"batch_size", batchSize,
+		"max_retries", s.config.MaxRetries,
+		"error_type", "transport_failure",
+		"mitigation", "Fix DataStorage connectivity - ensure service is running and reachable",
+	)
+	return fmt.Errorf("audit batch write failed after %d attempts: %w", s.config.MaxRetries, err), false
+}
+
+// retryBackoffSleep waits the exponential backoff delay before the next
+// write attempt, aborting promptly when the store is shutting down.
+func (s *BufferedAuditStore) retryBackoffSleep(attempt, batchSize int) error {
+	delay := writeBatchWithRetryBackoff.Calculate(int32(attempt))
+	select {
+	case <-time.After(delay):
+		return nil
+	case <-s.ctx.Done():
+		// Shutdown requested, drop remaining retries
+		s.logger.Info("Shutdown during retry backoff; audit batch remains unacknowledged",
+			"batch_size", batchSize,
+			"attempt", attempt,
+		)
+		atomic.AddInt64(&s.failedBatchCount, 1)
+		return fmt.Errorf("audit batch retry cancelled: %w", s.ctx.Err())
+	}
 }

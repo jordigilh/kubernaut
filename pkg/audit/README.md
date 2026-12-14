@@ -33,18 +33,18 @@ This package provides a **shared library** for asynchronous buffered audit trace
 
 **All services MUST use this library** to ensure:
 - ✅ **Consistent behavior** across all services
-- ✅ **Non-blocking business logic** (audit failures don't block operations)
+- ✅ **Bounded-impact business logic** (audit failures degrade observably, never silently)
 - ✅ **Efficient batching and retry logic**
-- ✅ **Graceful degradation** (drop events if buffer full, don't crash)
+- ✅ **Admission durability** (issue #2844: bounded blocking admission — an open store never silently drops an event)
 - ✅ **Zero code duplication** (73% code reduction vs per-service implementation)
 
 ---
 
 ## 🎯 **Key Features**
 
-### **1. Non-Blocking Audit Writes**
+### **1. Bounded-Blocking Audit Admission (issue #2844)**
 - Audit events are buffered in memory and written asynchronously
-- Business logic never blocks waiting for audit writes
+- Business logic never blocks indefinitely: a full buffer blocks up to `AdmissionWaitLimit` (default 5s), then degrades to an observable rejection
 - If audit write fails, business logic continues (graceful degradation)
 
 ### **2. Automatic Batching**
@@ -58,7 +58,7 @@ This package provides a **shared library** for asynchronous buffered audit trace
 - Handles transient failures (network blips, database restarts)
 
 ### **4. Graceful Degradation**
-- If buffer is full, events are dropped (not queued indefinitely)
+- If buffer stays full beyond `AdmissionWaitLimit`, the event is rejected with an observable error (never queued indefinitely, never silently dropped)
 - Dropped events are logged and counted in metrics
 - Service continues operating normally
 
@@ -133,7 +133,7 @@ event.ResourceID = "fp-abc123"
 event.CorrelationID = "remediation-123"
 event.EventData = eventDataJSON
 
-// Store event (non-blocking)
+// Store event (bounded blocking admission, issue #2844)
 if err := auditStore.StoreAudit(ctx, event); err != nil {
     logger.Error("Failed to buffer audit event", "error", err)
 }
@@ -229,7 +229,7 @@ rate(audit_events_dropped_total[5m])
 
 ```go
 type AuditStore interface {
-    // StoreAudit adds an event to the buffer (non-blocking)
+    // StoreAudit adds an event to the buffer (bounded blocking admission, issue #2844)
     StoreAudit(ctx context.Context, event *AuditEvent) error
 
     // Close flushes remaining events and stops background worker
@@ -329,7 +329,7 @@ func (g *Gateway) handleSignal(ctx context.Context, signal *Signal) error {
         return err
     }
 
-    // Audit (non-blocking)
+    // Audit (bounded blocking admission, issue #2844)
     g.auditSignalReceived(ctx, signal, crd)
 
     return nil
@@ -365,7 +365,7 @@ func (g *Gateway) auditSignalReceived(ctx context.Context, signal *Signal, crd *
     event.Namespace = &signal.Namespace
     event.EventData = eventDataJSON
 
-    // Store event (non-blocking)
+    // Store event (bounded blocking admission, issue #2844)
     if err := g.auditStore.StoreAudit(ctx, event); err != nil {
         g.logger.Error("Failed to buffer audit event", "error", err)
     }

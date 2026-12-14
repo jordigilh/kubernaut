@@ -87,10 +87,14 @@ type Config struct {
 // against the webhook-deadline floor.
 const DefaultAdmissionWaitLimit = 5 * time.Second
 
-// minAdmissionWebhookHandlerDeadline is the apiserver-side deadline applied
-// to every admission webhook call whose handler directly calls StoreAudit
+// AdmissionWebhookDeadline is the apiserver-side deadline applied to every
+// admission webhook call whose handler directly calls StoreAudit
 // (config/webhook/manifests.yaml, timeoutSeconds: 10). Pin, not a knob.
-const minAdmissionWebhookHandlerDeadline = 10 * time.Second
+// It is exported so admission-path callers (cmd/authwebhook) can fail fast
+// at construction if a future configurable AdmissionWaitLimit would let a
+// buffer-full StoreAudit outlive the webhook deadline (adversarial review
+// finding 4).
+const AdmissionWebhookDeadline = 10 * time.Second
 
 // MaxAdmissionWaitLimit caps Config.AdmissionWaitLimit. A blocked StoreAudit
 // sender holds the store's buffer read-lock for the whole admission wait, so
@@ -262,17 +266,17 @@ func (c Config) Validate() error {
 		return fmt.Errorf("max_retries must be non-negative, got %d", c.MaxRetries)
 	}
 	// Issue #2844: backpressure knob validation. Zero means "use the
-	// default" (applied in NewBufferedStore); negative is a configuration
-	// error, and values above MaxAdmissionWaitLimit are rejected so a
-	// blocked sender can never delay Close()'s buffer-close step (and
-	// hence shutdown) by an arbitrary amount. One production profile uses
-	// a 500ms FlushInterval (kubernaut-agent), so this knob is
-	// deliberately independent of FlushInterval.
+	// default" (applied in NewBufferedStore); negative or values above
+	// MaxAdmissionWaitLimit are configuration errors — a blocked sender
+	// holding the buffer read-lock must never delay Close()'s
+	// channel-close (and hence shutdown) by an arbitrary amount. One
+	// production profile uses a 500ms FlushInterval (kubernaut-agent), so
+	// this knob is deliberately independent of FlushInterval.
 	if c.AdmissionWaitLimit < 0 {
 		return fmt.Errorf("admission_wait_limit must be non-negative, got %v", c.AdmissionWaitLimit)
 	}
 	if c.AdmissionWaitLimit > MaxAdmissionWaitLimit {
-		return fmt.Errorf("admission_wait_limit (%v) must be <= %v", c.AdmissionWaitLimit, MaxAdmissionWaitLimit)
+		return fmt.Errorf("admission_wait_limit (%v) must be <= MaxAdmissionWaitLimit (%v)", c.AdmissionWaitLimit, MaxAdmissionWaitLimit)
 	}
 	return nil
 }

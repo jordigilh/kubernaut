@@ -38,14 +38,16 @@ import (
 // This is a true integration test of the production write path: the real
 // OpenAPIClientAdapter (DD-API-001) over real HTTP against a DataStorage
 // stand-in that rejects writes with 503 for a bounded outage window and then
-// recovers. The outage window (2s) is shorter than the store's total retry
-// budget (MaxRetries=4 with ~1s+~2s+~4s backoff), so every event is
-// eventually durably written — no silent loss, no quarantine of retryable
-// failures (BR-AUDIT-005, ADR-032; SOC2 CC7.2, FedRAMP AU-2/AU-3/AU-9).
+// recovers.
 //
-// Deterministic per #2844 pre-review amendment 4: the outage window is fixed
-// relative to the retry budget, so the test does not depend on a live
-// DataStorage deployment or wall-clock scheduling luck.
+// Deterministic per #2844 pre-review amendment 4 (adversarial review finding
+// 3): the outage window (200ms) is pinned strictly inside the store's own
+// retry timing — shorter than the FIRST backoff gap (~1s, writeBatchWithRetry
+// backoff BasePeriod=1s) so the first retry lands after recovery, and far
+// under the total retry budget (MaxRetries=4 ⇒ ~1s+2s+4s). The spec therefore
+// completes in ~1.5s in the unit lane and does not depend on a live
+// DataStorage deployment or wall-clock scheduling luck beyond the store's
+// own backoff constants.
 var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-AUDIT-005)", func() {
 	var (
 		ctx        context.Context
@@ -57,7 +59,7 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		outageEnds = time.Now().Add(2 * time.Second)
+		outageEnds = time.Now().Add(200 * time.Millisecond)
 		rejected = 0
 		accepted = 0
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,8 +100,10 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 		store, err := audit.NewBufferedStore(client, audit.Config{
 			BufferSize:    100,
 			BatchSize:     50,
-			FlushInterval: 500 * time.Millisecond,
-			MaxRetries:    4, // retry budget (~1s+~2s+~4s backoff) exceeds the 2s outage window
+			FlushInterval: 100 * time.Millisecond,
+			// Retry budget (~1s+2s+4s backoff) far exceeds the 200ms outage
+			// window; the first retry (~1s) lands after recovery.
+			MaxRetries: 4,
 		}, "wfe-cancel-lane-test", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
 		defer func() { _ = store.Close() }()

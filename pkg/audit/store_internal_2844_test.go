@@ -18,6 +18,7 @@ package audit
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -99,24 +100,94 @@ var _ = Describe("drainBuffer vs closed buffer (Issue #2844)", func() {
 	})
 })
 
+var _ = Describe("waitFlushResult prefer-done semantics (Issue #2844 §4, adversarial review finding 7)", func() {
+	// UT-AU-2844-007 (spurious Flush error fix): a flush result already
+	// delivered by the writer must win over a ctx that was cancelled after
+	// the write durably completed. The both-ready race between done and
+	// ctx.Done is not deterministically reachable through the public Flush
+	// API, so the preference is pinned at the waitFlushResult seam.
+	//
+	// BR-AUDIT-005, ADR-032: WFE's storeMandatoryAudit re-emits on flush
+	// errors, so a fabricated error for a durable write would double-emit.
+	var store *BufferedAuditStore
+
+	newStore := func() {
+		iface, err := NewBufferedStore(nilDSClient{}, Config{
+			BufferSize:    10,
+			BatchSize:     10,
+			FlushInterval: 10 * time.Second,
+			MaxRetries:    1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store = iface.(*BufferedAuditStore)
+	}
+
+	AfterEach(func() {
+		if store != nil {
+			_ = store.Close()
+			store = nil
+		}
+	})
+
+	It("UT-AU-2844-007a: returns a delivered success despite an already-cancelled context", func() {
+		newStore()
+		cancellable, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		done := make(chan error, 1)
+		done <- nil // write durably completed and the writer delivered the result
+
+		Expect(store.waitFlushResult(done, cancellable)).To(Succeed(),
+			"a cancelled context must not fabricate an error for a durable write")
+	})
+
+	It("UT-AU-2844-007b: returns a delivered flush error despite an already-cancelled context", func() {
+		newStore()
+		cancellable, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		done := make(chan error, 1)
+		done <- fmt.Errorf("write failed after retries")
+
+		err := store.waitFlushResult(done, cancellable)
+		Expect(err).To(MatchError(ContainSubstring("flush failed: write failed after retries")),
+			"a genuine flush error must still surface, not be masked by cancellation")
+	})
+
+	It("UT-AU-2844-007c: returns the ctx error when no result was delivered before cancellation", func() {
+		newStore()
+		cancellable, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		done := make(chan error, 1) // empty: the writer never delivered a result
+
+		err := store.waitFlushResult(done, cancellable)
+		Expect(err).To(MatchError(context.Canceled),
+			"a cancellation before completion must surface as a flush timeout")
+	})
+})
+
 var _ = Describe("Admission bound vs webhook deadline (Issue #2844 watch-item, issuecomment-7714722748)", func() {
 	// UT-AU-2844-016: pins the safety claim that bounded admission backpressure
 	// cannot outlive the caller-side deadline on the deadlock-sensitive
 	// authwebhook lane. The apiserver applies timeoutSeconds: 10
 	// (config/webhook/manifests.yaml) to every admission webhook call whose
 	// handler directly calls StoreAudit; the DEFAULT admission bound (what
-	// authwebhook runs with, cmd/authwebhook/main.go sets no override) must
-	// stay strictly below it so the webhook can always observe the rejection
-	// and respond in time (#2769 wedge precedent, FedRAMP AU-9).
+	// authwebhook runs with, cmd/authwebhook/main.go sets no override and
+	// guards against one at construction) must stay strictly below it so the
+	// webhook can always observe the rejection and respond in time (#2769
+	// wedge precedent, FedRAMP AU-9).
 	//
 	// MaxAdmissionWaitLimit is deliberately NOT pinned against this deadline:
 	// it is a global config ceiling for all callers (WFE reconcile loops and
 	// EM collectors have no webhook deadline) and is bounded separately by
-	// the Close()/shutdown-delay rationale in config.go.
+	// the Close()/shutdown-delay rationale in config.go. The authwebhook
+	// bootstrap independently fail-fasts if its effective bound ever exceeds
+	// AdmissionWebhookDeadline (adversarial review finding 4).
 	It("UT-AU-2844-016: DefaultAdmissionWaitLimit stays below the admission webhook handler deadline", func() {
 		Expect(DefaultAdmissionWaitLimit).To(BeNumerically(">", 0))
-		Expect(DefaultAdmissionWaitLimit).To(BeNumerically("<", minAdmissionWebhookHandlerDeadline),
+		Expect(DefaultAdmissionWaitLimit).To(BeNumerically("<", AdmissionWebhookDeadline),
 			"admission backpressure must degrade before the apiserver's webhook timeout (%v) fires",
-			minAdmissionWebhookHandlerDeadline)
+			AdmissionWebhookDeadline)
 	})
 })

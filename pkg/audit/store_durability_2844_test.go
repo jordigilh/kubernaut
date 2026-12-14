@@ -287,35 +287,36 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
 			Expect(mockClient.BatchCount()).To(Equal(1))
 		})
-	})
-
-	Describe("Secondary modes (#2844 §4)", func() {
-		// UT-AU-2844-007: a cancelled context must not report a Flush error
-		// after the write already completed (spurious Flush error).
-		It("prefers a completed flush over a cancelled context", func() {
-			mockClient.SetWriteDelay(50 * time.Millisecond)
-			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+		// UT-AU-2844-016 (round-2 review finding 1): a 409 conflict means the
+		// events are already durably persisted (DD-AUDIT-010 idempotency) —
+		// it must be counted as written, never quarantined as "poison" and
+		// never retained for retry.
+		It("treats a 409 idempotent conflict as success-equivalent", func() {
+			mockClient.SetCustomError(audit.NewHTTPError(409, "audit event id conflict"))
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { _ = store.Close() }()
 
-			cancellable, cancel := context.WithCancel(ctx)
-			defer cancel()
+			concrete := store.(*audit.BufferedAuditStore)
 
-			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			for i := 0; i < 5; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
 
-			flushErr := make(chan error, 1)
-			go func() { flushErr <- store.Flush(cancellable) }()
-
-			// Wait until the write has durably completed, then cancel AFTER
-			// the writer has signaled the flush result.
-			Eventually(func() int { return mockClient.TotalEventsWritten() }, "5s").Should(Equal(1))
-			time.Sleep(100 * time.Millisecond)
-			cancel()
-
-			var flushResult error
-			Eventually(flushErr, "2s").Should(Receive(&flushResult))
-			Expect(flushResult).ToNot(HaveOccurred(), "flush completed durably; late cancellation must not fabricate an error")
+			// The batch is consumed as written (idempotent conflict), not
+			// quarantined and not retained.
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(0)))
+			// No failed batches: the 409 path is success-equivalent, so a
+			// subsequent Close must not report loss.
+			Expect(store.Close()).To(Succeed())
 		})
+	})
+
+	Describe("Secondary modes (#2844 §4)", func() {
+		// UT-AU-2844-007 (spurious Flush error) is pinned deterministically at
+		// the waitFlushResult seam in store_internal_2844_test.go: the
+		// both-ready race (delivered result vs cancelled ctx) is not
+		// reachable through the public API without scheduler luck.
 
 		// UT-AU-2844-008: a Flush pending while Close() proceeds must return
 		// promptly (bounded), not park forever on a result the exiting

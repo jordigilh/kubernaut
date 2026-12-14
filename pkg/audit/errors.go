@@ -19,6 +19,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // ========================================
@@ -198,6 +199,27 @@ func IsAuthError(err error) bool {
 	var httpErr *HTTPError
 	if errors.As(err, &httpErr) {
 		return httpErr.IsAuthError()
+	}
+	return false
+}
+
+// IsIdempotentConflict checks if an error is a 409 Conflict from the audit
+// batch endpoint — i.e., events with these deterministic IDs are already
+// durably persisted (DataStorage server-side DLQ recovery or a prior
+// partially-acknowledged write; DD-AUDIT-010 idempotency keys).
+//
+// Issue #2844 round-2 review finding 1: such a response is
+// SUCCESS-EQUIVALENT for the BufferedAuditStore. Treating it as a
+// non-retryable rejection would quarantine events that are already in the
+// unified audit table, corrupting the quarantine's forensic signal
+// (SOC2 CC7.2, FedRAMP AU-3).
+func IsIdempotentConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *HTTPError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusConflict
 	}
 	return false
 }
