@@ -293,8 +293,12 @@ func (r *Reconciler) emitVerificationTimedOutAudit(ctx context.Context, rr *reme
 		eaName = rr.Status.EnsurePhaseProgress().EffectivenessAssessmentRef.Name
 	}
 	durationMs := time.Since(rr.CreationTimestamp.Time).Milliseconds()
+	// Issue #2843 (BR-AUDIT-005, crd_* discipline): the handler commits
+	// Outcome=VerificationTimedOut (verifying_handler.go) before this
+	// emission — capture it verbatim in crd_outcome.
 	event, err := r.auditManager.BuildLifecycleVerificationTimedOutEvent(
-		rr.Name, rr.Namespace, rr.Name, rr.Spec.ClusterID, eaName, durationMs)
+		rr.Name, rr.Namespace, rr.Name, rr.Spec.ClusterID, eaName,
+		rr.Status.EnsureCompletionStatus().Outcome, durationMs)
 	if err != nil {
 		logger.Error(err, "Failed to build verification_timed_out audit event")
 		return
@@ -503,15 +507,19 @@ func (r *Reconciler) emitFailureAudit(ctx context.Context, rr *remediationv1.Rem
 	// Per universal standard: All services use RemediationRequest.Name for audit correlation
 	correlationID := rr.Name
 
-	event, err := r.auditManager.BuildFailureEvent(
-		correlationID,
-		rr.Namespace,
-		rr.Name,
-		rr.Spec.ClusterID,
-		string(failurePhase),
-		failureErr,
-		durationMs,
-	)
+	event, err := r.auditManager.BuildFailureEvent(roaudit.FailureEventParams{
+		CorrelationID: correlationID,
+		Namespace:     rr.Namespace,
+		RRName:        rr.Name,
+		ClusterName:   rr.Spec.ClusterID,
+		FailurePhase:  string(failurePhase),
+		FailureErr:    failureErr,
+		DurationMs:    durationMs,
+		// Issue #2843 (BR-AUDIT-005, crd_* discipline): capture the RR CRD's
+		// recorded completion Outcome verbatim; pure failures record none and
+		// crd_outcome stays unset — never fabricated (AU-3).
+		CrdOutcome: rr.Status.EnsureCompletionStatus().Outcome,
+	})
 	if err != nil {
 		logger.Error(err, "Failed to build failure audit event")
 		return
@@ -701,6 +709,13 @@ func (r *Reconciler) emitTimeoutAudit(ctx context.Context, rr *remediationv1.Rem
 	payload.FailurePhase = roaudit.ToOptFailurePhase(timeoutPhase)
 	payload.FailureReason = roaudit.ToOptFailureReason(fmt.Sprintf("%s timeout", timeoutType))
 	payload.DurationMs.SetTo(durationMs)
+	// Issue #2843 (BR-AUDIT-005, crd_* discipline): capture the RR CRD's
+	// recorded completion Outcome verbatim; an empty outcome stays unset —
+	// never fabricated (AU-3).
+	payload.CrdOutcome = api.OptString{
+		Value: rr.Status.EnsureCompletionStatus().Outcome,
+		Set:   rr.Status.EnsureCompletionStatus().Outcome != "",
+	}
 
 	event.EventData = api.NewAuditEventRequestEventDataOrchestratorLifecycleCompletedAuditEventRequestEventData(payload)
 

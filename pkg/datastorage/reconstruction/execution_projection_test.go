@@ -619,9 +619,9 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		events := []reconstruction.ExecutionChainEvent{
 			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 			workflowFailed(baseTimestamp.Add(time.Minute), execName),
-			// Real producer failure shape (manager.go BuildFailureEvent):
-			// orchestrator.lifecycle.completed with Outcome=Failed and NO
-			// crd_outcome; the RO never carries crd_outcome on this path.
+			// Outcome-less failure shape (a pure failure records no CRD
+			// outcome, so crd_outcome stays unset — #2843 producer fix:
+			// BuildFailureEvent emits crd_outcome only when the CRD has one).
 			roEvent("orchestrator.lifecycle.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.Outcome = ogenclient.NewOptRemediationOrchestratorAuditPayloadOutcome(
 					ogenclient.RemediationOrchestratorAuditPayloadOutcomeFailed)
@@ -645,8 +645,12 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 
 		By("crd_outcome is marked missing with a reason naming the FIELD, not claiming no events exist")
 		mf, ok := missingField(row, "crd_outcome")
-		Expect(ok).To(BeTrue(), "the failure path emits no crd_outcome — must be marked")
+		Expect(ok).To(BeTrue(), "no lifecycle event carries crd_outcome on this outcome-less path — must be marked")
 		Expect(mf.Reason).To(ContainSubstring("no lifecycle event carries crd_outcome"))
+		Expect(mf.Reason).To(ContainSubstring("or events predate the #2843 producer fix"),
+			"post-#2843, an absent crd_outcome is outcome-less OR pre-fix (AU-11 retention) — the reason must be hedge-qualified, never assert CRD-emptiness as certain")
+		Expect(mf.Reason).NotTo(ContainSubstring("producer under-emission"),
+			"the producer now emits crd_outcome whenever the CRD records an outcome (#2843)")
 		Expect(mf.Reason).NotTo(ContainSubstring("no orchestrator lifecycle event recorded"),
 			"lifecycle events DO exist; claiming they are absent would be a false AU-3 reason")
 
