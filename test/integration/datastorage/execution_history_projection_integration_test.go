@@ -760,17 +760,26 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// truncate so the exact-equality assertion below is stable.
 			crCreatedAt := base.Truncate(time.Second)
 			execName := executionName(lc, "")
-			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
-				map[string]interface{}{
-					"event_type":       "workflowexecution.execution.started",
-					"workflow_id":      "restart-deployment",
-					"workflow_version": "v1.0.0",
-					"target_resource":  "prod/Deployment/payment-api",
-					"phase":            "Running",
-					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
-					"execution_name":   execName,
-					"created_at":       crCreatedAt.Format(time.RFC3339),
-				}, base)
+			olderName := executionName(lc, "-older")
+			startedEvent := func(name string, createdAt time.Time, ts time.Time) {
+				GinkgoHelper()
+				insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+					map[string]interface{}{
+						"event_type":       "workflowexecution.execution.started",
+						"workflow_id":      "restart-deployment",
+						"workflow_version": "v1.0.0",
+						"target_resource":  "prod/Deployment/payment-api",
+						"phase":            "Running",
+						"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+						"execution_name":   name,
+						"created_at":       createdAt.Format(time.RFC3339),
+					}, ts)
+			}
+			startedEvent(execName, crCreatedAt, base)
+			// A second, older execution in the same lifecycle: the page
+			// sequence needs more than one row so a cursor is actually
+			// minted on page 1.
+			startedEvent(olderName, crCreatedAt.Add(-10*time.Minute), base.Add(-10*time.Minute))
 
 			By("Page 1 serves the in-flight execution and mints a cursor")
 			path := "/api/v1/remediation-history/executions?correlationId=" + lc.correlationID + "&limit=1"
@@ -805,10 +814,14 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			var secondBody ogenclient.ExecutionHistoryResponse
 			Expect(json.NewDecoder(second.Body).Decode(&secondBody)).To(Succeed())
 			Expect(second.Body.Close()).To(Succeed())
+			served := map[string]bool{}
 			for _, row := range secondBody.Rows {
-				Expect(row.ExecutionName.Value).NotTo(Equal(execName),
-					"an execution whose key is immutable must never reappear behind its own cursor")
+				served[row.ExecutionName.Value] = true
 			}
+			Expect(served).To(HaveKeyWithValue(olderName, true),
+				"the older execution follows on the continuation page")
+			Expect(served).NotTo(HaveKey(execName),
+				"an execution whose key is immutable must never reappear behind its own cursor")
 		})
 
 		It("IT-DS-2833-060 [BR-AUDIT-005, AU-11, R1-Major-2]: retrieval-cap truncation keeps the NEWEST events and signals events_truncated", func() {
