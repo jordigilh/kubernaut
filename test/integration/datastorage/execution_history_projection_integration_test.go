@@ -756,7 +756,9 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// earlier (created_at = CR creation time), re-serving the row.
 			lc := newLifecycle()
 			base := now.Add(-10 * time.Minute)
-			crCreatedAt := base
+			// created_at round-trips through RFC3339 (second precision) —
+			// truncate so the exact-equality assertion below is stable.
+			crCreatedAt := base.Truncate(time.Second)
 			execName := executionName(lc, "")
 			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
@@ -945,7 +947,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				dims[mf.Dimension] = mf.Reason
 			}
 			Expect(dims).To(HaveKeyWithValue("workflowexecution.workflow.completed",
-				ContainSubstring("1 undecodable audit event")))
+				ContainSubstring("1 audit event of this type present in the chain could not be accepted")))
 			Expect(string(row.Completeness)).To(Equal("partial"))
 
 			By("A chain with ONLY undecodable events still yields its honest marker row")
@@ -970,7 +972,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				skipDims[mf.Dimension] = mf.Reason
 			}
 			Expect(skipDims).To(HaveKeyWithValue("workflowexecution.execution.started",
-				ContainSubstring("1 undecodable audit event")))
+				ContainSubstring("1 audit event of this type present in the chain could not be accepted")))
 			// The generic execution_name marker is qualified: the started
 			// event exists in the trail, unread (AU-3, R2 Finding 2).
 			Expect(skipDims).To(HaveKeyWithValue("execution_name",
