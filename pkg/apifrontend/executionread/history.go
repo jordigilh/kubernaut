@@ -1039,7 +1039,7 @@ func validateHistoryCorrelationID(correlationID string) error {
 		return fmt.Errorf("%w: correlation id exceeds %d characters", ErrInvalidHistoryQuery, maxHistoryCorrelationIDLength)
 	}
 	// C6 (#4908387191-thread): align with the DS-side pattern and the OAS
-	// pattern (execution_history_handler.go:59,
+	// pattern (execution_history_handler.go:60,
 	// `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`) — the first and last characters
 	// must be alphanumeric; internal hyphens are accepted. The prior
 	// charset-only loop accepted leading/trailing hyphens no real
