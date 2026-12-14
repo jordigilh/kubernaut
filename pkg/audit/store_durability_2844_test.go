@@ -1,0 +1,314 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package audit_test
+
+import (
+	"context"
+	"time"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	audit "github.com/jordigilh/kubernaut/pkg/audit"
+)
+
+// Issue #2844: BufferedAuditStore admission durability, poison-batch wedge
+// eviction/quarantine, and write-verification contract.
+//
+// Business requirement: BR-AUDIT-005 v2.0 (ADR-032 mandatory-audit contract)
+// Control mapping: SOC2 CC7.2 (reconstruction completeness), FedRAMP
+// AU-2/AU-3 (audit events and record content), AU-9 (protection of audit
+// information — no silent loss).
+var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", func() {
+	var (
+		mockClient *MockDataStorageClient
+		logger     *errorCaptureLogger
+		ctx        context.Context
+	)
+
+	BeforeEach(func() {
+		ctx = context.Background()
+		mockClient = NewMockDataStorageClient()
+		logger = newErrorCaptureLogger()
+	})
+
+	AfterEach(func() {
+		// Stores created in individual specs are closed there; this hook
+		// exists for symmetry with the main suite.
+	})
+
+	durabilityConfig := func(bufferSize, batchSize int, admissionWait time.Duration) audit.Config {
+		return audit.Config{
+			BufferSize:         bufferSize,
+			BatchSize:          batchSize,
+			FlushInterval:      10 * time.Second, // long: no tick interference
+			MaxRetries:         1,
+			AdmissionWaitLimit: admissionWait,
+		}
+	}
+
+	Describe("AC1: bounded blocking admission", func() {
+		Context("buffer full under load", func() {
+			// UT-AU-2844-001: A buffer-full StoreAudit blocks until buffer
+			// space frees (admission durability — the event is never
+			// silently dropped while the store is open and the caller is
+			// willing to wait).
+			It("blocks until space frees, then accepts the event (no loss)", func() {
+				// Occupy the background writer with a slow batch-full flush
+				// so the buffer channel actually fills (the writer otherwise
+				// drains the channel into its batch immediately).
+				mockClient.SetWriteDelay(500 * time.Millisecond)
+				defer mockClient.SetWriteDelay(0)
+
+				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
+				defer func() { _ = store.Close() }()
+
+				// Batch fills (5) -> writer busy writing; buffer (cap 5) fills.
+				for i := 0; i < 10; i++ {
+					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+				}
+
+				blocked := make(chan error, 1)
+				go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
+
+				// Still blocked: writer is busy and the buffer is full.
+				Consistently(blocked, "200ms").ShouldNot(Receive())
+
+				// The writer finishes its slow write, drains the buffer, and
+				// the blocked admission proceeds — no loss under load.
+				Eventually(blocked, "10s").Should(Receive(Succeed()))
+			})
+
+			// UT-AU-2844-002a: blocking is bounded — after the admission
+			// wait limit the caller gets an observable error, never an
+			// unbounded park (deadlock-hazard bound, #2844 amendment 1).
+			It("returns an observable error once the admission wait limit is exceeded", func() {
+				mockClient.SetWriteDelay(2 * time.Second)
+				defer mockClient.SetWriteDelay(0)
+
+				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 100*time.Millisecond), "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
+				defer func() { _ = store.Close() }()
+
+				for i := 0; i < 10; i++ {
+					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+				}
+
+				start := time.Now()
+				err = store.StoreAudit(ctx, createTestEvent())
+				Expect(err).To(HaveOccurred())
+				Expect(err.Error()).To(ContainSubstring("buffer full"))
+				Expect(err.Error()).To(ContainSubstring("admission wait limit"))
+				Expect(time.Since(start)).To(BeNumerically(">=", 90*time.Millisecond))
+			})
+
+			// UT-AU-2844-002b: blocking honors caller context cancellation.
+			It("honors caller context cancellation while blocked", func() {
+				mockClient.SetWriteDelay(2 * time.Second)
+				defer mockClient.SetWriteDelay(0)
+
+				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
+				defer func() { _ = store.Close() }()
+
+				for i := 0; i < 10; i++ {
+					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+				}
+
+				cancellable, cancel := context.WithCancel(ctx)
+				blocked := make(chan error, 1)
+				go func() { blocked <- store.StoreAudit(cancellable, createTestEvent()) }()
+
+				Consistently(blocked, "100ms").ShouldNot(Receive())
+				cancel()
+
+				var admissionErr error
+				Eventually(blocked, "2s").Should(Receive(&admissionErr))
+				Expect(admissionErr).To(HaveOccurred())
+				Expect(admissionErr.Error()).To(ContainSubstring("context"))
+			})
+		})
+	})
+
+	Describe("AC2: poison-batch eviction and quarantine", func() {
+		// UT-AU-2844-003: a non-retryable (4xx) chunk is evicted/quarantined
+		// and the lane continues processing subsequent events — one
+		// malformed event must not permanently wedge the lane.
+		It("quarantines a non-retryable batch and continues processing later events", func() {
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			// Poison the lane: DataStorage rejects the first batch with 400.
+			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+			for i := 0; i < 5; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(5)))
+
+			// Lane continues: subsequent good events are written.
+			mockClient.SetCustomError(nil)
+			for i := 0; i < 5; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+			Eventually(func() int { return mockClient.TotalEventsWritten() }, "5s").Should(Equal(5))
+		})
+
+		// UT-AU-2844-004: quarantined events are observable — retained for
+		// forensic inspection with correlation IDs (SOC2 CC7.2, FedRAMP AU-3).
+		It("exposes quarantined events and logs the quarantine", func() {
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			event := createTestEvent()
+			mockClient.SetCustomError(audit.NewHTTPError(422, "schema violation"))
+			Expect(store.StoreAudit(ctx, event)).To(Succeed())
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
+
+			quarantined := concrete.QuarantinedEvents()
+			Expect(quarantined).To(HaveLen(3))
+			for _, q := range quarantined {
+				Expect(q).ToNot(BeNil())
+				Expect(q.CorrelationID).To(Equal("corr-123"))
+			}
+			Expect(logger.hasError("quarantin")).To(BeTrue())
+		})
+
+		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
+		// the batch for a later retry — quarantine must only apply to
+		// non-retryable rejections.
+		It("retains the batch on retryable failure and writes it after recovery", func() {
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			mockClient.SetCustomError(audit.NewHTTPError(503, "temporarily unavailable"))
+			for i := 0; i < 5; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			// Recover DataStorage, then force a flush of the retained batch.
+			mockClient.SetCustomError(nil)
+			Expect(store.Flush(ctx)).To(Succeed())
+			Expect(mockClient.TotalEventsWritten()).To(Equal(5))
+
+			concrete := store.(*audit.BufferedAuditStore)
+			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)))
+		})
+	})
+
+	Describe("AC4 (regression pin): sequential StoreAudit -> Flush durability", func() {
+		// UT-AU-2844-006: PIN, not a RED test. The explicit-flush drain
+		// (store.go handleExplicitFlush) guarantees the just-enqueued event
+		// is written before Flush returns. Guards the drain against
+		// regressions from the #2844 changes (#2844 correction note).
+		It("proves a sequentially stored event is durably written by Flush", func() {
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			Expect(store.Flush(ctx)).To(Succeed())
+
+			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
+			Expect(mockClient.BatchCount()).To(Equal(1))
+		})
+	})
+
+	Describe("Secondary modes (#2844 §4)", func() {
+		// UT-AU-2844-007: a cancelled context must not report a Flush error
+		// after the write already completed (spurious Flush error).
+		It("prefers a completed flush over a cancelled context", func() {
+			mockClient.SetWriteDelay(50 * time.Millisecond)
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { _ = store.Close() }()
+
+			cancellable, cancel := context.WithCancel(ctx)
+			defer cancel()
+
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+
+			flushErr := make(chan error, 1)
+			go func() { flushErr <- store.Flush(cancellable) }()
+
+			// Wait until the write has durably completed, then cancel AFTER
+			// the writer has signaled the flush result.
+			Eventually(func() int { return mockClient.TotalEventsWritten() }, "5s").Should(Equal(1))
+			time.Sleep(100 * time.Millisecond)
+			cancel()
+
+			var flushResult error
+			Eventually(flushErr, "2s").Should(Receive(&flushResult))
+			Expect(flushResult).ToNot(HaveOccurred(), "flush completed durably; late cancellation must not fabricate an error")
+		})
+
+		// UT-AU-2844-008: a Flush pending while Close() proceeds must return
+		// promptly (bounded), not park forever on a result the exiting
+		// writer will never send.
+		It("returns promptly when the store closes during a pending flush", func() {
+			mockClient.SetWriteDelay(200 * time.Millisecond)
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			// Batch-full flush occupies the writer (slow write).
+			for i := 0; i < 5; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			flushCtx, flushCancel := context.WithTimeout(ctx, 30*time.Second)
+			defer flushCancel()
+			flushErr := make(chan error, 1)
+			go func() { flushErr <- store.Flush(flushCtx) }()
+
+			// Close concurrently: the writer exits after its in-flight write.
+			Expect(store.Close()).To(Succeed())
+
+			// The pending Flush must resolve promptly (not wait for its
+			// 30s context): either it completed or Close took over.
+			var flushResult error
+			Eventually(flushErr, "2s").Should(Receive(&flushResult), "pending flush must not park forever when the store closes")
+		})
+	})
+})
+
+// errorCaptureLogger bundles an errorCaptureSink (defined in store_test.go)
+// with its logr.Logger and exposes substring matching over captured errors.
+type errorCaptureLogger struct {
+	sink  *errorCaptureSink
+	logr  logr.Logger
+}
+
+func newErrorCaptureLogger() *errorCaptureLogger {
+	sink := &errorCaptureSink{}
+	l := logr.New(sink)
+	return &errorCaptureLogger{sink: sink, logr: l}
+}
+
+func (l *errorCaptureLogger) hasError(substr string) bool {
+	return l.sink.hasErrorContaining(substr)
+}

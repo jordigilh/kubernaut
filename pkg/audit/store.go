@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -112,18 +113,39 @@ type BufferedAuditStore struct {
 	wg        sync.WaitGroup
 	closed    int32        // Atomic flag to prevent double-close
 	bufferMu  sync.RWMutex // Serializes sends with Close's channel close
+	// closedCh is closed by Close() right after s.buffer so pending Flush
+	// callers wake instead of parking forever on a reply the exiting
+	// background writer will never send (issue #2844 §4).
+	closedCh chan struct{}
 	//nolint:containedctx // store-scoped lifecycle context for the background retry/flush
 	// loop, not a request-scoped context — reviewed and accepted in
 	// GO-ANTIPATTERN-AUDIT-2026-07-01 §6 (context.Context Stored in Struct Fields).
 	ctx       context.Context
 	ctxCancel context.CancelFunc // Cancel function for store-scoped context
 
+	// Quarantine for non-retryable (4xx-rejected) events (issue #2844 AC2).
+	// A non-retryable chunk is evicted from the write lane so one malformed
+	// event cannot wedge the lane head-of-line forever; the events are kept
+	// here for forensic inspection (bounded; oldest evicted on overflow).
+	// Durability classification (#2844 amendment 2): EXPLICIT ACCEPTED LOSS
+	// on crash — the quarantine is in-memory only. Durable spillover
+	// (disk-backed) is a separate feature; retaining unwritable events in
+	// the write lane indefinitely would trade this bounded loss for total
+	// lane loss, which is strictly worse under ADR-032.
+	quarantineMu sync.Mutex
+	quarantine   []*ogenclient.AuditEventRequest
+
 	// Metrics (atomic counters for thread-safe access)
-	bufferedCount    int64
-	droppedCount     int64
-	writtenCount     int64
-	failedBatchCount int64
+	bufferedCount     int64
+	droppedCount      int64
+	writtenCount      int64
+	failedBatchCount  int64
+	quarantinedCount  int64
 }
+
+// quarantineCapacity bounds the in-memory forensic quarantine. On overflow
+// the oldest quarantined events are evicted (accepted loss, logged).
+const quarantineCapacity = 100
 
 // NewBufferedStore creates a new buffered audit store.
 //
@@ -150,6 +172,11 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 		logger.Error(err, "Invalid audit config, using defaults")
 		config = DefaultConfig()
 	}
+	// Issue #2844 AC1: apply the default admission-wait bound unless the
+	// caller configured one. Zero is the "unset" sentinel (see Config).
+	if config.AdmissionWaitLimit <= 0 {
+		config.AdmissionWaitLimit = DefaultAdmissionWaitLimit
+	}
 
 	storeCtx, storeCancel := context.WithCancel(context.Background())
 
@@ -161,6 +188,7 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 		config:    config,
 		metrics:   MetricsLabels{Service: serviceName},
 		done:      make(chan struct{}),
+		closedCh:  make(chan struct{}),
 		ctx:       storeCtx,
 		ctxCancel: storeCancel,
 	}
@@ -236,6 +264,29 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 		"event_type", event.EventType,
 		"buffer_size_before", len(s.buffer))
 
+	return s.admitEvent(ctx, event)
+}
+
+// admitEvent performs the buffer admission for a validated event
+// (issue #2844 AC1, BR-AUDIT-005 / ADR-032 admission durability).
+//
+// The fast path is a non-blocking channel send. When the buffer is full,
+// admission blocks up to Config.AdmissionWaitLimit for space, honoring the
+// caller's context — mirroring the BoundedDSAuditStore precedent (#2769).
+// On exhaustion the event is rejected with an observable error and the
+// dropped-events metric — bounded, so in-request callers (authwebhook
+// admission handlers) can never be parked indefinitely.
+//
+// A nil ctx (defensive) degrades to Background so the select has a valid
+// Done channel.
+//
+//nolint:contextcheck // nil-ctx hardening only: no new context is created
+// on the normal path; the caller's ctx is used for cancellation.
+func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.AuditEventRequest) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	select {
 	case s.buffer <- event:
 		// ✅ Event buffered successfully
@@ -249,20 +300,43 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 		return nil
 
 	default:
-		// ⚠️ Buffer full (rare, indicates system overload)
-		atomic.AddInt64(&s.droppedCount, 1)
-		s.metrics.RecordDropped()
+		// ⚠️ Buffer full — fall through to bounded blocking admission.
+	}
 
-		s.logger.Info("Audit buffer full, event dropped",
+	timer := time.NewTimer(s.config.AdmissionWaitLimit)
+	defer timer.Stop()
+
+	select {
+	case s.buffer <- event:
+		newCount := atomic.AddInt64(&s.bufferedCount, 1)
+		s.logger.V(2).Info("Event buffered after bounded admission wait",
 			"event_type", event.EventType,
 			"correlation_id", event.CorrelationID,
-			"buffered_count", atomic.LoadInt64(&s.bufferedCount),
+			"total_buffered", newCount)
+		return nil
+
+	case <-ctx.Done():
+		atomic.AddInt64(&s.droppedCount, 1)
+		s.metrics.RecordDropped()
+		s.logger.Info("Audit buffer full; admission abandoned, caller context done",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"admission_wait_limit", s.config.AdmissionWaitLimit,
 			"dropped_count", atomic.LoadInt64(&s.droppedCount),
 		)
+		return fmt.Errorf("audit buffer full: admission abandoned, caller context done: %w", ctx.Err())
 
-		// DD-AUDIT-002 V3.0: Return error to inform caller of data loss
-		// Buffer full indicates system overload - fix by increasing buffer size or reducing load
-		return fmt.Errorf("audit buffer full: event dropped (correlation_id=%s)", event.CorrelationID)
+	case <-timer.C:
+		atomic.AddInt64(&s.droppedCount, 1)
+		s.metrics.RecordDropped()
+		s.logger.Info("Audit buffer full; admission wait limit exceeded, event rejected",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"admission_wait_limit", s.config.AdmissionWaitLimit,
+			"dropped_count", atomic.LoadInt64(&s.droppedCount),
+		)
+		return fmt.Errorf("audit buffer full: admission wait limit %s exceeded (correlation_id=%s)",
+			s.config.AdmissionWaitLimit, event.CorrelationID)
 	}
 }
 
@@ -312,8 +386,37 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 		}
 		s.logger.V(2).Info("✅ Explicit flush completed")
 		return nil
+
 	case <-ctx.Done():
+		// Issue #2844 §4 (spurious Flush error): a cancelled context must
+		// not win the select after the write already completed. Prefer a
+		// ready flush result over cancellation before reporting an error.
+		select {
+		case err := <-done:
+			if err != nil {
+				s.logger.Error(err, "❌ Flush failed")
+				return fmt.Errorf("flush failed: %w", err)
+			}
+			s.logger.V(2).Info("✅ Explicit flush completed (context cancelled after completion)")
+			return nil
+		default:
+		}
 		return fmt.Errorf("flush timeout: %w", ctx.Err())
+
+	case <-s.closedCh:
+		// Issue #2844 §4 (Flush-vs-Close race): Close() closed the store
+		// while this flush was pending. Prefer a ready flush result (the
+		// writer may have served it before exiting); otherwise the
+		// shutdown drain in Close() has taken over the remaining events.
+		select {
+		case err := <-done:
+			if err != nil {
+				return fmt.Errorf("flush failed: %w", err)
+			}
+			return nil
+		default:
+		}
+		return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 	}
 }
 
@@ -334,6 +437,10 @@ func (s *BufferedAuditStore) Close() error {
 	s.bufferMu.Lock()
 	close(s.buffer)
 	s.bufferMu.Unlock()
+	// Issue #2844 §4: wake any Flush parked on a reply this store will
+	// never send (the background writer exits once it observes the closed
+	// buffer channel).
+	close(s.closedCh)
 
 	// Wait for background worker to finish (with timeout)
 	done := make(chan struct{})
@@ -566,18 +673,12 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 	// BUG FIX (SP-AUDIT-001): Drain s.buffer channel into batch BEFORE flushing
 	// The explicit flush was only writing the batch array, missing events in s.buffer channel
 	// This caused test failures where events were "buffered successfully" but never written
-	drainedCount := 0
-drainLoop:
-	for {
-		select {
-		case event := <-s.buffer:
-			state.batch = append(state.batch, event)
-			drainedCount++
-		default:
-			// Buffer drained (no more events available without blocking)
-			break drainLoop
-		}
-	}
+	//
+	// Issue #2844 §4: the drain observes a closed buffer channel (ok=false)
+	// and terminates — without the ok-check it would receive nil events
+	// forever, hot-spinning with unbounded memory growth and wedging the
+	// writer goroutine.
+	drainedCount := s.drainBuffer(state)
 
 	if drainedCount > 0 {
 		s.logger.V(2).Info("🔄 Drained buffer channel into batch",
@@ -622,10 +723,100 @@ var writeBatchWithRetryBackoff = backoff.Config{
 	JitterPercent: 10, // Anti-thundering-herd: avoids every replica retrying DataStorage in lockstep
 }
 
+// drainBuffer drains any events waiting in the buffer channel into the
+// batch without blocking, returning the number of events drained. It
+// terminates as soon as the channel is empty OR closed (issue #2844 §4:
+// a closed channel must not be treated as an infinite stream of nil
+// events).
+func (s *BufferedAuditStore) drainBuffer(state *auditWriterLoopState) int {
+	drainedCount := 0
+drainLoop:
+	for {
+		select {
+		case event, ok := <-s.buffer:
+			if !ok {
+				// Buffer channel closed by Close(): stop draining.
+				break drainLoop
+			}
+			state.batch = append(state.batch, event)
+			drainedCount++
+		default:
+			// Buffer drained (no more events available without blocking)
+			break drainLoop
+		}
+	}
+	return drainedCount
+}
+
+// QuarantinedEvents returns a copy of the bounded in-memory quarantine
+// holding events rejected by DataStorage with non-retryable (4xx) errors
+// (issue #2844 AC2). Forensic access for observability (SOC2 CC7.2,
+// FedRAMP AU-3): quarantined events are never silently discarded without
+// a trace — they are logged with their identifiers at quarantine time.
+func (s *BufferedAuditStore) QuarantinedEvents() []*ogenclient.AuditEventRequest {
+	s.quarantineMu.Lock()
+	defer s.quarantineMu.Unlock()
+	out := make([]*ogenclient.AuditEventRequest, len(s.quarantine))
+	copy(out, s.quarantine)
+	return out
+}
+
+// QuarantinedCount reports how many events have been quarantined (issue
+// #2844 AC2 observability).
+func (s *BufferedAuditStore) QuarantinedCount() int64 {
+	return atomic.LoadInt64(&s.quarantinedCount)
+}
+
+// quarantineChunk moves a non-retryable (4xx-rejected) chunk out of the
+// write lane into the bounded forensic quarantine and emits observability
+// (issue #2844 AC2). Without eviction, one malformed event would be
+// retained forever at the head of the lane and every subsequent event
+// would pile up behind it (permanent lane wedge).
+func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventRequest, cause error) {
+	ids := make([]string, 0, len(chunk))
+	correlationIDs := make([]string, 0, len(chunk))
+	for _, e := range chunk {
+		if e == nil {
+			continue
+		}
+		if id, ok := e.EventID.Get(); ok {
+			ids = append(ids, id.String())
+		}
+		correlationIDs = append(correlationIDs, e.CorrelationID)
+	}
+
+	s.quarantineMu.Lock()
+	s.quarantine = append(s.quarantine, chunk...)
+	if overflow := len(s.quarantine) - quarantineCapacity; overflow > 0 {
+		s.quarantine = s.quarantine[overflow:]
+		s.logger.Info("Audit quarantine overflow; oldest quarantined events evicted (accepted loss)",
+			"evicted_count", overflow,
+			"quarantine_capacity", quarantineCapacity,
+		)
+	}
+	s.quarantineMu.Unlock()
+
+	atomic.AddInt64(&s.quarantinedCount, int64(len(chunk)))
+	s.metrics.RecordQuarantined()
+
+	s.logger.Error(cause, "Audit batch quarantined after non-retryable DataStorage rejection; lane continues",
+		"batch_size", len(chunk),
+		"event_ids", ids,
+		"correlation_ids", correlationIDs,
+		"mitigation", "inspect quarantine via store metrics/logs; fix the event payload or OpenAPI discriminator",
+	)
+}
+
+// errQuarantinedChunk signals that a chunk was evicted into the quarantine
+// (consumed from the lane) rather than retained for retry (issue #2844).
+var errQuarantinedChunk = errors.New("audit batch chunk quarantined (non-retryable rejection)")
+
 // writeBatchWithRetry writes a batch in DataStorage-sized chunks. It returns
-// the number of events acknowledged before the first failed chunk and leaves
-// the caller responsible for removing that acknowledged prefix from its
-// in-memory batch.
+// the number of events consumed from the head of the batch — either durably
+// written or, for non-retryable 4xx rejections, evicted into the quarantine
+// (issue #2844 AC2) — and leaves the caller responsible for removing that
+// prefix from its in-memory batch. A retryable failure returns the consumed
+// prefix and an error; the remainder is retained by the caller for retry.
 func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventRequest) (int, error) {
 	written := 0
 	for written < len(batch) {
@@ -633,7 +824,14 @@ func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventR
 		if end > len(batch) {
 			end = len(batch)
 		}
-		if err := s.writeBatchChunkWithRetry(batch[written:end]); err != nil {
+		err := s.writeBatchChunkWithRetry(batch[written:end])
+		if err != nil {
+			if errors.Is(err, errQuarantinedChunk) {
+				// Chunk consumed by quarantine; continue with the rest so a
+				// poison chunk cannot wedge the lane (issue #2844 AC2).
+				written = end
+				continue
+			}
 			return written, err
 		}
 		written = end
@@ -685,11 +883,20 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 			if !IsRetryable(err) {
 				atomic.AddInt64(&s.failedBatchCount, 1)
 
+				// Issue #2844 AC2: evict the non-retryable chunk into the
+				// bounded forensic quarantine instead of retaining it forever
+				// at the head of the lane. Retention wedges every subsequent
+				// event behind a batch that can never succeed; eviction with
+				// observability lets the lane continue (BR-AUDIT-005,
+				// ADR-032, FedRAMP AU-9 — no silent loss: logged + metric +
+				// retained for inspection).
+				s.quarantineChunk(batch, err)
+
 				s.logger.Error(nil, "Audit batch rejected by DataStorage due to non-retryable client error",
 					"batch_size", len(batch),
 					"is_4xx_error", Is4xxError(err),
 				)
-				return fmt.Errorf("audit batch rejected by DataStorage: %w", err)
+				return fmt.Errorf("%w: audit batch rejected by DataStorage: %w", errQuarantinedChunk, err)
 			}
 
 			if attempt < s.config.MaxRetries {

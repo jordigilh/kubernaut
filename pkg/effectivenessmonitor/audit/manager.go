@@ -814,6 +814,19 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 		return err
 	}
 
+	// Issue #2844 AC3 (BR-AUDIT-005, ADR-032): verify the write. This is
+	// EM's terminal event; StoreAudit alone only proves admission, not
+	// persistence. The explicit-flush drain in BufferedAuditStore
+	// guarantees the just-enqueued event is durably written before Flush
+	// returns (the same sequential write-verification WFE's
+	// storeMandatoryAudit already relies on — pkg/workflowexecution/audit).
+	if err := m.store.Flush(ctx); err != nil {
+		m.logger.Error(err, "Failed to flush assessment completed audit event",
+			"correlationID", ea.Spec.CorrelationID,
+			"reason", reason)
+		return fmt.Errorf("flush assessment completed audit event: %w", err)
+	}
+
 	m.logger.V(2).Info("Assessment completed audit event stored",
 		"correlationID", ea.Spec.CorrelationID,
 		"reason", reason,

@@ -392,18 +392,26 @@ var _ = Describe("BufferedAuditStore", func() {
 		})
 
 		// GAP-9: ADR-032 requires callers to know about dropped events
-		// so they can implement DLQ fallback
-		It("should return error when buffer is full (ADR-032 compliance)", func() {
-			// Slow down the background writer so buffer fills up
-			mockClient.SetWriteDelay(1 * time.Second)
+		// so they can implement DLQ fallback.
+		//
+		// Issue #2844 AC1 update: buffer-full admission is now BOUNDED
+		// BLOCKING — it only degrades to an observable rejection after
+		// AdmissionWaitLimit (or caller ctx cancellation). This legacy
+		// drop expectation therefore runs with a short admission bound so
+		// the rejection path stays proven: the caller MUST still learn the
+		// event was not accepted (BR-AUDIT-005, FedRAMP AU-9).
+		It("should return error when buffer stays full beyond the admission wait limit (ADR-032 compliance)", func() {
+			// Slow down the background writer so buffer stays full
+			mockClient.SetWriteDelay(2 * time.Second)
 			defer mockClient.SetWriteDelay(0)
 
-			// Create store with small buffer
+			// Create store with small buffer and a short admission bound
 			smallBufferConfig := audit.Config{
-				BufferSize:    5,                // Very small buffer
-				BatchSize:     5,                // Small batch
-				FlushInterval: 10 * time.Second, // Long flush interval
-				MaxRetries:    1,
+				BufferSize:         5,                  // Very small buffer
+				BatchSize:          5,                  // Small batch
+				FlushInterval:      10 * time.Second,   // Long flush interval
+				MaxRetries:         1,
+				AdmissionWaitLimit: 100 * time.Millisecond, // Bounded rejection
 			}
 			smallStore, err := audit.NewBufferedStore(mockClient, smallBufferConfig, "test-service", logger)
 			Expect(err).ToNot(HaveOccurred())
@@ -419,8 +427,8 @@ var _ = Describe("BufferedAuditStore", func() {
 				}
 			}
 
-			// GAP-9: Should have received buffer full error
-			// ADR-032: Caller MUST know event was dropped to implement DLQ fallback
+			// GAP-9: Should have received buffer full error after the bound
+			// ADR-032: Caller MUST know event was not accepted
 			Expect(bufferFullErr).To(HaveOccurred())
 			Expect(bufferFullErr.Error()).To(ContainSubstring("buffer full"))
 		})

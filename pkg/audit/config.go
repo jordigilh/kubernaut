@@ -49,7 +49,33 @@ type Config struct {
 	// Retries use exponential backoff: 1s, 4s, 9s (attempt^2 seconds).
 	// After MaxRetries, the batch is dropped and logged.
 	MaxRetries int
+
+	// AdmissionWaitLimit bounds how long a buffer-full StoreAudit call
+	// blocks waiting for buffer space before degrading to an observable
+	// rejection (issue #2844 AC1, BR-AUDIT-005 / ADR-032 admission
+	// durability).
+	//
+	// Default: DefaultAdmissionWaitLimit (5s, applied when zero).
+	//
+	// Rationale (#2844 pre-review amendment 1): admission must never
+	// silently drop an event while the store is open, but unbounded
+	// blocking is a deadlock hazard for in-request callers (authwebhook
+	// admission handlers). Bounded blocking + ctx cancellation mirrors the
+	// BoundedDSAuditStore precedent (issue #2769,
+	// internal/kubernautagent/audit/bounded_store.go): a wedged lane
+	// degrades to a returned error the caller logs, never a parked
+	// request goroutine. FedRAMP AU-9 (observable protection of audit
+	// information).
+	//
+	// Zero means "use the default". Negative values fail Validate().
+	AdmissionWaitLimit time.Duration
 }
+
+// DefaultAdmissionWaitLimit is the default bound on buffer-full StoreAudit
+// blocking (issue #2844). It must stay well below caller-side request
+// deadlines so an overloaded audit lane degrades to a logged rejection
+// instead of stalling request handlers.
+const DefaultAdmissionWaitLimit = 5 * time.Second
 
 // DefaultConfig returns the recommended default configuration for all services.
 //
@@ -213,6 +239,14 @@ func (c Config) Validate() error {
 	}
 	if c.MaxRetries < 0 {
 		return fmt.Errorf("max_retries must be non-negative, got %d", c.MaxRetries)
+	}
+	// Issue #2844: backpressure knob validation. Zero means "use the
+	// default" (applied in NewBufferedStore); negative is a configuration
+	// error. One production profile uses a 500ms FlushInterval
+	// (kubernaut-agent), so this knob is deliberately independent of
+	// FlushInterval.
+	if c.AdmissionWaitLimit < 0 {
+		return fmt.Errorf("admission_wait_limit must be non-negative, got %v", c.AdmissionWaitLimit)
 	}
 	return nil
 }

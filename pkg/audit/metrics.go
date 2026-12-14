@@ -28,6 +28,17 @@ var (
 		},
 		[]string{"service"},
 	)
+
+	// auditEventsQuarantined tracks events evicted into the forensic
+	// quarantine after a non-retryable (4xx) DataStorage rejection
+	// (issue #2844 AC2). A poisoned lane must be observable, not silent.
+	auditEventsQuarantined = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "audit_events_quarantined_total",
+			Help: "Total number of audit events quarantined after non-retryable DataStorage rejection",
+		},
+		[]string{"service"},
+	)
 )
 
 // MetricsLabels contains the labels for audit metrics.
@@ -42,5 +53,10 @@ type MetricsLabels struct {
 // RecordDropped increments the dropped events counter.
 func (m MetricsLabels) RecordDropped() {
 	auditEventsDropped.WithLabelValues(m.Service).Inc()
+}
+
+// RecordQuarantined increments the quarantined events counter (issue #2844).
+func (m MetricsLabels) RecordQuarantined() {
+	auditEventsQuarantined.WithLabelValues(m.Service).Inc()
 }
 
