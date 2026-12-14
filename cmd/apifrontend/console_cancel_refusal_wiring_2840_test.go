@@ -92,8 +92,13 @@ var _ = Describe("#2840 Console investigation cancellation wrong-identity refusa
 		}
 		// The cancel seam needs client.WithWatch (Backends.k8sTypedClient),
 		// so the #2757 rrIndexedSessionClient helper (client.Client) cannot
-		// be reused; this mirrors its WithIndex registration verbatim.
+		// be reused; this mirrors its WithIndex registration verbatim. The
+		// status subresource is registered so Status().Update() writes
+		// behave as they do against a real apiserver (CodeRabbit #2841):
+		// an erroneous finalization attempt must be visible as a phase
+		// change, not absorbed by whole-object write semantics.
 		typedClient := crfakebuilder.NewClientBuilder().WithScheme(scheme).WithObjects(rr, activeSession).
+			WithStatusSubresource(&isv1alpha1.InvestigationSession{}).
 			WithIndex(&isv1alpha1.InvestigationSession{}, session.FieldIndexRRName, func(object crclient.Object) []string {
 				return []string{object.(*isv1alpha1.InvestigationSession).Spec.RemediationRequestRef.Name}
 			}).
