@@ -66,6 +66,9 @@ limitations under the License.
 //	                  bridging audit) reconstructs partial with the
 //	                  phase_gap marker, never contradictory (H1,
 //	                  #4906316305)
+//	IT-RECON-2833-024 a same-second Cancelling/Cancelled commit burst
+//	                  reconstructs in committed order despite the
+//	                  event_id tie inversion (K2, #4906841708)
 //	IT-RECON-2833-030 failed journey reconstructs the failure classification
 //	                  verbatim; was_execution_failure=false is a recorded
 //	                  classification, never an unknown (AU-3)
@@ -75,6 +78,7 @@ limitations under the License.
 package datastorage
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -128,6 +132,10 @@ const recon2833SeededWindow = 30 * time.Minute
 // keeps the chain order stable end-to-end.
 const recon2833EventSpacing = time.Second
 
+// targetResource2833 is the shared journey target resource (a scoped
+// constant per the goconst policy).
+const targetResource2833 = "prod/apps/v1/Deployment/payment-api"
+
 // recon2833Harness is the real-producer journey harness: one DataStorage
 // server (production chi dispatch over real PostgreSQL) plus the three
 // production audit producers writing through the production store chain.
@@ -162,16 +170,37 @@ func (t recon2833BearerTransport) RoundTrip(req *http.Request) (*http.Response, 
 // windowing of the journey never depend on wall-clock jitter. Payload
 // event_data is passed through untouched (fixture fidelity: payloads come
 // from the real producers).
+//
+// Two knobs exist for the K2 tie spec (IT-RECON-2833-024, CR-4906841708):
+//
+//   - hold: when set, the NEXT StoreBatch reuses the current sequence
+//     offset instead of advancing — a genuine same-second tie between two
+//     consecutive commits.
+//   - overrideIDs: caller-supplied event IDs (DD-AUDIT-010's production
+//     idempotency seam, helpers.SetEventID) consumed FIFO, letting the
+//     spec arrange the (event_timestamp, event_id) retrieval tie-break to
+//     invert the committed order. The IDs are drawn from the producer's
+//     own formula (uuid.New); only their assignment is arranged.
 type recon2833OrderedClient struct {
-	inner pkgaudit.DataStorageClient
-	base  time.Time
-	seq   int
+	inner       pkgaudit.DataStorageClient
+	base        time.Time
+	seq         int
+	hold        bool
+	overrideIDs []uuid.UUID
 }
 
 func (c *recon2833OrderedClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
 	for _, event := range events {
-		c.seq++
+		if c.hold {
+			c.hold = false
+		} else {
+			c.seq++
+		}
 		event.EventTimestamp = c.base.Add(time.Duration(c.seq) * recon2833EventSpacing)
+		if len(c.overrideIDs) > 0 {
+			pkgaudit.SetEventID(event, c.overrideIDs[0])
+			c.overrideIDs = c.overrideIDs[1:]
+		}
 	}
 	return c.inner.StoreBatch(ctx, events)
 }
@@ -695,7 +724,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			execName := "wfe-recon-" + testID[len("test-"):]
 			base := h.orderedBase()
 
-			target := "prod/apps/v1/Deployment/payment-api"
+			target := targetResource2833
 			wfe := recon2833WFE(execName, correlation, "prod", "cluster-a", target, base)
 			Expect(h.wfe.RecordWorkflowSelectionCompleted(ctx, wfe, wfe.Spec.WorkflowRef.WorkflowName)).To(Succeed())
 			wfe.Status.Phase = wfev1.PhaseRunning
@@ -765,7 +794,6 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			// start-then-cancel WFE failed closed; those journeys stayed
 			// green only because of the pre-seed. They are left as-is (they
 			// pin the seams they pin); THIS spec pins the true shape.
-			const targetResource2833 = "prod/apps/v1/Deployment/payment-api"
 			target := targetResource2833
 			wfe := recon2833WFE(execName, correlation, "prod", "cluster-a", target, base)
 			Expect(h.wfe.RecordWorkflowSelectionCompleted(ctx, wfe, wfe.Spec.WorkflowRef.WorkflowName)).To(Succeed())
@@ -808,6 +836,67 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			Expect(string(row.Completeness)).To(Equal("partial"))
 		})
 
+		It("IT-RECON-2833-024 [BR-AUDIT-005, CC7.2, AU-3, CR-K2-4906841708]: a same-second Cancelling/Cancelled commit burst reconstructs in committed order despite the event_id tie inversion", func() {
+			GinkgoHelper()
+			ctx := context.Background()
+			testID := generateTestID()
+			correlation := track("rr-recon-" + testID[len("test-"):])
+			execName := "wfe-recon-" + testID[len("test-"):]
+			base := h.orderedBase()
+
+			target := targetResource2833
+			wfe := recon2833WFE(execName, correlation, "prod", "cluster-a", target, base)
+			Expect(h.wfe.RecordWorkflowSelectionCompleted(ctx, wfe, wfe.Spec.WorkflowRef.WorkflowName)).To(Succeed())
+			wfe.Status.Phase = wfev1.PhaseRunning
+			wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: "pipelinerun-" + execName}
+			wfe.Status.StartTime = &metav1.Time{Time: base.Add(1 * time.Minute)}
+			Expect(h.wfe.RecordExecutionWorkflowStarted(ctx, wfe, wfe.Status.ExecutionRef.Name, "kubernaut-exec")).To(Succeed())
+
+			// The K2 premise (CR-4906841708): the A3-flush shape commits
+			// Running→Cancelling and Cancelling→Cancelled within the SAME
+			// second. Retrieval orders ties by (event_timestamp DESC,
+			// event_id DESC) and event_id is uuid v4 — random w.r.t.
+			// commit order — so the tie can arrive inverted. Both IDs here
+			// are drawn from the producer's own formula (uuid.New, the
+			// value storage generates per insert when unset); the harness
+			// pins them via DD-AUDIT-010's caller-supplied idempotency
+			// seam (helpers.SetEventID) and arranges the assignment so the
+			// SECOND-committed event carries the byte-wise LARGER id —
+			// the tie then retrieves inverted deterministically.
+			firstID, secondID := uuid.New(), uuid.New()
+			if bytes.Compare(firstID[:], secondID[:]) > 0 {
+				firstID, secondID = secondID, firstID
+			}
+			h.ordered.overrideIDs = []uuid.UUID{firstID, secondID}
+
+			wfe.Status.Phase = wfev1.PhaseCancelling
+			Expect(h.wfe.RecordPhaseTransitioned(ctx, wfe, wfev1.PhaseRunning)).To(Succeed())
+			// Hold the offset: the acknowledgement commit lands on the
+			// same second as the request commit — a genuine tie.
+			h.ordered.hold = true
+			wfe.Status.Phase = wfev1.PhaseCancelled
+			Expect(h.wfe.RecordPhaseTransitioned(ctx, wfe, wfev1.PhaseCancelling)).To(Succeed())
+
+			body := h.historyRowsFor(correlation)
+			Expect(body.Rows).To(HaveLen(1))
+			row := body.Rows[0]
+
+			By("The chain-linkage tie-break restores the committed order")
+			Expect(row.Error.IsSet()).To(BeFalse(),
+				"a same-second cancel burst is a valid commit sequence, not a post-terminal contradiction")
+			Expect(row.PhaseHistory).To(HaveLen(3))
+			Expect(string(row.PhaseHistory[1].Phase)).To(Equal(wfev1.PhaseCancelling),
+				"Running→Cancelling precedes Cancelling→Cancelled despite the inverted retrieval tie")
+			Expect(string(row.PhaseHistory[1].PreviousPhase.Value)).To(Equal(wfev1.PhaseRunning))
+			Expect(string(row.PhaseHistory[2].Phase)).To(Equal(wfev1.PhaseCancelled))
+			Expect(string(row.PhaseHistory[2].PreviousPhase.Value)).To(Equal(wfev1.PhaseCancelling))
+			Expect(string(row.LatestPhase.Value)).To(Equal(wfev1.PhaseCancelled))
+			for _, mf := range row.MissingFields {
+				Expect(mf.Dimension).ToNot(Equal("phase_gap"),
+					"the reordered chain is continuous — no gap marker")
+			}
+		})
+
 		It("IT-RECON-2833-030 [BR-AUDIT-005, CC7.2, AU-3]: the failed journey reconstructs the failure classification verbatim; was_execution_failure=false is recorded, never unknown", func() {
 			GinkgoHelper()
 			ctx := context.Background()
@@ -816,7 +905,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			execName := "wfe-recon-" + testID[len("test-"):]
 			base := h.orderedBase()
 
-			target := "prod/apps/v1/Deployment/payment-api"
+			target := targetResource2833
 			wfe := recon2833WFE(execName, correlation, "prod", "cluster-a", target, base)
 			wfe.Status.Phase = wfev1.PhaseRunning
 			wfe.Status.ExecutionRef = &corev1.LocalObjectReference{Name: "pipelinerun-" + execName}

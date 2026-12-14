@@ -55,6 +55,11 @@ limitations under the License.
 //	UT-DS-2833-030 a namespace-only event on a shared-namespace two-cluster chain taints both rows (association count) [CR I1 #4906316296]
 //	UT-DS-2833-031 a namespace-only event on a distinct-namespace chain (and a single-group chain) stays unmarked [CR I1 #4906316296]
 //	UT-DS-2833-032 marker-row lifecycle evidence spanning two qualified identities withholds EA dims with the multi-identity reason [CR I2 #4906316292]
+//	UT-DS-2833-033 the 1706 WFP-gap scenario degrades partial with a phase_gap marker under the accepted edge set [CR K1 #4906841706]
+//	UT-DS-2833-034 every controller-committed transition pair validates against the accepted edge sets (table-driven) [CR K1 #4906841706/1720]
+//	UT-DS-2833-035 a tied-timestamp WFE window with inverted event_id order reconstructs by chain linkage; a contradictory tie still fails closed [CR K2 #4906841708]
+//	UT-DS-2833-036 the EA-lane twin: a tied-timestamp EM window with inverted event_id order reconstructs by chain linkage [CR K2 #4906841708]
+//	UT-DS-2833-037 an ambiguous (multi-group) EA transition never disprove a qualified chain — full skip, provenance marker only [CR K3 #4906841714]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -207,15 +212,13 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			}),
 			selectionCompleted(baseTimestamp.Add(time.Minute), execName),
 			executionStarted(baseTimestamp.Add(2*time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
-			phaseTransitioned(baseTimestamp.Add(3*time.Minute), execName,
-				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
-			// Cancelling -> back to Running is a legal cancel-abort; keep the
-			// chain realistic and terminate via Completed after a further transition.
-			func() reconstruction.ExecutionChainEvent {
-				ev := phaseTransitioned(baseTimestamp.Add(4*time.Minute), execName,
-					ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning)
-				return ev
-			}(),
+			// C4 K1 (CR-4906841720): this spec previously carried a
+			// Cancelling→Running "legal cancel-abort" pair — committed by
+			// no controller path (ValidTransitions[Cancelling] =
+			// {Cancelled} only), removed per the all-pairs accepted-edge
+			// validation. The happy-path trajectory is the production
+			// start-to-complete shape; the cancelled journey is pinned by
+			// IT-RECON-2833-020 and UT-DS-2833-017/018.
 			roEvent("orchestrator.lifecycle.transitioned", baseTimestamp.Add(5*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.ToPhase = ogenclient.NewOptString("Verifying")
 			}),
@@ -291,12 +294,9 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 
 		By("Phase trajectory, latest phase verbatim CRD vocabulary")
 		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseCompleted))
-		Expect(row.PhaseHistory).To(HaveLen(4))
+		Expect(row.PhaseHistory).To(HaveLen(2))
 		Expect(row.PhaseHistory[0].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseRunning))
-		Expect(row.PhaseHistory[1].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCancelling))
-		Expect(row.PhaseHistory[1].PreviousPhase.Value).To(Equal(
-			ogenclient.ExecutionHistoryPhaseEntryPreviousPhaseRunning))
-		Expect(row.PhaseHistory[3].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCompleted))
+		Expect(row.PhaseHistory[1].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCompleted))
 
 		By("Recorded timing fields — started_at folds from the TERMINAL payload (real-producer shape)")
 		Expect(row.CreatedAt.IsSet()).To(BeTrue())
@@ -833,14 +833,16 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"a started event after a non-terminal Cancelling is a valid late entry, not a resurrection")
 		Expect(startedRows[0].LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
 
-		// Second control: the transition-fixture cancel-abort. KNOWN
-		// LEGALITY DIVERGENCE (marked for a future pass): Cancelling→Running
-		// is NOT a legal edge in the CRD graph (ValidTransitions[Cancelling]
-		// = {Cancelled} only), so no producer could emit it today. It is
-		// excluded from graph legality only because H1 validates the graph
-		// on the MISMATCH path — this fixture's previous_phase values match
-		// the known latest phase exactly, so it keeps projecting. Do not
-		// extend this shape in new fixtures.
+		// Second control: the transition-fixture cancel-abort, REVERSED per
+		// CR-4906841720 (C4 K1): Cancelling→Running is committed by NO
+		// controller path (ValidTransitions[Cancelling] = {Cancelled} only,
+		// and the cancellation lane never re-enters Running — the A4 guard
+		// keeps terminal phases and no producer writes Running after
+		// Cancelling). Under all-pairs validation against the accepted edge
+		// set the recorded pair fails closed even though previous_phase
+		// matches the known latest phase exactly. The C3 adjudication that
+		// kept this fixture projecting ("exact-match events are never
+		// graph-validated") is fixed per CR-4906841720.
 		aborted := []reconstruction.ExecutionChainEvent{
 			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 			phaseTransitioned(baseTimestamp.Add(time.Minute), execName,
@@ -849,8 +851,10 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 		}
 		abortedRows := buildRows(aborted, nil)
-		Expect(abortedRows[0].Error.IsSet()).To(BeFalse())
-		Expect(abortedRows[0].LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
+		Expect(abortedRows[0].Error.IsSet()).To(BeTrue(),
+			"a recorded Cancelling→Running edge is committed by no controller path — contradictory even as an exact match (CR-4906841720)")
+		Expect(abortedRows[0].Error.Value.Detail).To(ContainSubstring(
+			"Cancelling→Running transition is not a legal WorkflowExecution phase transition"))
 	})
 
 	It("UT-DS-2833-018 [BR-AUDIT-005, AU-3, CR-D3]: the transition-into-Cancelled payload folds recorded started_at/completed_at, never an invented duration or failure", func() {
@@ -1254,10 +1258,23 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 	})
 
 	It("UT-DS-2833-029 [BR-AUDIT-005, CC7.2, CR-H1]: an EA mismatch with an illegal claimed edge fails the row closed", func() {
-		// EA class 1(b): recorded Pending, claimed previous=Stabilizing
-		// (legal path), incoming phase Completed — but
-		// ValidTransitions[Stabilizing] = {Assessing, Cancelling, Failed}:
-		// Stabilizing→Completed is a fabricated edge.
+		// EA class 1(b): recorded Pending, claimed previous=Cancelling
+		// (legal path), incoming phase Completed — but Cancelling→Completed
+		// is committed by NO controller path: the EA graph allows only
+		// Cancelling→Cancelled, the cancellation path commits only that
+		// (internal/controller/effectivenessmonitor/cancellation.go:87-96),
+		// and reconcileParentCancellation (reconciler.go:219-223) owns a
+		// controller-committed Cancelling EA before reconcileActive's
+		// handleExpired can complete it, so expiry never commits from
+		// Cancelling either.
+		//
+		// RE-PINNED per C4 K1 (CR-4906841706): this spec previously pinned
+		// Stabilizing→Completed as the fabricated edge — but that edge IS
+		// controller-committed (the ungated handleExpired completion,
+		// reconcile_validity_phase.go:97-113 → completion.go:41-62), so
+		// under the accepted edge set it is a class-2 gap, not a
+		// contradiction (pinned by UT-DS-2833-033 below). Cancelling→Completed
+		// is the genuinely uncommittable claimed edge.
 		const execName = "wfe-ea-fabricated-001"
 		events := []reconstruction.ExecutionChainEvent{
 			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
@@ -1269,13 +1286,13 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
 					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
 				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
-					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling)
 			}),
 		}
 
 		rows := buildRows(events, nil)
 		Expect(rows).To(HaveLen(1))
-		Expect(rows[0].Error.IsSet()).To(BeTrue(), "Stabilizing→Completed has no legal producer")
+		Expect(rows[0].Error.IsSet()).To(BeTrue(), "Cancelling→Completed has no legal producer")
 		Expect(rows[0].Error.Value.Detail).To(ContainSubstring("not a legal EffectivenessAssessment phase transition"))
 		_, gapped := missingField(rows[0], "phase_gap")
 		Expect(gapped).To(BeFalse(), "class-1 failures never degrade with a gap marker")
@@ -1437,5 +1454,352 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(singleRow.Verification.Value.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
 		_, withheld := missingField(singleRow, "ea_phase")
 		Expect(withheld).To(BeFalse(), "a single identity is not withheld")
+	})
+
+	It("UT-DS-2833-033 [BR-AUDIT-005, CC7.2, CR-K1-4906841706]: the WFP-gap scenario degrades partial with a phase_gap marker under the accepted edge set", func() {
+		// The 1706 scenario: a missing WFP→Stabilizing audit followed by a
+		// controller-committed edge the CRD graph lacks. The async EA
+		// records Pending→WFP; validity then expires while the durable
+		// phase is Stabilizing (the WFP→Stabilizing commit was audited as
+		// a K8s-event breadcrumb only), so handleExpired commits
+		// Stabilizing→Completed with previous=Stabilizing
+		// (reconcile_validity_phase.go:97-113 → completion.go:41-62).
+		// Under the graph-only edge check this was a "fabricated edge"
+		// contradiction; under the accepted edge set it is an explainable
+		// discontinuity: a legal WFP→Stabilizing path + a
+		// controller-committed Stabilizing→Completed edge.
+		const execName = "wfe-ea-wfp-gap-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation)
+			}),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The row degrades, never fails closed")
+		Expect(row.Error.IsSet()).To(BeFalse(),
+			"a legal path plus a controller-committed edge is an explainable discontinuity, not a contradiction")
+		Expect(row.Verification.Value.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
+		gap, gapped := missingField(row, "phase_gap")
+		Expect(gapped).To(BeTrue())
+		Expect(gap.Reason).To(Equal(
+			"intervening WaitingForPropagation→Stabilizing transition(s) absent from the audit trail"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-DS-2833-034 [BR-AUDIT-005, CC7.2, CR-K1-4906841706/1720]: every controller-committed transition pair validates against the accepted edge sets (table-driven)", func() {
+		// The K1 binding condition for the UT-017 flip (CR-4906841720):
+		// every pair the producers emit must be in the accepted set. Each
+		// row pins one pair as an EXACT match against a folded predecessor
+		// — the path the C3 short-circuit left unvalidated. The WFE table
+		// is exactly the pairs the cancellation lane commits as
+		// phase.transitioned audit events (updateCancellationStatus,
+		// cancellation.go:417-457 — other WFE transitions are K8s-event
+		// breadcrumbs only and terminal events are never pair-validated);
+		// the EA table is every edge emitPhaseTransitionAudit can commit
+		// (graph-gated reconciler transitions + the ungated handleExpired
+		// completions + the cancellation path). The legality-table shape
+		// seeds the predecessor with a start/first-visible event — chain
+		// starts are never edge-validated (rev-3 chain-gated reading).
+		const execName = "wfe-accepted-edges-001"
+		wfeExact := func(from, to string) {
+			events := []reconstruction.ExecutionChainEvent{
+				executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhase(from)),
+				phaseTransitioned(baseTimestamp.Add(time.Minute), execName,
+					ogenclient.WorkflowExecutionAuditPayloadPhase(from),
+					ogenclient.WorkflowExecutionAuditPayloadPhase(to)),
+			}
+			rows := buildRows(events, nil)
+			Expect(rows[0].Error.IsSet()).To(BeFalse(),
+				"WFE %s→%s is controller-committed and must validate as an exact match", from, to)
+			Expect(string(rows[0].LatestPhase.Value)).To(Equal(to))
+		}
+		for _, pair := range [][2]string{
+			{"Pending", "Cancelling"},
+			{"Running", "Cancelling"},
+			{"Cancelling", "Cancelled"},
+			// K1 union additions (single-commit co-occurrence,
+			// cancellation.go:56-57→308-311→425-457).
+			{"Pending", "Cancelled"},
+			{"Running", "Cancelled"},
+		} {
+			wfeExact(pair[0], pair[1])
+		}
+
+		eaExact := func(from, to string) {
+			events := []reconstruction.ExecutionChainEvent{
+				executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+				emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+					p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+						ogenclient.EffectivenessAssessmentAuditPayloadPhase(from))
+				}),
+				emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+					p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+						ogenclient.EffectivenessAssessmentAuditPayloadPhase(to))
+					p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+						ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase(from))
+				}),
+			}
+			rows := buildRows(events, nil)
+			Expect(rows[0].Error.IsSet()).To(BeFalse(),
+				"EA %s→%s is controller-committed and must validate as an exact match", from, to)
+			Expect(string(rows[0].Verification.Value.EaPhase.Value)).To(Equal(to))
+		}
+		for _, pair := range [][2]string{
+			{"Pending", "WaitingForPropagation"},
+			{"Pending", "Stabilizing"},
+			{"Pending", "Assessing"},
+			{"Pending", "Cancelling"},
+			{"Pending", "Failed"},
+			// K1 union addition (ungated handleExpired, reconcile_validity_phase.go:97-113).
+			{"Pending", "Completed"},
+			{"WaitingForPropagation", "Stabilizing"},
+			{"WaitingForPropagation", "Cancelling"},
+			{"WaitingForPropagation", "Failed"},
+			// K1 union addition.
+			{"WaitingForPropagation", "Completed"},
+			{"Stabilizing", "Assessing"},
+			{"Stabilizing", "Cancelling"},
+			{"Stabilizing", "Failed"},
+			// K1 union addition.
+			{"Stabilizing", "Completed"},
+			{"Assessing", "Completed"},
+			{"Assessing", "Cancelling"},
+			{"Assessing", "Failed"},
+			{"Cancelling", "Cancelled"},
+		} {
+			eaExact(pair[0], pair[1])
+		}
+
+		By("Negative control: WFP→Assessing is NOT accepted — CanTransition rejects it (reconcile_validity_phase.go:182), no producer commits it")
+		wfpEvents := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseWaitingForPropagation)
+			}),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseWaitingForPropagation)
+			}),
+		}
+		wfpRows := buildRows(wfpEvents, nil)
+		Expect(wfpRows[0].Error.IsSet()).To(BeTrue(),
+			"WFP→Assessing is rejected by CanTransition — no controller path commits it")
+		Expect(wfpRows[0].Error.Value.Detail).To(ContainSubstring(
+			"not a legal EffectivenessAssessment phase transition"))
+	})
+
+	It("UT-DS-2833-035 [BR-AUDIT-005, CC7.2, CR-K2-4906841708]: a tied-timestamp WFE window with inverted event_id order reconstructs by chain linkage; a contradictory tie still fails closed", func() {
+		// The A3-flush shape: Running→Cancelling is emitted immediately
+		// before Cancelling→Cancelled in the SAME second. Retrieval orders
+		// ties by event_id DESC (uuid v4 — random w.r.t. commit order), so
+		// the chain can arrive inverted; the slice below carries the
+		// events in that inverted retrieval order (the mapper's stable
+		// ascending sort preserves it among ties). Without the K2
+		// chain-linkage tie-break the Cancelling→Cancelled event folds
+		// first (as a gap), marks the trajectory terminal, and the
+		// Running→Cancelling event then reads as post-terminal — a false
+		// fail-closed on a valid chain.
+		const execName = "wfe-tied-window-001"
+		tied := baseTimestamp.Add(time.Minute)
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(tied, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled),
+			phaseTransitioned(tied, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The unique chain order restores the committed sequence")
+		Expect(row.Error.IsSet()).To(BeFalse(),
+			"a same-second Running→Cancelling→Cancelled pair is a valid commit burst, not a contradiction")
+		Expect(row.PhaseHistory).To(HaveLen(3))
+		Expect(string(row.PhaseHistory[1].Phase)).To(Equal("Cancelling"),
+			"chain linkage orders Running→Cancelling before Cancelling→Cancelled despite the inverted tie")
+		Expect(string(row.PhaseHistory[2].Phase)).To(Equal("Cancelled"))
+		Expect(string(row.LatestPhase.Value)).To(Equal("Cancelled"))
+		_, gapped := missingField(row, "phase_gap")
+		Expect(gapped).To(BeFalse(), "the reordered chain is continuous — no gap marker")
+
+		By("A genuinely contradictory tie keeps failing closed (whole-window uniqueness refused)")
+		// Two events claim the SAME previous (Cancelling) with divergent
+		// phases — no unique chain exists, so the retrieval order stands
+		// and the fold fails closed on the post-terminal member.
+		contradictory := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			phaseTransitioned(baseTimestamp.Add(30*time.Second), execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseRunning, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+			phaseTransitioned(tied, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled),
+			phaseTransitioned(tied, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+		contradictoryRows := buildRows(contradictory, nil)
+		Expect(contradictoryRows[0].Error.IsSet()).To(BeTrue(),
+			"a forked tied window is non-unique — the existing fail-closed stands")
+	})
+
+	It("UT-DS-2833-036 [BR-AUDIT-005, CC7.2, CR-K2-4906841708]: the EA-lane twin — a tied-timestamp EM window with inverted event_id order reconstructs by chain linkage", func() {
+		// The EM cancellation shape: two same-second reconciles commit
+		// Assessing→Cancelling then Cancelling→Cancelled; the tie arrives
+		// inverted (event_id DESC). Without the EA-lane tie-break the
+		// Cancelling→Cancelled event folds first (as a gap), marks the EA
+		// chain terminal, and Assessing→Cancelling then reads as
+		// post-terminal — a false fail-closed on the qualified row.
+		const execName = "wfe-ea-tied-window-001"
+		tied := baseTimestamp.Add(2 * time.Minute)
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+			}),
+			emEvent("effectiveness.phase.transitioned", tied, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling)
+			}),
+			emEvent("effectiveness.phase.transitioned", tied, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelling)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The unique chain order restores the committed EA sequence")
+		Expect(row.Error.IsSet()).To(BeFalse(),
+			"a same-second Assessing→Cancelling→Cancelled pair is a valid EM commit burst, not a contradiction")
+		Expect(string(row.Verification.Value.EaPhase.Value)).To(Equal("Cancelled"),
+			"chain linkage orders the EA transitions despite the inverted tie")
+		_, gapped := missingField(row, "phase_gap")
+		Expect(gapped).To(BeFalse(), "the reordered EA chain is continuous — no gap marker")
+	})
+
+	It("UT-DS-2833-037 [BR-AUDIT-005, CC7.2, AU-3, CR-K3-4906841714]: an ambiguous (multi-group) EA transition never disproves a qualified chain — full skip, provenance marker only", func() {
+		// The thread's exact scenario: a shared-namespace two-cluster chain
+		// where a namespace-only EA transition matches BOTH groups. Its
+		// rules must never evaluate against group A's folded state — a
+		// partial skip would poison A's latest phase or destroy A's
+		// qualified row with a false contradictory_events. The tainted
+		// transition skips the fold ENTIRELY: no ev.ea.phase write, no
+		// completion fold, no terminal guard, no gap collection; only the
+		// I1 verification_provenance marker survives.
+		const fleetSharedNamespace = "prod"
+		execName := "wfe-k3-shared-ns-001"
+		qualifiedWFE := func(cluster string, ts time.Time) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "workflowexecution.execution.started", Timestamp: ts,
+				Namespace: fleetSharedNamespace, ClusterID: cluster,
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{
+					ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+				},
+			}
+		}
+		qualifiedEMTransition := func(cluster, from, to string, ts time.Time) reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.phase.transitioned", ts, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhase(to))
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase(from))
+			})
+			ev.ClusterID = cluster
+			return ev
+		}
+
+		events := []reconstruction.ExecutionChainEvent{
+			qualifiedWFE("cluster-a", baseTimestamp),
+			qualifiedWFE("cluster-b", baseTimestamp.Add(time.Minute)),
+			// Group A's qualified terminal EA chain.
+			qualifiedEMTransition("cluster-a", "Assessing", "Completed", baseTimestamp.Add(2*time.Minute)),
+			// The namespace-only transition that would contradict A's
+			// terminal state if folded (post-terminal, out-of-terminal
+			// predecessor) — ambiguous across both groups. The event-level
+			// provenance is namespace-only (recorded namespace, no
+			// cluster): the EM producer's real default shape.
+			func() reconstruction.ExecutionChainEvent {
+				ev := emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(3*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+					p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+						ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+					p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+						ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCompleted)
+				})
+				ev.Namespace = fleetSharedNamespace
+				return ev
+			}(),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(2))
+		byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			byCluster[row.ClusterID.Value] = row
+		}
+
+		By("Group A's qualified terminal chain survives the ambiguous event")
+		rowA := byCluster["cluster-a"]
+		Expect(rowA.Error.IsSet()).To(BeFalse(),
+			"an ambiguous EA transition never disproves a qualified chain (K3)")
+		Expect(string(rowA.Verification.Value.EaPhase.Value)).To(Equal("Completed"),
+			"A's own qualified evidence still folds")
+
+		By("Both rows carry the multi-match provenance marker and stay partial")
+		for _, row := range rows {
+			mf, ok := missingField(row, "verification_provenance")
+			Expect(ok).To(BeTrue(), "row %s: the ambiguous contribution taints", row.ClusterID.Value)
+			Expect(mf.Reason).To(Equal("part of the verification evidence derives from an event whose recorded cluster/namespace provenance matches more than one execution in this chain — another execution's same-name evidence cannot be excluded"))
+			Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+		}
+
+		By("Group B folds nothing from the ambiguous event (full skip)")
+		rowB := byCluster["cluster-b"]
+		mfB, eaMissingB := missingField(rowB, "ea_phase")
+		Expect(eaMissingB).To(BeTrue(), "the ambiguous transition is B's only EA evidence and it is skipped entirely")
+		Expect(mfB.Reason).To(Equal("no effectiveness audit event recorded"))
+		_, gapB := missingField(rowB, "phase_gap")
+		Expect(gapB).To(BeFalse(), "a skipped event collects no gap")
+
+		By("Regression guard: a QUALIFIED-only contradiction still fails closed (UT-023's world)")
+		qualifiedContradiction := []reconstruction.ExecutionChainEvent{
+			qualifiedWFE("cluster-a", baseTimestamp),
+			qualifiedWFE("cluster-b", baseTimestamp.Add(time.Minute)),
+			qualifiedEMTransition("cluster-a", "Assessing", "Completed", baseTimestamp.Add(2*time.Minute)),
+			qualifiedEMTransition("cluster-a", "Completed", "Assessing", baseTimestamp.Add(3*time.Minute)),
+		}
+		qcRows := buildRows(qualifiedContradiction, nil)
+		Expect(qcRows).To(HaveLen(2))
+		for _, row := range qcRows {
+			if row.ClusterID.Value == "cluster-a" {
+				Expect(row.Error.IsSet()).To(BeTrue(),
+					"a qualified post-terminal transition still fails the row closed")
+				Expect(row.Error.Value.Detail).To(ContainSubstring("after the terminal EA phase"))
+			} else {
+				Expect(row.Error.IsSet()).To(BeFalse(),
+					"the qualified contradiction stays scoped to its own group")
+			}
+		}
 	})
 })
