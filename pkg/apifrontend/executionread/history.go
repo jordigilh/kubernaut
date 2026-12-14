@@ -94,11 +94,23 @@ const (
 	maxHistoryClusterIDLength = 253
 	// maxHistoryCursorLength bounds an accepted opaque cursor (SI-10). The
 	// bound is derived from the maximum token Data Storage can mint
-	// (C5-L2, #4908387186): base64url(JSON{t RFC3339Nano, cl ≤253, n ≤63,
-	// e ≤253, c ≤253, z bool, s/u RFC3339 bounds}) — the raw JSON worst case
-	// is ≈975 chars (with the C5-L6 s/u bound fields), ≈1300 base64url.
-	// 2048 accepts every token DS can return while staying a bounded check.
-	maxHistoryCursorLength = 2048
+	// (C5-L2, #4908387186 + round-5 #4916187529): base64url(JSON{t
+	// RFC3339Nano, cl, n, e, c, z bool, s/u RFC3339Nano bounds}) over the
+	// EXACT encoder — pkg/datastorage/server executionHistoryCursor.encode
+	// uses encoding/json.Marshal, which HTML-escapes <, > and & as six-byte
+	// \u00XX sequences, and the ingest bounds constrain LENGTH only, not
+	// charset (audit_events: cluster_id VARCHAR(255), namespace
+	// VARCHAR(253), correlation_id maxLength 255; execution_name is the
+	// WorkflowExecution CRD name ≤253 via event_data JSONB). Worst case
+	// with EVERY identity byte escaped at its storage bound:
+	// (255+253+253+255)·6 = 6096 escaped bytes + 3·30 RFC3339Nano
+	// timestamps + z + JSON skeleton ≈ 6246 JSON bytes → 8328 base64url
+	// chars (ceil(6246/3)·4). 16384 is the smallest power-of-two bound
+	// above that ceiling: it accepts every token DS can return — including
+	// CodeRabbit's all-escapable 253-char cluster_id shape (~2800 chars,
+	// the round-4 bound of 2048 rejected it) — while staying a bounded
+	// check.
+	maxHistoryCursorLength = 16384
 	// maxHistoryDetailScanPages bounds the exact-read resolution scan:
 	// the DS route exposes only the LIST/correlation query (no
 	// execution-id-keyed lookup exists yet), so the exact read resolves

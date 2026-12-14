@@ -1527,13 +1527,18 @@ paths:
             Opaque continuation cursor from a previous page's
             next_cursor (the DS-issued token). Malformed cursors are
             rejected with 400 (SI-10). The bound is derived from the
-            maximum token Data Storage can mint (identity + sort key +
-            window-bound fields, base64url of a JSON payload): 2048
-            characters accepts every server-issued token.
+            maximum token Data Storage can mint: base64url of a JSON
+            payload (identity + sort key + window-bound fields) whose
+            encoder HTML-escapes <, > and & as six-byte sequences. With
+            every identity byte escaped at its storage bound
+            (cluster_id VARCHAR(255), namespace VARCHAR(253),
+            execution_name ≤253, correlation_id maxLength 255) the
+            worst-case token is ≈8328 characters; 16384 accepts every
+            server-issued token while staying a bounded check.
           schema:
             type: string
             pattern: "^[A-Za-z0-9_-]+$"
-            maxLength: 2048
+            maxLength: 16384
       responses:
         "200":
           description: |

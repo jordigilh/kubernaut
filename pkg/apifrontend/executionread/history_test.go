@@ -780,8 +780,45 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: token})).To(Succeed(),
 				"the Console accepts every token DS can return")
 
-			By("The bound stays a bounded check (SI-10)")
-			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: strings.Repeat("A", 2049)})).
+			By("Round-5 #4916187529: the max-everything token with ESCAPED stored values exceeds the old 2048 bound and still validates")
+			// CodeRabbit's exact shape: a 253-char cluster_id of HTML-escapable
+			// bytes plus 200-char execution and correlation ids. encoding/json
+			// escapes every < as \u003c (6 bytes), so the minted token is far
+			// longer than the unescaped arithmetic suggests — the round-4 bound
+			// of 2048 400'd this token on replay.
+			escRaw, err := json.Marshal(map[string]any{
+				"t":  "2026-12-14T23:59:59.999999999Z",
+				"cl": strings.Repeat("<", 253),
+				"n":  strings.Repeat("n", 63),
+				"e":  strings.Repeat("e", 200),
+				"c":  strings.Repeat("c", 200),
+				"z":  false,
+				"s":  "2026-12-13T23:59:59.999999999Z",
+				"u":  "2026-12-14T23:59:59.999999999Z",
+			})
+			Expect(err).NotTo(HaveOccurred())
+			escToken := base64.RawURLEncoding.EncodeToString(escRaw)
+			Expect(len(escToken)).To(BeNumerically(">", 2048),
+				"the escaped max-identity token exceeds the rejected round-4 bound")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: escToken})).To(Succeed(),
+				"the Console accepts every token DS can return, escaped bytes included")
+
+			By("A first page's returned next_cursor replays through the Console validation unchanged")
+			escSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{
+				{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-esc-cursor")}, NextCursor: escToken, Window: historyWindowFixture()},
+				{Rows: []ds.ExecutionHistoryRow{}, Window: historyWindowFixture()},
+			}}
+			escService, err := newHistoryService(escSource, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			firstPage, err := escService.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(firstPage.Paging.NextCursor).To(Equal(escToken))
+			_, err = escService.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{Cursor: firstPage.Paging.NextCursor})
+			Expect(err).NotTo(HaveOccurred(),
+				"replaying the DS-issued next_cursor through the Console must not 400 (C5 round-5)")
+
+			By("The raised bound stays a bounded check (SI-10)")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Cursor: strings.Repeat("A", 16385)})).
 				To(MatchError(executionread.ErrInvalidHistoryQuery))
 		})
 

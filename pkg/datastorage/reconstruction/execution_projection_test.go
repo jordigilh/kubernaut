@@ -2353,6 +2353,61 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"two terminals in one second remain a contradiction — no start event carries order evidence")
 	})
 
+	It("UT-DS-2833-052 [BR-AUDIT-005, CC7.2, C7-round5-4916197929]: a tied selection+start+terminal window is ordered by the phase-path chain, never by UUID alone", func() {
+		const execName = "wfe-tied-sel-start-fail-001"
+		tied := baseTimestamp
+
+		By("The three-event inversion: selection, start and failure share the stored second and the failure sorts first")
+		failedFirst := []reconstruction.ExecutionChainEvent{
+			workflowFailed(tied, execName),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			selectionCompleted(tied, execName),
+		}
+		rows := buildRows(failedFirst, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse(),
+			"selection(Pending)→start(Pending)→failed is the only legal chain per the CRD graph — UUID order alone never fails the trajectory closed")
+		Expect(rows[0].PhaseHistory).To(HaveLen(2))
+		Expect(string(rows[0].PhaseHistory[0].Phase)).To(Equal("Pending"), "the start event leads")
+		Expect(string(rows[0].PhaseHistory[1].Phase)).To(Equal("Failed"), "the terminal follows")
+
+		By("A fully shuffled three-way tie still restores the committed chain order")
+		shuffled := []reconstruction.ExecutionChainEvent{
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			workflowFailed(tied, execName),
+			selectionCompleted(tied, execName),
+		}
+		rows = buildRows(shuffled, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse(),
+			"every permutation of the chain-orderable three-way tie reconstructs")
+		Expect(string(rows[0].PhaseHistory[0].Phase)).To(Equal("Pending"))
+		Expect(string(rows[0].PhaseHistory[1].Phase)).To(Equal("Failed"))
+
+		By("A chain-orderable selection+start+completed window reorders too (Pending→Running→Completed is reachable)")
+		completedShuffled := []reconstruction.ExecutionChainEvent{
+			workflowCompleted(tied, execName),
+			selectionCompleted(tied, execName),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+		rows = buildRows(completedShuffled, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse())
+		Expect(string(rows[0].PhaseHistory[0].Phase)).To(Equal("Running"))
+		Expect(string(rows[0].PhaseHistory[1].Phase)).To(Equal("Completed"))
+
+		By("Genuinely contradictory three-way ties keep the fail-closed discipline: a start phase the terminal cannot follow")
+		contradictory := []reconstruction.ExecutionChainEvent{
+			workflowFailed(tied, execName),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted),
+			selectionCompleted(tied, execName),
+		}
+		rows = buildRows(contradictory, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeTrue(),
+			"a start recording a terminal phase the failure cannot follow is a genuine contradiction — no chain order exists, and the fail-closed discipline stands")
+	})
+
 	It("UT-DS-2833-051 [BR-AUDIT-005, AU-3, C7-round4-4915496481]: completion evidence without a terminal EA phase discloses the staleness", func() {
 		const execName = "wfe-ea-stale-phase-001"
 		chain := []reconstruction.ExecutionChainEvent{

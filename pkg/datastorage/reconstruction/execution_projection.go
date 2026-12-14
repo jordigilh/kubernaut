@@ -531,45 +531,93 @@ func reorderTiedTransitionWindow(events []ExecutionChainEvent, start, end int) {
 }
 
 // reorderTiedStartTerminalPair restores the committed order of a
-// transition-free tied window holding exactly one start event
-// (execution.started / workflow.started) and one terminal event
-// (workflow.completed / workflow.failed), C7 round 4 (#4915496459): a WFE
-// that starts and fails in the same stored second carries no
-// phase.transitioned pair to chain-link, and the random event_id tie-break
-// can put the failure first — replay would then reject the start as
-// post-terminal and fail the whole trajectory closed. The reorder applies
-// only when the start event's recorded phase snapshot REACHES the terminal
-// event's phase through the accepted WFE graph (the phase-path evidence
-// the pair itself carries); any other shape keeps the retrieval order,
-// where the existing fail-closed discipline handles genuinely
-// contradictory ties.
+// transition-free tied window, C7 round 4 (#4915496459) and round 5
+// (#4916197929). Two shapes carry phase-path evidence — the ONLY ordering
+// evidence a transition-free window holds (the random event_id tie-break
+// never decides it):
+//
+//   - start+terminal (2 members): a WFE that starts and fails in the same
+//     stored second carries no phase.transitioned pair to chain-link, and
+//     the tie-break can put the failure first — replay would then reject
+//     the start as post-terminal and fail the whole trajectory closed.
+//     The reorder applies when the start event's recorded phase snapshot
+//     REACHES the terminal event's phase through the accepted WFE graph.
+//
+//   - selection+start+terminal (3 members): the same burst can also carry
+//     the selection.completed emitted at CR creation. selection→start→
+//     terminal is the only legal chain per the CRD graph, so the window is
+//     reordered when the three recorded phase snapshots chain in that
+//     order: selection→start with equal-or-reachable phases (selection
+//     records the CR's Pending at creation; start may record Pending or a
+//     later phase — the accepted graph has no Pending→Pending edge, so
+//     equality is the chain relation there) and start→terminal reachable.
+//
+// Any other shape (a second chain start, an unknown member type, a phase
+// chain no controller path can commit) keeps the retrieval order, where the
+// existing fail-closed discipline handles genuinely contradictory ties.
 func reorderTiedStartTerminalPair(events []ExecutionChainEvent, start, end int) {
-	if end-start != 2 {
+	members := end - start
+	if members != 2 && members != 3 {
 		return
 	}
-	startIdx, terminalIdx := -1, -1
+	selectionIdx, startIdx, terminalIdx, ok := classifyStartTerminalWindow(events, start, end, members)
+	if !ok {
+		return
+	}
+	if members == 3 {
+		reorderTiedSelectionStartTerminal(events, start, end, selectionIdx, startIdx, terminalIdx)
+		return
+	}
+	reorderTiedStartTerminal(events, start, startIdx, terminalIdx)
+}
+
+// classifyStartTerminalWindow locates the single selection / start /
+// terminal members of a transition-free tied window. The 2-member shape
+// holds exactly one start and one terminal; the 3-member shape adds
+// exactly one selection. Any duplicate, unknown member type, nil WFE
+// payload or missing mandatory member reports ok=false (keep retrieval
+// order — the fail-closed discipline owns it).
+func classifyStartTerminalWindow(events []ExecutionChainEvent, start, end, members int) (selectionIdx, startIdx, terminalIdx int, ok bool) {
+	selectionIdx, startIdx, terminalIdx = -1, -1, -1
 	for k := start; k < end; k++ {
 		if events[k].WFE == nil {
-			return
+			return -1, -1, -1, false
 		}
 		switch events[k].EventType {
+		case evtWFSelectionCompleted:
+			if members != 3 || selectionIdx != -1 {
+				return -1, -1, -1, false
+			}
+			selectionIdx = k
 		case evtWFExecutionStarted, evtWFStarted:
 			if startIdx != -1 {
-				return
+				return -1, -1, -1, false
 			}
 			startIdx = k
 		case evtWFCompleted, evtWFFailed:
 			if terminalIdx != -1 {
-				return
+				return -1, -1, -1, false
 			}
 			terminalIdx = k
 		default:
-			return
+			return -1, -1, -1, false
 		}
 	}
 	if startIdx == -1 || terminalIdx == -1 {
-		return
+		return -1, -1, -1, false
 	}
+	// A selection member is mandatory in the 3-shape (the classify gate
+	// above already forbids one in the 2-shape).
+	if members == 3 && selectionIdx == -1 {
+		return -1, -1, -1, false
+	}
+	return selectionIdx, startIdx, terminalIdx, true
+}
+
+// reorderTiedStartTerminal applies the round-4 two-member phase-path
+// reorder: the start event's recorded phase snapshot must REACH the
+// terminal event's phase through the accepted WFE graph.
+func reorderTiedStartTerminal(events []ExecutionChainEvent, start, startIdx, terminalIdx int) {
 	startPhase := string(events[startIdx].WFE.Phase)
 	terminalPhase := string(events[terminalIdx].WFE.Phase)
 	if startPhase == "" || terminalPhase == "" {
@@ -584,6 +632,29 @@ func reorderTiedStartTerminalPair(events []ExecutionChainEvent, start, end int) 
 	events[start], events[start+1] = events[start+1], events[start]
 }
 
+// reorderTiedSelectionStartTerminal applies the round-5 three-member
+// phase-path chain reorder: selection→start→terminal is the only legal
+// chain per the CRD graph, so the window is reordered when the three
+// recorded phase snapshots chain in that order — selection→start with
+// equal-or-reachable phases (selection records the CR's Pending at
+// creation; start may record Pending or a later phase — the accepted
+// graph has no Pending→Pending edge, so equality is the chain relation
+// there) and start→terminal reachable.
+func reorderTiedSelectionStartTerminal(events []ExecutionChainEvent, start, end, selectionIdx, startIdx, terminalIdx int) {
+	selectionPhase := string(events[selectionIdx].WFE.Phase)
+	startPhase := string(events[startIdx].WFE.Phase)
+	terminalPhase := string(events[terminalIdx].WFE.Phase)
+	if selectionPhase == "" || startPhase == "" || terminalPhase == "" {
+		return
+	}
+	chainOrdered := (selectionPhase == startPhase || wfePhaseReach.fromTo(selectionPhase, startPhase)) &&
+		wfePhaseReach.fromTo(startPhase, terminalPhase)
+	if !chainOrdered {
+		return
+	}
+	ordered := []ExecutionChainEvent{events[selectionIdx], events[startIdx], events[terminalIdx]}
+	copy(events[start:end], ordered)
+}
 // orderTiedEATransitions is the EA-lane twin of orderTiedWFETransitions
 // (K2, #4906841708 + K2b #4907241818): the EA lifecycle fold iterates
 // tie-ordered events with the same inversion risk (EM Cancelling→Cancelled
