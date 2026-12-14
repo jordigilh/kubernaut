@@ -77,7 +77,20 @@ type Config struct {
 // blocking (issue #2844). It must stay well below caller-side request
 // deadlines so an overloaded audit lane degrades to a logged rejection
 // instead of stalling request handlers.
+//
+// Pinned safety claim (issuecomment-7714722748 watch-item): the caller-side
+// deadline wrapping every authwebhook StoreAudit call is the apiserver
+// admission-webhook timeout, timeoutSeconds: 10
+// (config/webhook/manifests.yaml — all 4 webhook configurations).
+// 5s < 10s holds with 2x headroom; UT-AU-2844-016 pins the inequality so a
+// future bump of this constant (or the manifest timeout) fails review
+// against the webhook-deadline floor.
 const DefaultAdmissionWaitLimit = 5 * time.Second
+
+// minAdmissionWebhookHandlerDeadline is the apiserver-side deadline applied
+// to every admission webhook call whose handler directly calls StoreAudit
+// (config/webhook/manifests.yaml, timeoutSeconds: 10). Pin, not a knob.
+const minAdmissionWebhookHandlerDeadline = 10 * time.Second
 
 // MaxAdmissionWaitLimit caps Config.AdmissionWaitLimit. A blocked StoreAudit
 // sender holds the store's buffer read-lock for the whole admission wait, so

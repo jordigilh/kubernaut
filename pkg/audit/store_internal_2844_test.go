@@ -98,3 +98,25 @@ var _ = Describe("drainBuffer vs closed buffer (Issue #2844)", func() {
 		}
 	})
 })
+
+var _ = Describe("Admission bound vs webhook deadline (Issue #2844 watch-item, issuecomment-7714722748)", func() {
+	// UT-AU-2844-016: pins the safety claim that bounded admission backpressure
+	// cannot outlive the caller-side deadline on the deadlock-sensitive
+	// authwebhook lane. The apiserver applies timeoutSeconds: 10
+	// (config/webhook/manifests.yaml) to every admission webhook call whose
+	// handler directly calls StoreAudit; the DEFAULT admission bound (what
+	// authwebhook runs with, cmd/authwebhook/main.go sets no override) must
+	// stay strictly below it so the webhook can always observe the rejection
+	// and respond in time (#2769 wedge precedent, FedRAMP AU-9).
+	//
+	// MaxAdmissionWaitLimit is deliberately NOT pinned against this deadline:
+	// it is a global config ceiling for all callers (WFE reconcile loops and
+	// EM collectors have no webhook deadline) and is bounded separately by
+	// the Close()/shutdown-delay rationale in config.go.
+	It("UT-AU-2844-016: DefaultAdmissionWaitLimit stays below the admission webhook handler deadline", func() {
+		Expect(DefaultAdmissionWaitLimit).To(BeNumerically(">", 0))
+		Expect(DefaultAdmissionWaitLimit).To(BeNumerically("<", minAdmissionWebhookHandlerDeadline),
+			"admission backpressure must degrade before the apiserver's webhook timeout (%v) fires",
+			minAdmissionWebhookHandlerDeadline)
+	})
+})

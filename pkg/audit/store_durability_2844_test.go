@@ -226,6 +226,28 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(logger.hasError("quarantin")).To(BeTrue())
 		})
 
+		// UT-AU-2844-017 (issuecomment-7714722748 item 1): quarantine is an
+		// explicit accepted-loss, so Close() must disclose it to the caller —
+		// observable, never silent (ADR-032 GAP-12, FedRAMP AU-9).
+		It("discloses quarantined events in the Close error", func() {
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+			for i := 0; i < 3; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			concrete := store.(*audit.BufferedAuditStore)
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
+
+			closeErr := store.Close()
+			Expect(closeErr).To(HaveOccurred(),
+				"Close must disclose accepted-loss quarantines, not report a clean shutdown")
+			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+			Expect(closeErr.Error()).To(ContainSubstring("3"))
+		})
+
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.

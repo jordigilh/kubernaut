@@ -496,6 +496,12 @@ func (s *BufferedAuditStore) Close() error {
 		if failedBatches > 0 {
 			return fmt.Errorf("audit store closed with %d failed batches", failedBatches)
 		}
+		// Issue #2844 AC2 (issuecomment-7714722748 item 1): quarantine is an
+		// explicit accepted-loss, so Close() must disclose it to the caller —
+		// observable, never silent (FedRAMP AU-9).
+		if quarantined > 0 {
+			return fmt.Errorf("audit store closed with %d quarantined events (non-retryable DataStorage rejections; explicit accepted loss, issue #2844)", quarantined)
+		}
 		return nil
 
 	case <-time.After(30 * time.Second):
