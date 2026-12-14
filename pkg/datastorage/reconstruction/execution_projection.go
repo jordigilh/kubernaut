@@ -623,8 +623,8 @@ func classifyStartTerminalWindow(events []ExecutionChainEvent, start, end, membe
 
 // terminalPhaseMatchesEventType reports whether a terminal event's
 // recorded phase matches its event type — the real producers record exactly
-// these pairs (workflow.completed → Completed, manager.go:709;
-// workflow.failed → Failed, manager.go:552; the cancellation collapse lands
+// these pairs (workflow.completed → Completed, manager.go:710;
+// workflow.failed → Failed, manager.go:553; the cancellation collapse lands
 // as a phase.transitioned, never a terminal event with phase Cancelled).
 // A terminal event carrying any other phase is malformed: enum checks pass
 // (Running is a valid enum value) but its phase is NOT chain evidence —

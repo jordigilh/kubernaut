@@ -412,7 +412,7 @@ func decodeExecutionHistoryEvent(
 	// Round 5 (#4916597824): execution_name is the WorkflowExecution CRD's
 	// metadata.name — the K8s API bounds it to 253 characters (DNS
 	// subdomain), and the real WFE producer copies wfe.Name verbatim
-	// (pkg/workflowexecution/audit/manager.go:493/:552/:709). A longer name
+	// (pkg/workflowexecution/audit/manager.go:494/:553/:710). A longer name
 	// can only reach the trail through the loosely-typed JSONB ingest from a
 	// non-K8s writer; accepting it would let the projection mint a
 	// continuation cursor exceeding the Console's accepted bound (16384) and

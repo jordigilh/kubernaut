@@ -2416,7 +2416,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			// A workflow.failed row carrying phase Running: enum-valid
 			// (Running is in the vocabulary) but a shape no producer path
 			// commits — workflow.failed records Failed
-			// (pkg/workflowexecution/audit/manager.go:552). Its phase must
+			// (pkg/workflowexecution/audit/manager.go:553). Its phase must
 			// not order a tie.
 			return wfeEvent("workflowexecution.workflow.failed", tied, ogenclient.WorkflowExecutionAuditPayload{
 				ExecutionName: execName,
