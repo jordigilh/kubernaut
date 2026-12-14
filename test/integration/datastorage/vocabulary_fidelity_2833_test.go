@@ -175,6 +175,15 @@ var _ = Describe("BR-AUDIT-005: CRD vocabulary-fidelity regressions (#2833 Miles
 
 			// Eight correlations — the EA phase evidence is correlation-level
 			// and last-wins, so each enum value needs its own lifecycle.
+			//
+			// K1b (CodeRabbit #4907241824): a recorded pair with a SET
+			// previous_phase is edge-validated against the accepted set
+			// even as a first-visible event, so each enum value is
+			// reached through a controller-committable predecessor
+			// (graph or handleExpired union edge). Pending has no legal
+			// incoming edge — its journey uses the builder-design start
+			// shape (previous_phase unset, manager.go:728-732). The enum
+			// value under test is the reconstructed phase, not the pair.
 			eaPhases := []string{
 				eav1.PhasePending,
 				eav1.PhaseWaitingForPropagation,
@@ -185,11 +194,21 @@ var _ = Describe("BR-AUDIT-005: CRD vocabulary-fidelity regressions (#2833 Miles
 				eav1.PhaseFailed,
 				eav1.PhaseCancelled,
 			}
+			eaPredecessors := map[string]string{
+				eav1.PhasePending:               "",
+				eav1.PhaseWaitingForPropagation: eav1.PhasePending,
+				eav1.PhaseStabilizing:           eav1.PhaseWaitingForPropagation,
+				eav1.PhaseAssessing:             eav1.PhaseStabilizing,
+				eav1.PhaseCancelling:            eav1.PhaseAssessing,
+				eav1.PhaseCompleted:             eav1.PhaseAssessing,
+				eav1.PhaseFailed:                eav1.PhaseAssessing,
+				eav1.PhaseCancelled:             eav1.PhaseCancelling,
+			}
 			for _, phase := range eaPhases {
 				correlation := newCorrelation("rr-vocab-ea")
 				ea := recon2833EA("ea-vocab", correlation, "prod", "cluster-a", base)
 				ea.Status.Phase = phase
-				Expect(h.em.RecordPhaseTransitioned(ctx, ea, eav1.PhaseAssessing)).To(Succeed())
+				Expect(h.em.RecordPhaseTransitioned(ctx, ea, eaPredecessors[phase])).To(Succeed())
 
 				body := h.historyRowsFor(correlation)
 				Expect(body.Rows).To(HaveLen(1))

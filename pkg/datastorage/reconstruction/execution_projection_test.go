@@ -60,6 +60,9 @@ limitations under the License.
 //	UT-DS-2833-035 a tied-timestamp WFE window with inverted event_id order reconstructs by chain linkage; a contradictory tie still fails closed [CR K2 #4906841708]
 //	UT-DS-2833-036 the EA-lane twin: a tied-timestamp EM window with inverted event_id order reconstructs by chain linkage [CR K2 #4906841708]
 //	UT-DS-2833-037 an ambiguous (multi-group) EA transition never disprove a qualified chain — full skip, provenance marker only [CR K3 #4906841714]
+//	UT-DS-2833-038 a tied WFE burst whose first transition has an UNSET predecessor reorders by chain linkage (cancel-before-phase) [CR K2 #4907241813]
+//	UT-DS-2833-039 an ambiguous EA member never blocks the qualified chain's tie reorder [CR K2 #4907241818]
+//	UT-DS-2833-040 a first-visible transition with a SET previous_phase is edge-validated — an uncommittable pair fails closed even as a late-window entry [CR K1 #4907241824]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -707,12 +710,17 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 			// EM cancellation path: the effectiveness.phase.transitioned
 			// payload carries the recorded completed_at (Milestone A field)
-			// and NO assessment.completed event follows.
+			// and NO assessment.completed event follows. K1b
+			// (#4907241824): the recorded pair is the real cancellation
+			// acknowledgement edge (cancellation.go:87-95) — first-visible
+			// pairs are edge-validated too, so the fixture uses the
+			// committable Cancelling→Cancelled instead of the previous
+			// uncommittable Stabilizing→Cancelled compression.
 			emEvent("effectiveness.phase.transitioned", cancelledAt, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
 				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
 					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled)
 				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
-					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling)
 				p.CompletedAt = ogenclient.NewOptDateTime(cancelledAt)
 			}),
 		}
@@ -1774,11 +1782,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
 		}
 
-		By("Group B folds nothing from the ambiguous event (full skip)")
+		By("Group B folds nothing from the ambiguous event — withheld, never absent (K3b, CR-4907241828)")
 		rowB := byCluster["cluster-b"]
 		mfB, eaMissingB := missingField(rowB, "ea_phase")
 		Expect(eaMissingB).To(BeTrue(), "the ambiguous transition is B's only EA evidence and it is skipped entirely")
-		Expect(mfB.Reason).To(Equal("no effectiveness audit event recorded"))
+		Expect(mfB.Reason).To(Equal("the effectiveness phase transition read for this execution is provenance-ambiguous (its recorded cluster/namespace provenance matches more than one execution in this chain) — its EA state is withheld rather than published"))
 		_, gapB := missingField(rowB, "phase_gap")
 		Expect(gapB).To(BeFalse(), "a skipped event collects no gap")
 
@@ -1801,5 +1809,191 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 					"the qualified contradiction stays scoped to its own group")
 			}
 		}
+	})
+
+	It("UT-DS-2833-038 [BR-AUDIT-005, CC7.2, CR-K2-4907241813]: a tied WFE burst whose first transition has an UNSET predecessor reorders by chain linkage (cancel-before-phase)", func() {
+		// The cancel-before-phase shape: the WFE's first durable phase
+		// write is Cancelling, so before.Phase == "" and the producer
+		// omits previous_phase (manager.go:234-237). The A1 recovery
+		// retry re-emits that pair in the same second as the
+		// Cancelling→Cancelled acknowledgement; the event_id tie-break
+		// retrieves the Cancelled event first and the burst fails closed
+		// as a post-terminal contradiction. A single unset-predecessor
+		// member is a valid chain HEAD (K2a); the window reorders.
+		const execName = "wfe-tied-unset-head-001"
+		tied := baseTimestamp.Add(time.Minute)
+		unsetHead := func(ts time.Time, to ogenclient.WorkflowExecutionAuditPayloadPhase) reconstruction.ExecutionChainEvent {
+			return wfeEvent("workflowexecution.phase.transitioned", ts, ogenclient.WorkflowExecutionAuditPayload{
+				ExecutionName: execName,
+				Phase:         to,
+				// PreviousPhase deliberately unset: the builder-design
+				// cancel-before-phase start shape.
+			})
+		}
+		events := []reconstruction.ExecutionChainEvent{
+			// Retrieval order: the Cancelled acknowledgement (larger
+			// event_id) precedes the unset-predecessor Cancelling event.
+			phaseTransitioned(tied, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled),
+			unsetHead(tied, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The unset-predecessor head restores the committed order")
+		Expect(row.Error.IsSet()).To(BeFalse(),
+			"a same-second cancel-before-phase burst is a valid commit sequence, not a post-terminal contradiction")
+		Expect(row.PhaseHistory).To(HaveLen(2))
+		Expect(string(row.PhaseHistory[0].Phase)).To(Equal("Cancelling"),
+			"the unset-predecessor event is the chain head despite the inverted tie")
+		Expect(row.PhaseHistory[0].PreviousPhase.IsSet()).To(BeFalse(),
+			"previous_phase stays unset in the response — the start shape travels verbatim")
+		Expect(string(row.PhaseHistory[1].Phase)).To(Equal("Cancelled"))
+		Expect(string(row.LatestPhase.Value)).To(Equal("Cancelled"))
+
+		By("Two chain starts make the window non-unique — the retrieval order stands and fails closed")
+		twoHeads := []reconstruction.ExecutionChainEvent{
+			unsetHead(tied, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelled),
+			unsetHead(tied, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+		}
+		twoHeadsRows := buildRows(twoHeads, nil)
+		Expect(twoHeadsRows[0].Error.IsSet()).To(BeTrue(),
+			"two unset-predecessor members leave no unique chain order — the fail-closed stands")
+	})
+
+	It("UT-DS-2833-039 [BR-AUDIT-005, CC7.2, AU-3, CR-K2-4907241818]: an ambiguous EA member never blocks the qualified chain's tie reorder", func() {
+		// The fleet-parallel shape: cluster A's qualified
+		// Assessing→Cancelling→Cancelled burst lands in the same stored
+		// second as a namespace-only transition that matches BOTH
+		// groups. The ambiguous member is inert for the fold (K3 full
+		// skip) and must neither serve as a link nor block the window:
+		// the QUALIFIED subset reorders on its own, so A's chain
+		// reconstructs despite the inverted tie.
+		const fleetSharedNamespace = "prod"
+		execName := "wfe-k2b-shared-ns-001"
+		qualifiedWFE := func(cluster string, ts time.Time) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "workflowexecution.execution.started", Timestamp: ts,
+				Namespace: fleetSharedNamespace, ClusterID: cluster,
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{
+					ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+				},
+			}
+		}
+		qualifiedEMTransition := func(cluster, from, to string, ts time.Time) reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.phase.transitioned", ts, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhase(to))
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase(from))
+			})
+			ev.ClusterID = cluster
+			return ev
+		}
+		namespaceOnly := func(from, to string, ts time.Time) reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.phase.transitioned", ts, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhase(to))
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase(from))
+			})
+			ev.Namespace = fleetSharedNamespace
+			return ev
+		}
+		tied := baseTimestamp.Add(2 * time.Minute)
+
+		events := []reconstruction.ExecutionChainEvent{
+			qualifiedWFE("cluster-a", baseTimestamp),
+			qualifiedWFE("cluster-b", baseTimestamp.Add(time.Minute)),
+			// The tied window in inverted retrieval order: the ambiguous
+			// member first (it happens to carry the largest event_id),
+			// then A's Cancelled before A's Cancelling.
+			namespaceOnly("Cancelling", "Cancelled", tied),
+			qualifiedEMTransition("cluster-a", "Cancelling", "Cancelled", tied),
+			qualifiedEMTransition("cluster-a", "Assessing", "Cancelling", tied),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(2))
+		byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			byCluster[row.ClusterID.Value] = row
+		}
+
+		By("Group A's qualified chain reorders despite the ambiguous member in the window")
+		rowA := byCluster["cluster-a"]
+		Expect(rowA.Error.IsSet()).To(BeFalse(),
+			"an ambiguous member must not block the qualified chain's reorder")
+		Expect(string(rowA.Verification.Value.EaPhase.Value)).To(Equal("Cancelled"),
+			"A's qualified Assessing→Cancelling→Cancelled burst reconstructs in committed order")
+
+		By("The provenance marker and the withheld marker both stand")
+		_, provenance := missingField(rowA, "verification_provenance")
+		Expect(provenance).To(BeTrue(), "the ambiguous contribution still taints")
+		rowB := byCluster["cluster-b"]
+		mfB, eaMissingB := missingField(rowB, "ea_phase")
+		Expect(eaMissingB).To(BeTrue())
+		Expect(mfB.Reason).To(ContainSubstring("withheld rather than published"),
+			"B's EA state is withheld, not absent")
+	})
+
+	It("UT-DS-2833-040 [BR-AUDIT-005, CC7.2, CR-K1-4907241824]: a first-visible transition with a SET previous_phase is edge-validated — an uncommittable pair fails closed even as a late-window entry", func() {
+		// The window can hide a predecessor; it cannot make an
+		// uncommittable recorded pair legal. previous_phase UNSET stays
+		// exempt (the builder-design start shape).
+		const execName = "wfe-first-visible-001"
+
+		By("EA: a lone Cancelling→Completed transition is malformed even as the only visible event")
+		eaEvents := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling)
+			}),
+		}
+		eaRows := buildRows(eaEvents, nil)
+		Expect(eaRows[0].Error.IsSet()).To(BeTrue(),
+			"Cancelling→Completed is committed by no controller path — a hidden predecessor cannot legalize it")
+		Expect(eaRows[0].Error.Value.Detail).To(ContainSubstring(
+			"Cancelling→Completed transition is not a legal EffectivenessAssessment phase transition"))
+
+		By("EA: a legitimate late-window pair (Stabilizing→Completed, the handleExpired union edge) stays accepted (UT-016's world)")
+		legalEvents := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+		}
+		legalRows := buildRows(legalEvents, nil)
+		Expect(legalRows[0].Error.IsSet()).To(BeFalse())
+		Expect(string(legalRows[0].Verification.Value.EaPhase.Value)).To(Equal("Completed"))
+
+		By("WFE: a lone Failed→Cancelling transition is malformed even as the only visible event")
+		wfeEvents := []reconstruction.ExecutionChainEvent{
+			phaseTransitioned(baseTimestamp, execName,
+				ogenclient.WorkflowExecutionAuditPayloadPhaseFailed, ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling),
+		}
+		wfeRows := buildRows(wfeEvents, nil)
+		Expect(wfeRows[0].Error.IsSet()).To(BeTrue(),
+			"Failed has no outgoing accepted edge — no controller path commits Failed→Cancelling")
+		Expect(wfeRows[0].Error.Value.Detail).To(ContainSubstring(
+			"Failed→Cancelling transition is not a legal WorkflowExecution phase transition"))
+
+		By("WFE: previous_phase unset stays exempt — the builder-design start shape is never edge-validated")
+		unsetStart := wfeEvent("workflowexecution.phase.transitioned", baseTimestamp, ogenclient.WorkflowExecutionAuditPayload{
+			ExecutionName: execName,
+			Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseCancelling,
+		})
+		unsetRows := buildRows([]reconstruction.ExecutionChainEvent{unsetStart}, nil)
+		Expect(unsetRows[0].Error.IsSet()).To(BeFalse(),
+			"the cancel-before-phase start shape has no pair to validate")
+		Expect(string(unsetRows[0].LatestPhase.Value)).To(Equal("Cancelling"))
 	})
 })

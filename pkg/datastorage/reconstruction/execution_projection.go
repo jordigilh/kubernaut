@@ -127,6 +127,13 @@ const (
 // case of this rule.
 const reasonMultiMatchEvidence = "part of the verification evidence derives from an event whose recorded cluster/namespace provenance matches more than one execution in this chain — another execution's same-name evidence cannot be excluded"
 
+// EA-phase withheld-by-ambiguity marker (K3b, #4907241828): when the only
+// effectiveness phase transition read for an execution was skipped because
+// its provenance is ambiguous, the ea_phase dimension is WITHHELD, not
+// absent — the event was read; its state is unattributable, and the marker
+// says so instead of asserting no event was recorded (AU-3 honesty).
+const reasonEAPhaseWithheldAmbiguous = "the effectiveness phase transition read for this execution is provenance-ambiguous (its recorded cluster/namespace provenance matches more than one execution in this chain) — its EA state is withheld rather than published"
+
 // Explainable phase-gap marker (H1, #4906316300/#4906316305): a
 // previous_phase mismatch with a legal path AND a legal claimed edge is an
 // explainable discontinuity — intervening transition(s) were dropped or
@@ -158,15 +165,16 @@ func fmtPhaseGap(recorded, claimed string) string {
 // The real CRD state machines, imported from their single sources of truth
 // (H1, #4906316300/#4906316305): WFE pkg/workflowexecution/phase/types.go
 // and EA pkg/effectivenessmonitor/phase/types.go. C4 (K1, #4906841706/
-// #4906841720): validation runs against the ACCEPTED edge sets — the CRD
-// graphs UNION the edges the controllers commit outside the graph gates —
-// and every recorded pair with a folded predecessor is validated, exact
-// matches included. A pair no controller path can commit (WFE
-// Cancelling→Running) is a contradiction even when previous_phase matches
-// the known latest phase; a chain-start event's previous_phase is never
-// edge-validated (the start-event control — its predecessor lives outside
-// the read window, and IT-RECON-2833-051's enum-fidelity journeys pin
-// first-visible shapes the graph would reject).
+// #4906841720 + K1b #4907241824): validation runs against the ACCEPTED
+// edge sets — the CRD graphs UNION the edges the controllers commit
+// outside the graph gates — and every recorded pair with a SET
+// previous_phase is validated, exact matches and first-visible events
+// included (a hidden predecessor cannot make an uncommittable pair legal).
+// A pair no controller path can commit (WFE Cancelling→Running) is a
+// contradiction even when previous_phase matches the known latest phase; a
+// pair with previous_phase UNSET is the builder-design start shape and is
+// never edge-validated (both producers omit empty previous_phase — WFE
+// manager.go:234-237, EM manager.go:728-732).
 func graphAsStringMap[T ~string](transitions map[T][]T) map[string][]string {
 	graph := make(map[string][]string, len(transitions))
 	for from, targets := range transitions {
@@ -300,15 +308,18 @@ type chainLinkNode struct {
 }
 
 // orderTiedWindow returns the unique chain order of one tied window, or nil
-// when the window does not link into ONE unique chain (K2, #4906841708).
-// The window is reorderable only when every member links: exactly one head
-// (its previous_phase is no other member's phase), every other member's
+// when the window does not link into ONE unique chain (K2, #4906841708 +
+// K2a #4907241813). The window is reorderable only when its members link
+// into one unique chain: exactly one head — the member whose previous_phase
+// is UNSET (the cancel-before-phase start shape; the producer omits empty
+// previous_phase) or names no other member's phase — every other member's
 // previous_phase is exactly one member's phase, every phase value is
-// distinct, and the walk covers every member exactly once. Any duplicate,
-// unlinkable member, or cycle makes the order non-unique → nil → the caller
-// keeps the event_id order, where the existing fail-closed discipline
-// handles genuinely contradictory ties. A single-event window is trivially
-// unique and never reaches this function (pass-through, rev-3 MINOR 2).
+// distinct, and the walk covers every member exactly once. Multiple
+// unset-predecessor members (or an unset member alongside another unlinked
+// member) mean no unique order → nil → the caller keeps the event_id order,
+// where the existing fail-closed discipline handles genuinely contradictory
+// ties. A single-event window is trivially unique and never reaches this
+// function (pass-through, rev-3 MINOR 2).
 func orderTiedWindow(nodes []chainLinkNode) []int {
 	if len(nodes) < 2 {
 		return nil
@@ -325,31 +336,39 @@ func orderTiedWindow(nodes []chainLinkNode) []int {
 }
 
 // buildLinkIndex indexes each member's (previous, phase) pair. It fails
-// (ok=false) on any unlinkable member (unset previous or phase) or any
-// duplicate previous/phase value — both break whole-window uniqueness.
+// (ok=false) on any member without a recorded phase or any duplicate
+// previous/phase value among linked members — both break whole-window
+// uniqueness. An UNSET previous is allowed: it is never indexed ("" is no
+// member's phase), so findChainHead treats that member as a head candidate
+// — a single chain start (K2a, #4907241813); a second unset or unlinked
+// member surfaces as a second head and rejects the window.
 func buildLinkIndex(nodes []chainLinkNode) (idxPhase map[int]string, phaseIdx, prevIdx map[string]int, ok bool) {
 	idxPhase = make(map[int]string, len(nodes))
 	phaseIdx = make(map[string]int, len(nodes))
 	prevIdx = make(map[string]int, len(nodes))
 	for _, n := range nodes {
-		if n.previous == "" || n.phase == "" {
+		if n.phase == "" {
 			return nil, nil, nil, false
 		}
 		if _, dup := phaseIdx[n.phase]; dup {
 			return nil, nil, nil, false
 		}
+		idxPhase[n.idx] = n.phase
+		phaseIdx[n.phase] = n.idx
+		if n.previous == "" {
+			continue
+		}
 		if _, dup := prevIdx[n.previous]; dup {
 			return nil, nil, nil, false
 		}
-		idxPhase[n.idx] = n.phase
-		phaseIdx[n.phase] = n.idx
 		prevIdx[n.previous] = n.idx
 	}
 	return idxPhase, phaseIdx, prevIdx, true
 }
 
-// findChainHead returns the unique member whose previous_phase is no other
-// member's phase — the committed-first event of the chain. Zero or multiple
+// findChainHead returns the unique member whose previous_phase is unset or
+// is no other member's phase — the committed-first event of the chain (a
+// single chain start is a valid head, K2a #4907241813). Zero or multiple
 // heads mean no unique order exists.
 func findChainHead(nodes []chainLinkNode, phaseIdx map[string]int) (int, bool) {
 	head := -1
@@ -412,17 +431,20 @@ func forEachTiedWindow(n int, tsAt func(i int) time.Time, fn func(start, end int
 }
 
 // orderTiedWFETransitions reorders same-timestamp tied windows of one
-// execution group's events by chain linkage (K2, #4906841708): the A3 flush
-// can emit Running→Cancelling immediately before committing and emitting
-// Cancelling→Cancelled in the same second, and the retrieval tie-break
-// (event_id, DESC — uuid v4 random) can invert the committed order, making
-// the older Cancelling event read as post-terminal (a false fail-closed).
-// The window is reordered ONLY when every member is a phase.transitioned
-// event that links into one unique chain (orderTiedWindow); any unlinked
-// member (a started event, an unset previous_phase) keeps the retrieval
-// order. WFE group events are never provenance-ambiguous (identity by
-// construction), so no ambiguity gate is needed on this lane. Mutates the
-// slice in place and returns it.
+// execution group's events by chain linkage (K2, #4906841708 + K2a
+// #4907241813): the A3 flush can emit Running→Cancelling immediately
+// before committing and emitting Cancelling→Cancelled in the same second —
+// or, for a WFE cancelled before any durable phase, the Cancelling event
+// with UNSET previous_phase immediately before the Cancelling→Cancelled
+// acknowledgement — and the retrieval tie-break (event_id, DESC — uuid v4
+// random) can invert the committed order, making the older Cancelling
+// event read as post-terminal (a false fail-closed). The window is
+// reordered ONLY when every member is a phase.transitioned event that
+// links into one unique chain (orderTiedWindow — a single unset-predecessor
+// member is a valid head); any unlinked member (a started event, a second
+// chain start) keeps the retrieval order. WFE group events are never
+// provenance-ambiguous (identity by construction), so no ambiguity gate is
+// needed on this lane. Mutates the slice in place and returns it.
 func orderTiedWFETransitions(events []ExecutionChainEvent) []ExecutionChainEvent {
 	forEachTiedWindow(len(events), func(i int) time.Time { return events[i].Timestamp },
 		func(start, end int) {
@@ -452,43 +474,68 @@ func orderTiedWFETransitions(events []ExecutionChainEvent) []ExecutionChainEvent
 }
 
 // orderTiedEATransitions is the EA-lane twin of orderTiedWFETransitions
-// (K2, #4906841708): the EA lifecycle fold iterates tie-ordered events with
-// the same inversion risk (EM Cancelling→Cancelled across two same-second
-// reconciles → a false post-terminal contradiction). It operates on the
-// evidence set's lifecycle events (the group lane at
+// (K2, #4906841708 + K2b #4907241818): the EA lifecycle fold iterates
+// tie-ordered events with the same inversion risk (EM Cancelling→Cancelled
+// across two same-second reconciles → a false post-terminal contradiction).
+// It operates on the evidence set's lifecycle events (the group lane at
 // lifecycleEventsForGroup and the marker-only lane at
 // wrapUnassociatedLifecycleEvents both flow through buildLifecycleEvidence).
-// A multi-group-ambiguous event is UNLINKED (rev-3 MINOR 1): its phase
-// fields may belong to another execution and must never bridge qualified
-// events into a bogus unique chain — a window containing one keeps the
-// event_id order. Mutates the slice in place and returns it.
+// A multi-group-ambiguous event never SERVES AS A LINK (its phase fields
+// may belong to another execution) but also never BLOCKS the window: it is
+// inert for the fold (the K3 full skip), so the QUALIFIED subset is linked
+// and reordered on its own while ambiguous members keep their window
+// positions (K2b). Non-transition members (RO events, assessment.completed)
+// still abort the window — their position matters for scalar folds. A
+// single-event window is a trivial pass-through. Mutates the slice in
+// place and returns it.
 func orderTiedEATransitions(events []lifecycleEvidenceEvent) []lifecycleEvidenceEvent {
 	forEachTiedWindow(len(events), func(i int) time.Time { return events[i].event.Timestamp },
 		func(start, end int) {
-			nodes := make([]chainLinkNode, 0, end-start)
-			for k := start; k < end; k++ {
-				associated := events[k]
-				p := associated.event.EM
-				if associated.event.EventType != evtEMPhaseTransitioned || p == nil || associated.ambiguous {
-					return
-				}
-				previous := ""
-				if p.PreviousPhase.IsSet() {
-					previous = string(p.PreviousPhase.Value)
-				}
-				nodes = append(nodes, chainLinkNode{previous: previous, phase: string(p.Phase.Value), idx: k})
-			}
-			order := orderTiedWindow(nodes)
-			if order == nil {
-				return
-			}
-			window := make([]lifecycleEvidenceEvent, 0, end-start)
-			for _, idx := range order {
-				window = append(window, events[idx])
-			}
-			copy(events[start:end], window)
+			reorderEATiedWindow(events, start, end)
 		})
 	return events
+}
+
+// reorderEATiedWindow applies the K2b qualified-subset chain linkage to one
+// tied window of the EA lane: it aborts on any non-transition member (its
+// position matters for scalar folds), links only the qualified (non-ambiguous)
+// members, and — when that subset forms one unique chain — reorders the
+// qualified members into chain order while ambiguous members keep their
+// positions (they are inert for the fold).
+func reorderEATiedWindow(events []lifecycleEvidenceEvent, start, end int) {
+	for k := start; k < end; k++ {
+		associated := events[k]
+		if associated.event.EventType != evtEMPhaseTransitioned || associated.event.EM == nil {
+			return
+		}
+	}
+	nodes := make([]chainLinkNode, 0, end-start)
+	for k := start; k < end; k++ {
+		if events[k].ambiguous {
+			continue
+		}
+		p := events[k].event.EM
+		previous := ""
+		if p.PreviousPhase.IsSet() {
+			previous = string(p.PreviousPhase.Value)
+		}
+		nodes = append(nodes, chainLinkNode{previous: previous, phase: string(p.Phase.Value), idx: k})
+	}
+	order := orderTiedWindow(nodes)
+	if order == nil {
+		return
+	}
+	window := make([]lifecycleEvidenceEvent, 0, end-start)
+	chainPos := 0
+	for k := start; k < end; k++ {
+		if events[k].ambiguous {
+			window = append(window, events[k])
+			continue
+		}
+		window = append(window, events[order[chainPos]])
+		chainPos++
+	}
+	copy(events[start:end], window)
 }
 
 // classifyWFEPreviousMismatch classifies a WFE previous_phase mismatch
@@ -852,6 +899,12 @@ type lifeEvidence struct {
 	// one execution group in the chain (I1, #4906316296) — e.g. a
 	// namespace-only event on a shared-namespace fleet chain.
 	ambiguousTainted bool
+	// eaWithheldAmbiguous reports that an EA phase transition in this
+	// evidence set was skipped because its provenance is ambiguous (K3,
+	// #4906841714): the event was READ, but its EA state is withheld
+	// rather than published (K3b, #4907241828 — the ea_phase marker must
+	// say withheld, never absent).
+	eaWithheldAmbiguous bool
 	// phaseGaps collects the H1 class-2 explainable-discontinuity reasons
 	// (a legal-but-absent intervening EA transition): each becomes an
 	// additive phase_gap missing_fields marker on the fed row, which is
@@ -1035,15 +1088,18 @@ func applyEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessm
 }
 
 // checkEAContinuity validates one EA transition's recorded previous_phase
-// against the folded EA phase (K1 #4906841720 + H1): an exact match is
-// edge-validated against the accepted set — a recorded pair no controller
-// path commits (Cancelling→Completed) is a contradiction even though
-// previous_phase agrees; a mismatch runs the three-way classification. A
-// chain-start event (no folded predecessor) is never edge-validated (the
-// start-event control). Class-2 gaps are collected on the evidence; a
-// non-empty return is a contradiction.
+// against the folded EA phase (K1 #4906841720 + K1b #4907241824 + H1): an
+// UNSET previous_phase is the builder-design start shape — never
+// edge-validated; a SET previous_phase is edge-validated against the
+// accepted set in every position — exact match (a recorded pair no
+// controller path commits, Cancelling→Completed, is a contradiction even
+// though previous_phase agrees), mismatch (three-way classification), and
+// first-visible (a hidden predecessor cannot make an uncommittable pair
+// legal; legitimate late-window entries like Stabilizing→Completed stay
+// accepted). Class-2 gaps are collected on the evidence; a non-empty
+// return is a contradiction.
 func checkEAContinuity(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload) string {
-	if !p.PreviousPhase.IsSet() || ev.ea.phase == "" {
+	if !p.PreviousPhase.IsSet() {
 		return ""
 	}
 	newPhase := ""
@@ -1051,6 +1107,15 @@ func checkEAContinuity(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAu
 		newPhase = string(p.Phase.Value)
 	}
 	claimed := string(p.PreviousPhase.Value)
+	if ev.ea.phase == "" {
+		// First-visible pair (K1b, #4907241824): the predecessor may live
+		// outside the read window, but the PAIR itself must be committable.
+		if !legalEdge(eaAcceptedEdges, claimed, newPhase) {
+			return "the recorded EA " + claimed + "→" + newPhase +
+				" transition is not a legal EffectivenessAssessment phase transition"
+		}
+		return ""
+	}
 	if claimed == ev.ea.phase {
 		if !legalEdge(eaAcceptedEdges, ev.ea.phase, newPhase) {
 			return "the recorded EA " + ev.ea.phase + "→" + newPhase +
@@ -1120,6 +1185,9 @@ func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPa
 // transition discipline and taints on its recorded contributions.
 func foldEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, legacy, ambiguous bool) string {
 	if ambiguous {
+		// K3b (#4907241828): the skip is a WITHHOLD, not an absence — the
+		// ea_phase marker must never claim no event was recorded.
+		ev.eaWithheldAmbiguous = true
 		markProvenanceContribution(ev, legacy, ambiguous, true)
 		return ""
 	}
@@ -1649,23 +1717,34 @@ func buildPhaseTrajectoryEntry(p *ogenclient.WorkflowExecutionAuditPayload, at t
 
 // checkTransitionContinuity classifies a phase.transitioned event's recorded
 // previous_phase against the known latest phase (H1, #4906316305 + K1
-// #4906841720): an exact match is validated against the accepted edge set —
-// a recorded pair no controller path can commit (Cancelling→Running) is a
-// contradiction even when previous_phase matches the known latest phase;
-// a chain-start event (no folded predecessor) is never edge-validated (its
-// predecessor lives outside the read window); a mismatch is either
-// impossible (contradiction — no accepted path from the recorded phase to
-// the claimed previous, or a claimed edge no controller path commits) or an
-// explainable discontinuity (gap reason — a legal intervening transition
-// absent from the audit trail, e.g. production start-then-cancel: started
+// #4906841720 + K1b #4907241824): an UNSET previous_phase is the
+// builder-design start shape — never edge-validated; a SET previous_phase
+// is edge-validated against the accepted edge set in every position — a
+// recorded pair no controller path can commit (Cancelling→Running) is a
+// contradiction whether it is an exact match, a mismatch, or the first
+// visible event of the window (a hidden predecessor cannot make an
+// uncommittable pair legal); a mismatch additionally runs the three-way
+// classification (impossible: no accepted path from the recorded phase to
+// the claimed previous; explainable: a legal intervening transition absent
+// from the audit trail, e.g. production start-then-cancel — started
 // records Pending, the cancel commit claims previous=Running with no
 // bridging audit because the Running transition is a K8s-event breadcrumb
 // only).
 func checkTransitionContinuity(p *ogenclient.WorkflowExecutionAuditPayload, latest string) (contradiction, gap string) {
-	if !p.PreviousPhase.IsSet() || latest == "" {
+	if !p.PreviousPhase.IsSet() {
 		return "", ""
 	}
-	if string(p.PreviousPhase.Value) == latest {
+	claimed := string(p.PreviousPhase.Value)
+	if latest == "" {
+		// First-visible pair (K1b, #4907241824): the predecessor may live
+		// outside the read window, but the PAIR itself must be committable.
+		if !legalEdge(wfeAcceptedEdges, claimed, string(p.Phase)) {
+			return "the recorded " + claimed + "→" + string(p.Phase) +
+				" transition is not a legal WorkflowExecution phase transition", ""
+		}
+		return "", ""
+	}
+	if claimed == latest {
 		// K1 (#4906841720): exact matches are edge-validated too — the
 		// C3 short-circuit let a recorded illegal edge project cleanly.
 		if !legalEdge(wfeAcceptedEdges, latest, string(p.Phase)) {
@@ -1674,7 +1753,7 @@ func checkTransitionContinuity(p *ogenclient.WorkflowExecutionAuditPayload, late
 		}
 		return "", ""
 	}
-	return classifyWFEPreviousMismatch(latest, string(p.PreviousPhase.Value), string(p.Phase))
+	return classifyWFEPreviousMismatch(latest, claimed, string(p.Phase))
 }
 
 // applyTerminalEvidence copies the recorded terminal timing and failure
@@ -1819,10 +1898,31 @@ func attachOrMark(recorded bool, withholdReason string, attach func(), missing *
 
 // attachEAEvidence derives the EffectivenessAssessment lifecycle dimensions.
 func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string, existenceUncertain bool) bool {
-	anySet := attachOrMark(ev.ea.phase != "", withholdReason, func() {
-		v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
-			ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
-	}, missing, missingDimEAPhase, pairNoEMEvent, existenceUncertain)
+	anySet := false
+	switch {
+	case ev.ea.phase != "":
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+		} else {
+			v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
+				ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
+			anySet = true
+		}
+	case ev.eaWithheldAmbiguous:
+		// K3b (#4907241828): the EA transition was READ but withheld as
+		// provenance-ambiguous — the marker says withheld, never absent.
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+		} else {
+			addMissing(missing, missingDimEAPhase, reasonEAPhaseWithheldAmbiguous)
+		}
+	default:
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+		} else {
+			addMissing(missing, missingDimEAPhase, pairNoEMEvent.qualified(existenceUncertain))
+		}
+	}
 
 	anySet = attachOrMark(ev.ea.completionRsn != "", withholdReason, func() {
 		v.AssessmentReason = ogenclient.NewOptString(ev.ea.completionRsn)
