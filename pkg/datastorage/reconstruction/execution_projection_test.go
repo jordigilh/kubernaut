@@ -2303,4 +2303,104 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(reconstruction.ExecutionChain{}.HasUndecodableWFEEvents()).To(BeFalse())
 		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{}}.HasUndecodableWFEEvents()).To(BeFalse())
 	})
+
+	It("UT-DS-2833-050 [BR-AUDIT-005, CC7.2, C7-round4-4915496459]: a tied start+terminal pair is ordered by phase-path evidence, never by UUID alone", func() {
+		const execName = "wfe-tied-start-fail-001"
+		tied := baseTimestamp
+
+		By("A same-second start(Pending)+failure with the failure first in retrieval order still reconstructs")
+		startedFirst := []reconstruction.ExecutionChainEvent{
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+			workflowFailed(tied, execName),
+		}
+		rows := buildRows(startedFirst, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse(),
+			"start-first UUID order reconstructs the valid start→failure trajectory")
+		Expect(string(rows[0].LatestPhase.Value)).To(Equal("Failed"))
+
+		By("The inversion: the failure lands FIRST in retrieval order — phase-path evidence restores the committed order")
+		failedFirst := []reconstruction.ExecutionChainEvent{
+			workflowFailed(tied, execName),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhasePending),
+		}
+		rows = buildRows(failedFirst, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse(),
+			"Pending reaches Failed in the accepted graph — UUID order alone never fails the trajectory closed")
+		Expect(rows[0].PhaseHistory).To(HaveLen(2))
+		Expect(string(rows[0].PhaseHistory[0].Phase)).To(Equal("Pending"), "the start event leads")
+		Expect(string(rows[0].PhaseHistory[1].Phase)).To(Equal("Failed"), "the terminal follows")
+
+		By("A Running start + same-second completed pair reorders too (Pending→Running→Completed is reachable)")
+		completedFirst := []reconstruction.ExecutionChainEvent{
+			workflowCompleted(tied, execName),
+			executionStarted(tied, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+		rows = buildRows(completedFirst, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeFalse())
+		Expect(string(rows[0].PhaseHistory[0].Phase)).To(Equal("Running"))
+
+		By("Genuinely contradictory ties keep the fail-closed discipline: two same-second terminals")
+		twoTerminals := []reconstruction.ExecutionChainEvent{
+			workflowCompleted(tied, execName),
+			workflowFailed(tied, execName),
+		}
+		rows = buildRows(twoTerminals, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Error.IsSet()).To(BeTrue(),
+			"two terminals in one second remain a contradiction — no start event carries order evidence")
+	})
+
+	It("UT-DS-2833-051 [BR-AUDIT-005, AU-3, C7-round4-4915496481]: completion evidence without a terminal EA phase discloses the staleness", func() {
+		const execName = "wfe-ea-stale-phase-001"
+		chain := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// The EM producer's log-only convention: the terminal transition
+			// audit FAILED, so the last recorded transition is Assessing; the
+			// completion commit still writes assessment.completed.
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseStabilizing)
+			}),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("Full")
+				p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(2 * time.Minute))
+			}),
+		}
+
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The recorded completion fields survive and the recorded phase is NOT synthesized away")
+		Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("Full"))
+		Expect(row.Verification.Value.AssessmentCompletedAt.IsSet()).To(BeTrue())
+		Expect(string(row.Verification.Value.EaPhase.Value)).To(Equal("Assessing"),
+			"the last RECORDED transition phase publishes verbatim — Completed is never synthesized")
+
+		By("The staleness is disclosed with the phase_gap vocabulary and forces partial")
+		mf, ok := missingField(row, "phase_gap")
+		Expect(ok).To(BeTrue(), "completion without terminal transition evidence must be disclosed")
+		Expect(mf.Reason).To(ContainSubstring("no terminal EA phase transition evidence was read"))
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("A terminal transition that the trail DOES record carries no staleness marker")
+		terminalRecorded := append(append([]reconstruction.ExecutionChainEvent{}, chain[:2]...),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCompleted)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
+			}),
+			chain[2])
+		rows = buildRows(terminalRecorded, nil)
+		for _, gap := range rows[0].MissingFields {
+			Expect(gap.Reason).NotTo(ContainSubstring("no terminal EA phase transition evidence was read"),
+				"a recorded terminal transition leaves no staleness marker")
+		}
+	})
 })

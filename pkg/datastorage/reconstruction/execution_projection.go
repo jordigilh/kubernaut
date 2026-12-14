@@ -158,6 +158,12 @@ const reasonEAPhaseWithheldAmbiguous = "the effectiveness phase transition read 
 // read but cannot be attributed, never that no event carried it.
 const reasonEACompletionWithheld = "the EA transition read for this execution is provenance-ambiguous — its recorded completion time is withheld rather than published"
 
+// reasonEACompletionPhaseGap (C7 round 4, #4915496481): completion evidence
+// with no terminal phase-transition evidence — the recorded EA phase may be
+// stale because the EM producer's transition-audit failure is log-only
+// (events.go:82-85) while the completion audit still lands.
+const reasonEACompletionPhaseGap = "an assessment completion is recorded but no terminal EA phase transition evidence was read — the recorded EA phase may be stale"
+
 // Explainable phase-gap marker (H1, #4906316300/#4906316305): a
 // previous_phase mismatch with a legal path AND a legal claimed edge is an
 // explainable discontinuity — intervening transition(s) were dropped or
@@ -466,35 +472,116 @@ func forEachTiedWindow(n int, tsAt func(i int) time.Time, fn func(start, end int
 // reordered ONLY when every member is a phase.transitioned event that
 // links into one unique chain (orderTiedWindow — a single unset-predecessor
 // member is a valid head); any unlinked member (a started event, a second
-// chain start) keeps the retrieval order. WFE group events are never
+// chain start) keeps the retrieval order. C7 round 4 (#4915496459): a
+// transition-free window of exactly one start event and one terminal event
+// is reordered by PHASE-PATH evidence — a same-second start+failure burst
+// has no previous_phase pair to link, but the start event's phase snapshot
+// must precede the terminal event's phase in the accepted graph; UUID order
+// alone never decides it. WFE group events are never
 // provenance-ambiguous (identity by construction), so no ambiguity gate is
 // needed on this lane. Mutates the slice in place and returns it.
 func orderTiedWFETransitions(events []ExecutionChainEvent) []ExecutionChainEvent {
 	forEachTiedWindow(len(events), func(i int) time.Time { return events[i].Timestamp },
 		func(start, end int) {
-			nodes := make([]chainLinkNode, 0, end-start)
-			for k := start; k < end; k++ {
-				p := events[k].WFE
-				if events[k].EventType != evtWFPhaseTransitioned || p == nil {
-					return
-				}
-				previous := ""
-				if p.PreviousPhase.IsSet() {
-					previous = string(p.PreviousPhase.Value)
-				}
-				nodes = append(nodes, chainLinkNode{previous: previous, phase: string(p.Phase), idx: k})
-			}
-			order := orderTiedWindow(nodes)
-			if order == nil {
+			if !windowHasTransition(events, start, end) {
+				reorderTiedStartTerminalPair(events, start, end)
 				return
 			}
-			window := make([]ExecutionChainEvent, 0, end-start)
-			for _, idx := range order {
-				window = append(window, events[idx])
-			}
-			copy(events[start:end], window)
+			reorderTiedTransitionWindow(events, start, end)
 		})
 	return events
+}
+
+// windowHasTransition reports whether a tied window holds any
+// phase.transitioned member (the chain-linkage lane).
+func windowHasTransition(events []ExecutionChainEvent, start, end int) bool {
+	for k := start; k < end; k++ {
+		if events[k].EventType == evtWFPhaseTransitioned && events[k].WFE != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// reorderTiedTransitionWindow applies the K2 chain-linkage reorder to a
+// transition-bearing tied window; any unlinked member keeps the retrieval
+// order.
+func reorderTiedTransitionWindow(events []ExecutionChainEvent, start, end int) {
+	nodes := make([]chainLinkNode, 0, end-start)
+	for k := start; k < end; k++ {
+		p := events[k].WFE
+		if events[k].EventType != evtWFPhaseTransitioned || p == nil {
+			return
+		}
+		previous := ""
+		if p.PreviousPhase.IsSet() {
+			previous = string(p.PreviousPhase.Value)
+		}
+		nodes = append(nodes, chainLinkNode{previous: previous, phase: string(p.Phase), idx: k})
+	}
+	order := orderTiedWindow(nodes)
+	if order == nil {
+		return
+	}
+	window := make([]ExecutionChainEvent, 0, end-start)
+	for _, idx := range order {
+		window = append(window, events[idx])
+	}
+	copy(events[start:end], window)
+}
+
+// reorderTiedStartTerminalPair restores the committed order of a
+// transition-free tied window holding exactly one start event
+// (execution.started / workflow.started) and one terminal event
+// (workflow.completed / workflow.failed), C7 round 4 (#4915496459): a WFE
+// that starts and fails in the same stored second carries no
+// phase.transitioned pair to chain-link, and the random event_id tie-break
+// can put the failure first — replay would then reject the start as
+// post-terminal and fail the whole trajectory closed. The reorder applies
+// only when the start event's recorded phase snapshot REACHES the terminal
+// event's phase through the accepted WFE graph (the phase-path evidence
+// the pair itself carries); any other shape keeps the retrieval order,
+// where the existing fail-closed discipline handles genuinely
+// contradictory ties.
+func reorderTiedStartTerminalPair(events []ExecutionChainEvent, start, end int) {
+	if end-start != 2 {
+		return
+	}
+	startIdx, terminalIdx := -1, -1
+	for k := start; k < end; k++ {
+		if events[k].WFE == nil {
+			return
+		}
+		switch events[k].EventType {
+		case evtWFExecutionStarted, evtWFStarted:
+			if startIdx != -1 {
+				return
+			}
+			startIdx = k
+		case evtWFCompleted, evtWFFailed:
+			if terminalIdx != -1 {
+				return
+			}
+			terminalIdx = k
+		default:
+			return
+		}
+	}
+	if startIdx == -1 || terminalIdx == -1 {
+		return
+	}
+	startPhase := string(events[startIdx].WFE.Phase)
+	terminalPhase := string(events[terminalIdx].WFE.Phase)
+	if startPhase == "" || terminalPhase == "" {
+		return
+	}
+	if !wfePhaseReach.fromTo(startPhase, terminalPhase) {
+		return
+	}
+	if startIdx == start {
+		return // already start-first
+	}
+	events[start], events[start+1] = events[start+1], events[start]
 }
 
 // orderTiedEATransitions is the EA-lane twin of orderTiedWFETransitions
@@ -2029,32 +2116,7 @@ func attachOrMark(recorded bool, withholdReason string, attach func(), missing *
 
 // attachEAEvidence derives the EffectivenessAssessment lifecycle dimensions.
 func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string, existenceUncertain bool) bool {
-	anySet := false
-	switch {
-	case ev.ea.phase != "":
-		if withholdReason != "" {
-			addMissing(missing, missingDimEAPhase, withholdReason)
-		} else {
-			v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
-				ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
-			anySet = true
-		}
-	case ev.eaWithheldAmbiguous:
-		// K3b (#4907241828): the EA transition was READ but withheld as
-		// provenance-ambiguous — the marker says withheld, never absent.
-		if withholdReason != "" {
-			addMissing(missing, missingDimEAPhase, withholdReason)
-		} else {
-			addMissing(missing, missingDimEAPhase, reasonEAPhaseWithheldAmbiguous)
-		}
-	default:
-		if withholdReason != "" {
-			addMissing(missing, missingDimEAPhase, withholdReason)
-		} else {
-			addMissing(missing, missingDimEAPhase,
-				emMissingPair(ev.emSeen, reasonEMSeenNoPhase, reasonEMSeenNoPhaseUncertain).qualified(existenceUncertain))
-		}
-	}
+	anySet := attachEAPhaseDimension(v, ev, missing, withholdReason, existenceUncertain)
 
 	anySet = attachOrMark(ev.ea.completionRsn != "", withholdReason, func() {
 		v.AssessmentReason = ogenclient.NewOptString(ev.ea.completionRsn)
@@ -2064,12 +2126,7 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 
 	switch {
 	case ev.ea.completionSet:
-		if withholdReason != "" {
-			addMissing(missing, missingDimAssessmentAt, withholdReason)
-		} else {
-			v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
-			anySet = true
-		}
+		anySet = attachEACompletionTime(v, ev, missing, withholdReason) || anySet
 	case ev.eaCompletionWithheldAmbiguous:
 		// C7 round 2 (#4913101293): the dimension was READ but withheld as
 		// provenance-ambiguous — the marker says withheld, never that no
@@ -2091,7 +2148,61 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 		"effectiveness audit events were recorded but none carries a validity deadline",
 		"no decodable effectiveness audit event read for this window/page carries a validity deadline"), existenceUncertain) || anySet
 
+	// C7 round 4 (#4915496481): the EM producer's phase-transition audit is
+	// log-only on failure while the completion commit still writes
+	// assessment.completed — a row can therefore carry the completion
+	// reason/time with a stale last-recorded EA phase and no terminal
+	// transition evidence. Disclose the staleness with the phase_gap
+	// vocabulary (additive marker, forces partial); never synthesize
+	// Completed and never overwrite the recorded phase.
+	if withholdReason == "" && ev.ea.completionSet && !isTerminalEAPhase(ev.ea.phase) {
+		addMissing(missing, missingDimPhaseGap, reasonEACompletionPhaseGap)
+	}
+
 	return anySet
+}
+
+// attachEACompletionTime attaches the recorded assessment completion time
+// (C7 round 4: extracted to keep attachEAEvidence within the
+// cognitive-complexity budget).
+func attachEACompletionTime(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string) bool {
+	if withholdReason != "" {
+		addMissing(missing, missingDimAssessmentAt, withholdReason)
+		return false
+	}
+	v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
+	return true
+}
+
+// attachEAPhaseDimension derives the EA lifecycle phase dimension (C7 round
+// 4: extracted to keep attachEAEvidence within the complexity budget).
+func attachEAPhaseDimension(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string, existenceUncertain bool) bool {
+	switch {
+	case ev.ea.phase != "":
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+			return false
+		}
+		v.EaPhase = ogenclient.NewOptExecutionHistoryVerificationEaPhase(
+			ogenclient.ExecutionHistoryVerificationEaPhase(ev.ea.phase))
+		return true
+	case ev.eaWithheldAmbiguous:
+		// K3b (#4907241828): the EA transition was READ but withheld as
+		// provenance-ambiguous — the marker says withheld, never absent.
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+		} else {
+			addMissing(missing, missingDimEAPhase, reasonEAPhaseWithheldAmbiguous)
+		}
+	default:
+		if withholdReason != "" {
+			addMissing(missing, missingDimEAPhase, withholdReason)
+		} else {
+			addMissing(missing, missingDimEAPhase,
+				emMissingPair(ev.emSeen, reasonEMSeenNoPhase, reasonEMSeenNoPhaseUncertain).qualified(existenceUncertain))
+		}
+	}
+	return false
 }
 
 // attachComponentEvidence derives the recorded per-component assessments in

@@ -129,12 +129,15 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			}
 
 			// C7 round 2 (#4913101312): declare err locally and ASSIGN the outer
-		// srv — the previous `srv, err :=` declared a shadowed local, left the
-		// outer srv nil, and every AfterEach shutdown block was skipped.
-		var err error
-		srv, err = server.NewServer(server.ServerDeps{
-				DBConnStr:     dbConnStr,
-				RedisAddr:     fmt.Sprintf("%s:%s", redisHost, redisPort),
+			// srv — the previous `srv, err :=` declared a shadowed local, left the
+			// outer srv nil, and every AfterEach shutdown block was skipped.
+			var err error
+			srv, err = server.NewServer(server.ServerDeps{
+				DBConnStr: dbConnStr,
+				RedisAddr: fmt.Sprintf("%s:%s", redisHost, redisPort),
+				// C7 round 4 (#4915496495): isolate this server's Shutdown DLQ
+				// drain from the suite Redis's DB-0 stream other specs assert on.
+				RedisDB:       1,
 				RedisPassword: "",
 				Logger:        logger,
 				AppConfig:     appCfg,

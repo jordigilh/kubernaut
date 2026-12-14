@@ -287,8 +287,12 @@ func newRecon2833Harness() *recon2833Harness {
 	}
 
 	srv, err := server.NewServer(server.ServerDeps{
-		DBConnStr:     dbConnStr,
-		RedisAddr:     fmt.Sprintf("%s:%s", redisHost, redisPort),
+		DBConnStr: dbConnStr,
+		RedisAddr: fmt.Sprintf("%s:%s", redisHost, redisPort),
+		// C7 round 4 (#4915496495): the suite Redis is shared with specs that
+		// assert on its DB-0 DLQ stream (IT-DLQ-FALLBACK); this server's
+		// Shutdown drain must never touch it.
+		RedisDB:       1,
 		RedisPassword: "",
 		Logger:        logger,
 		AppConfig:     appCfg,

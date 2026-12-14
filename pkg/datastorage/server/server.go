@@ -153,6 +153,12 @@ type ServerDeps struct {
 	DBConnStr     string             // PostgreSQL connection string
 	RedisAddr     string             // Redis address for DLQ (format: "localhost:6379")
 	RedisPassword string             // Redis password (from mounted secret)
+	// RedisDB selects the Redis logical database for the DLQ client
+	// (C7 round 4, #4915496495). Production leaves it at the go-redis
+	// default (0); TEST harnesses that share a Redis instance with specs
+	// asserting on the shared DLQ stream point at a different DB so a
+	// Shutdown drain can never remove another spec's queued events.
+	RedisDB       int
 	Logger        logr.Logger        // Structured logger
 	AppConfig     *config.Config     // Full application configuration (includes database pool settings)
 	ServerConfig  *Config            // Server-specific configuration (port, timeouts)
