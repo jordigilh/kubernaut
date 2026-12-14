@@ -170,6 +170,12 @@ func parseExecutionHistoryGetScope(r *http.Request) (executionread.HistoryDetail
 		}
 	}
 	for _, name := range []string{"correlationId", "clusterId", "namespace"} {
+		// C6: a supplied key with other than exactly one value is ambiguous
+		// input — reject it, mirroring the list route's duplicate rejection
+		// (parseExecutionHistoryListFilters, len(items) != 1).
+		if items, present := values[name]; present && len(items) != 1 {
+			return executionread.HistoryDetailScope{}, fmt.Errorf("%w: %s must be supplied exactly once", executionread.ErrInvalidHistoryQuery, name)
+		}
 		if raw, present := values[name]; present && raw[0] == "" {
 			return executionread.HistoryDetailScope{}, fmt.Errorf("%w: %s must not be empty when supplied", executionread.ErrInvalidHistoryQuery, name)
 		}

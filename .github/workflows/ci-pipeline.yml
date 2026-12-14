@@ -997,7 +997,14 @@ jobs:
             # reconstruction journeys; 206 specs now run ~8min on a 40-core
             # host, ~2x that on a shared CI runner). 20min matches the margin
             # already granted to gateway/kubernautagent in this matrix.
-            timeout: 20
+            # C6 (#4908387179 follow-up): the Ginkgo timeout is raised to 18m
+            # via TEST_TIMEOUT_INTEGRATION in the test step below — the job cap
+            # must cover cold-cache setup (~4-5m, RCA above), a generated-code
+            # cache miss running `make generate`, up to 18m of Ginkgo, and the
+            # coverage/upload steps, so a cold run reports its Ginkgo timeout
+            # or result before GitHub cancels the job. 28m = 18m Ginkgo + ~10m
+            # of setup/teardown margin.
+            timeout: 28
           - service: effectivenessmonitor
             service_name: "Effectiveness Monitor"
             timeout: 15

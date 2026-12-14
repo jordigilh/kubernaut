@@ -1709,13 +1709,22 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
         "404":
-          description: Unknown reference, or no reconstruction inside the effective window (fail closed, no fallback)
+          description: |
+            Confirmed absence: the (scoped) scan exhausted the reconstruction
+            population with no matching row AND no truncation was observed on
+            any scanned page. Never returned when the scan was incomplete —
+            see 503.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
         "503":
-          description: DS reconstruction source unavailable or authorizer failure (fail closed)
+          description: |
+            Incomplete read (absence cannot be proven) or source failure: the
+            audit-event retrieval was truncated on any scanned page (the
+            unread older events may carry the requested execution), the
+            bounded scan's page budget was exhausted before resolution, or
+            the DS reconstruction source / authorizer failed (fail closed).
           content:
             application/json:
               schema:
@@ -3463,7 +3472,11 @@ components:
         components:
           type: object
           additionalProperties: false
-          description: Only recorded component pairs appear; absent components are omitted
+          description: |
+            Only recorded component pairs appear; absent components are
+            omitted. The hash sub-block appears only when hash evidence
+            was recorded — a component-only assessment carries no hash key
+            at all (never an empty object).
           properties:
             health:
               $ref: "#/components/schemas/ConsoleExecutionComponentScore"

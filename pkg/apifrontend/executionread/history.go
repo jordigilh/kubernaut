@@ -269,7 +269,7 @@ type HistoryHashRead struct {
 // A recorded assessed:false still serializes verbatim (F5).
 type HistoryComponentsRead struct {
 	Health  *ComponentScoreRead `json:"health,omitempty"`
-	Hash    HistoryHashRead     `json:"hash"`
+	Hash    *HistoryHashRead    `json:"hash,omitempty"`
 	Alert   *ComponentScoreRead `json:"alert,omitempty"`
 	Metrics *ComponentScoreRead `json:"metrics,omitempty"`
 }
@@ -865,7 +865,7 @@ func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *Hist
 // assessed:false still serializes verbatim (F5). The hash sub-block carries
 // the recorded hash evidence when present.
 func historyComponentsFor(verification *ds.ExecutionHistoryVerification, alert ComponentScoreRead, alertPresent bool, health ComponentScoreRead, healthPresent bool, metrics ComponentScoreRead, metricsPresent bool) HistoryComponentsRead {
-	components := HistoryComponentsRead{Hash: HistoryHashRead{}}
+	components := HistoryComponentsRead{}
 	if healthPresent {
 		h := health
 		components.Health = &h
@@ -879,11 +879,12 @@ func historyComponentsFor(verification *ds.ExecutionHistoryVerification, alert C
 		components.Metrics = &m
 	}
 	if verification.Hash != nil {
-		components.Hash = HistoryHashRead{
+		hash := HistoryHashRead{
 			PreRemediationSpecHash:  verification.Hash.PreRemediationSpecHash,
 			PostRemediationSpecHash: verification.Hash.PostRemediationSpecHash,
 			HashMatch:               verification.Hash.HashMatch,
 		}
+		components.Hash = &hash
 	}
 	return components
 }
@@ -891,19 +892,24 @@ func historyComponentsFor(verification *ds.ExecutionHistoryVerification, alert C
 // historyComponentPair extracts one recorded component pair (health, alert
 // or metrics) from the reconstructed evidence, verbatim, reporting whether
 // a component event recorded it at all. presence is component-event
-// presence (the DS mapper only creates a pair from a
-// effectiveness.*.assessed event — F5, #4905419877): a recorded
-// assessed:false pair returns {assessed:false} (a recorded fact, never
-// upgraded to an unknown and never fabricated a score); an unrecorded
-// component returns ok=false so its callers never create a component
-// result from lifecycle evidence alone.
+// presence WITH a recorded assessed flag (the DS mapper only creates a pair
+// from a effectiveness.*.assessed event — F5, #4905419877; C6, CodeRabbit
+// history.go:842-thread: a pair whose assessed flag was NOT recorded is an
+// absent component result — the pair is omitted entirely INCLUDING its
+// score, because serializing {assessed:false, score:x} would fabricate a
+// classification the event never carried); a RECORDED assessed:false pair
+// returns {assessed:false} (a recorded fact, never upgraded to an unknown
+// and never fabricated a score).
 func historyComponentPair(verification *ds.ExecutionHistoryVerification, component string) (read ComponentScoreRead, present bool) {
 	for i := range verification.ComponentAssessments {
 		pair := &verification.ComponentAssessments[i]
 		if pair.Component != component {
 			continue
 		}
-		if !pair.Assessed {
+		if pair.Assessed == nil {
+			return ComponentScoreRead{}, false
+		}
+		if !*pair.Assessed {
 			return ComponentScoreRead{Assessed: false}, true
 		}
 		if pair.Score != nil && (*pair.Score < 0 || *pair.Score > 1) {
@@ -1032,10 +1038,20 @@ func validateHistoryCorrelationID(correlationID string) error {
 	if len(correlationID) > maxHistoryCorrelationIDLength {
 		return fmt.Errorf("%w: correlation id exceeds %d characters", ErrInvalidHistoryQuery, maxHistoryCorrelationIDLength)
 	}
+	// C6 (#4908387191-thread): align with the DS-side pattern and the OAS
+	// pattern (execution_history_handler.go:59,
+	// `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`) — the first and last characters
+	// must be alphanumeric; internal hyphens are accepted. The prior
+	// charset-only loop accepted leading/trailing hyphens no real
+	// RemediationRequest name (a DNS-1123 subdomain) can carry.
 	for i := 0; i < len(correlationID); i++ {
 		if !isLowercaseNameByte(correlationID[i]) {
 			return fmt.Errorf("%w: correlation id must be a lowercase RemediationRequest name", ErrInvalidHistoryQuery)
 		}
+	}
+	first, last := correlationID[0], correlationID[len(correlationID)-1]
+	if first == '-' || last == '-' {
+		return fmt.Errorf("%w: correlation id must start and end with an alphanumeric character", ErrInvalidHistoryQuery)
 	}
 	return nil
 }

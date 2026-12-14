@@ -277,6 +277,11 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 
 		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
 
+		By("C6: a supplied scope key with duplicate values is ambiguous input — 400, mirroring the list route")
+		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?correlationId=a&correlationId=b").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?clusterId=c1&clusterId=c2").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?namespace=n1&namespace=n2").Code).To(Equal(http.StatusBadRequest))
+
 		By("A non-truncated window keeps the exact-identity not_found; a truncated window fails closed unavailable (CR-F7)")
 		cleanWindow := erHistoryWindowFixture()
 		cleanWindow.EventsTruncated = false

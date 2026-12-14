@@ -122,8 +122,8 @@ func historyRowFixture(name string) ds.ExecutionHistoryRow {
 			AssessmentReason:      "Full",
 			AssessmentCompletedAt: ptrTime(now.Add(10 * time.Minute)),
 			ComponentAssessments: []ds.ExecutionHistoryComponentPair{
-				{Component: "health", Assessed: true, Score: &healthScore},
-				{Component: "alert", Assessed: true, Score: &alertScore},
+				{Component: "health", Assessed: ptrBool(true), Score: &healthScore},
+				{Component: "alert", Assessed: ptrBool(true), Score: &alertScore},
 			},
 			Hash: &ds.ExecutionHistoryHashEvidence{
 				PreRemediationSpecHash:  "sha256:pre",
@@ -142,6 +142,8 @@ func historyRowFixture(name string) ds.ExecutionHistoryRow {
 }
 
 func ptrTime(value time.Time) *time.Time { return &value }
+
+func ptrBool(value bool) *bool { return &value }
 
 // errorsJoinInvalidHistoryQuery models the ds layer's F2 sentinel wrap (the
 // exact error chain OgenClient.ListExecutionHistory returns for a DS 400).
@@ -570,8 +572,8 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			healthScore := 0.9
 			recorded := historyRowFixture("we-hist")
 			recorded.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-				{Component: "health", Assessed: true, Score: &healthScore},
-				{Component: "alert", Assessed: false},
+				{Component: "health", Assessed: ptrBool(true), Score: &healthScore},
+				{Component: "alert", Assessed: ptrBool(false)},
 			}
 			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recorded}, Window: historyWindowFixture()}}}
 			service2, err := newHistoryService(source2, nil, authorizer, auditor)
@@ -591,7 +593,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			By("The signal dimension too: presence of the alert evidence alone carries the alert pair")
 			signalOnly := historyRowFixture("we-hist")
 			signalOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-				{Component: "alert", Assessed: false},
+				{Component: "alert", Assessed: ptrBool(false)},
 			}
 			signalOnly.Verification.Signal = nil
 			source3 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{signalOnly}, Window: historyWindowFixture()}}}
@@ -607,7 +609,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			By("A recorded health pair with assessed=false yields recovery:{assessed:false} (a recorded fact)")
 			recordedFalse := historyRowFixture("we-hist")
 			recordedFalse.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-				{Component: "health", Assessed: false},
+				{Component: "health", Assessed: ptrBool(false)},
 			}
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{recordedFalse}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
@@ -621,7 +623,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			By("Absent health evidence yields unknown: the recovery dimension stays omitted")
 			noHealth := historyRowFixture("we-hist")
 			noHealth.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-				{Component: "alert", Assessed: true},
+				{Component: "alert", Assessed: ptrBool(true)},
 			}
 			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{noHealth}, Window: historyWindowFixture()}}}
 			service2, err := newHistoryService(source2, nil, authorizer, auditor)
@@ -631,7 +633,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail2.Execution.Verification.Recovery).To(BeNil(), "no health evidence means recovery is unknown, not false")
 		})
 
-		It("UT-AF-2833-028 [BR-AUDIT-005, CC7.2, CR-4908387197/4908387205]: the exact read accepts a qualified row address — correlation scope unbounds the scan, every supplied field must match", func() {
+		It("UT-AF-2833-031 [BR-AUDIT-005, CC7.2, CR-4908387197/4908387205]: the exact read accepts a qualified row address — correlation scope unbounds the scan, every supplied field must match", func() {
 			By("A correlation scope switches the scan to correlation mode (the unbounded population the correlation-scoped list served)")
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
@@ -697,11 +699,11 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(auditor.events[eventsBefore].Detail["resource_fingerprint"]).NotTo(BeEmpty())
 		})
 
-		It("UT-AF-2833-029 [BR-AUDIT-005, AU-3, CR-4908387191]: absent component evidence is omitted from the wire, never fabricated — including inside the signal dimension", func() {
+		It("UT-AF-2833-032 [BR-AUDIT-005, AU-3, CR-4908387191]: absent component evidence is omitted from the wire, never fabricated — including inside the signal dimension", func() {
 			healthOnly := historyRowFixture("we-hist")
 			healthScore := 0.9
 			healthOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-				{Component: "health", Assessed: true, Score: &healthScore},
+				{Component: "health", Assessed: ptrBool(true), Score: &healthScore},
 			}
 			// Signal evidence WITHOUT an alert-assessed pair (independent event
 			// classes: assessment.completed carries signal_name,
@@ -762,7 +764,62 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 				To(MatchError(executionread.ErrInvalidHistoryQuery))
 		})
 
-		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
+		It("UT-AF-2833-033 [SI-10, CR-4908387191-thread]: the correlation id validator enforces the full DS pattern — alphanumeric first and last characters", func() {
+		By("Leading/trailing hyphens are rejected (the DS regexp and the OAS pattern reject them; real RR names are DNS-1123 subdomains)")
+		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-edge-"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+		Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+
+		By("Valid ids still pass, and an omitted scope stays valid")
+		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-wired"})).To(Succeed())
+		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-with-internal-hyphens-2"})).To(Succeed())
+		Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{})).To(Succeed())
+	})
+
+	It("UT-AF-2833-034 [BR-AUDIT-005, AU-3, CR-4908387191-thread]: a pair without a recorded assessed flag is an absent component result (score dropped), and the hash sub-block appears only for recorded hash evidence", func() {
+		By("Unset-assessed pair (even with a recorded score) serializes absent — never a fabricated {assessed:false, score:x}")
+		unsetOnly := historyRowFixture("we-hist")
+		score := 0.9
+		unsetOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+			{Component: "health", Assessed: nil, Score: &score},
+		}
+		unsetOnly.Verification.Hash = nil
+		unsetOnly.Verification.Signal = nil
+		source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unsetOnly}, Window: historyWindowFixture()}}}
+		service, err := newHistoryService(source, nil, authorizer, auditor)
+		Expect(err).NotTo(HaveOccurred())
+
+		detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+		Expect(err).NotTo(HaveOccurred())
+		verification := detail.Execution.Verification
+		Expect(verification.Assessment).To(BeNil(),
+			"a pair with no recorded assessed flag is not a component result — no block is built from it")
+		encoded, err := json.Marshal(verification)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(encoded)).NotTo(ContainSubstring("assessed"))
+		Expect(string(encoded)).NotTo(ContainSubstring("score"))
+		Expect(string(encoded)).NotTo(ContainSubstring(`"hash"`),
+			"no hash evidence → no hash key at all, never an empty object")
+
+		By("Recorded hash evidence still carries verbatim — including hash_match:false")
+		withHash := historyRowFixture("we-hist")
+		hashMatch := false
+		withHash.Verification.Hash = &ds.ExecutionHistoryHashEvidence{
+			PreRemediationSpecHash:  "sha256:pre",
+			PostRemediationSpecHash: "sha256:post",
+			HashMatch:               &hashMatch,
+		}
+		hashSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{withHash}, Window: historyWindowFixture()}}}
+		service2, err := newHistoryService(hashSource, nil, authorizer, auditor)
+		Expect(err).NotTo(HaveOccurred())
+		detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(detail2.Execution.Verification.Assessment.Components.Hash).NotTo(BeNil())
+		Expect(*detail2.Execution.Verification.Assessment.Components.Hash.HashMatch).To(BeFalse(),
+			"a recorded hash_match:false travels verbatim, never treated as absent")
+	})
+
+	It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())

@@ -88,8 +88,11 @@ type ExecutionHistoryPhaseStep struct {
 // assessed/score pair (health/alert/metrics), verbatim.
 type ExecutionHistoryComponentPair struct {
 	Component string
-	Assessed  bool
-	Score     *float64
+	// Assessed carries the RECORDED assessed flag verbatim: nil means the
+	// payload did not record it (C6, CodeRabbit history.go:842-thread) — an
+	// absent flag must never surface as a recorded false classification.
+	Assessed *bool
+	Score    *float64
 }
 
 // ExecutionHistoryFailureRecord is the failure classification reconstructed
@@ -360,7 +363,11 @@ func projectExecutionHistoryVerification(verification *ogenclient.ExecutionHisto
 		pair := verification.ComponentAssessments[i]
 		projectedPair := ExecutionHistoryComponentPair{Component: string(pair.Component)}
 		if pair.Assessed.Set {
-			projectedPair.Assessed = pair.Assessed.Value
+			// C6 (CodeRabbit history.go:842-thread): carry the PRESENCE of
+			// the recorded flag — nil means absent, never a fabricated
+			// recorded-false.
+			assessed := pair.Assessed.Value
+			projectedPair.Assessed = &assessed
 		}
 		if pair.Score.Set && !pair.Score.Null {
 			score := pair.Score.Value
