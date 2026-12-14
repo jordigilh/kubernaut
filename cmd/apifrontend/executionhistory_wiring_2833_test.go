@@ -136,7 +136,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 
 		By("List: reconstructed row served with provenance, markers and the echoed window")
 		listRecorder := httptest.NewRecorder()
-		router.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history", http.NoBody))
+		router.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history", http.NoBody))
 		Expect(listRecorder.Code).To(Equal(http.StatusOK))
 		listBody := listRecorder.Body.String()
 		Expect(listBody).To(ContainSubstring(`"source":"workflow-execution-history"`))
@@ -148,7 +148,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 
 		By("Exact: the reconstruction resolves by id with the effectiveness absence marker (nil-DS effectiveness enrichment)")
 		getRecorder := httptest.NewRecorder()
-		router.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired", http.NoBody))
+		router.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired", http.NoBody))
 		Expect(getRecorder.Code).To(Equal(http.StatusOK))
 		getBody := getRecorder.Body.String()
 		Expect(getBody).To(ContainSubstring(`"execution_id":"we-wired"`))
@@ -156,7 +156,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 
 		By("Scoped exact read: the qualified row address reaches the DS scan (C5-L4/L5 wiring)")
 		scopedRecorder := httptest.NewRecorder()
-		router.ServeHTTP(scopedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired?correlationId=rr-wired", http.NoBody))
+		router.ServeHTTP(scopedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired?correlationId=rr-wired", http.NoBody))
 		Expect(scopedRecorder.Code).To(Equal(http.StatusOK))
 		Expect(scopedRecorder.Body.String()).To(ContainSubstring(`"execution_id":"we-wired"`))
 		Expect(*dsQueries).To(ContainElement(ContainSubstring("correlationId=rr-wired")),
@@ -164,12 +164,12 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 
 		By("An unsupported query parameter on the exact read is rejected 400 (closed parameter set)")
 		rejectedRecorder := httptest.NewRecorder()
-		router.ServeHTTP(rejectedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired?unexpected=1", http.NoBody))
+		router.ServeHTTP(rejectedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired?unexpected=1", http.NoBody))
 		Expect(rejectedRecorder.Code).To(Equal(http.StatusBadRequest))
 
 		By("Not-found fails closed through the production dispatch")
 		goneRecorder := httptest.NewRecorder()
-		router.ServeHTTP(goneRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-gone", http.NoBody))
+		router.ServeHTTP(goneRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-gone", http.NoBody))
 		Expect(goneRecorder.Code).To(Equal(http.StatusNotFound))
 		Expect(goneRecorder.Body.String()).To(ContainSubstring(`"state":"not_found"`))
 	})
@@ -189,7 +189,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 		Expect(routerCfg.ConsoleExecutionHistoryHandler).NotTo(BeNil(), "nil-DS is a valid construction — the routes stay registered")
 
 		recorder := httptest.NewRecorder()
-		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history", http.NoBody))
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))
 		Expect(recorder.Body.String()).To(ContainSubstring(`"state":"unavailable"`))
 	})
@@ -231,7 +231,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 
 		By("The history exact route keeps serving the reconstruction (its literal pattern wins over the live wildcard patterns)")
 		nameRecorder := httptest.NewRecorder()
-		router.ServeHTTP(nameRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history/we-wired", http.NoBody))
+		router.ServeHTTP(nameRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired", http.NoBody))
 		Expect(nameRecorder.Code).To(Equal(http.StatusOK))
 		Expect(nameRecorder.Body.String()).To(ContainSubstring(`"source":"workflow-execution-history"`))
 	})

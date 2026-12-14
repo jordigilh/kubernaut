@@ -1415,7 +1415,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
-  /api/v1/console/executions/history:
+  /api/v1/console/execution-history:
     get:
       operationId: listConsoleWorkflowExecutionHistory
       summary: List audit-reconstructed execution-history rows
@@ -1472,13 +1472,14 @@ paths:
           description: |
             Exact-identity reconstruction mode: every execution row for
             this remediation lifecycle (the CC7.2 reconstruction join key).
-            A lowercase RemediationRequest name; an invalid value is
-            rejected, never broadened to the windowed list.
+            A lowercase RemediationRequest name (a DNS-1123 subdomain —
+            dot-separated labels); an invalid value is rejected, never
+            broadened to the windowed list.
           schema:
             type: string
             minLength: 1
             maxLength: 253
-            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
         - name: tier1Window
           in: query
           required: false
@@ -1571,7 +1572,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
 
-  /api/v1/console/executions/history/{executionID}:
+  /api/v1/console/execution-history/{executionID}:
     get:
       operationId: getConsoleWorkflowExecutionHistory
       summary: Read one audit-reconstructed execution record with its verification dimensions
@@ -1593,7 +1594,14 @@ paths:
         winning when several reconstructions share the name
         (cross-namespace namesakes). An id absent from the effective
         reconstruction window fails closed not_found — never a
-        substitution and never a fabricated row.
+        substitution and never a fabricated row. A scan that cannot prove
+        absence fails closed unavailable instead (503-family): a truncated
+        retrieval, or an encountered row whose execution identity could
+        not be decoded. An unscoped or partially scoped match served from
+        such a scan carries an explicit `selection` missing_fields
+        marker and degrades to partial — the newest-match claim cannot be
+        upheld; a fully qualified read (clusterId AND namespace) pins the
+        row identity and needs no disclosure.
 
         **Effectiveness dimension**: NEVER attached on a reconstruction
         (#2837 remediation lanes F3/F4): the DS score query is
@@ -1652,7 +1660,7 @@ paths:
             type: string
             minLength: 1
             maxLength: 253
-            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+            pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
         - name: clusterId
           in: query
           required: false
@@ -3329,10 +3337,11 @@ components:
       description: |
         Reconstructed workflow snapshot reference. Every member is
         optional and carried verbatim from the audit events; no member is
-        fabricated. The action type is deliberately absent from this
-        schema: no reconstruction event carries one, so it is surfaced as
-        a per-row missing_fields marker ("workflow.action_type: no audit
-        event carries it") instead.
+        fabricated. action_type is carried verbatim when a
+        workflowexecution event recorded it (the WFE producer snapshots
+        WorkflowRef.ActionType); when no event carried it, the row
+        surfaces the per-row missing_fields marker
+        ("workflow.action_type: no audit event carries it") instead.
       properties:
         workflow_id:
           type: string
@@ -3340,6 +3349,9 @@ components:
           type: string
         version:
           type: string
+        action_type:
+          type: string
+          description: Recorded workflow action type, verbatim (C7, #2833).
 
     ConsoleExecutionHistoryTarget:
       type: object
@@ -3410,9 +3422,15 @@ components:
 
     ConsoleExecutionHistoryLifecycle:
       type: object
-      required: [phase]
       additionalProperties: false
-      description: Reconstructed EffectivenessAssessment lifecycle dimension, verbatim EA phase vocabulary
+      description: |
+        Reconstructed EffectivenessAssessment lifecycle dimension, verbatim
+        EA phase vocabulary. The block is present when ANY lifecycle field
+        was recorded; phase is OPTIONAL (C7, #2833): an assessment.completed
+        event can survive without the separate phase-transition audit, so a
+        block may carry the recorded reason/completion time/validity
+        deadline with the phase absent (the row's missing_fields keep the
+        missing-phase marker; no phase is inferred).
       properties:
         phase:
           type: string

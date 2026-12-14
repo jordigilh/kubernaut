@@ -168,7 +168,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-terminal", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-terminal", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef: workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
@@ -199,7 +199,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-terminal-verify", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-terminal-verify", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef:           workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
@@ -245,7 +245,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-rr-1", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-rr-1", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: "rr-1", Namespace: "system", UID: parent.UID},
 				WorkflowRef: workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
@@ -317,7 +317,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-pending-backend", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-pending-backend", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef: workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{
@@ -357,7 +357,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-retry-exhausted", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-retry-exhausted", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef:           workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
@@ -400,7 +400,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-missing-executor", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-missing-executor", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef:           workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
@@ -489,7 +489,7 @@ var _ = Describe("WorkflowExecution parent cancellation", func() {
 			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
 		}
 		wfe := &workflowexecutionv1.WorkflowExecution{
-			ObjectMeta: metav1.ObjectMeta{Name: "wfe-stop-error-budget", Namespace: "system"},
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-stop-error-budget", Namespace: "system", Finalizers: []string{FinalizerName}},
 			Spec: workflowexecutionv1.WorkflowExecutionSpec{
 				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 				WorkflowRef:           workflowexecutionv1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},

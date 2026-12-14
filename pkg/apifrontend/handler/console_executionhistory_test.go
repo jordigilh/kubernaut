@@ -148,8 +148,8 @@ func liveOnlyHistoryAuthorizer() *erHistoryAuthorizerStub {
 // family's {executionID} wildcard).
 func erHistoryMux(handler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/v1/console/executions/history", handler)
-	mux.Handle("GET /api/v1/console/executions/history/{executionID}", handler)
+	mux.Handle("GET /api/v1/console/execution-history", handler)
+	mux.Handle("GET /api/v1/console/execution-history/{executionID}", handler)
 	return mux
 }
 
@@ -165,7 +165,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 	It("IT-AF-2833-101 [BR-AUTH-001]: an unauthenticated request is rejected 401 with one problem+json and no audit event", func() {
 		handlerHTTP := newExecutionHistoryHandler(allHistoryCapabilities(), auditor, &erHistorySourceStub{}, nil)
 		recorder := httptest.NewRecorder()
-		erHistoryMux(handlerHTTP).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history", http.NoBody))
+		erHistoryMux(handlerHTTP).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history", http.NoBody))
 		Expect(recorder.Code).To(Equal(http.StatusUnauthorized))
 		Expect(recorder.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
 		Expect(auditor.events).To(BeEmpty())
@@ -180,11 +180,11 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		handlerHTTP := newExecutionHistoryHandler(authorizer, auditor, source, nil)
 		mux := erHistoryMux(handlerHTTP)
 
-		list := erGet(mux, "/api/v1/console/executions/history")
+		list := erGet(mux, "/api/v1/console/execution-history")
 		Expect(list.Code).To(Equal(http.StatusForbidden))
 		Expect(erBody(list)).To(HaveKeyWithValue("state", "forbidden"))
 
-		get := erGet(mux, "/api/v1/console/executions/history/we-alpha")
+		get := erGet(mux, "/api/v1/console/execution-history/we-alpha")
 		Expect(get.Code).To(Equal(http.StatusForbidden))
 
 		Expect(authorizer.checked).To(ConsistOf(executionread.HistoryListCapability, executionread.HistoryGetCapability),
@@ -205,7 +205,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}}}
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, nil))
 
-		response := erGet(mux, "/api/v1/console/executions/history")
+		response := erGet(mux, "/api/v1/console/execution-history")
 		Expect(response.Code).To(Equal(http.StatusOK))
 		body := erBody(response)
 		Expect(body).To(HaveKeyWithValue("state", "success"))
@@ -228,20 +228,28 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 
 	It("IT-AF-2833-104 [SI-10]: the list route enforces the closed query-parameter set", func() {
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, &erHistorySourceStub{}, nil))
-		Expect(erGet(mux, "/api/v1/console/executions/history?phase=Completed").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history?tier1Window=banana").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history?limit=0").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history?limit=201").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history?tier1Window=3000h").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history?cursor=%21%21").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?phase=Completed").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?tier1Window=banana").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?limit=0").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?limit=201").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?tier1Window=3000h").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?cursor=%21%21").Code).To(Equal(http.StatusBadRequest))
+		// C7 (CodeRabbit console_executionhistory.go:214): presence decides —
+		// an explicitly supplied zero window is malformed, never "use the
+		// default" (which would silently widen a 0s lookback to 90 days).
+		Expect(erGet(mux, "/api/v1/console/execution-history?tier1Window=0s").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history?tier2Window=0s").Code).To(Equal(http.StatusBadRequest))
+		// A legal pair still passes the parse layer (the service validation
+		// owns the tier-relationship rule).
+		Expect(erGet(mux, "/api/v1/console/execution-history?tier1Window=30m&tier2Window=1h").Code).To(Equal(http.StatusOK))
 	})
 
 	It("IT-AF-2833-105 [SI-10]: a supplied-empty filter value is a malformed request, not an omitted filter", func() {
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, &erHistorySourceStub{}, nil))
 		for _, target := range []string{
-			"/api/v1/console/executions/history?correlationId=",
-			"/api/v1/console/executions/history?clusterId=",
-			"/api/v1/console/executions/history?cursor=",
+			"/api/v1/console/execution-history?correlationId=",
+			"/api/v1/console/execution-history?clusterId=",
+			"/api/v1/console/execution-history?cursor=",
 		} {
 			response := erGet(mux, target)
 			Expect(response.Code).To(Equal(http.StatusBadRequest), target)
@@ -256,7 +264,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}}}
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, nil))
 
-		response := erGet(mux, "/api/v1/console/executions/history/we-alpha")
+		response := erGet(mux, "/api/v1/console/execution-history/we-alpha")
 		Expect(response.Code).To(Equal(http.StatusOK))
 		body := erBody(response)
 		Expect(body).To(HaveKeyWithValue("execution_id", "we-alpha"))
@@ -275,12 +283,12 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 			}
 		}
 
-		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
 
 		By("C6: a supplied scope key with duplicate values is ambiguous input — 400, mirroring the list route")
-		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?correlationId=a&correlationId=b").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?clusterId=c1&clusterId=c2").Code).To(Equal(http.StatusBadRequest))
-		Expect(erGet(mux, "/api/v1/console/executions/history/we-alpha?namespace=n1&namespace=n2").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history/we-alpha?correlationId=a&correlationId=b").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history/we-alpha?clusterId=c1&clusterId=c2").Code).To(Equal(http.StatusBadRequest))
+		Expect(erGet(mux, "/api/v1/console/execution-history/we-alpha?namespace=n1&namespace=n2").Code).To(Equal(http.StatusBadRequest))
 
 		By("A non-truncated window keeps the exact-identity not_found; a truncated window fails closed unavailable (CR-F7)")
 		cleanWindow := erHistoryWindowFixture()
@@ -290,11 +298,11 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 			Window: cleanWindow,
 		}}}
 		cleanMux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, cleanSource, nil))
-		Expect(erGet(cleanMux, "/api/v1/console/executions/history/we-gone").Code).To(Equal(http.StatusNotFound))
-		notFound := erBody(erGet(cleanMux, "/api/v1/console/executions/history/we-gone"))
+		Expect(erGet(cleanMux, "/api/v1/console/execution-history/we-gone").Code).To(Equal(http.StatusNotFound))
+		notFound := erBody(erGet(cleanMux, "/api/v1/console/execution-history/we-gone"))
 		Expect(notFound).To(HaveKeyWithValue("state", "not_found"))
 
-		truncatedGone := erGet(mux, "/api/v1/console/executions/history/we-gone")
+		truncatedGone := erGet(mux, "/api/v1/console/execution-history/we-gone")
 		Expect(truncatedGone.Code).To(Equal(http.StatusServiceUnavailable),
 			"a truncated scan cannot prove absence — unavailable, never a fabricated 404")
 	})
@@ -309,7 +317,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}}}
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, nil))
 
-		response := erGet(mux, "/api/v1/console/executions/history/we-alpha")
+		response := erGet(mux, "/api/v1/console/execution-history/we-alpha")
 		Expect(response.Code).To(Equal(http.StatusOK))
 		body := erBody(response)
 		Expect(body).To(HaveKeyWithValue("state", "partial"))
@@ -320,10 +328,10 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 
 	It("IT-AF-2833-108 [BR-AUDIT-005]: an unwired DS history source fails every read closed state-only unavailable", func() {
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, nil, nil))
-		list := erGet(mux, "/api/v1/console/executions/history")
+		list := erGet(mux, "/api/v1/console/execution-history")
 		Expect(list.Code).To(Equal(http.StatusServiceUnavailable))
 		Expect(erBody(list)).To(HaveKeyWithValue("state", "unavailable"))
-		get := erGet(mux, "/api/v1/console/executions/history/we-alpha")
+		get := erGet(mux, "/api/v1/console/execution-history/we-alpha")
 		Expect(get.Code).To(Equal(http.StatusServiceUnavailable))
 	})
 })

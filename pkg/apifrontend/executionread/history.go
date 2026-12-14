@@ -190,13 +190,15 @@ type HistoryPagingRead struct {
 }
 
 // HistoryWorkflowRead is the reconstructed workflow snapshot reference.
-// action_type is deliberately absent: no audit event in the reconstruction
-// set carries it, so it is surfaced as a per-row missing_fields marker
+// action_type is carried verbatim when a WFE event recorded it (the producer
+// sets it from Spec.WorkflowRef.ActionType, manager.go:511-512 — C7); when no
+// event carried it, the row surfaces the per-row missing_fields marker
 // instead of a fabricated value.
 type HistoryWorkflowRead struct {
 	WorkflowID   string `json:"workflow_id,omitempty"`
 	WorkflowName string `json:"workflow_name,omitempty"`
 	Version      string `json:"version,omitempty"`
+	ActionType   string `json:"action_type,omitempty"`
 }
 
 // HistoryTargetRead is the reconstructed target identity of the execution.
@@ -234,9 +236,13 @@ type HistoryRowError struct {
 }
 
 // HistoryLifecycleRead is the reconstructed EffectivenessAssessment
-// lifecycle dimension, verbatim CRD vocabulary.
+// lifecycle dimension, verbatim CRD vocabulary. C7 (#4911065744): phase is
+// OPTIONAL — an assessment.completed event can survive without the separate
+// phase-transition audit, so the block is included when ANY lifecycle field
+// was recorded (reason, completion time, validity deadline); the row's
+// missing_fields keep the missing-phase marker and no phase is inferred.
 type HistoryLifecycleRead struct {
-	Phase            string     `json:"phase"`
+	Phase            string     `json:"phase,omitempty"`
 	AssessmentReason string     `json:"assessment_reason,omitempty"`
 	CompletedAt      *time.Time `json:"completed_at,omitempty"`
 	ValidityDeadline *time.Time `json:"validity_deadline,omitempty"`
@@ -599,7 +605,7 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		return stateOnlyHistoryDetail(state), err
 	}
 
-	row, scanTruncated, err := s.findHistoryRow(ctx, executionID, scope)
+	row, scan, err := s.findHistoryRow(ctx, executionID, scope)
 	if err != nil {
 		state = projection.StateOf(err)
 		if state == "" {
@@ -608,23 +614,17 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		return stateOnlyHistoryDetail(state), err
 	}
 	if row == nil {
-		// F7 (#4905419873): a truncated scan can never prove absence — the
-		// unread older events (dropped by the DS retrieval cap on ANY
-		// scanned page) may carry the requested execution. Exhaustion with
-		// no match and any truncation fails closed unavailable (the
+		// F7 (#4905419873) + C7 (#4911065731): a truncated scan can never
+		// prove absence, and neither can a scan that encountered an
+		// unidentifiable WFE row — both fail closed unavailable (the
 		// 503-family), never a fabricated 404. A non-truncated clean miss
 		// keeps the exact-identity not_found.
-		if scanTruncated {
+		missDetail, missErr := historyMissDetail(scan)
+		state = projection.StateOf(missErr)
+		if state == "" {
 			state = inventory.StateUnavailable
-			return stateOnlyHistoryDetail(state), &projection.StateError{
-				State: inventory.StateUnavailable,
-				Err:   errors.New("execution history reconstruction window was truncated: the execution cannot be proven absent"),
-			}
 		}
-		// Exact-identity binding: no reconstruction inside the effective
-		// window carries this execution name. Never a substitution.
-		state = inventory.StateNotFound
-		return stateOnlyHistoryDetail(state), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
+		return missDetail, missErr
 	}
 
 	mappedRow := historyRowFor(row)
@@ -652,6 +652,9 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	// cluster-qualified DS score query (the recorded DS-lane follow-up)
 	// ships and the seam can pass the cluster. Never fabricated.
 	detail.MissingFields = append(detail.MissingFields, historyEffectivenessSeamMarker)
+	// C7 (#4911065715): the newest-wins limitation disclosure (extracted to
+	// keep this read within the cognitive-complexity budget).
+	applyHistorySelectionDisclosure(&detail, scan, scope)
 	if detail.Completeness == inventory.CompletenessPartial {
 		// completeness=partial appears together with state=partial on an
 		// exact read (#2757 invariant): a reconstruction with withheld or
@@ -660,6 +663,110 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 	}
 	state = detail.State
 	return detail, nil
+}
+
+// historyScan carries the exact-read resolution scan's honesty signals
+// (C7 #4911065715/#4911065731): eventsTruncated ORs the DS retrieval-cap
+// flag across all scanned pages (F7); unreadableIdentity reports that a
+// scanned row could not be identified (no decodable execution name with
+// undecodable WFE evidence present) and may therefore be the requested
+// execution or a newer namesake.
+type historyScan struct {
+	eventsTruncated    bool
+	unreadableIdentity bool
+}
+
+// historyWFEEventDimensions is the closed set of WFE-family event types the
+// DS projection consumes: a nameless row carrying one of these as a
+// missing_fields dimension is an unidentifiable-but-present execution
+// (undecodable evidence), not a lifecycle marker row.
+var historyWFEEventDimensions = map[string]bool{
+	"workflowexecution.selection.completed": true,
+	"workflowexecution.execution.started":   true,
+	"workflowexecution.workflow.started":    true,
+	"workflowexecution.phase.transitioned":  true,
+	"workflowexecution.workflow.completed":  true,
+	"workflowexecution.workflow.failed":     true,
+}
+
+// rowHasUnreadableWFEIdentity reports whether a scanned row is an
+// unidentifiable execution: no decodable execution name while undecodable
+// WFE-family evidence was recorded for its chain (the skip marker's
+// dimension names the skipped event type).
+func rowHasUnreadableWFEIdentity(row *ds.ExecutionHistoryRow) bool {
+	if row.ExecutionName != "" {
+		return false
+	}
+	for i := range row.MissingFields {
+		if historyWFEEventDimensions[row.MissingFields[i].Dimension] {
+			return true
+		}
+	}
+	return false
+}
+
+// historyScopeFullyQualified reports whether the exact read's scope pins the
+// row identity completely (C7 #4911065715): cluster AND namespace supplied —
+// with the execution-name match the row is uniquely identified, so no
+// newest-wins claim is made and scan limitations need no disclosure.
+// Correlation alone does NOT qualify: a re-created same-name WFE under one
+// lifecycle is a legal namesake.
+func historyScopeFullyQualified(scope HistoryDetailScope) bool {
+	return scope.ClusterID != "" && scope.Namespace != ""
+}
+
+// historySelectionLimitationMarker renders the newest-match disclosure for
+// the detail envelope's missing_fields (C7 #4911065715).
+func historySelectionLimitationMarker(scan historyScan) string {
+	reasons := make([]string, 0, 2)
+	if scan.eventsTruncated {
+		reasons = append(reasons, "the scan was truncated before the population was fully read")
+	}
+	if scan.unreadableIdentity {
+		reasons = append(reasons, "the scan encountered an unidentifiable execution row")
+	}
+	return "selection: the newest matching execution cannot be confirmed (" +
+		strings.Join(reasons, "; ") + ")"
+}
+
+// applyHistorySelectionDisclosure appends the newest-wins limitation marker
+// for an UNSCOPED or PARTIALLY-scoped exact read whose scan could not
+// establish order (C7, #4911065715): a truncated retrieval (unread older
+// events) or an encountered unidentifiable row (which may itself be a newer
+// namesake) weakens the newest-match claim, so the limitation is disclosed
+// with the result and the read degrades to partial — the row is still
+// served, never withheld. A FULLY qualified scope (cluster AND namespace
+// supplied) pins the row identity: no newest-wins claim is made and no
+// disclosure is needed.
+func applyHistorySelectionDisclosure(detail *ExecutionHistoryDetail, scan historyScan, scope HistoryDetailScope) {
+	if (scan.eventsTruncated || scan.unreadableIdentity) && !historyScopeFullyQualified(scope) {
+		detail.MissingFields = append(detail.MissingFields, historySelectionLimitationMarker(scan))
+		detail.Completeness = inventory.CompletenessPartial
+	}
+}
+
+// historyMissDetail classifies the exact read's clean miss (C7: extracted to
+// keep GetExecutionHistory within the cognitive-complexity budget): a
+// truncated scan (F7 #4905419873) or one that encountered an unidentifiable
+// WFE row (#4911065731) can never prove absence — both fail closed
+// unavailable; only a fully-read, fully-decodable miss keeps the
+// exact-identity not_found.
+func historyMissDetail(scan historyScan) (ExecutionHistoryDetail, error) {
+	if scan.eventsTruncated {
+		return stateOnlyHistoryDetail(inventory.StateUnavailable), &projection.StateError{
+			State: inventory.StateUnavailable,
+			Err:   errors.New("execution history reconstruction window was truncated: the execution cannot be proven absent"),
+		}
+	}
+	if scan.unreadableIdentity {
+		return stateOnlyHistoryDetail(inventory.StateUnavailable), &projection.StateError{
+			State: inventory.StateUnavailable,
+			Err:   errors.New("execution history scan encountered an unidentifiable execution row: the execution cannot be proven absent"),
+		}
+	}
+	// Exact-identity binding: no reconstruction inside the effective
+	// window carries this execution name. Never a substitution.
+	return stateOnlyHistoryDetail(inventory.StateNotFound), &projection.StateError{State: inventory.StateNotFound, Err: inventory.ErrNotFound}
 }
 
 // findHistoryRow resolves one execution id against the DS LIST
@@ -684,7 +791,7 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 // executions route could expose an executionId query parameter so this
 // resolution becomes a single keyed DS query instead of a client-side
 // bounded scan — tracked for the DS lane, not implemented here.
-func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope HistoryDetailScope) (row *ds.ExecutionHistoryRow, eventsTruncated bool, err error) {
+func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope HistoryDetailScope) (row *ds.ExecutionHistoryRow, scan historyScan, err error) {
 	operationCtx, cancel := context.WithTimeout(ctx, s.dependencies.OperationTimeout)
 	defer cancel()
 	cursor := ""
@@ -697,22 +804,25 @@ func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope 
 		}
 		backendPage, listErr := s.dependencies.ExecutionHistory.ListExecutionHistory(operationCtx, query)
 		if listErr != nil {
-			return nil, false, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", listErr)}
+			return nil, scan, &projection.StateError{State: inventory.StateUnavailable, Err: fmt.Errorf("resolve execution history: %w", listErr)}
 		}
 		// The cap signal is per DS query: any truncated page keeps the
 		// whole scan from claiming the population was fully read (AU-11).
-		eventsTruncated = eventsTruncated || backendPage.Window.EventsTruncated
+		scan.eventsTruncated = scan.eventsTruncated || backendPage.Window.EventsTruncated
 		for i := range backendPage.Rows {
+			// C7 (#4911065731): track unidentifiable rows — an undecodable
+			// WFE row may be the requested execution or a newer namesake.
+			scan.unreadableIdentity = scan.unreadableIdentity || rowHasUnreadableWFEIdentity(&backendPage.Rows[i])
 			if historyRowMatchesScope(&backendPage.Rows[i], executionID, scope) {
-				return &backendPage.Rows[i], eventsTruncated, nil
+				return &backendPage.Rows[i], scan, nil
 			}
 		}
 		if backendPage.NextCursor == "" {
-			return nil, eventsTruncated, nil //nolint:nilnil // exhausted population: the honest not-found signal, never an error
+			return nil, scan, nil //nolint:nilnil // exhausted population: the honest not-found signal, never an error
 		}
 		cursor = backendPage.NextCursor
 	}
-	return nil, eventsTruncated, &projection.StateError{
+	return nil, scan, &projection.StateError{
 		State: inventory.StateUnavailable,
 		Err:   errors.New("history resolution scan budget exhausted before the execution was resolved"),
 	}
@@ -755,13 +865,14 @@ func historyRowFor(row *ds.ExecutionHistoryRow) HistoryRow {
 		CompletedAt:   row.CompletedAt,
 		Completeness:  row.Completeness,
 	}
-	if row.WorkflowID != "" || row.WorkflowName != "" || row.WorkflowVersion != "" {
-		// action_type is never reconstructable from the audit events: it
-		// is surfaced as an explicit marker, never fabricated.
+	if row.WorkflowID != "" || row.WorkflowName != "" || row.WorkflowVersion != "" || row.WorkflowActionType != "" {
+		// C7: action_type is carried verbatim when a WFE event recorded it;
+		// the marker below fires only when none did.
 		mapped.Workflow = &HistoryWorkflowRead{
 			WorkflowID:   row.WorkflowID,
 			WorkflowName: row.WorkflowName,
 			Version:      row.WorkflowVersion,
+			ActionType:   row.WorkflowActionType,
 		}
 	}
 	if row.TargetResource != "" {
@@ -813,7 +924,14 @@ func historyRowFor(row *ds.ExecutionHistoryRow) HistoryRow {
 // not-assessed outcome, and absent health evidence yields unknown (omitted).
 func historyVerificationFor(verification *ds.ExecutionHistoryVerification) *HistoryVerificationRead {
 	projected := &HistoryVerificationRead{}
-	if verification.EaPhase != "" {
+	// C7 (#4911065744): the lifecycle block is included when ANY lifecycle
+	// field was recorded — the EA phase alone must not gate the block, or a
+	// surviving assessment.completed event loses its recorded reason and
+	// completion time (and validity_deadline independently). The DS row's
+	// missing_fields keep the honest missing-phase marker; nothing is
+	// inferred.
+	if verification.EaPhase != "" || verification.AssessmentReason != "" ||
+		verification.AssessmentCompletedAt != nil || verification.ValidityDeadline != nil {
 		projected.Lifecycle = &HistoryLifecycleRead{
 			Phase:            verification.EaPhase,
 			AssessmentReason: verification.AssessmentReason,
@@ -943,9 +1061,12 @@ func historyMarkersFor(row *ds.ExecutionHistoryRow, mapped HistoryRow) []string 
 		seen[dimension] = true
 	}
 	if mapped.Workflow != nil {
-		// The reused workflow-ref vocabulary expects an action type; no
-		// reconstruction event carries one.
-		add("workflow.action_type", "no audit event carries it")
+		// The reused workflow-ref vocabulary expects an action type; C7:
+		// the WFE producer records it, so the marker fires only when no
+		// reconstruction event carried one.
+		if mapped.Workflow.ActionType == "" {
+			add("workflow.action_type", "no audit event carries it")
+		}
 	}
 	if mapped.Workflow == nil {
 		add("workflow", "no audit event carries it")
@@ -1038,20 +1159,24 @@ func validateHistoryCorrelationID(correlationID string) error {
 	if len(correlationID) > maxHistoryCorrelationIDLength {
 		return fmt.Errorf("%w: correlation id exceeds %d characters", ErrInvalidHistoryQuery, maxHistoryCorrelationIDLength)
 	}
-	// C6 (#4908387191-thread): align with the DS-side pattern and the OAS
-	// pattern (execution_history_handler.go:60,
-	// `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`) — the first and last characters
-	// must be alphanumeric; internal hyphens are accepted. The prior
-	// charset-only loop accepted leading/trailing hyphens no real
-	// RemediationRequest name (a DNS-1123 subdomain) can carry.
+	// C7 (CodeRabbit openapi_spec_data.yaml:1361): correlation ids are
+	// RemediationRequest names — lowercase DNS-1123 SUBDOMAINS
+	// (execution_history_handler.go:60,
+	// `^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`):
+	// dot-separated labels, each starting and ending alphanumeric. The
+	// prior single-label rule rejected dotted names Kubernetes accepts and
+	// the audit producer records verbatim as correlation_id.
 	for i := 0; i < len(correlationID); i++ {
-		if !isLowercaseNameByte(correlationID[i]) {
+		c := correlationID[i]
+		if !isLowercaseNameByte(c) && c != '.' {
 			return fmt.Errorf("%w: correlation id must be a lowercase RemediationRequest name", ErrInvalidHistoryQuery)
 		}
 	}
-	first, last := correlationID[0], correlationID[len(correlationID)-1]
-	if first == '-' || last == '-' {
-		return fmt.Errorf("%w: correlation id must start and end with an alphanumeric character", ErrInvalidHistoryQuery)
+	labels := strings.Split(correlationID, ".")
+	for _, label := range labels {
+		if label == "" || label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("%w: correlation id must be a lowercase RemediationRequest name", ErrInvalidHistoryQuery)
+		}
 	}
 	return nil
 }
@@ -1061,13 +1186,20 @@ func validateHistoryWindows(tier1, tier2 time.Duration) error {
 		return fmt.Errorf("%w: windows must be positive durations", ErrInvalidHistoryQuery)
 	}
 	// The effective LIST window defaults to the DS tier-2 default when no
-	// tier2Window is supplied; an explicit tier1Window must stay below it
-	// so the DS two-tier rule can never fail behind a backend call.
+	// tier2Window is supplied. C7 (#4911065744-adjacent, history.go:1070):
+	// the EFFECTIVE tier-1 window — the DS tier-1 default when tier1Window
+	// is omitted — must also stay below it, so an omitted tier1Window with
+	// a narrow tier2Window is rejected locally instead of surfacing as a
+	// DS failure (or a 503 when DS is unreachable).
 	effectiveTier2 := tier2
 	if effectiveTier2 <= 0 {
 		effectiveTier2 = DefaultHistoryTier2Window
 	}
-	if tier1 > 0 && tier1 >= effectiveTier2 {
+	effectiveTier1 := tier1
+	if effectiveTier1 <= 0 {
+		effectiveTier1 = DefaultHistoryTier1Window
+	}
+	if effectiveTier1 >= effectiveTier2 {
 		return fmt.Errorf("%w: tier1Window must be smaller than the effective tier2Window", ErrInvalidHistoryQuery)
 	}
 	return nil

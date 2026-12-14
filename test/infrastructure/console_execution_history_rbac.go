@@ -17,13 +17,7 @@ limitations under the License.
 package infrastructure
 
 import (
-	"context"
 	"fmt"
-	"io"
-	"time"
-
-	authorizationv1 "k8s.io/api/authorization/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // consoleExecutionHistoryReaderCapabilities lists the named Console
@@ -81,68 +75,9 @@ subjects:
 	return manifest
 }
 
-// BindConsoleExecutionHistoryReaderRBAC applies the harness-owned Console
-// execution-history-reader ClusterRole and binding, then waits until the
-// list capability SAR allows the demo user (console_execution_rbac.go
-// #2766 pattern).
-func BindConsoleExecutionHistoryReaderRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
-	_, _ = fmt.Fprintf(writer, "  🔑 Binding harness-owned Console execution-history-reader capabilities to group %q (#2833)...\n", group)
-	if err := kubectlAuthReconcileManifest(ctx, kubeconfigPath, writer, BuildConsoleExecutionHistoryReaderRBACManifest(group)); err != nil {
-		return fmt.Errorf("failed to bind Console execution history reader RBAC: %w", err)
-	}
-	return waitForConsoleExecutionHistoryReaderRBAC(ctx, kubeconfigPath, group, writer)
-}
-
-func waitForConsoleExecutionHistoryReaderRBAC(ctx context.Context, kubeconfigPath, group string, writer io.Writer) error {
-	clientset, err := getKubernetesClient(kubeconfigPath)
-	if err != nil {
-		return fmt.Errorf("create Kubernetes client for Console execution history reader RBAC verification: %w", err)
-	}
-	// A 60-second child context bounds the whole wait — probes and sleeps
-	// alike — so the deadline guarantee holds even when an iteration
-	// starts just before the deadline (CodeRabbit #2776 pattern).
-	waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
-	defer cancel()
-	var lastSARErr error
-	var lastDenied bool
-	for {
-		probeCtx, probeCancel := context.WithTimeout(waitCtx, 5*time.Second)
-		result, sarErr := clientset.AuthorizationV1().SubjectAccessReviews().Create(probeCtx, &authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:   demoConsoleSARUser,
-				Groups: []string{group},
-				ResourceAttributes: &authorizationv1.ResourceAttributes{
-					Verb:     "use",
-					Group:    "kubernaut.ai",
-					Resource: "tools",
-					Name:     consoleExecutionHistoryReaderCapabilities[0],
-				},
-			},
-		}, metav1.CreateOptions{})
-		probeCancel()
-		lastSARErr, lastDenied = sarErr, sarErr == nil && !result.Status.Allowed
-		if sarErr == nil && result.Status.Allowed {
-			_, _ = fmt.Fprintf(writer, "  ✅ Console execution-history-reader SAR verified for %s/%s\n", group, consoleExecutionHistoryReaderCapabilities[0])
-			return nil
-		}
-		select {
-		case <-waitCtx.Done():
-			return executionHistoryReaderRBACWaitError("timed out waiting for Console execution history reader RBAC", waitCtx.Err(), lastSARErr, lastDenied, group)
-		case <-ctx.Done():
-			return executionHistoryReaderRBACWaitError("timed out waiting for Console execution history reader RBAC", ctx.Err(), lastSARErr, lastDenied, group)
-		case <-time.After(2 * time.Second):
-		}
-	}
-}
-
-func executionHistoryReaderRBACWaitError(message string, cause, lastSARErr error, lastDenied bool, group string) error {
-	diagnostic := fmt.Errorf("%s: %w", message, cause)
-	switch {
-	case lastSARErr != nil:
-		return fmt.Errorf("%w (last SAR error: %w)", diagnostic, lastSARErr)
-	case lastDenied:
-		return fmt.Errorf("%w (capability SAR %s still denied for group %q)", diagnostic, consoleExecutionHistoryReaderCapabilities[0], group)
-	default:
-		return diagnostic
-	}
-}
+// C7 (CodeRabbit console_execution_history_rbac.go:88, N4/M22): the unused
+// bind-and-wait path (BindConsoleExecutionHistoryReaderRBAC +
+// waitForConsoleExecutionHistoryReaderRBAC) was removed — no history scenario
+// exercised it and its progress-writer errors were ignored. The manifest
+// builder above stays (the manifest tests decode the generated YAML); the
+// apply-and-wait code returns when a history scenario can exercise the grant.

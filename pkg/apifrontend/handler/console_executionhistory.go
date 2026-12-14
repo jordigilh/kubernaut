@@ -36,7 +36,14 @@ import (
 
 const (
 	// consoleExecutionHistoryListPath is the history list route (#2833).
-	consoleExecutionHistoryListPath = "/api/v1/console/executions/history"
+	// C7 (CodeRabbit router.go:377): the history routes live under their own
+	// NON-OVERLAPPING prefix (/api/v1/console/execution-history) — the
+	// prior /executions/history sibling path was a literal segment of the
+	// live {executionID} route space, shadowing BOTH live URLs for an
+	// execution literally named "history" (its detail URL served the
+	// history list; its verification URL served a reconstruction of an
+	// execution named "verification").
+	consoleExecutionHistoryListPath = "/api/v1/console/execution-history"
 )
 
 // ConsoleExecutionHistoryHandler serves the authenticated, same-origin
@@ -214,12 +221,22 @@ func parseExecutionHistoryListFilters(r *http.Request) (executionread.HistoryFil
 		if err != nil {
 			return executionread.HistoryFilters{}, fmt.Errorf("%w: tier1Window must be a valid duration string", executionread.ErrInvalidHistoryQuery)
 		}
+		// C7 (#4911065744-adjacent, console_executionhistory.go:214):
+		// presence decides — an explicitly supplied zero/negative window is
+		// a malformed request, not "use the default" (the service would
+		// silently widen it to the 90-day default).
+		if window <= 0 {
+			return executionread.HistoryFilters{}, fmt.Errorf("%w: tier1Window must be a positive duration", executionread.ErrInvalidHistoryQuery)
+		}
 		filters.Tier1Window = window
 	}
 	if raw, present := values["tier2Window"]; present {
 		window, err := time.ParseDuration(raw[0])
 		if err != nil {
 			return executionread.HistoryFilters{}, fmt.Errorf("%w: tier2Window must be a valid duration string", executionread.ErrInvalidHistoryQuery)
+		}
+		if window <= 0 {
+			return executionread.HistoryFilters{}, fmt.Errorf("%w: tier2Window must be a positive duration", executionread.ErrInvalidHistoryQuery)
 		}
 		filters.Tier2Window = window
 	}

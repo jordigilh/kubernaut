@@ -56,9 +56,9 @@ var _ = Describe("IT-AF-2833-OPENAPI: Console execution history OpenAPI contract
 
 	It("serves a list page satisfying the ConsoleExecutionHistoryListPage schema and rejecting undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
-		schema := consoleResponseSchema(doc, "/api/v1/console/executions/history", "application/json", http.StatusOK)
+		schema := consoleResponseSchema(doc, "/api/v1/console/execution-history", "application/json", http.StatusOK)
 
-		response := erGet(newHandler(), "/api/v1/console/executions/history")
+		response := erGet(newHandler(), "/api/v1/console/execution-history")
 		Expect(response.Code).To(Equal(http.StatusOK))
 
 		body := decodeConsoleBody(response)
@@ -72,9 +72,9 @@ var _ = Describe("IT-AF-2833-OPENAPI: Console execution history OpenAPI contract
 
 	It("serves an exact reconstruction satisfying the ConsoleExecutionHistoryDetail schema and rejecting undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
-		schema := consoleResponseSchema(doc, "/api/v1/console/executions/history/{executionID}", "application/json", http.StatusOK)
+		schema := consoleResponseSchema(doc, "/api/v1/console/execution-history/{executionID}", "application/json", http.StatusOK)
 
-		response := erGet(newHandler(), "/api/v1/console/executions/history/we-alpha")
+		response := erGet(newHandler(), "/api/v1/console/execution-history/we-alpha")
 		Expect(response.Code).To(Equal(http.StatusOK))
 
 		body := decodeConsoleBody(response)
@@ -89,33 +89,39 @@ var _ = Describe("IT-AF-2833-OPENAPI: Console execution history OpenAPI contract
 
 	It("serves schema-valid fail-closed state envelopes and a problem+json 400", func() {
 		doc := loadConsoleOpenAPI()
-		forbiddenSchema := consoleResponseSchema(doc, "/api/v1/console/executions/history/{executionID}", "application/json", http.StatusForbidden)
-		notFoundSchema := consoleResponseSchema(doc, "/api/v1/console/executions/history/{executionID}", "application/json", http.StatusNotFound)
-		unavailableSchema := consoleResponseSchema(doc, "/api/v1/console/executions/history/{executionID}", "application/json", http.StatusServiceUnavailable)
+		forbiddenSchema := consoleResponseSchema(doc, "/api/v1/console/execution-history/{executionID}", "application/json", http.StatusForbidden)
+		notFoundSchema := consoleResponseSchema(doc, "/api/v1/console/execution-history/{executionID}", "application/json", http.StatusNotFound)
+		unavailableSchema := consoleResponseSchema(doc, "/api/v1/console/execution-history/{executionID}", "application/json", http.StatusServiceUnavailable)
 
-		denied := erGet(erHistoryMux(newExecutionHistoryHandler(liveOnlyHistoryAuthorizer(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/executions/history/we-alpha")
+		denied := erGet(erHistoryMux(newExecutionHistoryHandler(liveOnlyHistoryAuthorizer(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/execution-history/we-alpha")
 		Expect(denied.Code).To(Equal(http.StatusForbidden))
 		Expect(forbiddenSchema.VisitJSON(decodeConsoleBody(denied))).To(Succeed())
 
-		missing := erGet(erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/executions/history/we-gone")
+		missing := erGet(erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/execution-history/we-gone")
 		Expect(missing.Code).To(Equal(http.StatusNotFound))
 		Expect(notFoundSchema.VisitJSON(decodeConsoleBody(missing))).To(Succeed())
 
 		// An unwired DS source models a degraded deployment: every history
 		// read fails closed state-only unavailable.
 		unwired := executionHistoryServiceUnavailable()
-		unavailable := erGet(erHistoryMux(unwired), "/api/v1/console/executions/history/we-alpha")
+		unavailable := erGet(erHistoryMux(unwired), "/api/v1/console/execution-history/we-alpha")
 		Expect(unavailable.Code).To(Equal(http.StatusServiceUnavailable))
 		Expect(unavailableSchema.VisitJSON(decodeConsoleBody(unavailable))).To(Succeed())
 
-		invalid := erGet(erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/executions/history?tier1Window=banana")
+		invalid := erGet(erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), &clusterAuditRecorder{}, &erHistorySourceStub{}, nil)), "/api/v1/console/execution-history?tier1Window=banana")
 		Expect(invalid.Code).To(Equal(http.StatusBadRequest))
 		Expect(invalid.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
+		// N3 (C7): the 400 body is validated against the documented
+		// problem+json schema — a body omitting the required fields would
+		// otherwise pass on status alone.
+		problemSchema := consoleResponseSchema(doc, "/api/v1/console/execution-history", "application/problem+json", http.StatusBadRequest)
+		Expect(problemSchema.VisitJSON(decodeConsoleBody(invalid))).To(Succeed(),
+			"the 400 problem+json body must satisfy the documented ProblemDetail schema")
 	})
 
 	It("pins the source const: the live workflow-execution source never satisfies the history schema (dimensions must never merge)", func() {
 		doc := loadConsoleOpenAPI()
-		schema := consoleResponseSchema(doc, "/api/v1/console/executions/history", "application/json", http.StatusOK)
+		schema := consoleResponseSchema(doc, "/api/v1/console/execution-history", "application/json", http.StatusOK)
 
 		// A live-family list body (source workflow-execution) must NOT
 		// validate against the history list schema: the const source keeps

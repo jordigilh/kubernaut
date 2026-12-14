@@ -181,7 +181,7 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			By("The boundary honesty rides provenance, not totals (AU-11)")
 			listRecorder := httptest.NewRecorder()
 			newRecon2833AFChain(h).ServeHTTP(listRecorder,
-				httptest.NewRequest(http.MethodGet, "/api/v1/console/executions/history?correlationId="+correlation, nil))
+				httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history?correlationId="+correlation, nil))
 			Expect(listRecorder.Code).To(Equal(http.StatusOK))
 			Expect(listRecorder.Body.String()).To(ContainSubstring(`"source":"` + execread.HistorySourceName + `"`))
 			Expect(listRecorder.Body.String()).ToNot(ContainSubstring(`"total"`))

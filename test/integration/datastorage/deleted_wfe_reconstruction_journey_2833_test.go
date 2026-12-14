@@ -141,6 +141,7 @@ const targetResource2833 = "prod/apps/v1/Deployment/payment-api"
 // production audit producers writing through the production store chain.
 type recon2833Harness struct {
 	ts      *httptest.Server
+	srv     *server.Server
 	client  *http.Client
 	store   pkgaudit.AuditStore
 	ordered *recon2833OrderedClient
@@ -324,6 +325,7 @@ func newRecon2833Harness() *recon2833Harness {
 
 	return &recon2833Harness{
 		ts:      ts,
+		srv:     srv,
 		client:  &http.Client{Transport: transport},
 		store:   store,
 		ordered: ordered,
@@ -339,6 +341,13 @@ func (h *recon2833Harness) Close() {
 	}
 	if h.ts != nil {
 		h.ts.Close()
+	}
+	// C7 (CodeRabbit deleted_wfe_reconstruction_journey_2833_test.go:341,
+	// M19): httptest.Server.Close only closes the test listener — the
+	// production Server's internal audit store keeps its background writer
+	// alive until Shutdown; without this, every spec leaks a writer.
+	if h.srv != nil {
+		Expect(h.srv.Shutdown(context.Background())).To(Succeed())
 	}
 }
 
@@ -516,8 +525,8 @@ func newRecon2833AFChain(h *recon2833Harness) http.Handler {
 
 	handler := afhandler.NewConsoleExecutionHistoryHandler(service, logr.Discard())
 	mux := http.NewServeMux()
-	mux.Handle("GET /api/v1/console/executions/history", handler)
-	mux.Handle("GET /api/v1/console/executions/history/{executionID}", handler)
+	mux.Handle("GET /api/v1/console/execution-history", handler)
+	mux.Handle("GET /api/v1/console/execution-history/{executionID}", handler)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next := r.WithContext(afauth.WithUserIdentity(r.Context(), &afauth.UserIdentity{Username: "recon-2833-user"}))
 		mux.ServeHTTP(w, next)
@@ -657,7 +666,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			}
 			Expect(markerDims).To(Equal(map[string]string{
 				"current_spec_hash": "requires live assessment",
-				"signal_target":    "no audit event carries it",
+				"signal_target":     "no audit event carries it",
 			}))
 			// Flipped with the mapper fix (terminal started_at fold): with no
 			// pinned gap left, every recordable dimension reconstructs and
@@ -681,7 +690,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			By("List: the AF chain serves the deleted execution's row with the history source const")
 			listRecorder := httptest.NewRecorder()
 			chain.ServeHTTP(listRecorder, httptest.NewRequest(http.MethodGet,
-				"/api/v1/console/executions/history?correlationId="+correlation, nil))
+				"/api/v1/console/execution-history?correlationId="+correlation, nil))
 			Expect(listRecorder.Code).To(Equal(http.StatusOK))
 			var listBody execread.ExecutionHistoryListPage
 			Expect(json.Unmarshal(listRecorder.Body.Bytes(), &listBody)).To(Succeed())
@@ -706,7 +715,7 @@ var _ = Describe("BR-AUDIT-005: deleted-WFE reconstruction journey (#2833 Milest
 			By("Exact: the detail read resolves the deleted execution by id with the same reconstruction")
 			getRecorder := httptest.NewRecorder()
 			chain.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet,
-				"/api/v1/console/executions/history/"+execName, nil))
+				"/api/v1/console/execution-history/"+execName, nil))
 			Expect(getRecorder.Code).To(Equal(http.StatusOK))
 			var detail execread.ExecutionHistoryDetail
 			Expect(json.Unmarshal(getRecorder.Body.Bytes(), &detail)).To(Succeed())

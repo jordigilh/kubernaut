@@ -374,7 +374,7 @@ var _ = Describe("Phase-transition audit recovery protocol (Issue #2833 remediat
 
 			newCancellingWFE = func(name string, retryCount int32) *workflowexecutionv1alpha1.WorkflowExecution {
 				w := &workflowexecutionv1alpha1.WorkflowExecution{
-					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "system"},
+					ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "system", Finalizers: []string{FinalizerName}},
 					Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
 						RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
 						WorkflowRef:           workflowexecutionv1alpha1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
@@ -700,4 +700,72 @@ var _ = Describe("Finalizer-removal gate for pending transition audit (Issue #28
 		Expect(removed.Finalizers).To(BeEmpty())
 		Expect(store.events).To(BeEmpty(), "nothing is flushable: the recorded predecessor is empty by construction")
 	})
+})
+
+var _ = Describe("Finalizer gate before the first cancellation commit (Issue #2837 C7, CodeRabbit #4911065699, BR-AUDIT-005)", func() {
+	var ctx context.Context
+
+	BeforeEach(func() {
+		ctx = context.Background()
+	})
+
+	It("UT-WFE-2833-116 [BR-AUDIT-005, CC7.2]: a finalizer-less WFE cancelled before its first normal reconcile gets the finalizer committed BEFORE any cancellation state", func() {
+		scheme := runtime.NewScheme()
+		Expect(remediationv1.AddToScheme(scheme)).To(Succeed())
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+
+		parent := &remediationv1.RemediationRequest{
+			ObjectMeta: metav1.ObjectMeta{Name: "rr-early-cancel", Namespace: "system", UID: types.UID("rr-early-cancel-uid")},
+			Status:     remediationv1.RemediationRequestStatus{OverallPhase: remediationv1.PhaseCancelling},
+		}
+		// The thread's exact scenario: the creator installs no finalizer and
+		// the parent requests cancellation before the first normal reconcile.
+		w := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{Name: "wfe-early-cancel", Namespace: "system"},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				RemediationRequestRef: corev1.ObjectReference{Name: parent.Name, Namespace: parent.Namespace, UID: parent.UID},
+				WorkflowRef:           workflowexecutionv1alpha1.WorkflowRef{WorkflowSnapshot: sharedtypes.WorkflowSnapshot{ExecutionEngine: "job"}},
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{Phase: workflowexecutionv1alpha1.PhaseRunning},
+		}
+		executorMock := &cancellationExecutor{verification: executor.StopVerification{State: executor.StopStateRunning, Message: "job still active"}}
+		registry := executor.NewRegistry()
+		registry.Register("job", executorMock)
+		c := fake.NewClientBuilder().WithScheme(scheme).
+			WithObjects(parent, w).WithStatusSubresource(parent, w).Build()
+		r := &WorkflowExecutionReconciler{
+			Client:             c,
+			ExecutorRegistry:   registry,
+			ExecutionNamespace: "system",
+			AuditManager:       newCancellationTestAuditManager(),
+			Recorder:           record.NewFakeRecorder(8),
+		}
+
+		By("First pass: the gate commits ONLY the finalizer and requeues")
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: w.Name, Namespace: w.Namespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Requeue).To(BeTrue(), "the gate requeues so the cancellation commit runs with the finalizer durable")
+		var got workflowexecutionv1alpha1.WorkflowExecution
+		Expect(c.Get(ctx, types.NamespacedName{Name: w.Name, Namespace: w.Namespace}, &got)).To(Succeed())
+		Expect(got.Finalizers).To(ContainElement(FinalizerName),
+			"the recovery record's protection is committed BEFORE the first cancellation state")
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseRunning),
+			"no cancellation state is committed on the gate pass")
+		Expect(executorMock.stopCalls).To(Equal(0), "the backend is not yet touched")
+
+		By("Second pass: the cancellation handler proceeds with the finalizer durable")
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: w.Name, Namespace: w.Namespace}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, types.NamespacedName{Name: w.Name, Namespace: w.Namespace}, &got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseCancelling))
+		Expect(got.Finalizers).To(ContainElement(FinalizerName))
+		Expect(executorMock.stopCalls).To(Equal(1))
+	})
+
+	// Note on the deleting-finalizer-less corner (review amendment A2): a
+	// WFE with a deletionTimestamp and NO finalizer is unconstructable —
+	// both the real API server (immediate deletion, no grace period on CRDs)
+	// and the controller-runtime fake client (builder refuses the object)
+	// guarantee reconcile never observes it. The gate's DeletionTimestamp
+	// guard is therefore pure defense-in-depth; no spec can pin it.
 })

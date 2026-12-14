@@ -24,9 +24,9 @@ var regexMap = map[string]ogenregex.Regexp{
 	"^[A-Za-z][A-Za-z0-9]*$":           ogenregex.MustCompile("^[A-Za-z][A-Za-z0-9]*$"),
 	"^[a-f0-9]{64}$":                   ogenregex.MustCompile("^[a-f0-9]{64}$"),
 	"^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$": ogenregex.MustCompile("^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$"),
-	"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$":  ogenregex.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"),
-	"^[a-zA-Z0-9_]+$":                  ogenregex.MustCompile("^[a-zA-Z0-9_]+$"),
-	"^sha256:[a-f0-9]{64}$":            ogenregex.MustCompile("^sha256:[a-f0-9]{64}$"),
+	"^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$": ogenregex.MustCompile("^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"),
+	"^[a-zA-Z0-9_]+$":       ogenregex.MustCompile("^[a-zA-Z0-9_]+$"),
+	"^sha256:[a-f0-9]{64}$": ogenregex.MustCompile("^sha256:[a-f0-9]{64}$"),
 }
 var (
 	// Allocate option closure once.

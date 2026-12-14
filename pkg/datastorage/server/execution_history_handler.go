@@ -57,7 +57,12 @@ import (
 
 // executionHistoryCorrelationPattern mirrors the OpenAPI correlationId
 // pattern (SI-10: a malformed correlation id is never a real RR name).
-var executionHistoryCorrelationPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+// C7 (CodeRabbit openapi_spec_data.yaml:1361): RemediationRequest names are
+// lowercase DNS-1123 SUBDOMAINS — Kubernetes accepts dotted names (rr.prod)
+// and the audit producer records them verbatim as correlation_id, so the
+// exact-mode validation must accept every name the producer can write:
+// dot-separated labels, each alnum-first/last.
+var executionHistoryCorrelationPattern = regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
 
 // Opaque-cursor paging bounds for the execution-history LIST.
 const (
@@ -488,5 +493,14 @@ func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req execu
 
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(encoder.Bytes())
+	// C7 (CodeRabbit execution_history_handler.go:491): the write error after
+	// the committed 200 is the only signal that the client may hold an
+	// incomplete body — log it with request context (fail-observable); a
+	// second response cannot be written after the headers are committed.
+	if _, err := w.Write(encoder.Bytes()); err != nil {
+		h.logger.Error(err, "Failed to write execution history response body after headers were committed",
+			"correlation_id", req.correlationID,
+			"cluster_id", req.clusterID,
+			"rows", len(rows))
+	}
 }

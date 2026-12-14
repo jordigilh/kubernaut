@@ -98,7 +98,7 @@ var _ = Describe("Issue #2833 capture deltas — buildWorkflowExecutionAuditPayl
 
 	It("UT-WFE-2833-005: records failed_step_name verbatim from FailureDetails", func() {
 		wfe := newWFE(&workflowexecutionv1alpha1.FailureDetails{
-			Reason:        workflowexecutionv1alpha1.FailureReasonTaskFailed,
+			Reason:         workflowexecutionv1alpha1.FailureReasonTaskFailed,
 			FailedTaskName: "run-kubectl",
 			FailedStepName: "apply-manifest",
 		})
@@ -129,5 +129,36 @@ var _ = Describe("Issue #2833 — buildPhaseTransitionedPayload (CRD-vocabulary 
 		Expect(string(payload.PreviousPhase.Value)).To(Equal("Running"))
 		Expect(payload.ExecutionName).To(Equal("wfe-cancel-transition"),
 			"identity preserved so reconstruction can bind transitions to the execution row")
+	})
+})
+
+var _ = Describe("Issue #2837 C7 — created_at on every WFE payload family (CodeRabbit oas_schemas_gen.go:45776, BR-AUDIT-005, CC7.2)", func() {
+	createdTime := metav1.NewTime(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+
+	newStartedWFE := func() *workflowexecutionv1alpha1.WorkflowExecution {
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{}
+		wfe.Name = "wfe-c7-created-at"
+		wfe.Namespace = "prod"
+		wfe.CreationTimestamp = createdTime
+		wfe.Spec.WorkflowRef.ExecutionEngine = "job"
+		wfe.Status.Phase = workflowexecutionv1alpha1.PhaseRunning
+		return wfe
+	}
+
+	It("UT-WFE-2833-116: the execution.started payload records the CR creation timestamp", func() {
+		payload, err := buildExecutionStartedPayloadChecked(newStartedWFE(), "pr-1", "prod")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(payload.CreatedAt.IsSet()).To(BeTrue(),
+			"the DS history sort key prefers created_at and must be immutable from the FIRST sight of the execution (C7 #4911065797)")
+		Expect(payload.CreatedAt.Value).To(Equal(createdTime.Time))
+	})
+
+	It("UT-WFE-2833-117: the selection.completed payload records the CR creation timestamp", func() {
+		wfe := newStartedWFE()
+		payload := buildSelectionCompletedPayload(wfe, "Restart Deployment", "Pending")
+		Expect(payload.CreatedAt.IsSet()).To(BeTrue(),
+			"selection.completed is the FIRST event family of a WFE — the pagination key must be stable from it (C7)")
+		Expect(payload.CreatedAt.Value).To(Equal(createdTime.Time))
+		Expect(payload.ExecutionName).To(Equal("wfe-c7-created-at"))
 	})
 })

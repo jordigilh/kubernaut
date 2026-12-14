@@ -43605,6 +43605,12 @@ func (s *ExecutionHistoryProjection) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.WorkflowActionType.Set {
+			e.FieldStart("workflow_action_type")
+			s.WorkflowActionType.Encode(e)
+		}
+	}
+	{
 		if s.TargetResource.Set {
 			e.FieldStart("target_resource")
 			s.TargetResource.Encode(e)
@@ -43682,7 +43688,7 @@ func (s *ExecutionHistoryProjection) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfExecutionHistoryProjection = [21]string{
+var jsonFieldsNameOfExecutionHistoryProjection = [22]string{
 	0:  "source",
 	1:  "observed_at",
 	2:  "correlation_id",
@@ -43692,18 +43698,19 @@ var jsonFieldsNameOfExecutionHistoryProjection = [21]string{
 	6:  "workflow_id",
 	7:  "workflow_version",
 	8:  "workflow_name",
-	9:  "target_resource",
-	10: "latest_phase",
-	11: "phase_history",
-	12: "created_at",
-	13: "started_at",
-	14: "completed_at",
-	15: "duration",
-	16: "failure",
-	17: "verification",
-	18: "missing_fields",
-	19: "completeness",
-	20: "error",
+	9:  "workflow_action_type",
+	10: "target_resource",
+	11: "latest_phase",
+	12: "phase_history",
+	13: "created_at",
+	14: "started_at",
+	15: "completed_at",
+	16: "duration",
+	17: "failure",
+	18: "verification",
+	19: "missing_fields",
+	20: "completeness",
+	21: "error",
 }
 
 // Decode decodes ExecutionHistoryProjection from json.
@@ -43809,6 +43816,16 @@ func (s *ExecutionHistoryProjection) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"workflow_name\"")
 			}
+		case "workflow_action_type":
+			if err := func() error {
+				s.WorkflowActionType.Reset()
+				if err := s.WorkflowActionType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"workflow_action_type\"")
+			}
 		case "target_resource":
 			if err := func() error {
 				s.TargetResource.Reset()
@@ -43907,7 +43924,7 @@ func (s *ExecutionHistoryProjection) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"verification\"")
 			}
 		case "missing_fields":
-			requiredBitSet[2] |= 1 << 2
+			requiredBitSet[2] |= 1 << 3
 			if err := func() error {
 				s.MissingFields = make([]ExecutionHistoryMissingField, 0)
 				if err := d.Arr(func(d *jx.Decoder) error {
@@ -43925,7 +43942,7 @@ func (s *ExecutionHistoryProjection) Decode(d *jx.Decoder) error {
 				return errors.Wrap(err, "decode field \"missing_fields\"")
 			}
 		case "completeness":
-			requiredBitSet[2] |= 1 << 3
+			requiredBitSet[2] |= 1 << 4
 			if err := func() error {
 				if err := s.Completeness.Decode(d); err != nil {
 					return err
@@ -43956,7 +43973,7 @@ func (s *ExecutionHistoryProjection) Decode(d *jx.Decoder) error {
 	for i, mask := range [3]uint8{
 		0b00000111,
 		0b00000000,
-		0b00001100,
+		0b00011000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

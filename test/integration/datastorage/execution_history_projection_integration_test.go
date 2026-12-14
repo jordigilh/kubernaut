@@ -31,6 +31,7 @@ limitations under the License.
 // Test Plan scenario matrix (IT-DS-2833-*):
 //
 //	IT-DS-2833-010 exact-identity mode serves a fully reconstructed row (CC7.2)
+//	IT-DS-2833-031 a Cancelling→Completed trajectory fails closed — no controller path commits it (C7, M18)
 //	IT-DS-2833-020 windowed LIST bounds rows and echoes served bounds (AU-11)
 //	IT-DS-2833-030 invalid parameters fail closed with 400 problem+json (SI-10)
 //	IT-DS-2833-040 clusterId fleet filter scopes rows (Issue #1802)
@@ -39,6 +40,7 @@ limitations under the License.
 //	IT-DS-2833-070 pagination reaches zero-time marker rows without a 400 cursor (R1)
 //	IT-DS-2833-080 corrupt event_data flows through the skip path to honest rows (R2)
 //	IT-DS-2833-090 identity-bearing zero-time cursor pages without a 400 (R3)
+//	IT-DS-2833-100 a terminal event landing mid-sequence never re-serves the execution behind its own cursor (C7, #4911065797)
 //	IT-DS-2833-100 fleet: two clusters sharing RR+WFE names return two rows; correlation+cluster filters one (CR D5/D6)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
@@ -79,6 +81,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 	Label("integration", "execution-history"), func() {
 		var (
 			ts      *httptest.Server
+			srv     *server.Server
 			testCtx context.Context
 			seeded  []string // correlation IDs seeded by the current spec
 		)
@@ -157,6 +160,12 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 		AfterEach(func() {
 			if ts != nil {
 				ts.Close()
+			}
+			// C7 (M19): close the production Server's internal audit writer —
+			// httptest.Server.Close only closes the test listener, so without
+			// Shutdown every spec leaks a background audit writer.
+			if srv != nil {
+				Expect(srv.Shutdown(context.Background())).To(Succeed())
 			}
 			// The specs share the public schema; the windowed LIST specs must
 			// not observe rows seeded by sibling specs, so each spec removes
@@ -258,6 +267,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					// Real producer shape (#2833 Milestone D): execution.started
 					// carries identity/phase but NO started_at (manager.go:483-518);
 					// started_at rides the terminal payloads (:663-664).
+					// C7 (M18): the full-chain trajectory is the LEGAL
+					// production success shape — a started Running directly
+					// followed by workflow.completed; the illegal
+					// Cancelling→Completed shape is the negative spec
+					// (IT-DS-2833-031).
 					"event_type":       "workflowexecution.execution.started",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
@@ -267,17 +281,6 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"execution_name":   execName,
 					"created_at":       base.Format(time.RFC3339),
 				}, base.Add(time.Minute))
-			insertExecutionEvent("workflowexecution.phase.transitioned", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
-				map[string]interface{}{
-					"event_type":       "workflowexecution.phase.transitioned",
-					"workflow_id":      "restart-deployment",
-					"workflow_version": "v1.0.0",
-					"target_resource":  "prod/Deployment/payment-api",
-					"phase":            "Cancelling",
-					"previous_phase":   "Running",
-					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
-					"execution_name":   execName,
-				}, base.Add(2*time.Minute))
 			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
 				map[string]interface{}{
 					// Real producer shape: the terminal payload carries the
@@ -473,10 +476,13 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(row.TargetResource.Value).To(Equal("prod/Deployment/payment-api"))
 
 			Expect(string(row.LatestPhase.Value)).To(Equal("Completed"))
-			Expect(row.PhaseHistory).To(HaveLen(3))
+			// C7 (M18): the full-chain fixture models the LEGAL production
+			// success trajectory (started Running → workflow.completed); the
+			// illegal Cancelling→Completed shape moved to the negative spec
+			// below (IT-DS-2833-031).
+			Expect(row.PhaseHistory).To(HaveLen(2))
 			Expect(string(row.PhaseHistory[0].Phase)).To(Equal("Running"))
-			Expect(string(row.PhaseHistory[1].Phase)).To(Equal("Cancelling"))
-			Expect(string(row.PhaseHistory[1].PreviousPhase.Value)).To(Equal("Running"))
+			Expect(string(row.PhaseHistory[1].Phase)).To(Equal("Completed"))
 			Expect(row.Duration.Value).To(Equal("3m0s"))
 
 			// AU-3: verification dimensions from the EM/RO chain.
@@ -507,6 +513,64 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(body.Window.Applied).To(BeFalse())
 			Expect(body.Window.EventsTruncated).To(BeFalse(), "a single small lifecycle cannot hit the retrieval cap")
 			Expect(body.NextCursor.IsSet()).To(BeFalse())
+		})
+
+		It("IT-DS-2833-031 [BR-AUDIT-005, CC7.2, C7-M18]: a Cancelling→Completed trajectory fails closed — no controller path commits it", func() {
+			GinkgoHelper()
+			lc := newLifecycle()
+			now := time.Now().UTC()
+			base := now.Add(-10 * time.Minute)
+			execName := executionName(lc, "")
+
+			// The cancellation lane commits Running→Cancelling; Cancelling can
+			// legally lead only to Cancelled (phase/types.go:111). A recorded
+			// Cancelling→Completed pair is committed by no controller path and
+			// must fail the row closed with the contradictory-events error.
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execName,
+				}, base)
+			insertExecutionEvent("workflowexecution.phase.transitioned", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.phase.transitioned",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Cancelling",
+					"previous_phase":   "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execName,
+				}, base.Add(time.Minute))
+			insertExecutionEvent("workflowexecution.phase.transitioned", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.phase.transitioned",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Completed",
+					"previous_phase":   "Cancelling",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execName,
+				}, base.Add(2*time.Minute))
+
+			resp := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(1))
+			row := body.Rows[0]
+			Expect(row.Error.IsSet()).To(BeTrue(),
+				"the illegal Cancelling→Completed pair fails the row closed — never a best-effort trajectory")
+			Expect(string(row.Error.Value.Code)).To(Equal("contradictory-events"))
+			Expect(string(row.Completeness)).To(Equal("partial"))
 		})
 
 		It("IT-DS-2833-020 [BR-AUDIT-005, AU-11]: windowed LIST bounds rows to the effective window and echoes the bounds actually served", func() {
@@ -678,6 +742,71 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 
 			Expect(seenExecutions).To(HaveLen(3), "all three executions must be reachable via cursor pagination")
 			Expect(pages).To(BeNumerically(">=", 2), "three executions at limit=2 require more than one page")
+		})
+
+		It("IT-DS-2833-100 [BR-AUDIT-005, AU-11, C7-4911065797]: a terminal event landing mid-sequence never re-serves the execution behind its own cursor", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// C7: the pagination key prefers created_at, and every WFE event
+			// family now records the SAME CR creation timestamp (M5 producer
+			// fix), so the key is immutable from the first sight of the
+			// execution. Before the fix, a start event carried no created_at
+			// (key = started_at) and the later terminal event moved the key
+			// earlier (created_at = CR creation time), re-serving the row.
+			lc := newLifecycle()
+			base := now.Add(-10 * time.Minute)
+			crCreatedAt := base
+			execName := executionName(lc, "")
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execName,
+					"created_at":       crCreatedAt.Format(time.RFC3339),
+				}, base)
+
+			By("Page 1 serves the in-flight execution and mints a cursor")
+			path := "/api/v1/remediation-history/executions?correlationId=" + lc.correlationID + "&limit=1"
+			first := authedGet(path)
+			var firstBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(first.Body).Decode(&firstBody)).To(Succeed())
+			Expect(first.Body.Close()).To(Succeed())
+			Expect(firstBody.Rows).To(HaveLen(1))
+			Expect(firstBody.Rows[0].ExecutionName.Value).To(Equal(execName))
+			Expect(firstBody.Rows[0].CreatedAt.Value).To(BeTemporally("==", crCreatedAt),
+				"the start event carries the CR creation timestamp (M5)")
+
+			By("The execution completes after page 1 — the terminal event carries the SAME CR creation timestamp")
+			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", lc.correlationID, lc.namespace, lc.clusterID,
+				map[string]interface{}{
+					"event_type":       "workflowexecution.workflow.completed",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Completed",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execName,
+					"created_at":       crCreatedAt.Format(time.RFC3339),
+					"started_at":       base.Format(time.RFC3339),
+					"completed_at":     now.Add(-5 * time.Minute).Format(time.RFC3339),
+					"duration":         "5m0s",
+				}, now.Add(-5*time.Minute))
+
+			By("The continuation skips the already-served execution — its key never moved")
+			Expect(firstBody.NextCursor.IsSet()).To(BeTrue())
+			second := authedGet(path + "&cursor=" + firstBody.NextCursor.Value)
+			var secondBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(second.Body).Decode(&secondBody)).To(Succeed())
+			Expect(second.Body.Close()).To(Succeed())
+			for _, row := range secondBody.Rows {
+				Expect(row.ExecutionName.Value).NotTo(Equal(execName),
+					"an execution whose key is immutable must never reappear behind its own cursor")
+			}
 		})
 
 		It("IT-DS-2833-060 [BR-AUDIT-005, AU-11, R1-Major-2]: retrieval-cap truncation keeps the NEWEST events and signals events_truncated", func() {

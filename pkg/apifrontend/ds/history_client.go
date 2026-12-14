@@ -161,17 +161,21 @@ type ExecutionHistoryRow struct {
 	WorkflowID      string
 	WorkflowVersion string
 	WorkflowName    string
-	TargetResource  string
-	LatestPhase     string
-	PhaseHistory    []ExecutionHistoryPhaseStep
-	CreatedAt       *time.Time
-	StartedAt       *time.Time
-	CompletedAt     *time.Time
-	Duration        string
-	Failure         *ExecutionHistoryFailureRecord
-	Verification    *ExecutionHistoryVerification
-	MissingFields   []ExecutionHistoryMissingDimension
-	Completeness    string // "complete" or "partial"
+	// WorkflowActionType is the recorded WorkflowRef.ActionType, verbatim
+	// (C7: the WFE producer records it on selection/started events —
+	// manager.go:511-512; empty when no event carried it).
+	WorkflowActionType string
+	TargetResource     string
+	LatestPhase        string
+	PhaseHistory       []ExecutionHistoryPhaseStep
+	CreatedAt          *time.Time
+	StartedAt          *time.Time
+	CompletedAt        *time.Time
+	Duration           string
+	Failure            *ExecutionHistoryFailureRecord
+	Verification       *ExecutionHistoryVerification
+	MissingFields      []ExecutionHistoryMissingDimension
+	Completeness       string // "complete" or "partial"
 	// ErrorCode/ErrorDetail carry the explicit contradictory-chain row
 	// error (code "contradictory-events"); the row fails closed with these
 	// set and derived dimensions withheld by DS.
@@ -284,17 +288,18 @@ func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHis
 // verbatim otherwise — the ds layer never synthesizes a dimension.
 func projectExecutionHistoryRow(row *ogenclient.ExecutionHistoryProjection) ExecutionHistoryRow {
 	projected := ExecutionHistoryRow{
-		Source:          string(row.Source),
-		ObservedAt:      row.ObservedAt,
-		CorrelationID:   row.CorrelationID,
-		ExecutionName:   optStringValue(row.ExecutionName),
-		Namespace:       optStringValue(row.Namespace),
-		ClusterID:       optStringValue(row.ClusterID),
-		WorkflowID:      optStringValue(row.WorkflowID),
-		WorkflowVersion: optStringValue(row.WorkflowVersion),
-		WorkflowName:    optStringValue(row.WorkflowName),
-		TargetResource:  optStringValue(row.TargetResource),
-		Completeness:    string(row.Completeness),
+		Source:             string(row.Source),
+		ObservedAt:         row.ObservedAt,
+		CorrelationID:      row.CorrelationID,
+		ExecutionName:      optStringValue(row.ExecutionName),
+		Namespace:          optStringValue(row.Namespace),
+		ClusterID:          optStringValue(row.ClusterID),
+		WorkflowID:         optStringValue(row.WorkflowID),
+		WorkflowVersion:    optStringValue(row.WorkflowVersion),
+		WorkflowName:       optStringValue(row.WorkflowName),
+		WorkflowActionType: optStringValue(row.WorkflowActionType),
+		TargetResource:     optStringValue(row.TargetResource),
+		Completeness:       string(row.Completeness),
 	}
 	if row.LatestPhase.Set {
 		projected.LatestPhase = string(row.LatestPhase.Value)

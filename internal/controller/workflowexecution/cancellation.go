@@ -21,9 +21,62 @@ import (
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 )
 
 const workflowExecutionCancellationMaxRetries = cancellation.MaxCancellationRetries
+
+// ensureCancellationFinalizer commits the deletion finalizer BEFORE the
+// cancellation lane writes any state (C7, CodeRabbit #4911065699), mirroring
+// the reconciler's own finalizer step (workflowexecution_controller.go): the
+// pending transition-audit recovery record is only durable while the WFE
+// survives, and a finalizer-less WFE (cancelled before its first normal
+// reconcile; the creator installs none) could otherwise be deleted together
+// with the record. Returns ensured=true when the finalizer was committed on
+// this pass and the caller must requeue before committing cancellation
+// state (the same two-step discipline the reconciler's own finalizer step
+// uses). A WFE already being deleted cannot take a finalizer (the API server
+// rejects finalizer additions on deleting objects) — that lane keeps its
+// pre-existing deletion semantics.
+func (r *WorkflowExecutionReconciler) ensureCancellationFinalizer(
+	ctx context.Context,
+	wfe *workflowexecutionv1.WorkflowExecution,
+	logger logr.Logger,
+) (ensured bool, err error) {
+	if !wfe.DeletionTimestamp.IsZero() || controllerutil.ContainsFinalizer(wfe, FinalizerName) {
+		return false, nil
+	}
+	logger.Info("Adding finalizer before the first cancellation commit", "finalizer", FinalizerName)
+	controllerutil.AddFinalizer(wfe, FinalizerName)
+	if err := r.Update(ctx, wfe); err != nil {
+		logger.Error(err, "Failed to add finalizer before the first cancellation commit")
+		return false, err
+	}
+	return true, nil
+}
+
+// dispatchCancellationEntry routes the already-progressed cancellation states
+// (C7: extracted to keep reconcileParentCancellation within the
+// cognitive-complexity budget): an acknowledged cancellation is done, a
+// terminal-phase WFE takes the terminal lane, and an exhausted retry budget
+// takes the finalization lane. Returns handled=false when the WFE should
+// enter the active cancellation attempt.
+func (r *WorkflowExecutionReconciler) dispatchCancellationEntry(
+	ctx context.Context,
+	wfe *workflowexecutionv1.WorkflowExecution,
+	logger logr.Logger,
+) (ctrl.Result, bool, error) {
+	if cancellationAlreadyAcknowledged(wfe) {
+		return ctrl.Result{}, true, nil
+	}
+	if isTerminalWFEPhase(wfe.Status.Phase) {
+		return r.reconcileTerminalCancellation(ctx, wfe, logger)
+	}
+	if wfe.Status.CancellationRetryCount >= workflowExecutionCancellationMaxRetries {
+		return r.finalizeCancellationRetryExhaustion(ctx, wfe, logger)
+	}
+	return ctrl.Result{}, false, nil
+}
 
 // reconcileParentCancellation stops the external execution before WFE claims
 // cancellation. It also handles direct WFE deletion, because a deletion
@@ -41,14 +94,19 @@ func (r *WorkflowExecutionReconciler) reconcileParentCancellation(
 		return ctrl.Result{}, false, nil
 	}
 
-	if cancellationAlreadyAcknowledged(wfe) {
-		return ctrl.Result{}, true, nil
+	// C7 (CodeRabbit #4911065699): the pending transition-audit recovery
+	// record this lane commits (updateCancellationStatus) is only durable
+	// while the WFE survives — a finalizer-less WFE (cancelled before its
+	// first normal reconcile; the creator installs no finalizer) could be
+	// deleted together with the record. Ensure the finalizer is committed
+	// BEFORE the first cancellation commit.
+	ensured, err := r.ensureCancellationFinalizer(ctx, wfe, logger)
+	if err != nil || ensured {
+		return ctrl.Result{Requeue: ensured}, true, err
 	}
-	if isTerminalWFEPhase(wfe.Status.Phase) {
-		return r.reconcileTerminalCancellation(ctx, wfe, logger)
-	}
-	if wfe.Status.CancellationRetryCount >= workflowExecutionCancellationMaxRetries {
-		return r.finalizeCancellationRetryExhaustion(ctx, wfe, logger)
+
+	if result, handled, err := r.dispatchCancellationEntry(ctx, wfe, logger); handled {
+		return result, true, err
 	}
 
 	// Count one bounded cancellation attempt before resolving the executor so

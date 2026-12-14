@@ -383,15 +383,7 @@ func (m *Manager) RecordWorkflowSelectionCompleted(ctx context.Context, wfe *wor
 	if phase == "" {
 		phase = "Pending" // Default phase when selection completes but WFE phase not yet set
 	}
-	payload := api.WorkflowExecutionAuditPayload{
-		WorkflowID:      wfe.Spec.WorkflowRef.WorkflowID,
-		WorkflowVersion: wfe.Spec.WorkflowRef.Version,
-		WorkflowName:    api.OptString{Value: workflowName, Set: workflowName != ""},
-		ContainerImage:  wfe.Spec.WorkflowRef.ExecutionBundle,
-		ExecutionName:   wfe.Name,
-		Phase:           api.WorkflowExecutionAuditPayloadPhase(phase),
-		TargetResource:  wfe.Spec.TargetResource,
-	}
+	payload := buildSelectionCompletedPayload(wfe, workflowName, phase)
 	setExecutionResourceIdentity(&payload, wfe, "", "")
 	// Use proper Gap #5 constructor (added to OpenAPI spec discriminator)
 	event.EventData = api.NewAuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData(payload)
@@ -489,6 +481,30 @@ func (m *Manager) RecordExecutionWorkflowStarted(
 	return nil
 }
 
+// buildSelectionCompletedPayload builds the WorkflowExecutionAuditPayload for
+// a selection.completed event (Gap #5), defaulting Phase to "Pending" when
+// the WFE phase is not yet set. Extracted per the file's builder pattern so
+// the payload contract is directly testable (C7).
+func buildSelectionCompletedPayload(wfe *workflowexecutionv1alpha1.WorkflowExecution, workflowName, phase string) api.WorkflowExecutionAuditPayload {
+	payload := api.WorkflowExecutionAuditPayload{
+		WorkflowID:      wfe.Spec.WorkflowRef.WorkflowID,
+		WorkflowVersion: wfe.Spec.WorkflowRef.Version,
+		WorkflowName:    api.OptString{Value: workflowName, Set: workflowName != ""},
+		ContainerImage:  wfe.Spec.WorkflowRef.ExecutionBundle,
+		ExecutionName:   wfe.Name,
+		Phase:           api.WorkflowExecutionAuditPayloadPhase(phase),
+		TargetResource:  wfe.Spec.TargetResource,
+	}
+	// C7 (CodeRabbit oas_schemas_gen.go:45776 / #4911065797 root cause): the
+	// creation timestamp is recorded from the FIRST event family too — the DS
+	// history sort key prefers created_at and must be immutable from the
+	// first sight of the execution, not move when a terminal event lands.
+	if !wfe.CreationTimestamp.IsZero() {
+		payload.CreatedAt.SetTo(wfe.CreationTimestamp.Time)
+	}
+	return payload
+}
+
 // setWorkflowIdentifiers sets payload.WorkflowName/ActionType.
 // #1661 Change 11f: ActionType is read directly from the immutable,
 // CRD-embedded wfe.Spec.WorkflowRef.ActionType snapshot (no Status mirror
@@ -537,6 +553,11 @@ func buildExecutionStartedPayloadChecked(wfe *workflowexecutionv1alpha1.Workflow
 		ExecutionName:   wfe.Name,
 		Phase:           api.WorkflowExecutionAuditPayloadPhase(phase),
 		TargetResource:  wfe.Spec.TargetResource, // Already a string per CRD definition
+	}
+	// C7 (CodeRabbit oas_schemas_gen.go:45776): same rule as the selection
+	// builder — created_at rides every WFE payload family from the start.
+	if !wfe.CreationTimestamp.IsZero() {
+		payload.CreatedAt.SetTo(wfe.CreationTimestamp.Time)
 	}
 	payload.PipelinerunName.SetTo(pipelineRunName)
 	resourceNamespace := ""

@@ -37,8 +37,8 @@ import (
 	"sort"
 	"time"
 
-	eaphase "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/phase"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	eaphase "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/phase"
 	wfephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
 
@@ -100,13 +100,28 @@ const (
 	reasonNoWFEStartedUncertain = "no decodable workflowexecution.execution.started event read for this window/page"
 	reasonNoEMEvent             = "no effectiveness audit event recorded"
 	reasonNoEMEventUncertain    = "no decodable effectiveness audit event read for this window/page"
-	reasonNoLifecycle           = "no orchestrator lifecycle event recorded"
-	reasonNoLifecycleUncertain  = "no decodable orchestrator lifecycle event read for this window/page"
-	reasonNoPhase               = "no phase-bearing workflowexecution event recorded"
-	reasonNoPhaseUncertain      = "no decodable phase-bearing workflowexecution event read for this window/page"
-	reasonNoStartTime           = "no WFE event recorded the execution start time"
-	reasonNoStartTimeUncertain  = "no decodable WFE event read that recorded the execution start time"
+	// M17 (#4911065744-adjacent, C7 review minor on execution_projection.go
+	// :1923): when the evidence set DID fold effectiveness events but none
+	// carried a given dimension, the marker must name the missing FIELD —
+	// "no effectiveness audit event recorded" next to a row that carries an
+	// EM health assessment contradicts the row's own evidence.
+	reasonEMSeenNoPhase          = "effectiveness audit events were recorded but none carries an EA phase transition"
+	reasonEMSeenNoPhaseUncertain = "no decodable effectiveness audit event read for this window/page carries an EA phase transition"
+	reasonNoLifecycle            = "no orchestrator lifecycle event recorded"
+	reasonNoLifecycleUncertain   = "no decodable orchestrator lifecycle event read for this window/page"
+	reasonNoPhase                = "no phase-bearing workflowexecution event recorded"
+	reasonNoPhaseUncertain       = "no decodable phase-bearing workflowexecution event read for this window/page"
+	reasonNoStartTime            = "no WFE event recorded the execution start time"
+	reasonNoStartTimeUncertain   = "no decodable WFE event read that recorded the execution start time"
+	reasonNoCreatedAt            = "no workflowexecution event recorded the CR creation timestamp"
+	reasonNoCreatedAtUncertain   = "no decodable workflowexecution event read that recorded the CR creation timestamp"
 )
+
+// missingDimCreatedAt is the created_at absence marker (C7 minor on
+// oas_schemas_gen.go:27495 / #2833): the mapper left the field unset with no
+// missing_fields entry, so the Console received neither a timestamp nor an
+// explanation.
+const missingDimCreatedAt = "created_at"
 
 // Provenance-uncertainty marker for legacy unqualified evidence on
 // multi-cluster chains (review R1 on D6, #4905414516): a fully-unqualified
@@ -116,7 +131,7 @@ const (
 // the value as confidently scoped.
 const (
 	missingDimVerificationProvenance = "verification_provenance"
-	reasonLegacyUnqualifiedEvidence   = "part of the verification evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
+	reasonLegacyUnqualifiedEvidence  = "part of the verification evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
 )
 
 // Association-count taint (I1, #4906316296): in a multi-group chain an
@@ -484,9 +499,10 @@ func orderTiedWFETransitions(events []ExecutionChainEvent) []ExecutionChainEvent
 // may belong to another execution) but also never BLOCKS the window: it is
 // inert for the fold (the K3 full skip), so the QUALIFIED subset is linked
 // and reordered on its own while ambiguous members keep their window
-// positions (K2b). Non-transition members (RO events, assessment.completed)
-// still abort the window — their position matters for scalar folds. A
-// single-event window is a trivial pass-through. Mutates the slice in
+// positions (K2b). EM non-transition members (assessment.completed) still
+// abort the window — their position matters for scalar folds — while RO
+// members are inert and never block it (C7, #4911065775). A single-event
+// window is a trivial pass-through. Mutates the slice in
 // place and returns it.
 func orderTiedEATransitions(events []lifecycleEvidenceEvent) []lifecycleEvidenceEvent {
 	forEachTiedWindow(len(events), func(i int) time.Time { return events[i].event.Timestamp },
@@ -497,24 +513,34 @@ func orderTiedEATransitions(events []lifecycleEvidenceEvent) []lifecycleEvidence
 }
 
 // reorderEATiedWindow applies the K2b qualified-subset chain linkage to one
-// tied window of the EA lane: it aborts on any non-transition member (its
-// position matters for scalar folds), links only the qualified (non-ambiguous)
-// members, and — when that subset forms one unique chain — reorders the
-// qualified members into chain order while ambiguous members keep their
-// positions (they are inert for the fold).
+// tied window of the EA lane: RO members are INERT for the EA fold (they
+// write only RO evidence, so their position cannot affect EA state) — they
+// keep their window slots and are excluded from EA linkage (C7,
+// #4911065775: an RO event must not block the reorder of a qualified EA
+// cancellation pair in the same stored second). EM members that can update
+// EA fields (assessment.completed, assessment.scheduled, ...) still abort
+// the window — their position matters for the EA scalar folds. Ambiguous
+// members keep their positions (they are inert for the fold, K3). When the
+// non-RO, non-ambiguous subset forms one unique chain, it is reordered into
+// chain order while every other member keeps its slot.
 func reorderEATiedWindow(events []lifecycleEvidenceEvent, start, end int) {
-	for k := start; k < end; k++ {
-		associated := events[k]
-		if associated.event.EventType != evtEMPhaseTransitioned || associated.event.EM == nil {
-			return
-		}
-	}
 	nodes := make([]chainLinkNode, 0, end-start)
 	for k := start; k < end; k++ {
-		if events[k].ambiguous {
+		associated := events[k]
+		if associated.event.EM == nil {
+			// RO member: inert for the EA fold — keeps its slot, never
+			// participates in EA linkage and never blocks the window.
 			continue
 		}
-		p := events[k].event.EM
+		if associated.event.EventType != evtEMPhaseTransitioned {
+			// EM member that can update EA fields: its position matters
+			// for the scalar folds — abort the whole window.
+			return
+		}
+		if associated.ambiguous {
+			continue
+		}
+		p := associated.event.EM
 		previous := ""
 		if p.PreviousPhase.IsSet() {
 			previous = string(p.PreviousPhase.Value)
@@ -528,7 +554,7 @@ func reorderEATiedWindow(events []lifecycleEvidenceEvent, start, end int) {
 	window := make([]lifecycleEvidenceEvent, 0, end-start)
 	chainPos := 0
 	for k := start; k < end; k++ {
-		if events[k].ambiguous {
+		if events[k].event.EM == nil || events[k].ambiguous {
 			window = append(window, events[k])
 			continue
 		}
@@ -612,7 +638,21 @@ var (
 	pairNoEMEvent    = reasonPair{certain: reasonNoEMEvent, uncertain: reasonNoEMEventUncertain}
 	pairNoPhase      = reasonPair{certain: reasonNoPhase, uncertain: reasonNoPhaseUncertain}
 	pairNoStartTime  = reasonPair{certain: reasonNoStartTime, uncertain: reasonNoStartTimeUncertain}
+	pairNoCreatedAt  = reasonPair{certain: reasonNoCreatedAt, uncertain: reasonNoCreatedAtUncertain}
 )
+
+// emMissingPair picks the missing-dimension reason pair for an
+// effectiveness-derived dimension (M17, C7): when the evidence set folded NO
+// EM event at all, the generic no-EM pair stands; when EM events were
+// recorded but none carried this dimension, the reason names the missing
+// FIELD (fieldCertain/fieldUncertain) — a "no event recorded" claim next to
+// a row carrying EM evidence contradicts the row itself.
+func emMissingPair(emSeen bool, fieldCertain, fieldUncertain string) reasonPair {
+	if !emSeen {
+		return pairNoEMEvent
+	}
+	return reasonPair{certain: fieldCertain, uncertain: fieldUncertain}
+}
 
 // qualified picks the pair's reason for the chain's certainty state.
 func (p reasonPair) qualified(uncertain bool) string {
@@ -681,6 +721,21 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 
+	// C7 (#4911065789): index the chain's lifecycle-evidence (RO/EM) event
+	// positions ONCE — lifecycleEventsForGroup ran a full-chain scan and a
+	// full-chain-capacity allocation per execution group, so a chain with
+	// thousands of WFE events and thousands of groups allocated the whole
+	// chain's size once per group (25M slots over one request on the
+	// 5,000×5,000 shape). The index keeps per-group work proportional to
+	// the lifecycle events that actually exist.
+	lifecycleIdx := make([]int, 0, len(ordered))
+	for i, event := range ordered {
+		if event.RO == nil && event.EM == nil {
+			continue
+		}
+		lifecycleIdx = append(lifecycleIdx, i)
+	}
+
 	// I1 (#4906316296): count each lifecycle event's group associations
 	// across the whole chain — in a multi-group chain an event matching
 	// more than one group taints its contributions with the explicit
@@ -737,7 +792,7 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		// same-name request on another cluster neither pollutes this row's
 		// verification dimensions nor can contradict its EA chain.
 		lifecycle, eaContradiction := buildLifecycleEvidence(
-			lifecycleEventsForGroup(ordered, groupAssociations, group), false)
+			lifecycleEventsForGroup(ordered, lifecycleIdx, groupAssociations, group), false)
 		row := buildExecutionRow(correlationID, group, identityEvents, rowBuildContext{
 			lifecycle:          lifecycle,
 			observedAt:         observedAt,
@@ -815,19 +870,29 @@ func lifecycleSpansMultipleIdentities(events []ExecutionChainEvent) bool {
 // group (legacy payloads whose identity was never recorded).
 // groupAssociations is aligned with events and carries each event's
 // chain-wide group association count (I1): >1 marks the association
-// ambiguous.
-func lifecycleEventsForGroup(events []ExecutionChainEvent, groupAssociations []int, group executionGroup) []lifecycleEvidenceEvent {
-	associated := make([]lifecycleEvidenceEvent, 0, len(events))
-	for i, event := range events {
-		if event.RO == nil && event.EM == nil {
+// ambiguous. lifecycleIdx carries the chain's RO/EM event positions (C7,
+// #4911065789): the per-group pass runs over the lifecycle evidence only —
+// never the WFE events — and the result's capacity is the EXACT number of
+// matching events, never the full chain size.
+func lifecycleEventsForGroup(events []ExecutionChainEvent, lifecycleIdx []int, groupAssociations []int, group executionGroup) []lifecycleEvidenceEvent {
+	matching := 0
+	for _, i := range lifecycleIdx {
+		if group.key.matches(events[i].ClusterID, events[i].Namespace) {
+			matching++
+		}
+	}
+	if matching == 0 {
+		return nil
+	}
+	associated := make([]lifecycleEvidenceEvent, 0, matching)
+	for _, i := range lifecycleIdx {
+		if !group.key.matches(events[i].ClusterID, events[i].Namespace) {
 			continue
 		}
-		if group.key.matches(event.ClusterID, event.Namespace) {
-			associated = append(associated, lifecycleEvidenceEvent{
-				event:     event,
-				ambiguous: groupAssociations[i] > 1,
-			})
-		}
+		associated = append(associated, lifecycleEvidenceEvent{
+			event:     events[i],
+			ambiguous: groupAssociations[i] > 1,
+		})
 	}
 	return associated
 }
@@ -874,7 +939,10 @@ func fmtUndecodableReason(count int) string {
 	if count == 1 {
 		unit = "event"
 	}
-	return fmt.Sprintf("%d undecodable audit %s of this type present in the chain", count, unit)
+	// C7 (A6): the skip bucket also catches payloads whose event_type
+	// disagrees with the audit row and phaseless EM transitions — the
+	// reason must not claim pure undecodability for those.
+	return fmt.Sprintf("%d audit %s of this type present in the chain could not be accepted (undecodable payload, payload/event-type disagreement, or a missing required field)", count, unit)
 }
 
 // lifeEvidence holds correlation-level verification evidence reconstructed
@@ -888,6 +956,11 @@ type lifeEvidence struct {
 	components map[string]ogenclient.ExecutionHistoryComponentAssessment
 	hash       hashEvidence
 	signal     signalEvidence
+	// emSeen reports that at least one EffectivenessAssessment event was
+	// folded into this evidence set (M17, C7): absence reasons for
+	// EM-derived dimensions must then name the missing FIELD, never claim
+	// no effectiveness event was recorded.
+	emSeen bool
 	// legacyTainted reports that at least one value this evidence set
 	// carries was written by a fully-unqualified legacy event (no recorded
 	// cluster AND no recorded namespace) — review-round-1 minor on D6
@@ -1132,6 +1205,9 @@ func checkEAContinuity(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAu
 }
 
 func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy, ambiguous bool, skipEAPhaseTransitions bool) string {
+	// M17 (C7): any folded EM event makes the generic "no effectiveness
+	// audit event recorded" reason false for every EM-derived dimension.
+	ev.emSeen = true
 	switch eventType {
 	case evtEMPhaseTransitioned:
 		// I2 multi-identity marker rows skip the EA transition chain: one
@@ -1251,7 +1327,7 @@ func foldHashEvent(hash hashEvidence, p *ogenclient.EffectivenessAssessmentAudit
 func foldComponentEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string) {
 	ca := ogenclient.ExecutionHistoryComponentAssessment{
 		Component: ogenclient.ExecutionHistoryComponentAssessmentComponent(
-			EMComponentForEventType(eventType)),
+			emComponentForEventType(eventType)),
 	}
 	if p.Assessed.IsSet() {
 		ca.Assessed = p.Assessed
@@ -1275,9 +1351,10 @@ func foldComponentEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentA
 	}
 }
 
-// EMComponentForEventType maps an effectiveness component-assessment event
-// type to its verbatim component name (health, alert, metrics), or "".
-func EMComponentForEventType(eventType string) string {
+// emComponentForEventType maps an effectiveness component-assessment event
+// type to its verbatim component name (health, alert, metrics), or ""
+// (C7 N1: unexported — the only caller is foldComponentEvent).
+func emComponentForEventType(eventType string) string {
 	switch eventType {
 	case evtEMHealthAssessed:
 		return "health"
@@ -1408,6 +1485,7 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 
 	missing := &row.MissingFields
 	addMissing(missing, missingDimExecutionName, pairNoWFEStarted.qualified(existenceUncertain))
+	addMissing(missing, missingDimCreatedAt, pairNoCreatedAt.qualified(existenceUncertain))
 	if !eaWithheld {
 		// H1 class-2 gaps name the missing intervening EA transition(s);
 		// multi-identity rows withhold the EA dims entirely instead (no
@@ -1485,6 +1563,14 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	deriveExecutionIdentity(&row, groupEvents)
 	applySelectionIdentity(&row, groupEvents)
 	applySelectionIdentity(&row, identityEvents)
+
+	// C7 (oas_schemas_gen.go:27495 / #2833): created_at is a recordable
+	// dimension — when no event carried it, the row must say so instead of
+	// silently omitting the field (marker forces partial via the shared
+	// missing-fields rule).
+	if !row.CreatedAt.IsSet() {
+		addMissing(missing, missingDimCreatedAt, pairNoCreatedAt.qualified(existenceUncertain))
+	}
 
 	// Reconstruct the phase trajectory; a contradictory (class-1) chain
 	// fails the row closed before any state is published, while H1 class-2
@@ -1590,6 +1676,10 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 // applySelectionIdentity fills workflow identity and target resource from any
 // WFE event that carries them (selection.completed carries workflow identity
 // without execution identity; later events repeat the same immutable values).
+// C7 (CodeRabbit apifrontend-v1.yaml:3332): the producer records
+// WorkflowRef.ActionType on the WFE event payloads (manager.go:511-512), so
+// action_type is first-wins carriable evidence like the rest of the workflow
+// identity — an event that did not record it never overwrites an earlier one.
 func applySelectionIdentity(row *ogenclient.ExecutionHistoryProjection, events []ExecutionChainEvent) {
 	for _, event := range events {
 		p := event.WFE
@@ -1601,6 +1691,9 @@ func applySelectionIdentity(row *ogenclient.ExecutionHistoryProjection, events [
 		}
 		if !row.WorkflowName.IsSet() && p.WorkflowName.IsSet() {
 			row.WorkflowName = p.WorkflowName
+		}
+		if !row.WorkflowActionType.IsSet() && p.ActionType.IsSet() {
+			row.WorkflowActionType = p.ActionType
 		}
 		if !row.TargetResource.IsSet() && p.TargetResource != "" {
 			row.TargetResource = ogenclient.NewOptString(p.TargetResource)
@@ -1920,21 +2013,28 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 		if withholdReason != "" {
 			addMissing(missing, missingDimEAPhase, withholdReason)
 		} else {
-			addMissing(missing, missingDimEAPhase, pairNoEMEvent.qualified(existenceUncertain))
+			addMissing(missing, missingDimEAPhase,
+				emMissingPair(ev.emSeen, reasonEMSeenNoPhase, reasonEMSeenNoPhaseUncertain).qualified(existenceUncertain))
 		}
 	}
 
 	anySet = attachOrMark(ev.ea.completionRsn != "", withholdReason, func() {
 		v.AssessmentReason = ogenclient.NewOptString(ev.ea.completionRsn)
-	}, missing, missingDimAssessment, pairNoEMEvent, existenceUncertain) || anySet
+	}, missing, missingDimAssessment, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none carries an assessment reason",
+		"no decodable effectiveness audit event read for this window/page carries an assessment reason"), existenceUncertain) || anySet
 
 	anySet = attachOrMark(ev.ea.completionSet, withholdReason, func() {
 		v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
-	}, missing, missingDimAssessmentAt, pairNoEMEvent, existenceUncertain) || anySet
+	}, missing, missingDimAssessmentAt, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none carries an assessment completion time",
+		"no decodable effectiveness audit event read for this window/page carries an assessment completion time"), existenceUncertain) || anySet
 
 	anySet = attachOrMark(ev.ea.validitySet, withholdReason, func() {
 		v.ValidityDeadline = ogenclient.NewOptDateTime(ev.ea.validityUntil)
-	}, missing, missingDimDeadline, pairNoEMEvent, existenceUncertain) || anySet
+	}, missing, missingDimDeadline, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none carries a validity deadline",
+		"no decodable effectiveness audit event read for this window/page carries a validity deadline"), existenceUncertain) || anySet
 
 	return anySet
 }
@@ -1950,7 +2050,9 @@ func attachComponentEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lif
 			}
 		}
 		v.ComponentAssessments = components
-	}, missing, missingDimComponents, pairNoEMEvent, existenceUncertain)
+	}, missing, missingDimComponents, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none is a component assessment",
+		"no decodable effectiveness audit event read for this window/page is a component assessment"), existenceUncertain)
 }
 
 // attachHashEvidence derives the recorded hash-computation evidence.
@@ -1968,7 +2070,9 @@ func attachHashEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvid
 			hash.HashMatch = ogenclient.NewOptBool(ev.hash.match)
 		}
 		v.Hash = ogenclient.NewOptExecutionHistoryHashComparison(hash)
-	}, missing, missingDimHash, pairNoEMEvent, existenceUncertain)
+	}, missing, missingDimHash, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none carries hash evidence",
+		"no decodable effectiveness audit event read for this window/page carries hash evidence"), existenceUncertain)
 }
 
 // attachRREvidence derives the RemediationOrchestrator application-state
@@ -2031,7 +2135,9 @@ func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEv
 			signal.ActiveCount = ogenclient.NewOptInt32(ev.signal.activeCount)
 		}
 		v.Signal = ogenclient.NewOptExecutionHistorySignal(signal)
-	}, missing, missingDimSignal, pairNoEMEvent, existenceUncertain)
+	}, missing, missingDimSignal, emMissingPair(ev.emSeen,
+		"effectiveness audit events were recorded but none carries signal evidence",
+		"no decodable effectiveness audit event read for this window/page carries signal evidence"), existenceUncertain)
 }
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest

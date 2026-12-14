@@ -67,7 +67,7 @@ type RouterConfig struct {
 	// Milestone C). Registered only when non-nil, same authenticated
 	// middleware tier as the other Console reads.
 	ConsoleExecutionHistoryHandler http.Handler
-	Draining                    *atomic.Bool
+	Draining                       *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -337,22 +337,19 @@ func registerConsoleRemediationCaseRoutes(mux *http.ServeMux, cfg *RouterConfig,
 // the Go 1.22 method-pattern mux rejects every other method with 405
 // before the handler runs (AU-9).
 //
-// Route-shape note (#2833): the ratified sibling path set —
-// /executions/history (list) and /executions/history/{id} (detail) —
-// cannot be registered as literal patterns alongside the live
-// /executions/{id}/verification pattern: http.ServeMux panics because
-// .../history/{executionID} and .../{executionID}/verification overlap
-// on /executions/history/verification with neither pattern more
-// specific. The router therefore registers ONE three-segment dispatcher
-// pattern ({executionID}/{subpath}) and routes by value: executionID
-// "history" dispatches to the reconstruction handler with the subpath as
-// the requested id; any other executionID with subpath "verification"
-// dispatches to the live verification read exactly as before. Live-route
-// behavior is unchanged; the one inherent path ambiguity (an execution
-// literally named "history" whose verification subresource is requested)
-// resolves to the reconstruction read of an execution literally named
-// "verification" — the same documented bare-suffix ambiguity shape the
-// live family already handles (#2763).
+// Route-shape note (C7, CodeRabbit router.go:377): the history routes use
+// their own prefix — /api/v1/console/execution-history (list) and
+// /api/v1/console/execution-history/{executionID} (detail) — which never
+// overlaps the live /api/v1/console/executions/{executionID} route
+// space. The earlier C5 shape (/executions/history and the three-segment
+// value dispatcher) put a literal segment inside the live wildcard route
+// space: Go's ServeMux preferred the literal /executions/history over
+// {executionID}, so a live execution literally named "history" lost BOTH
+// its live URLs (detail served the history list; its verification
+// sub-resource served a reconstruction of an execution named
+// "verification"). The dedicated prefix restores the live routes
+// verbatim and needs no dispatcher; the path change carries no
+// compatibility cost (no deployment, #2833 waiver).
 func registerConsoleExecutionReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
 	consoleChain := func(inner http.Handler) http.Handler {
 		chain := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, inner))
@@ -366,48 +363,16 @@ func registerConsoleExecutionReadRoutes(mux *http.ServeMux, cfg *RouterConfig, m
 		return chain
 	}
 
-	var liveInner, historyInner http.Handler
 	if cfg.ConsoleExecutionReadHandler != nil {
-		liveInner = cfg.ConsoleExecutionReadHandler
+		liveInner := cfg.ConsoleExecutionReadHandler
 		mux.Handle("GET /api/v1/console/executions", consoleChain(liveInner))
 		mux.Handle("GET /api/v1/console/executions/{executionID}", consoleChain(liveInner))
+		mux.Handle("GET /api/v1/console/executions/{executionID}/verification", consoleChain(liveInner))
 	}
 	if cfg.ConsoleExecutionHistoryHandler != nil {
-		historyInner = cfg.ConsoleExecutionHistoryHandler
-		mux.Handle("GET /api/v1/console/executions/history", consoleChain(historyInner))
-	}
-	if liveInner != nil || historyInner != nil {
-		mux.Handle("GET /api/v1/console/executions/{executionID}/{subpath}",
-			consoleChain(&consoleExecutionSubpathDispatcher{live: liveInner, history: historyInner}))
-	}
-}
-
-// consoleExecutionSubpathDispatcher resolves the three-segment Console
-// executions paths by value (see registerConsoleExecutionReadRoutes). It
-// never performs a read itself; it re-binds the path value for the
-// reconstruction dispatch and delegates.
-type consoleExecutionSubpathDispatcher struct {
-	live    http.Handler
-	history http.Handler
-}
-
-func (d *consoleExecutionSubpathDispatcher) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	executionID := r.PathValue("executionID")
-	subpath := r.PathValue("subpath")
-	switch {
-	case executionID == "history" && d.history != nil:
-		// /executions/history/{id}: the reconstruction read of the exact
-		// execution named by the subpath (re-bind: the mux matched
-		// "history" as the executionID wildcard segment).
-		r.SetPathValue("executionID", subpath)
-		d.history.ServeHTTP(w, r)
-	case subpath == "verification" && d.live != nil:
-		// /executions/{id}/verification: the live verification read,
-		// unchanged (the live handler resolves its sub-ressource from the
-		// path shape itself).
-		d.live.ServeHTTP(w, r)
-	default:
-		writeConsoleProblem(w, r, http.StatusNotFound, "Not Found", "Console execution route not found")
+		historyInner := cfg.ConsoleExecutionHistoryHandler
+		mux.Handle("GET /api/v1/console/execution-history", consoleChain(historyInner))
+		mux.Handle("GET /api/v1/console/execution-history/{executionID}", consoleChain(historyInner))
 	}
 }
 

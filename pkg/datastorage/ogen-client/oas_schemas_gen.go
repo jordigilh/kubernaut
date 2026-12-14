@@ -8178,7 +8178,9 @@ func (s *ApifrontendConsoleExecutionGetReadPayloadResultState) UnmarshalText(dat
 type ApifrontendConsoleExecutionHistoryGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleExecutionHistoryGetReadPayloadEventType `json:"event_type"`
-	// Cluster identity for the read; dimension-less exact reconstruction reads record no cluster identity.
+	// Cluster identity for the read: a CLUSTER-QUALIFIED exact read
+	// (clusterId scope supplied and validated) records that cluster
+	// identity verbatim; an unqualified exact read records null.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only. not_found covers unknown references and
 	// references outside the effective DS reconstruction window (fail closed, never a substitution).
@@ -27254,8 +27256,12 @@ func (s *ExecutionHistoryHashComparison) SetHashMatch(val OptBool) {
 type ExecutionHistoryMissingField struct {
 	// Dimension name (e.g. current_spec_hash, signal_target, ea_phase, hash, rr_application).
 	Dimension string `json:"dimension"`
-	// Honest reason the dimension is absent (e.g. "requires live assessment", "no audit event carries
-	// it", "no effectiveness audit event recorded").
+	// Honest reason the dimension is absent (e.g. "requires live
+	// assessment", "no audit event carries it", "no effectiveness
+	// audit event recorded"). An unacceptable-event marker (a skipped
+	// event type) says the events were present but could not be
+	// accepted — undecodable payload, payload/event-type
+	// disagreement, or a missing required field.
 	Reason string `json:"reason"`
 }
 
@@ -27485,6 +27491,12 @@ type ExecutionHistoryProjection struct {
 	WorkflowVersion OptString `json:"workflow_version"`
 	// Catalog-authoritative workflow name when recorded.
 	WorkflowName OptString `json:"workflow_name"`
+	// Recorded workflow action type, verbatim (from
+	// workflowexecution.selection/execution/started events carrying
+	// WorkflowRef.ActionType). Absent when no event recorded it (the
+	// row then carries the workflow.action_type missing_fields
+	// marker).
+	WorkflowActionType OptString `json:"workflow_action_type"`
 	// Target resource identity carried by the WFE/RO events.
 	TargetResource OptString `json:"target_resource"`
 	// Latest WorkflowExecution phase, verbatim CRD vocabulary (six-value enum).
@@ -27556,6 +27568,11 @@ func (s *ExecutionHistoryProjection) GetWorkflowVersion() OptString {
 // GetWorkflowName returns the value of WorkflowName.
 func (s *ExecutionHistoryProjection) GetWorkflowName() OptString {
 	return s.WorkflowName
+}
+
+// GetWorkflowActionType returns the value of WorkflowActionType.
+func (s *ExecutionHistoryProjection) GetWorkflowActionType() OptString {
+	return s.WorkflowActionType
 }
 
 // GetTargetResource returns the value of TargetResource.
@@ -27661,6 +27678,11 @@ func (s *ExecutionHistoryProjection) SetWorkflowVersion(val OptString) {
 // SetWorkflowName sets the value of WorkflowName.
 func (s *ExecutionHistoryProjection) SetWorkflowName(val OptString) {
 	s.WorkflowName = val
+}
+
+// SetWorkflowActionType sets the value of WorkflowActionType.
+func (s *ExecutionHistoryProjection) SetWorkflowActionType(val OptString) {
+	s.WorkflowActionType = val
 }
 
 // SetTargetResource sets the value of TargetResource.
@@ -27913,7 +27935,9 @@ type ExecutionHistoryResponse struct {
 	// total: iterate via next_cursor.
 	Rows []ExecutionHistoryProjection `json:"rows"`
 	// Opaque cursor for the next page. Absent when the current page is
-	// the last.
+	// the last. Replay the received value unchanged; the token is only
+	// ever server-minted (a base64url-encoded JSON sort key — the
+	// example decodes to one; hand-built shapes are rejected with 400).
 	NextCursor OptString              `json:"next_cursor"`
 	Window     ExecutionHistoryWindow `json:"window"`
 }
@@ -28064,7 +28088,8 @@ func (s *ExecutionHistorySignal) SetActiveCount(val OptInt32) {
 type ExecutionHistoryVerification struct {
 	// Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue.
 	EaPhase OptExecutionHistoryVerificationEaPhase `json:"ea_phase"`
-	// Assessment completion reason, verbatim CRD enum (e.g. full, cancelled, spec_drift, timeout).
+	// Assessment completion reason, verbatim CRD enum (e.g. Full, Partial, NoExecution, MetricsTimedOut,
+	// Expired, SpecDrift, AlertDecayTimeout, Unrecoverable).
 	AssessmentReason OptString `json:"assessment_reason"`
 	// Recorded assessment completion time.
 	AssessmentCompletedAt OptDateTime `json:"assessment_completed_at"`

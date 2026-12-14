@@ -376,9 +376,12 @@ func (h *Handler) parseHistoryWindow(w http.ResponseWriter, q url.Values, param 
 	}
 	parsed, err := time.ParseDuration(v)
 	if err != nil {
+		// C7 (CodeRabbit openapi_spec_data.yaml:1435): 'd' is not a unit Go's
+		// ParseDuration accepts — recommend a string a caller can actually
+		// use to recover from the 400.
 		response.WriteRFC7807Error(w, http.StatusBadRequest,
 			"invalid-parameter", "Invalid Parameter",
-			fmt.Sprintf("%s must be a valid duration string (e.g. '24h', '7d')", param), h.logger)
+			fmt.Sprintf("%s must be a valid duration string (e.g. '24h', '168h')", param), h.logger)
 		return 0, false
 	}
 	return parsed, true

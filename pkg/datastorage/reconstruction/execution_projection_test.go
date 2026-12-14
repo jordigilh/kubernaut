@@ -63,6 +63,12 @@ limitations under the License.
 //	UT-DS-2833-038 a tied WFE burst whose first transition has an UNSET predecessor reorders by chain linkage (cancel-before-phase) [CR K2 #4907241813]
 //	UT-DS-2833-039 an ambiguous EA member never blocks the qualified chain's tie reorder [CR K2 #4907241818]
 //	UT-DS-2833-040 a first-visible transition with a SET previous_phase is edge-validated — an uncommittable pair fails closed even as a late-window entry [CR K1 #4907241824]
+//	UT-DS-2833-041 a payload whose event_type disagrees with the audit row is unacceptable (skip-and-count) [C7 #4911065764]
+//	UT-DS-2833-042 an EM phase.transitioned without its destination phase is unacceptable; initial transitions stay valid [C7 #4911065755]
+//	UT-DS-2833-043 an RO event inside the tied EA window never blocks the qualified chain's reorder [C7 #4911065775]
+//	UT-DS-2833-044 a chain whose events carry no created_at marks it missing; a terminal-created chain does not [C7 oas_schemas_gen.go:27495]
+//	UT-DS-2833-045 EM-bearing chains name the missing FIELD in absence markers, never claim no EM event was recorded [C7 execution_projection.go:1923]
+//	UT-DS-2833-046 the recorded workflow action type carries verbatim, first-wins; absent stays unmarked [C7 apifrontend-v1.yaml:3332]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -129,6 +135,14 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		})
 	}
 
+	// wfeCRCreatedAt is the fixed CR creation timestamp the terminal
+	// fixtures record (M15, C7: created_at rides the TERMINAL payload —
+	// manager.go buildWorkflowExecutionAuditPayloadChecked — and the
+	// complete-row test asserts the exact recorded value, independently of
+	// the event timestamp; the start fixtures carry none, matching the
+	// real producer shape).
+	wfeCRCreatedAt := baseTimestamp.Add(-time.Minute)
+
 	executionStarted := func(ts time.Time, name string, phase ogenclient.WorkflowExecutionAuditPayloadPhase) reconstruction.ExecutionChainEvent {
 		// Real producer shape (manager.go buildExecutionStartedPayloadChecked,
 		// :483-518): the execution.started payload carries identity and phase
@@ -137,7 +151,6 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		return wfeEvent("workflowexecution.execution.started", ts, ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: name,
 			Phase:         phase,
-			CreatedAt:     ogenclient.NewOptDateTime(ts.Add(-time.Minute)),
 		})
 	}
 
@@ -152,13 +165,16 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 
 	workflowCompleted := func(ts time.Time, name string) reconstruction.ExecutionChainEvent {
 		// Real producer shape: terminal payloads carry the recorded
-		// started_at/completed_at/duration (manager.go:663-671).
+		// started_at/completed_at/duration (manager.go:663-671) AND the CR
+		// creation timestamp (manager.go:692-695) — the ONLY family that
+		// records created_at pre-C7-M5; the test asserts it exactly (M15).
 		return wfeEvent("workflowexecution.workflow.completed", ts, ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: name,
 			Phase:         ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
 			StartedAt:     ogenclient.NewOptDateTime(ts.Add(-150 * time.Second)),
 			CompletedAt:   ogenclient.NewOptDateTime(ts),
 			Duration:      ogenclient.NewOptString("2m30s"),
+			CreatedAt:     ogenclient.NewOptDateTime(wfeCRCreatedAt),
 		})
 	}
 
@@ -207,21 +223,17 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		}, observedAt)
 	}
 
-	It("UT-DS-2833-001 [BR-AUDIT-005, CC7.2, AU-3]: complete lifecycle reconstructs every recordable dimension with honest provenance", func() {
-		const execName = "wfe-restart-001"
-		events := []reconstruction.ExecutionChainEvent{
+	// fullChainEvents is the COMPLETE-lifecycle fixture (UT-001's chain): a
+	// chain that projects a COMPLETE row — every recordable dimension is
+	// carried. Shared with UT-DS-2833-009 so its skip marker is tested
+	// against a complete control (M14, C7).
+	fullChainEvents := func(execName string) []reconstruction.ExecutionChainEvent {
+		return []reconstruction.ExecutionChainEvent{
 			roEvent("remediation.workflow_created", baseTimestamp, func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.TargetResource = ogenclient.NewOptString("prod/Deployment/payment-api")
 			}),
 			selectionCompleted(baseTimestamp.Add(time.Minute), execName),
 			executionStarted(baseTimestamp.Add(2*time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
-			// C4 K1 (CR-4906841720): this spec previously carried a
-			// Cancelling→Running "legal cancel-abort" pair — committed by
-			// no controller path (ValidTransitions[Cancelling] =
-			// {Cancelled} only), removed per the all-pairs accepted-edge
-			// validation. The happy-path trajectory is the production
-			// start-to-complete shape; the cancelled journey is pinned by
-			// IT-RECON-2833-020 and UT-DS-2833-017/018.
 			roEvent("orchestrator.lifecycle.transitioned", baseTimestamp.Add(5*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.ToPhase = ogenclient.NewOptString("Verifying")
 			}),
@@ -275,6 +287,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			}),
 			workflowCompleted(baseTimestamp.Add(15*time.Minute), execName),
 		}
+	}
+
+	It("UT-DS-2833-001 [BR-AUDIT-005, CC7.2, AU-3]: complete lifecycle reconstructs every recordable dimension with honest provenance", func() {
+		const execName = "wfe-restart-001"
+		events := fullChainEvents(execName)
 
 		rows := buildRows(events, nil)
 
@@ -302,7 +319,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(row.PhaseHistory[1].Phase).To(Equal(ogenclient.ExecutionHistoryPhaseEntryPhaseCompleted))
 
 		By("Recorded timing fields — started_at folds from the TERMINAL payload (real-producer shape)")
+		// M15 (C7): created_at asserts the EXACT recorded CR creation time
+		// from the terminal payload, independently of the event timestamp.
 		Expect(row.CreatedAt.IsSet()).To(BeTrue())
+		Expect(row.CreatedAt.Value).To(Equal(wfeCRCreatedAt),
+			"created_at is the CR creation timestamp recorded on the terminal payload, not the event timestamp")
 		Expect(row.StartedAt.IsSet()).To(BeTrue(), "started_at must reconstruct from the terminal payload's recorded StartTime")
 		Expect(row.StartedAt.Value).To(Equal(baseTimestamp.Add(15*time.Minute).Add(-150*time.Second)),
 			"the terminal workflow.completed records StartedAt = completed_at - 2m30s")
@@ -481,6 +502,10 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		}
 		alert, ok := byComponent[ogenclient.ExecutionHistoryComponentAssessmentComponentAlert]
 		Expect(ok).To(BeTrue(), "alert component assessment must be carried even when unscored")
+		// M13 (C7): an unset OptBool also reads Value==false — assert the
+		// PRESENCE flag so an explicitly recorded false is distinguished
+		// from a dropped value.
+		Expect(alert.Assessed.IsSet()).To(BeTrue(), "the recorded assessed=false flag must be present, not an unset zero")
 		Expect(alert.Assessed.Value).To(BeFalse())
 		Expect(alert.Score.IsSet()).To(BeFalse(), "no score may be fabricated for an unscored component")
 	})
@@ -554,27 +579,29 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 
 	It("UT-DS-2833-009 [BR-AUDIT-005, CC7.2, R1-Major-1]: a chain with undecodable events can NEVER project a complete row", func() {
 		const execName = "wfe-undecodable-001"
-		// An otherwise-fully-derivable chain whose terminal event was present
-		// in the trail but failed strict decoding: the mapper cannot know the
-		// terminal state, so the row must be partial with an explicit marker.
-		events := []reconstruction.ExecutionChainEvent{
-			selectionCompleted(baseTimestamp, execName),
-			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
-			emEvent("effectiveness.health.assessed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Assessed = ogenclient.NewOptBool(true)
-				p.Score = ogenclient.NewOptNilFloat64(0.9)
-			}),
-		}
+		// M14 (C7): the skip marker is tested against a COMPLETE control —
+		// the same full chain minus the skip must project complete, so the
+		// forced-partial assertion proves the skip alone flips completeness.
+		events := fullChainEvents(execName)
+		By("Control: the identical chain with no skips projects complete")
+		control := buildRows(events, nil)
+		Expect(control).To(HaveLen(1))
+		Expect(control[0].Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessComplete),
+			"the control chain must project complete so the skip alone is what flips the row")
+
+		// The same chain whose terminal event was present in the trail but
+		// failed strict decoding: the mapper cannot know the terminal
+		// state, so the row must be partial with an explicit marker.
 		skipped := map[string]int{"workflowexecution.workflow.completed": 1}
 
 		rows := buildRows(events, skipped)
 		Expect(rows).To(HaveLen(1))
 		row := rows[0]
 
-		By("The skipped event type is marked with the undecodable count")
+		By("The skipped event type is marked with the unacceptable-event count")
 		mf, ok := missingField(row, "workflowexecution.workflow.completed")
 		Expect(ok).To(BeTrue(), "the undecodable terminal event type must be a missing_fields marker")
-		Expect(mf.Reason).To(ContainSubstring("1 undecodable audit event"))
+		Expect(mf.Reason).To(ContainSubstring("1 audit event of this type present in the chain could not be accepted"))
 
 		By("The row is never complete, even though every decodable dimension derived")
 		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
@@ -928,12 +955,12 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		})
 		completedA := clusterAWFE(baseTimestamp.Add(2*time.Minute), ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
-			CompletedAt:   ogenclient.NewOptDateTime(baseTimestamp.Add(2 * time.Minute)),
+			CompletedAt: ogenclient.NewOptDateTime(baseTimestamp.Add(2 * time.Minute)),
 		})
 		completedA.EventType = "workflowexecution.workflow.completed"
 		completedB := clusterBWFE(baseTimestamp.Add(3*time.Minute), ogenclient.WorkflowExecutionAuditPayload{
 			ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted,
-			CompletedAt:   ogenclient.NewOptDateTime(baseTimestamp.Add(3 * time.Minute)),
+			CompletedAt: ogenclient.NewOptDateTime(baseTimestamp.Add(3 * time.Minute)),
 		})
 		completedB.EventType = "workflowexecution.workflow.completed"
 
@@ -1998,5 +2025,150 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(unsetRows[0].Error.IsSet()).To(BeFalse(),
 			"the cancel-before-phase start shape has no pair to validate")
 		Expect(string(unsetRows[0].LatestPhase.Value)).To(Equal("Cancelling"))
+	})
+
+	It("UT-DS-2833-043 [BR-AUDIT-005, CC7.2, C7-4911065775]: an RO event inside the tied EA window never blocks the qualified chain's reorder", func() {
+		// The thread's scenario: an EA Assessing→Cancelling→Cancelled burst in
+		// one stored second with an RO lifecycle event in the same second.
+		// The RO member writes only RO evidence — it is inert for the EA
+		// fold and must keep its slot without aborting the reorder (the
+		// pre-C7 guard aborted the whole window and the qualified pair read
+		// as contradictory).
+		const execName = "wfe-ea-tied-ro-001"
+		tied := baseTimestamp.Add(2 * time.Minute)
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseAssessing)
+			}),
+			// The RO event sharing the tied second — inert, keeps its slot.
+			roEvent("orchestrator.lifecycle.transitioned", tied, func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.ToPhase = ogenclient.NewOptString("Verifying")
+			}),
+			emEvent("effectiveness.phase.transitioned", tied, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseCancelling)
+			}),
+			emEvent("effectiveness.phase.transitioned", tied, func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelling)
+				p.PreviousPhase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPreviousPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The qualified EA pair reorders into committed order despite the RO member")
+		Expect(row.Error.IsSet()).To(BeFalse(),
+			"an RO event in the tied window is inert for the EA fold — never a contradiction")
+		Expect(string(row.Verification.Value.EaPhase.Value)).To(Equal("Cancelled"),
+			"chain linkage orders the EA transitions despite the RO member in the window")
+		_, gapped := missingField(row, "phase_gap")
+		Expect(gapped).To(BeFalse(), "the reordered EA chain is continuous — no gap marker")
+
+		By("The RO evidence still folds from its slot")
+		Expect(row.Verification.Value.RrApplication.Value.OverallPhase.Value).To(Equal("Verifying"))
+	})
+
+	It("UT-DS-2833-044 [BR-AUDIT-005, CC7.2, C7-oas_schemas-27495]: a chain whose events carry no created_at marks it missing; a terminal-created chain does not", func() {
+		const execName = "wfe-created-at-001"
+
+		By("In-flight chain: no event carried the CR creation timestamp")
+		inFlight := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp, execName),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+		}
+		rows := buildRows(inFlight, nil)
+		Expect(rows).To(HaveLen(1))
+		mf, ok := missingField(rows[0], "created_at")
+		Expect(ok).To(BeTrue(), "an unset created_at must be marked, never silently omitted")
+		Expect(mf.Reason).To(ContainSubstring("no workflowexecution event recorded the CR creation timestamp"))
+
+		By("Terminal chain: the recorded CR creation time carries and no marker lands")
+		complete := append(append([]reconstruction.ExecutionChainEvent{}, inFlight...),
+			workflowCompleted(baseTimestamp.Add(2*time.Minute), execName))
+		rows = buildRows(complete, nil)
+		_, ok = missingField(rows[0], "created_at")
+		Expect(ok).To(BeFalse(), "a recorded created_at carries no marker")
+		Expect(rows[0].CreatedAt.Value).To(Equal(wfeCRCreatedAt))
+	})
+
+	It("UT-DS-2833-045 [BR-AUDIT-005, AU-3, C7-execution_projection-1923]: EM-bearing chains name the missing FIELD, never claim no EM event was recorded", func() {
+		const execName = "wfe-emseen-001"
+		events := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			// An EM event exists (health assessment) but NO EA phase
+			// transition was ever recorded.
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("ea_phase names the missing field next to the row's own EM evidence")
+		mf, ok := missingField(row, "ea_phase")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("effectiveness audit events were recorded but none carries an EA phase transition"))
+		Expect(mf.Reason).NotTo(ContainSubstring("no effectiveness audit event recorded"),
+			"the generic no-EM reason contradicts the row's own health assessment")
+
+		By("The sibling EM-derived dimensions get field-specific reasons too")
+		for _, dim := range []string{"assessment_reason", "assessment_completed_at", "validity_deadline", "hash", "signal"} {
+			mf, ok := missingField(row, dim)
+			Expect(ok).To(BeTrue())
+			Expect(mf.Reason).To(ContainSubstring("effectiveness audit events were recorded but none carries"),
+				"dimension %s must name the missing field", dim)
+		}
+
+		By("A chain with NO EM events at all keeps the generic no-EM reason (regression guard)")
+		noEM := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(time.Minute), execName),
+			roEvent("orchestrator.lifecycle.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.CrdOutcome = ogenclient.NewOptString("Remediated")
+			}),
+		}
+		rows = buildRows(noEM, nil)
+		mf, ok = missingField(rows[0], "ea_phase")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("no effectiveness audit event recorded"))
+	})
+
+	It("UT-DS-2833-046 [BR-AUDIT-005, AU-3, C7-apifrontend-3332]: the recorded workflow action type carries verbatim, first-wins; absent stays marked", func() {
+		const execName = "wfe-action-type-001"
+
+		By("A WFE event that recorded action_type carries it onto the row")
+		withAction := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp, execName),
+			func() reconstruction.ExecutionChainEvent {
+				ev := executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning)
+				ev.WFE.ActionType = ogenclient.NewOptString("ScaleReplicas")
+				return ev
+			}(),
+			workflowCompleted(baseTimestamp.Add(2*time.Minute), execName),
+		}
+		rows := buildRows(withAction, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].WorkflowActionType.Value).To(Equal("ScaleReplicas"),
+			"the producer records WorkflowRef.ActionType (manager.go:511-512) — it must carry")
+
+		By("No event recorded action_type: the row carries no value (the AF marker fires on absence)")
+		without := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp, execName),
+			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(2*time.Minute), execName),
+		}
+		rows = buildRows(without, nil)
+		Expect(rows[0].WorkflowActionType.IsSet()).To(BeFalse())
 	})
 })

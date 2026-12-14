@@ -302,19 +302,40 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 		It("UT-AF-2833-007 [BR-AUDIT-005]: an unidentifiable row (no reconstructable execution name) degrades the page to partial instead of shrinking it", func() {
 			nameless := historyRowFixture("we-hist")
 			nameless.ExecutionName = ""
+			// N5 (C7): the named row is a COMPLETE control — no recordable
+			// gaps — so the page-level completeness flip is attributable to
+			// the skipped row alone.
 			identified := historyRowFixture("we-named")
-			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+			identified.Completeness = "complete"
+			identified.MissingFields = []ds.ExecutionHistoryMissingDimension{
+				{Dimension: "current_spec_hash", Reason: "requires live assessment"},
+				{Dimension: "signal_target", Reason: "no audit event carries it"},
+			}
+			byItself := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{identified},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(byItself, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			complete, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(complete.Executions).To(HaveLen(1))
+			Expect(complete.Completeness).To(Equal(inventory.CompletenessComplete),
+				"control: the complete named row alone yields a complete page")
+
+			withSkipped := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
 				Rows:   []ds.ExecutionHistoryRow{nameless, identified},
 				Window: historyWindowFixture(),
 			}}}
-			service, err := newHistoryService(source, nil, authorizer, auditor)
+			service, err = newHistoryService(withSkipped, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
 			result, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Executions).To(HaveLen(1))
 			Expect(result.Executions[0].ID).To(Equal("we-named"))
-			Expect(result.Completeness).To(Equal(inventory.CompletenessPartial))
+			Expect(result.Completeness).To(Equal(inventory.CompletenessPartial),
+				"the skipped unidentifiable row alone degrades the page to partial")
 		})
 
 		DescribeTable("UT-AF-2833-008 [SI-10]: malformed filters are rejected before any backend call",
@@ -765,61 +786,61 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 		})
 
 		It("UT-AF-2833-033 [SI-10, CR-4908387191-thread]: the correlation id validator enforces the full DS pattern — alphanumeric first and last characters", func() {
-		By("Leading/trailing hyphens are rejected (the DS regexp and the OAS pattern reject them; real RR names are DNS-1123 subdomains)")
-		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
-		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-edge-"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
-		Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+			By("Leading/trailing hyphens are rejected (the DS regexp and the OAS pattern reject them; real RR names are DNS-1123 subdomains)")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-edge-"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
+			Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{CorrelationID: "-rr-edge"})).To(MatchError(executionread.ErrInvalidHistoryQuery))
 
-		By("Valid ids still pass, and an omitted scope stays valid")
-		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-wired"})).To(Succeed())
-		Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-with-internal-hyphens-2"})).To(Succeed())
-		Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{})).To(Succeed())
-	})
+			By("Valid ids still pass, and an omitted scope stays valid")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-wired"})).To(Succeed())
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr-with-internal-hyphens-2"})).To(Succeed())
+			Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{})).To(Succeed())
+		})
 
-	It("UT-AF-2833-034 [BR-AUDIT-005, AU-3, CR-4908387191-thread]: a pair without a recorded assessed flag is an absent component result (score dropped), and the hash sub-block appears only for recorded hash evidence", func() {
-		By("Unset-assessed pair (even with a recorded score) serializes absent — never a fabricated {assessed:false, score:x}")
-		unsetOnly := historyRowFixture("we-hist")
-		score := 0.9
-		unsetOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
-			{Component: "health", Assessed: nil, Score: &score},
-		}
-		unsetOnly.Verification.Hash = nil
-		unsetOnly.Verification.Signal = nil
-		source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unsetOnly}, Window: historyWindowFixture()}}}
-		service, err := newHistoryService(source, nil, authorizer, auditor)
-		Expect(err).NotTo(HaveOccurred())
+		It("UT-AF-2833-034 [BR-AUDIT-005, AU-3, CR-4908387191-thread]: a pair without a recorded assessed flag is an absent component result (score dropped), and the hash sub-block appears only for recorded hash evidence", func() {
+			By("Unset-assessed pair (even with a recorded score) serializes absent — never a fabricated {assessed:false, score:x}")
+			unsetOnly := historyRowFixture("we-hist")
+			score := 0.9
+			unsetOnly.Verification.ComponentAssessments = []ds.ExecutionHistoryComponentPair{
+				{Component: "health", Assessed: nil, Score: &score},
+			}
+			unsetOnly.Verification.Hash = nil
+			unsetOnly.Verification.Signal = nil
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unsetOnly}, Window: historyWindowFixture()}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
 
-		detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
-		Expect(err).NotTo(HaveOccurred())
-		verification := detail.Execution.Verification
-		Expect(verification.Assessment).To(BeNil(),
-			"a pair with no recorded assessed flag is not a component result — no block is built from it")
-		encoded, err := json.Marshal(verification)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(string(encoded)).NotTo(ContainSubstring("assessed"))
-		Expect(string(encoded)).NotTo(ContainSubstring("score"))
-		Expect(string(encoded)).NotTo(ContainSubstring(`"hash"`),
-			"no hash evidence → no hash key at all, never an empty object")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			verification := detail.Execution.Verification
+			Expect(verification.Assessment).To(BeNil(),
+				"a pair with no recorded assessed flag is not a component result — no block is built from it")
+			encoded, err := json.Marshal(verification)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("assessed"))
+			Expect(string(encoded)).NotTo(ContainSubstring("score"))
+			Expect(string(encoded)).NotTo(ContainSubstring(`"hash"`),
+				"no hash evidence → no hash key at all, never an empty object")
 
-		By("Recorded hash evidence still carries verbatim — including hash_match:false")
-		withHash := historyRowFixture("we-hist")
-		hashMatch := false
-		withHash.Verification.Hash = &ds.ExecutionHistoryHashEvidence{
-			PreRemediationSpecHash:  "sha256:pre",
-			PostRemediationSpecHash: "sha256:post",
-			HashMatch:               &hashMatch,
-		}
-		hashSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{withHash}, Window: historyWindowFixture()}}}
-		service2, err := newHistoryService(hashSource, nil, authorizer, auditor)
-		Expect(err).NotTo(HaveOccurred())
-		detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(detail2.Execution.Verification.Assessment.Components.Hash).NotTo(BeNil())
-		Expect(*detail2.Execution.Verification.Assessment.Components.Hash.HashMatch).To(BeFalse(),
-			"a recorded hash_match:false travels verbatim, never treated as absent")
-	})
+			By("Recorded hash evidence still carries verbatim — including hash_match:false")
+			withHash := historyRowFixture("we-hist")
+			hashMatch := false
+			withHash.Verification.Hash = &ds.ExecutionHistoryHashEvidence{
+				PreRemediationSpecHash:  "sha256:pre",
+				PostRemediationSpecHash: "sha256:post",
+				HashMatch:               &hashMatch,
+			}
+			hashSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{withHash}, Window: historyWindowFixture()}}}
+			service2, err := newHistoryService(hashSource, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail2.Execution.Verification.Assessment.Components.Hash).NotTo(BeNil())
+			Expect(*detail2.Execution.Verification.Assessment.Components.Hash.HashMatch).To(BeFalse(),
+				"a recorded hash_match:false travels verbatim, never treated as absent")
+		})
 
-	It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
+		It("UT-AF-2833-019 [AU-2/AU-3]: the exact read emits the distinct history audit event with the resource fingerprint", func() {
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{historyRowFixture("we-hist")}, Window: historyWindowFixture()}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
@@ -934,6 +955,180 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.ExecutionID).To(Equal("we-hist"))
 			Expect(detail.Execution.Namespace).To(Equal("kubernaut-newest"), "the newest namesake wins and its namespace is surfaced")
+		})
+
+		It("UT-AF-2833-035 [BR-AUDIT-005, AU-3, C7-4911065715]: a truncated unqualified match discloses the newest-wins limitation; a fully-qualified match does not", func() {
+			truncatedWindow := historyWindowFixture()
+			truncatedWindow.EventsTruncated = true
+			row := historyRowFixture("we-hist")
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{row},
+				Window: truncatedWindow,
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			By("Unscoped read: the newest-match claim cannot be upheld — the limitation is disclosed")
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.ExecutionID).To(Equal("we-hist"), "the row is served, not withheld")
+			Expect(detail.MissingFields).To(ContainElement(ContainSubstring("selection: the newest matching execution cannot be confirmed")),
+				"the truncated scan's limitation rides the missing_fields block")
+			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial))
+
+			By("Cluster-only qualification still allows same-name namesakes in other namespaces — disclosure stands")
+			clusterScoped, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(clusterScoped.MissingFields).To(ContainElement(ContainSubstring("selection:")))
+
+			By("Fully-qualified read (cluster AND namespace): the row identity is pinned — no disclosure")
+			qualified, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a", Namespace: testNamespace})
+			Expect(err).NotTo(HaveOccurred())
+			for _, marker := range qualified.MissingFields {
+				Expect(marker).NotTo(ContainSubstring("selection:"), "a fully qualified read makes no newest-wins claim")
+			}
+
+			By("An untruncated unqualified match makes no disclosure (regression guard)")
+			clean := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: historyWindowFixture(),
+			}}}
+			service2, err := newHistoryService(clean, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			for _, marker := range detail2.MissingFields {
+				Expect(marker).NotTo(ContainSubstring("selection:"))
+			}
+		})
+
+		It("UT-AF-2833-036 [BR-AUDIT-005, CC7.2, C7-4911065731]: a clean miss with an unidentifiable WFE row fails closed unavailable, never 404", func() {
+			// The requested execution's only evidence may be the undecodable
+			// row: no name, with a skipped WFE event-type marker.
+			unreadable := historyRowFixture("we-hist")
+			unreadable.ExecutionName = ""
+			unreadable.MissingFields = []ds.ExecutionHistoryMissingDimension{{
+				Dimension: "workflowexecution.execution.started",
+				Reason:    "1 audit event of this type present in the chain could not be accepted (undecodable payload, payload/event-type disagreement, or a missing required field)",
+			}}
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{unreadable, historyRowFixture("we-other")},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
+			Expect(err).To(HaveOccurred())
+			Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable),
+				"the unidentifiable row may BE the requested execution — absence cannot be proven")
+			Expect(detail.State).To(Equal(inventory.StateUnavailable))
+
+			By("A matched read is still served, with the disclosure (the unidentifiable row may be a newer namesake)")
+			detail, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-other", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.ExecutionID).To(Equal("we-other"))
+			Expect(detail.MissingFields).To(ContainElement(ContainSubstring("selection:")))
+
+			By("A nameless row with NO undecodable WFE evidence is a plain marker row — a clean miss stays 404")
+			plainMarker := historyRowFixture("we-hist")
+			plainMarker.ExecutionName = ""
+			plainMarker.MissingFields = []ds.ExecutionHistoryMissingDimension{{
+				Dimension: "execution_name",
+				Reason:    "no workflowexecution.execution.started event recorded",
+			}}
+			markerOnly := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{plainMarker},
+				Window: historyWindowFixture(),
+			}}}
+			service2, err := newHistoryService(markerOnly, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err2 := service2.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
+			Expect(executionread.StateOf(err2)).To(Equal(inventory.StateNotFound),
+				"a marker row without undecodable WFE evidence cannot be the requested execution")
+			Expect(detail2.State).To(Equal(inventory.StateNotFound))
+		})
+
+		It("UT-AF-2833-037 [BR-AUDIT-005, AU-3, C7-4911065744]: a lifecycle block with a missing EA phase keeps the recorded reason, completion time and deadline", func() {
+			row := historyRowFixture("we-hist")
+			row.Verification.EaPhase = ""
+			reason := "Full"
+			row.Verification.AssessmentReason = reason
+			row.Verification.ValidityDeadline = ptrTime(row.ObservedAt.Add(time.Hour))
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{row},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			lifecycle := detail.Execution.Verification.Lifecycle
+			Expect(lifecycle).NotTo(BeNil(),
+				"the lifecycle block is included when ANY lifecycle field was recorded — the phase alone must not gate it")
+			Expect(lifecycle.Phase).To(BeEmpty(), "no phase is inferred")
+			Expect(lifecycle.AssessmentReason).To(Equal(reason), "the recorded reason survives next to the missing phase")
+			Expect(lifecycle.CompletedAt).NotTo(BeNil())
+			Expect(lifecycle.ValidityDeadline).NotTo(BeNil())
+			encoded, err := json.Marshal(lifecycle)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).To(ContainSubstring("assessment_reason"))
+			Expect(string(encoded)).NotTo(ContainSubstring(`"phase":"`), "the missing phase is omitted, never fabricated")
+		})
+
+		It("UT-AF-2833-038 [SI-10, C7-history.go:1070]: the effective tier-1 window is validated when tier1Window is omitted", func() {
+			By("Omitted tier1 + narrow tier2: the DS 24h default would exceed it — rejected locally")
+			err := executionread.ValidateHistoryFilters(executionread.HistoryFilters{Tier2Window: time.Hour})
+			Expect(err).To(MatchError(executionread.ErrInvalidHistoryQuery))
+
+			By("tier1=30m + tier2=1h stays valid")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{Tier1Window: 30 * time.Minute, Tier2Window: time.Hour})).To(Succeed())
+
+			By("Both omitted stays valid (defaults)")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{})).To(Succeed())
+		})
+
+		It("UT-AF-2833-039 [SI-10, C7-openapi_spec_data-1361]: dotted DNS-1123 subdomain correlation ids are accepted; malformed dot shapes are rejected", func() {
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr.prod"})).To(Succeed(),
+				"Kubernetes accepts dotted RemediationRequest names and the producer records them verbatim as correlation_id")
+			Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: "rr.prod.example-1"})).To(Succeed())
+			Expect(executionread.ValidateHistoryDetailScope(executionread.HistoryDetailScope{CorrelationID: "rr.prod"})).To(Succeed())
+
+			for _, malformed := range []string{".rr", "rr.", "rr..prod", "rr.-prod", "rr-.prod"} {
+				Expect(executionread.ValidateHistoryFilters(executionread.HistoryFilters{CorrelationID: malformed})).To(MatchError(executionread.ErrInvalidHistoryQuery),
+					"dotted shape %q must be rejected", malformed)
+			}
+		})
+
+		It("UT-AF-2833-040 [BR-AUDIT-005, AU-3, C7-apifrontend-3332]: a recorded action type carries verbatim; absence keeps the marker", func() {
+			recorded := historyRowFixture("we-hist")
+			recorded.WorkflowActionType = "ScaleReplicas"
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{recorded},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.Execution.Workflow.ActionType).To(Equal("ScaleReplicas"),
+				"the producer records WorkflowRef.ActionType (manager.go:511-512) — it carries verbatim")
+			for _, marker := range detail.Execution.MissingFields {
+				Expect(marker).NotTo(ContainSubstring("workflow.action_type"), "a recorded action type carries no absence marker")
+			}
+
+			By("Absence keeps the marker (regression guard, UT-001's pin)")
+			absent := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: historyWindowFixture(),
+			}}}
+			service2, err := newHistoryService(absent, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail2.Execution.MissingFields).To(ContainElement("workflow.action_type: no audit event carries it"))
 		})
 	})
 })

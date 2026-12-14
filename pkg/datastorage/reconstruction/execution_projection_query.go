@@ -343,18 +343,22 @@ func decodeExecutionHistoryEvent(
 	}
 
 	var err error
+	var discriminator string
 	switch family {
 	case eventFamilyWFE:
 		var payload ogenclient.WorkflowExecutionAuditPayload
 		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
+		discriminator = string(payload.EventType)
 		event.WFE = &payload
 	case eventFamilyRO:
 		var payload ogenclient.RemediationOrchestratorAuditPayload
 		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
+		discriminator = string(payload.EventType)
 		event.RO = &payload
 	case eventFamilyEM:
 		var payload ogenclient.EffectivenessAssessmentAuditPayload
 		err = decodeAndValidateExecutionHistoryPayload(eventDataJSON, &payload)
+		discriminator = string(payload.EventType)
 		event.EM = &payload
 	case eventFamilyNone:
 		// Unreachable (familyForEventType already filtered); defensive
@@ -364,6 +368,30 @@ func decodeExecutionHistoryEvent(
 
 	if err != nil {
 		return ExecutionChainEvent{}, false, err
+	}
+	// C7 (#4911065764): generated validation checks each payload enum in
+	// isolation — it accepts a payload whose event_type discriminator
+	// belongs to the same family but not to the audit ROW's event_type
+	// column (e.g. a workflow.completed row carrying an execution.started
+	// payload). The projector dispatches on the column, so such a row would
+	// fold the payload under the wrong event semantics. A disagreement is
+	// an unacceptable event: route it through the family-agnostic
+	// skip-and-count path exactly like a decode failure.
+	if discriminator != eventType {
+		return ExecutionChainEvent{}, false, fmt.Errorf(
+			"payload event_type %q disagrees with the audit row's event_type %q",
+			discriminator, eventType)
+	}
+	// C7 (#4911065755): an effectiveness.phase.transitioned payload without
+	// its destination phase passes generated validation (Phase is optional
+	// on the EM payload) and folds nothing — the previous EA phase silently
+	// survives and the row can still claim completeness. Require the
+	// destination on this event type; keep previous_phase optional (the
+	// builder-design start shape). The real EM producer always sets Phase
+	// (pkg/effectivenessmonitor/audit/manager.go:725).
+	if eventType == evtEMPhaseTransitioned && !event.EM.Phase.IsSet() {
+		return ExecutionChainEvent{}, false, fmt.Errorf(
+			"effectiveness.phase.transitioned payload carries no destination phase")
 	}
 	return event, true, nil
 }

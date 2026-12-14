@@ -41,7 +41,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -173,7 +172,7 @@ var _ = Describe("BR-AUDIT-005/AU-11: execution-history cursor window bounds (#2
 		Expect(*decoded.Since).To(Equal(now.Add(-tier2)))
 		Expect(*decoded.Until).To(Equal(now))
 
-		By("Correlation mode: no bounds are embedded")
+		By("correlation mode: no bounds are embedded")
 		correlationReq := executionHistoryRequest{correlationID: "rr-x", limit: 1}
 		_, nextCorrelation := pageExecutionHistoryRows(rows, correlationReq, time.Time{}, time.Time{})
 		decodedCorrelation, err := decodeExecutionHistoryCursor(nextCorrelation)
@@ -186,17 +185,12 @@ var _ = Describe("BR-AUDIT-005/AU-11: execution-history cursor window bounds (#2
 		otherBounds := executionHistoryCursor{Time: now, Since: &boundB, Until: &boundB}
 		Expect(cursorKeysEqual(withBounds, otherBounds)).To(BeTrue(),
 			"the same sort position with different minted bounds is still the same served position")
+
+		By("a bounds-free token stays decodable (N2, C7: the decoder control runs as a spec)")
+		raw, err := json.Marshal(executionHistoryCursor{Time: time.Now()})
+		Expect(err).NotTo(HaveOccurred())
+		_, err = decodeExecutionHistoryCursor(base64.RawURLEncoding.EncodeToString(raw))
+		Expect(err).NotTo(HaveOccurred(),
+			"omitempty s/u keeps first-generation and correlation-mode token shapes decodable")
 	})
 })
-
-func TestCursorBoundUnits(t *testing.T) {
-	// Direct unit pin for the decode tolerance: omitempty s/u keeps
-	// first-generation and correlation-mode token shapes decodable.
-	raw, err := json.Marshal(executionHistoryCursor{Time: time.Now()})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := decodeExecutionHistoryCursor(base64.RawURLEncoding.EncodeToString(raw)); err != nil {
-		t.Fatalf("bounds-free cursor must decode: %v", err)
-	}
-}

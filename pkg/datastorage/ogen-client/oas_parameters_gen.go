@@ -1259,6 +1259,9 @@ type ListExecutionHistoryParams struct {
 	// present, every execution row for this remediation lifecycle is
 	// reconstructed from its audit events and no window filter is
 	// applied. When absent, the route serves the windowed LIST mode.
+	// Accepts every RemediationRequest name the audit producer can
+	// record: a lowercase DNS-1123 subdomain (dot-separated labels,
+	// each starting and ending alphanumeric).
 	CorrelationId OptString `json:",omitempty,omitzero"`
 	// Tier 1 lookback window (default 24h). Accepts Go duration strings.
 	Tier1Window OptString `json:",omitempty,omitzero"`
@@ -1270,8 +1273,10 @@ type ListExecutionHistoryParams struct {
 	ClusterId OptString `json:",omitempty,omitzero"`
 	// Maximum number of execution rows to return (default 50, max 200).
 	Limit OptInt32 `json:",omitempty,omitzero"`
-	// Opaque pagination cursor from a previous response's nextCursor.
-	// Malformed cursors are rejected with 400 (SI-10).
+	// Opaque pagination cursor from a previous response's next_cursor;
+	// replay the received value unchanged (tokens are opaque and only
+	// the server mints them). Malformed cursors are rejected with 400
+	// (SI-10).
 	Cursor OptString `json:",omitempty,omitzero"`
 }
 
@@ -1377,7 +1382,7 @@ func decodeListExecutionHistoryParams(args [0]string, argsEscaped bool, r *http.
 							MaxLengthSet:  false,
 							Email:         false,
 							Hostname:      false,
-							Regex:         regexMap["^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"],
+							Regex:         regexMap["^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"],
 							MinNumeric:    0,
 							MinNumericSet: false,
 							MaxNumeric:    0,

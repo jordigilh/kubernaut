@@ -33,6 +33,7 @@ import (
 	"strings"
 	"time"
 
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -84,6 +85,94 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 			evtEMPhaseTransitioned, timestamp, sql.NullString{}, sql.NullString{}, emPayload)
 		Expect(decoded).To(BeFalse())
 		Expect(decodeErr).To(HaveOccurred(), "the EM family validates too — never a blind copy of the destination phase")
+	})
+
+	It("UT-DS-2833-041 [BR-AUDIT-005, CC7.2, C7-4911065764]: a payload whose event_type disagrees with the audit row is unacceptable, routed to skip-and-count", func() {
+		// A workflow.completed audit ROW carrying a valid same-family
+		// execution.started payload (phase Pending) decodes and passes
+		// generated Validate() — each enum is individually valid — but the
+		// projector dispatches on the ROW's event type and would fold the
+		// started payload's Pending as a terminal event.
+		mismatched := []byte(`{
+			"event_type": "workflowexecution.execution.started",
+			"workflow_id": "restart-deployment",
+			"workflow_version": "v1.0.0",
+			"target_resource": "prod/Deployment/payment-api",
+			"phase": "Pending",
+			"container_image": "ghcr.io/kubernaut/kubectl-actions:v1.28",
+			"execution_name": "wfe-mismatch-001"
+		}`)
+		_, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtWFCompleted, timestamp, sql.NullString{String: "prod", Valid: true},
+			sql.NullString{String: "cluster-a", Valid: true}, mismatched)
+		Expect(decoded).To(BeFalse(), "a payload/event-type disagreement must never enter the chain")
+		Expect(decodeErr).To(HaveOccurred())
+		Expect(decodeErr.Error()).To(ContainSubstring("disagrees with the audit row's event_type"))
+
+		By("The same discipline holds for the RO family")
+		roMismatch := []byte(`{
+			"event_type": "orchestrator.lifecycle.failed",
+			"rr_name": "rr-test-123",
+			"namespace": "prod"
+		}`)
+		_, decoded, decodeErr = decodeExecutionHistoryEvent(
+			evtROLifecycleCompleted, timestamp, sql.NullString{}, sql.NullString{}, roMismatch)
+		Expect(decoded).To(BeFalse())
+		Expect(decodeErr).To(HaveOccurred())
+
+		By("Regression guard: an AGREEING payload still decodes (union-tag shape the real producer writes)")
+		agreeing := []byte(strings.Replace(string(mismatched), `"workflowexecution.execution.started"`, `"workflowexecution.workflow.completed"`, 1))
+		agreeing = []byte(strings.Replace(string(agreeing), `"phase": "Pending"`, `"phase": "Completed"`, 1))
+		event, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtWFCompleted, timestamp, sql.NullString{String: "prod", Valid: true},
+			sql.NullString{String: "cluster-a", Valid: true}, agreeing)
+		Expect(decodeErr).NotTo(HaveOccurred())
+		Expect(decoded).To(BeTrue())
+		Expect(event.WFE.Phase).To(Equal(ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted))
+	})
+
+	It("UT-DS-2833-042 [BR-AUDIT-005, CC7.2, C7-4911065755]: an EM phase.transitioned without its destination phase is unacceptable; the initial-transition shape stays valid", func() {
+		// Both phase and previous_phase omitted: generated validation passes
+		// (Phase is optional on the EM payload) and the fold would silently
+		// keep the previous EA phase while the row still claims completeness.
+		phaseless := []byte(`{
+			"event_type": "effectiveness.phase.transitioned",
+			"correlation_id": "rr-test-123",
+			"namespace": "prod",
+			"component": "lifecycle"
+		}`)
+		_, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtEMPhaseTransitioned, timestamp, sql.NullString{}, sql.NullString{}, phaseless)
+		Expect(decoded).To(BeFalse(), "a phaseless transition must never fold")
+		Expect(decodeErr).To(HaveOccurred())
+		Expect(decodeErr.Error()).To(ContainSubstring("no destination phase"))
+
+		By("Regression guard: a legitimate initial transition (phase set, previous_phase unset) decodes")
+		initial := []byte(`{
+			"event_type": "effectiveness.phase.transitioned",
+			"correlation_id": "rr-test-123",
+			"namespace": "prod",
+			"component": "lifecycle",
+			"phase": "Assessing"
+		}`)
+		event, decoded, decodeErr := decodeExecutionHistoryEvent(
+			evtEMPhaseTransitioned, timestamp, sql.NullString{}, sql.NullString{}, initial)
+		Expect(decodeErr).NotTo(HaveOccurred())
+		Expect(decoded).To(BeTrue())
+		Expect(event.EM.Phase.IsSet()).To(BeTrue())
+
+		By("Regression guard: an assessment.completed event (no phase required) still decodes")
+		completed := []byte(`{
+			"event_type": "effectiveness.assessment.completed",
+			"correlation_id": "rr-test-123",
+			"namespace": "prod",
+			"component": "lifecycle",
+			"reason": "Full"
+		}`)
+		_, decoded, decodeErr = decodeExecutionHistoryEvent(
+			evtEMAssessmentCompleted, timestamp, sql.NullString{}, sql.NullString{}, completed)
+		Expect(decodeErr).NotTo(HaveOccurred())
+		Expect(decoded).To(BeTrue())
 	})
 
 	It("UT-DS-2833-020 [BR-AUDIT-005, CR-D5]: correlation mode applies the clusterId predicate with aligned binds", func() {

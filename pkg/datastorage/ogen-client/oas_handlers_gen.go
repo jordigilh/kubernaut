@@ -1124,19 +1124,23 @@ func (s *Server) handleGetRemediationHistoryContextRequest(args [0]string, argsE
 // A contradictory event chain (e.g. both workflow.completed and
 // workflow.failed present) fails the row closed with an explicit
 // per-row `error` state instead of a best-effort row.
-// **Effectiveness score**: NOT computed by this route. Rows carry the
-// recorded per-component assessed/score pairs (health/alert/metrics) so
-// the consumer (ActionFrontend console) can render a score; on-demand
-// DS-side weighted scoring remains available at
-// `GET /api/v1/effectiveness/{correlation_id}`.
+// **Effectiveness score**: NOT computed by this route. The rows carry
+// the RECORDED per-component assessed/score pairs (health/alert/
+// metrics) as recorded evidence observations only — this operation
+// does not provide and must not be read as a row-qualified
+// effectiveness score for a reconstructed execution.
 // **Window honesty (AU-11)**: the response echoes the window bounds
 // actually served and never implies a total row count. Rows are returned
-// newest-first; `nextCursor` is present when more rows exist. When the
+// newest-first; `next_cursor` is present when more rows exist. When the
 // audit-event query reached its retrieval cap, `window.events_truncated`
 // is `true` — the page was built from the NEWEST retained events and
 // must not be read as the complete in-window population.
-// **Authentication**: Protected by OAuth-proxy in production/E2E.
-// Integration tests use mock Bearer tokens.
+// **Authentication**: Protected by the Data Storage OAuth-proxy in
+// production/E2E: a Bearer token is required (401 without it) and the
+// authenticated principal must hold the `get` verb on
+// `services/data-storage-service` (403 otherwise) — the same
+// requirement the audit-write routes document. Integration tests use
+// mock Bearer tokens.
 //
 // GET /api/v1/remediation-history/executions
 func (s *Server) handleListExecutionHistoryRequest(args [0]string, argsEscaped bool, w http.ResponseWriter, r *http.Request) {

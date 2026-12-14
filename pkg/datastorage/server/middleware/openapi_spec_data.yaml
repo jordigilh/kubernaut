@@ -1331,21 +1331,25 @@ paths:
         workflow.failed present) fails the row closed with an explicit
         per-row `error` state instead of a best-effort row.
 
-        **Effectiveness score**: NOT computed by this route. Rows carry the
-        recorded per-component assessed/score pairs (health/alert/metrics) so
-        the consumer (ActionFrontend console) can render a score; on-demand
-        DS-side weighted scoring remains available at
-        `GET /api/v1/effectiveness/{correlation_id}`.
+        **Effectiveness score**: NOT computed by this route. The rows carry
+        the RECORDED per-component assessed/score pairs (health/alert/
+        metrics) as recorded evidence observations only — this operation
+        does not provide and must not be read as a row-qualified
+        effectiveness score for a reconstructed execution.
 
         **Window honesty (AU-11)**: the response echoes the window bounds
         actually served and never implies a total row count. Rows are returned
-        newest-first; `nextCursor` is present when more rows exist. When the
+        newest-first; `next_cursor` is present when more rows exist. When the
         audit-event query reached its retrieval cap, `window.events_truncated`
         is `true` — the page was built from the NEWEST retained events and
         must not be read as the complete in-window population.
 
-        **Authentication**: Protected by OAuth-proxy in production/E2E.
-        Integration tests use mock Bearer tokens.
+        **Authentication**: Protected by the Data Storage OAuth-proxy in
+        production/E2E: a Bearer token is required (401 without it) and the
+        authenticated principal must hold the `get` verb on
+        `services/data-storage-service` (403 otherwise) — the same
+        requirement the audit-write routes document. Integration tests use
+        mock Bearer tokens.
       operationId: listExecutionHistory
       parameters:
         - name: correlationId
@@ -1356,9 +1360,12 @@ paths:
             present, every execution row for this remediation lifecycle is
             reconstructed from its audit events and no window filter is
             applied. When absent, the route serves the windowed LIST mode.
+            Accepts every RemediationRequest name the audit producer can
+            record: a lowercase DNS-1123 subdomain (dot-separated labels,
+            each starting and ending alphanumeric).
           schema:
             type: string
-            pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+            pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
           example: "rr-prometheus-alert-highcpu-abc123"
         - name: tier1Window
           in: query
@@ -1402,17 +1409,26 @@ paths:
           in: query
           required: false
           description: |
-            Opaque pagination cursor from a previous response's nextCursor.
-            Malformed cursors are rejected with 400 (SI-10).
+            Opaque pagination cursor from a previous response's next_cursor;
+            replay the received value unchanged (tokens are opaque and only
+            the server mints them). Malformed cursors are rejected with 400
+            (SI-10).
           schema:
             type: string
       responses:
         '200':
           description: |
             Execution-history projection rows reconstructed from audit events.
-            An empty rows array means no execution events matched the query —
-            for correlation mode this means no audit events exist for that
-            lifecycle.
+            An empty rows array means no execution PROJECTION matched the
+            query — the query consumes only the projection-relevant audit
+            event types, so audit events of other types (e.g.
+            gateway.signal.received) may exist for the lifecycle without
+            producing a row; for correlation mode this means no
+            projection-relevant audit event was read for that lifecycle. On
+            a continuation page (cursor supplied) an empty page means no
+            further rows BELOW the cursor, never that the window is empty,
+            and a truncated retrieval (window.events_truncated=true) can
+            never confirm an empty population.
           content:
             application/json:
               schema:
@@ -1432,7 +1448,7 @@ paths:
                     type: "https://kubernaut.ai/problems/remediation-history/invalid-parameter"
                     title: "Invalid Parameter"
                     status: 400
-                    detail: "tier1Window must be a valid duration string (e.g. '24h', '7d')"
+                    detail: "tier1Window must be a valid duration string (e.g. '24h', '168h')"
                     instance: "/api/v1/remediation-history/executions"
                 invalid_cursor:
                   summary: Malformed pagination cursor
@@ -6710,8 +6726,10 @@ components:
           type: string
           description: |
             Opaque cursor for the next page. Absent when the current page is
-            the last.
-          example: "djI6OnByb2Qvd2ZlLXRlc3QtMTIz"
+            the last. Replay the received value unchanged; the token is only
+            ever server-minted (a base64url-encoded JSON sort key — the
+            example decodes to one; hand-built shapes are rejected with 400).
+          example: "eyJ0IjoiMjAyNi0xMi0xNFQxMDowMDowMFoiLCJuIjoicHJvZCIsImUiOiJ3ZmUtdGVzdC0xMjMiLCJjIjoicnItdGVzdC0xMjMifQ"
         window:
           $ref: '#/components/schemas/ExecutionHistoryWindow'
     ExecutionHistoryWindow:
@@ -6808,6 +6826,14 @@ components:
         workflow_name:
           type: string
           description: Catalog-authoritative workflow name when recorded.
+        workflow_action_type:
+          type: string
+          description: |
+            Recorded workflow action type, verbatim (from
+            workflowexecution.selection/execution/started events carrying
+            WorkflowRef.ActionType). Absent when no event recorded it (the
+            row then carries the workflow.action_type missing_fields
+            marker).
         target_resource:
           type: string
           description: Target resource identity carried by the WFE/RO events.
@@ -6916,7 +6942,7 @@ components:
           description: Latest EffectivenessAssessment lifecycle phase, verbatim eight-value CRD enum (Issue #2833).
         assessment_reason:
           type: string
-          description: Assessment completion reason, verbatim CRD enum (e.g. full, cancelled, spec_drift, timeout).
+          description: Assessment completion reason, verbatim CRD enum (e.g. Full, Partial, NoExecution, MetricsTimedOut, Expired, SpecDrift, AlertDecayTimeout, Unrecoverable).
         assessment_completed_at:
           type: string
           format: date-time
@@ -7016,7 +7042,13 @@ components:
           description: Dimension name (e.g. current_spec_hash, signal_target, ea_phase, hash, rr_application).
         reason:
           type: string
-          description: Honest reason the dimension is absent (e.g. "requires live assessment", "no audit event carries it", "no effectiveness audit event recorded").
+          description: |
+            Honest reason the dimension is absent (e.g. "requires live
+            assessment", "no audit event carries it", "no effectiveness
+            audit event recorded"). An unacceptable-event marker (a skipped
+            event type) says the events were present but could not be
+            accepted — undecodable payload, payload/event-type
+            disagreement, or a missing required field.
     ExecutionHistoryRowError:
       type: object
       additionalProperties: false
@@ -9346,7 +9378,10 @@ components:
           nullable: true
           minLength: 1
           maxLength: 253
-          description: Cluster identity for the read; dimension-less exact reconstruction reads record no cluster identity
+          description: |
+            Cluster identity for the read: a CLUSTER-QUALIFIED exact read
+            (clusterId scope supplied and validated) records that cluster
+            identity verbatim; an unqualified exact read records null.
         result_state:
           type: string
           enum: [success, empty, partial, stale, unavailable, forbidden, not_found]
