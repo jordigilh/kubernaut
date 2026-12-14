@@ -6726,9 +6726,13 @@ components:
           type: string
           description: |
             Opaque cursor for the next page. Absent when the current page is
-            the last. Replay the received value unchanged; the token is only
-            ever server-minted (a base64url-encoded JSON sort key — the
-            example decodes to one; hand-built shapes are rejected with 400).
+            the last. Replay the received value unchanged. Tokens are
+            validated STRUCTURALLY on continuation (base64url shape, a JSON
+            sort-key body, the zero-time flag, and — in windowed mode — the
+            first-page window bounds): a hand-built but structurally valid
+            token is accepted as a sort position, so treat received tokens
+            as opaque and never construct your own (the example decodes to
+            one; malformed shapes are rejected with 400).
           example: "eyJ0IjoiMjAyNi0xMi0xNFQxMDowMDowMFoiLCJuIjoicHJvZCIsImUiOiJ3ZmUtdGVzdC0xMjMiLCJjIjoicnItdGVzdC0xMjMifQ"
         window:
           $ref: '#/components/schemas/ExecutionHistoryWindow'
@@ -6745,6 +6749,7 @@ components:
         - effective_window
         - applied
         - events_truncated
+        - identity_loss
       properties:
         tier1_window:
           type: string
@@ -6772,6 +6777,15 @@ components:
             (the newest events are retained; older in-window audit events
             were not read). The page must not be read as the complete
             in-window population (AU-11 paging honesty, #2833 R1).
+        identity_loss:
+          type: boolean
+          description: |
+            True when any in-scope chain skipped WFE-family events whose
+            payload could not be accepted (undecodable, payload/event-type
+            disagreement, or a missing required field): the unread events
+            may carry an execution identity the consumer cannot see, so
+            absence claims and newest-match selections over this
+            population are uncertain (C7 round 2, #4913101229/#4913101263).
         since:
           type: string
           format: date-time

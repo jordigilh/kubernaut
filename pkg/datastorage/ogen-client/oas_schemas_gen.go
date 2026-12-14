@@ -27935,9 +27935,13 @@ type ExecutionHistoryResponse struct {
 	// total: iterate via next_cursor.
 	Rows []ExecutionHistoryProjection `json:"rows"`
 	// Opaque cursor for the next page. Absent when the current page is
-	// the last. Replay the received value unchanged; the token is only
-	// ever server-minted (a base64url-encoded JSON sort key — the
-	// example decodes to one; hand-built shapes are rejected with 400).
+	// the last. Replay the received value unchanged. Tokens are
+	// validated STRUCTURALLY on continuation (base64url shape, a JSON
+	// sort-key body, the zero-time flag, and — in windowed mode — the
+	// first-page window bounds): a hand-built but structurally valid
+	// token is accepted as a sort position, so treat received tokens
+	// as opaque and never construct your own (the example decodes to
+	// one; malformed shapes are rejected with 400).
 	NextCursor OptString              `json:"next_cursor"`
 	Window     ExecutionHistoryWindow `json:"window"`
 }
@@ -28286,6 +28290,13 @@ type ExecutionHistoryWindow struct {
 	// were not read). The page must not be read as the complete
 	// in-window population (AU-11 paging honesty, #2833 R1).
 	EventsTruncated bool `json:"events_truncated"`
+	// True when any in-scope chain skipped WFE-family events whose
+	// payload could not be accepted (undecodable, payload/event-type
+	// disagreement, or a missing required field): the unread events
+	// may carry an execution identity the consumer cannot see, so
+	// absence claims and newest-match selections over this
+	// population are uncertain (C7 round 2, #4913101229/#4913101263).
+	IdentityLoss bool `json:"identity_loss"`
 	// Lower bound (inclusive) of the applied window; absent in correlation mode.
 	Since OptDateTime `json:"since"`
 	// Upper bound (exclusive) of the applied window (now at query time); absent in correlation mode.
@@ -28315,6 +28326,11 @@ func (s *ExecutionHistoryWindow) GetApplied() bool {
 // GetEventsTruncated returns the value of EventsTruncated.
 func (s *ExecutionHistoryWindow) GetEventsTruncated() bool {
 	return s.EventsTruncated
+}
+
+// GetIdentityLoss returns the value of IdentityLoss.
+func (s *ExecutionHistoryWindow) GetIdentityLoss() bool {
+	return s.IdentityLoss
 }
 
 // GetSince returns the value of Since.
@@ -28350,6 +28366,11 @@ func (s *ExecutionHistoryWindow) SetApplied(val bool) {
 // SetEventsTruncated sets the value of EventsTruncated.
 func (s *ExecutionHistoryWindow) SetEventsTruncated(val bool) {
 	s.EventsTruncated = val
+}
+
+// SetIdentityLoss sets the value of IdentityLoss.
+func (s *ExecutionHistoryWindow) SetIdentityLoss(val bool) {
+	s.IdentityLoss = val
 }
 
 // SetSince sets the value of Since.

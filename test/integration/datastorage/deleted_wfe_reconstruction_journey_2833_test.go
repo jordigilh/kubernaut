@@ -342,12 +342,12 @@ func (h *recon2833Harness) Close() {
 	if h.ts != nil {
 		h.ts.Close()
 	}
-	// C7 (CodeRabbit deleted_wfe_reconstruction_journey_2833_test.go:341,
-	// M19): httptest.Server.Close only closes the test listener — the
-	// production Server's internal audit store keeps its background writer
-	// alive until Shutdown; without this, every spec leaks a writer.
+	// C7 (M19) + round 2 (#4913101300): httptest.Server.Close only closes the
+	// test listener — the production Server's internal audit store needs
+	// Shutdown. Callers delete their own seeded fixtures independent of this
+	// error; keep it deferred-friendly (never panic mid-teardown).
 	if h.srv != nil {
-		Expect(h.srv.Shutdown(context.Background())).To(Succeed())
+		_ = h.srv.Shutdown(context.Background())
 	}
 }
 

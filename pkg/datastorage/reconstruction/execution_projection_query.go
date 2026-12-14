@@ -203,6 +203,22 @@ func QueryExecutionHistoryEvents(
 	return result, truncated, nil
 }
 
+// HasUndecodableWFEEvents reports whether any WFE-family event present in
+// the trail was skipped (undecodable payload, payload/event-type
+// disagreement, or a missing required field): the unread events may carry
+// an execution identity the consumer cannot see, so absence claims and
+// newest-match selections over this chain's population are uncertain (C7
+// round 2, #4913101229/#4913101263). The signal is QUERY-level — it cannot
+// be hidden by row ordering or pagination.
+func (c ExecutionChain) HasUndecodableWFEEvents() bool {
+	for eventType := range c.Skipped {
+		if isWFEPayloadEvent(eventType) {
+			return true
+		}
+	}
+	return false
+}
+
 // chainFor returns (creating if needed) the mutable chain for correlationID.
 func chainFor(chains map[string]*ExecutionChain, correlationID string) *ExecutionChain {
 	chain, ok := chains[correlationID]

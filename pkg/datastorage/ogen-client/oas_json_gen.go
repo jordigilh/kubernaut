@@ -44884,6 +44884,10 @@ func (s *ExecutionHistoryWindow) encodeFields(e *jx.Encoder) {
 		e.Bool(s.EventsTruncated)
 	}
 	{
+		e.FieldStart("identity_loss")
+		e.Bool(s.IdentityLoss)
+	}
+	{
 		if s.Since.Set {
 			e.FieldStart("since")
 			s.Since.Encode(e, json.EncodeDateTime)
@@ -44897,14 +44901,15 @@ func (s *ExecutionHistoryWindow) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfExecutionHistoryWindow = [7]string{
+var jsonFieldsNameOfExecutionHistoryWindow = [8]string{
 	0: "tier1_window",
 	1: "tier2_window",
 	2: "effective_window",
 	3: "applied",
 	4: "events_truncated",
-	5: "since",
-	6: "until",
+	5: "identity_loss",
+	6: "since",
+	7: "until",
 }
 
 // Decode decodes ExecutionHistoryWindow from json.
@@ -44976,6 +44981,18 @@ func (s *ExecutionHistoryWindow) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"events_truncated\"")
 			}
+		case "identity_loss":
+			requiredBitSet[0] |= 1 << 5
+			if err := func() error {
+				v, err := d.Bool()
+				s.IdentityLoss = bool(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"identity_loss\"")
+			}
 		case "since":
 			if err := func() error {
 				s.Since.Reset()
@@ -45006,7 +45023,7 @@ func (s *ExecutionHistoryWindow) Decode(d *jx.Decoder) error {
 	// Validate required fields.
 	var failures []validate.FieldError
 	for i, mask := range [1]uint8{
-		0b00011111,
+		0b00111111,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.

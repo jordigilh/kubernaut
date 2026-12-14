@@ -201,9 +201,15 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 	allRows := h.projectExecutionRows(chains, observedAt)
 	sortExecutionHistoryRows(allRows)
 
+	meta := executionHistoryPageMeta{
+		since:           since,
+		until:           until,
+		eventsTruncated: eventsTruncated,
+		identityLoss:    chainsHaveUndecodableWFEIdentity(chains),
+	}
 	page, nextCursor := pageExecutionHistoryRows(allRows, req, since, until)
 
-	h.writeExecutionHistoryResponse(w, req, page, nextCursor, since, until, eventsTruncated)
+	h.writeExecutionHistoryResponse(w, req, page, nextCursor, meta)
 }
 
 // cursorBoundFreshnessTolerance bounds how far a cursor's first-page upper
@@ -460,6 +466,30 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 	return page, ""
 }
 
+// executionHistoryPageMeta bundles the response-echo inputs so
+// writeExecutionHistoryResponse stays within the anti-pattern parameter
+// budget (C7 round 2).
+type executionHistoryPageMeta struct {
+	since           time.Time
+	until           time.Time
+	eventsTruncated bool
+	// identityLoss (C7 round 2, #4913101229/#4913101263): any in-scope chain
+	// skipped WFE-family events whose payload could not be accepted — the
+	// unread events may carry an execution identity the consumer cannot see.
+	identityLoss bool
+}
+
+// chainsHaveUndecodableWFEIdentity reports whether ANY chain in the served
+// population skipped WFE-family events (see ExecutionChain.HasUndecodableWFEEvents).
+func chainsHaveUndecodableWFEIdentity(chains map[string]reconstruction.ExecutionChain) bool {
+	for _, chain := range chains {
+		if chain.HasUndecodableWFEEvents() {
+			return true
+		}
+	}
+	return false
+}
+
 // writeExecutionHistoryResponse encodes the typed response body. The ogen
 // generated type is serialized with its jx encoder, the same serializer the
 // ogen HTTP layer uses (unset Opt fields are omitted; encoding/json would
@@ -467,17 +497,18 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 // actually served (first-page bounds on a continuation, C5-L6), the
 // retrieval-cap truncation signal, and the response never carries a total
 // row count.
-func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, since, until time.Time, eventsTruncated bool) {
+func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req executionHistoryRequest, rows []ogenclient.ExecutionHistoryProjection, nextCursor string, meta executionHistoryPageMeta) {
 	window := ogenclient.ExecutionHistoryWindow{
 		Tier1Window:     req.tier1Window.String(),
 		Tier2Window:     req.tier2Window.String(),
 		EffectiveWindow: req.tier2Window.String(),
-		EventsTruncated: eventsTruncated,
+		EventsTruncated: meta.eventsTruncated,
+		IdentityLoss:    meta.identityLoss,
 	}
 	if req.correlationID == "" {
 		window.Applied = true
-		window.Since = ogenclient.NewOptDateTime(since)
-		window.Until = ogenclient.NewOptDateTime(until)
+		window.Since = ogenclient.NewOptDateTime(meta.since)
+		window.Until = ogenclient.NewOptDateTime(meta.until)
 	}
 
 	resp := ogenclient.ExecutionHistoryResponse{

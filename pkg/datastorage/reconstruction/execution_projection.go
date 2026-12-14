@@ -75,6 +75,10 @@ const (
 	reasonRequiresLive        = "requires live assessment"
 	missingDimSignalTarget    = "signal_target"
 	reasonNoEventCarriesIt    = "no audit event carries it"
+	// missingDimWorkflowActionType is the action_type absence marker (C7
+	// round 2, #4913101277): recorded values carry verbatim; absence is
+	// marked for direct DS clients exactly as the Console mapping does.
+	missingDimWorkflowActionType = "workflow.action_type"
 )
 
 // Missing-dimension markers for recordable dimensions; each of these makes
@@ -148,6 +152,11 @@ const reasonMultiMatchEvidence = "part of the verification evidence derives from
 // absent — the event was read; its state is unattributable, and the marker
 // says so instead of asserting no event was recorded (AU-3 honesty).
 const reasonEAPhaseWithheldAmbiguous = "the effectiveness phase transition read for this execution is provenance-ambiguous (its recorded cluster/namespace provenance matches more than one execution in this chain) — its EA state is withheld rather than published"
+
+// reasonEACompletionWithheld names a WITHHELD recorded completion time on
+// an ambiguous EA transition (C7 round 2, #4913101293) — the dimension was
+// read but cannot be attributed, never that no event carried it.
+const reasonEACompletionWithheld = "the EA transition read for this execution is provenance-ambiguous — its recorded completion time is withheld rather than published"
 
 // Explainable phase-gap marker (H1, #4906316300/#4906316305): a
 // previous_phase mismatch with a legal path AND a legal claimed edge is an
@@ -978,6 +987,12 @@ type lifeEvidence struct {
 	// rather than published (K3b, #4907241828 — the ea_phase marker must
 	// say withheld, never absent).
 	eaWithheldAmbiguous bool
+	// eaCompletionWithheldAmbiguous reports that an ambiguous EA
+	// transition carried a RECORDED completion time that its skip
+	// withheld (C7 round 2, #4913101293): when no qualified evidence
+	// later fills the completion dimension, its marker must say WITHHELD,
+	// never that no event carried the timestamp.
+	eaCompletionWithheldAmbiguous bool
 	// phaseGaps collects the H1 class-2 explainable-discontinuity reasons
 	// (a legal-but-absent intervening EA transition): each becomes an
 	// additive phase_gap missing_fields marker on the fed row, which is
@@ -1264,6 +1279,12 @@ func foldEAPhaseTransition(ev *lifeEvidence, p *ogenclient.EffectivenessAssessme
 		// K3b (#4907241828): the skip is a WITHHOLD, not an absence — the
 		// ea_phase marker must never claim no event was recorded.
 		ev.eaWithheldAmbiguous = true
+		// C7 round 2 (#4913101293): a recorded completion time on the
+		// withheld transition is withheld evidence too — when no qualified
+		// evidence fills the dimension, its marker must say so.
+		if p.CompletedAt.IsSet() {
+			ev.eaCompletionWithheldAmbiguous = true
+		}
 		markProvenanceContribution(ev, legacy, ambiguous, true)
 		return ""
 	}
@@ -1493,7 +1514,7 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
 	}
 	attachLifecycleEvidence(&row, lifecycle, missing, "", eaWithholdReason(eaWithheld), existenceUncertain)
-	appendAbsentByDesign(missing)
+	appendAbsentByDesign(&row)
 	return row
 }
 
@@ -1609,7 +1630,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 	applyTerminalEvidence(&row, groupEvents, missing, existenceUncertain)
 	applyProvenanceTaintMarker(missing, lifecycle, multiGroup)
 	attachLifecycleEvidence(&row, lifecycle, missing, "", "", existenceUncertain)
-	appendAbsentByDesign(missing)
+	appendAbsentByDesign(&row)
 	return row
 }
 
@@ -1670,7 +1691,7 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 	addMissing(missing, missingDimPhaseTraj, contradiction)
 	addMissing(missing, missingDimFailure, contradiction)
 	attachLifecycleEvidence(row, lifecycle, missing, contradiction, "", existenceUncertain)
-	appendAbsentByDesign(missing)
+	appendAbsentByDesign(row)
 }
 
 // applySelectionIdentity fills workflow identity and target resource from any
@@ -2024,11 +2045,28 @@ func attachEAEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEviden
 		"effectiveness audit events were recorded but none carries an assessment reason",
 		"no decodable effectiveness audit event read for this window/page carries an assessment reason"), existenceUncertain) || anySet
 
-	anySet = attachOrMark(ev.ea.completionSet, withholdReason, func() {
-		v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
-	}, missing, missingDimAssessmentAt, emMissingPair(ev.emSeen,
-		"effectiveness audit events were recorded but none carries an assessment completion time",
-		"no decodable effectiveness audit event read for this window/page carries an assessment completion time"), existenceUncertain) || anySet
+	switch {
+	case ev.ea.completionSet:
+		if withholdReason != "" {
+			addMissing(missing, missingDimAssessmentAt, withholdReason)
+		} else {
+			v.AssessmentCompletedAt = ogenclient.NewOptDateTime(ev.ea.completionAt)
+			anySet = true
+		}
+	case ev.eaCompletionWithheldAmbiguous:
+		// C7 round 2 (#4913101293): the dimension was READ but withheld as
+		// provenance-ambiguous — the marker says withheld, never that no
+		// event carried the timestamp.
+		if withholdReason != "" {
+			addMissing(missing, missingDimAssessmentAt, withholdReason)
+		} else {
+			addMissing(missing, missingDimAssessmentAt, reasonEACompletionWithheld)
+		}
+	default:
+		anySet = attachOrMark(false, withholdReason, func() {}, missing, missingDimAssessmentAt, emMissingPair(ev.emSeen,
+			"effectiveness audit events were recorded but none carries an assessment completion time",
+			"no decodable effectiveness audit event read for this window/page carries an assessment completion time"), existenceUncertain) || anySet
+	}
 
 	anySet = attachOrMark(ev.ea.validitySet, withholdReason, func() {
 		v.ValidityDeadline = ogenclient.NewOptDateTime(ev.ea.validityUntil)
@@ -2142,9 +2180,16 @@ func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEv
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest
 // reasons. They never degrade completeness and are never fabricated.
-func appendAbsentByDesign(missing *[]ogenclient.ExecutionHistoryMissingField) {
+// C7 round 2 (#4913101277): workflow.action_type is marked at the DS layer
+// too (the schema prose promises it) so direct DS clients receive the same
+// marker the Console mapping adds — recorded values never carry it.
+func appendAbsentByDesign(row *ogenclient.ExecutionHistoryProjection) {
+	missing := &row.MissingFields
 	addMissing(missing, missingDimCurrentSpecHash, reasonRequiresLive)
 	addMissing(missing, missingDimSignalTarget, reasonNoEventCarriesIt)
+	if !row.WorkflowActionType.IsSet() {
+		addMissing(missing, missingDimWorkflowActionType, reasonNoEventCarriesIt)
+	}
 }
 
 func addMissing(missing *[]ogenclient.ExecutionHistoryMissingField, dimension, reason string) {

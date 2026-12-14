@@ -66,8 +66,12 @@ type ExecutionHistoryWindow struct {
 	EffectiveWindow string
 	Applied         bool
 	EventsTruncated bool
-	Since           *time.Time
-	Until           *time.Time
+	// IdentityLoss (C7 round 2): any in-scope chain skipped WFE-family
+	// events whose payload could not be accepted — the unread events may
+	// carry an execution identity the consumer cannot see.
+	IdentityLoss bool
+	Since        *time.Time
+	Until        *time.Time
 }
 
 // ExecutionHistoryMissingDimension is one per-dimension absence marker with
@@ -263,6 +267,7 @@ func (c *OgenClient) ListExecutionHistory(ctx context.Context, opts ExecutionHis
 			EffectiveWindow: result.Window.EffectiveWindow,
 			Applied:         result.Window.Applied,
 			EventsTruncated: result.Window.EventsTruncated,
+			IdentityLoss:    result.Window.IdentityLoss,
 		},
 	}
 	if result.Window.Since.Set {

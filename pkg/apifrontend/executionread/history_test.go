@@ -957,7 +957,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.Execution.Namespace).To(Equal("kubernaut-newest"), "the newest namesake wins and its namespace is surfaced")
 		})
 
-		It("UT-AF-2833-035 [BR-AUDIT-005, AU-3, C7-4911065715]: a truncated unqualified match discloses the newest-wins limitation; a fully-qualified match does not", func() {
+		It("UT-AF-2833-035 [BR-AUDIT-005, AU-3, C7-4911065715+#4913101248]: a truncated unqualified match discloses the newest-wins limitation; a fully-qualified match does not", func() {
 			truncatedWindow := historyWindowFixture()
 			truncatedWindow.EventsTruncated = true
 			row := historyRowFixture("we-hist")
@@ -976,13 +976,18 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 				"the truncated scan's limitation rides the missing_fields block")
 			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial))
 
-			By("Cluster-only qualification still allows same-name namesakes in other namespaces — disclosure stands")
+			By("Cluster-only qualification still allows same-name namesakes elsewhere — disclosure stands")
 			clusterScoped, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a"})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(clusterScoped.MissingFields).To(ContainElement(ContainSubstring("selection:")))
 
-			By("Fully-qualified read (cluster AND namespace): the row identity is pinned — no disclosure")
-			qualified, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a", Namespace: testNamespace})
+			By("Cluster AND namespace (no correlation): a same-name reconstruction under a different correlation is still a legal namesake — disclosure stands (#4913101248)")
+			clusterNs, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{ClusterID: "cluster-a", Namespace: testNamespace})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(clusterNs.MissingFields).To(ContainElement(ContainSubstring("selection:")))
+
+			By("Fully-qualified read (correlation AND cluster AND namespace): the row identity is pinned — no disclosure")
+			qualified, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{CorrelationID: "rr-we-hist", ClusterID: "cluster-a", Namespace: testNamespace})
 			Expect(err).NotTo(HaveOccurred())
 			for _, marker := range qualified.MissingFields {
 				Expect(marker).NotTo(ContainSubstring("selection:"), "a fully qualified read makes no newest-wins claim")
@@ -1002,50 +1007,50 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			}
 		})
 
-		It("UT-AF-2833-036 [BR-AUDIT-005, CC7.2, C7-4911065731]: a clean miss with an unidentifiable WFE row fails closed unavailable, never 404", func() {
-			// The requested execution's only evidence may be the undecodable
-			// row: no name, with a skipped WFE event-type marker.
-			unreadable := historyRowFixture("we-hist")
-			unreadable.ExecutionName = ""
-			unreadable.MissingFields = []ds.ExecutionHistoryMissingDimension{{
-				Dimension: "workflowexecution.execution.started",
-				Reason:    "1 audit event of this type present in the chain could not be accepted (undecodable payload, payload/event-type disagreement, or a missing required field)",
-			}}
+		It("UT-AF-2833-036 [BR-AUDIT-005, CC7.2, C7-4911065731+#4913101229/#4913101263]: identity-evidence loss fails a miss closed unavailable, never 404, and discloses on a match", func() {
+			// The DS query-level signal: any in-scope chain skipped WFE-family
+			// events whose payload could not be accepted — the unread events may
+			// carry the requested execution. A marker's page position or a
+			// readable sibling row cannot hide it (#4913101229/#4913101263).
+			lossWindow := historyWindowFixture()
+			lossWindow.IdentityLoss = true
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
-				Rows:   []ds.ExecutionHistoryRow{unreadable, historyRowFixture("we-other")},
-				Window: historyWindowFixture(),
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-other")},
+				Window: lossWindow,
 			}}}
 			service, err := newHistoryService(source, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
+			By("A miss over an identity-loss population fails closed unavailable")
 			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
 			Expect(err).To(HaveOccurred())
 			Expect(executionread.StateOf(err)).To(Equal(inventory.StateUnavailable),
-				"the unidentifiable row may BE the requested execution — absence cannot be proven")
+				"the unread events may BE the requested execution — absence cannot be proven")
 			Expect(detail.State).To(Equal(inventory.StateUnavailable))
 
-			By("A matched read is still served, with the disclosure (the unidentifiable row may be a newer namesake)")
+			By("A matched read is still served, with the newest-match disclosure")
 			detail, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-other", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(detail.ExecutionID).To(Equal("we-other"))
-			Expect(detail.MissingFields).To(ContainElement(ContainSubstring("selection:")))
+			Expect(detail.MissingFields).To(ContainElement(ContainSubstring("identity evidence that could not be decoded")))
 
-			By("A nameless row with NO undecodable WFE evidence is a plain marker row — a clean miss stays 404")
-			plainMarker := historyRowFixture("we-hist")
-			plainMarker.ExecutionName = ""
-			plainMarker.MissingFields = []ds.ExecutionHistoryMissingDimension{{
-				Dimension: "execution_name",
-				Reason:    "no workflowexecution.execution.started event recorded",
-			}}
+			By("A fully-qualified match needs no disclosure even under identity loss")
+			qualified, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-other", executionread.HistoryDetailScope{CorrelationID: "rr-we-other", ClusterID: "cluster-a", Namespace: testNamespace})
+			Expect(err).NotTo(HaveOccurred())
+			for _, marker := range qualified.MissingFields {
+				Expect(marker).NotTo(ContainSubstring("selection:"))
+			}
+
+			By("A clean population with a plain marker row keeps the clean-miss 404 (regression guard)")
 			markerOnly := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
-				Rows:   []ds.ExecutionHistoryRow{plainMarker},
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-marker")},
 				Window: historyWindowFixture(),
 			}}}
 			service2, err := newHistoryService(markerOnly, nil, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 			detail2, err2 := service2.GetExecutionHistory(context.Background(), historyUser(), "we-gone", executionread.HistoryDetailScope{})
 			Expect(executionread.StateOf(err2)).To(Equal(inventory.StateNotFound),
-				"a marker row without undecodable WFE evidence cannot be the requested execution")
+				"a decodable population cannot hide the requested execution")
 			Expect(detail2.State).To(Equal(inventory.StateNotFound))
 		})
 

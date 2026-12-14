@@ -2162,7 +2162,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(rows[0].WorkflowActionType.Value).To(Equal("ScaleReplicas"),
 			"the producer records WorkflowRef.ActionType (manager.go:511-512) — it must carry")
 
-		By("No event recorded action_type: the row carries no value (the AF marker fires on absence)")
+		By("No event recorded action_type: the DS row carries the absent-by-design marker (#4913101277)")
 		without := []reconstruction.ExecutionChainEvent{
 			selectionCompleted(baseTimestamp, execName),
 			executionStarted(baseTimestamp.Add(time.Minute), execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
@@ -2170,5 +2170,85 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		}
 		rows = buildRows(without, nil)
 		Expect(rows[0].WorkflowActionType.IsSet()).To(BeFalse())
+		_, absentMarker := missingField(rows[0], "workflow.action_type")
+		Expect(absentMarker).To(BeTrue(),
+			"direct DS clients receive the same absence marker the Console mapping adds")
+
+		By("A recorded action_type carries no marker; the marker never degrades completeness (absent-by-design)")
+		withRows := buildRows(withAction, nil)
+		_, recordedMarker := missingField(withRows[0], "workflow.action_type")
+		Expect(recordedMarker).To(BeFalse(), "a recorded action type carries no absence marker")
+	})
+
+	It("UT-DS-2833-047 [BR-AUDIT-005, AU-3, C7-4913101293]: an ambiguous EA transition's recorded completion time is marked WITHHELD, never absent", func() {
+		// The namespace-only ambiguous EA transition carries CompletedAt; its
+		// K3 skip withholds the value — the assessment_completed_at marker
+		// must say withheld, not that no event carried a timestamp.
+		const fleetSharedNamespace = "prod"
+		const c7FleetClusterA = "cluster-a"
+		execName := "wfe-ea-withheld-completion-001"
+		startedAt := func(cluster string, ts time.Time) reconstruction.ExecutionChainEvent {
+			return reconstruction.ExecutionChainEvent{
+				EventType: "workflowexecution.execution.started", Timestamp: ts,
+				Namespace: fleetSharedNamespace, ClusterID: cluster,
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{
+					ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning,
+				},
+			}
+		}
+		ambiguousWithCompletion := func() reconstruction.ExecutionChainEvent {
+			ev := emEvent("effectiveness.phase.transitioned", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Phase = ogenclient.NewOptEffectivenessAssessmentAuditPayloadPhase(
+					ogenclient.EffectivenessAssessmentAuditPayloadPhaseCancelled)
+				p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(3 * time.Minute))
+			})
+			ev.Namespace = fleetSharedNamespace
+			return ev
+		}
+		events := []reconstruction.ExecutionChainEvent{
+			startedAt(c7FleetClusterA, baseTimestamp),
+			startedAt("cluster-b", baseTimestamp.Add(time.Minute)),
+			ambiguousWithCompletion(),
+		}
+
+		rows := buildRows(events, nil)
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			mf, ok := missingField(row, "assessment_completed_at")
+			Expect(ok).To(BeTrue())
+			Expect(mf.Reason).To(ContainSubstring("withheld"),
+				"the recorded completion time was READ but provenance-ambiguous — never claimed absent")
+			Expect(mf.Reason).NotTo(ContainSubstring("none carries an assessment completion time"))
+		}
+
+		By("A later QUALIFIED completion fills the dimension and the withheld marker disappears")
+		qualifiedCompletion := emEvent("effectiveness.assessment.completed", baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+			p.Reason = ogenclient.NewOptString("Full")
+			p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(4 * time.Minute))
+		})
+		qualifiedCompletion.ClusterID = c7FleetClusterA
+		rows = buildRows(append(append([]reconstruction.ExecutionChainEvent{}, events...), qualifiedCompletion), nil)
+		byCluster := map[string]ogenclient.ExecutionHistoryProjection{}
+		for _, row := range rows {
+			byCluster[row.ClusterID.Value] = row
+		}
+		Expect(byCluster[c7FleetClusterA].Verification.Value.AssessmentCompletedAt.IsSet()).To(BeTrue(),
+			"the qualified completion fills the dimension")
+		_, ok := missingField(byCluster[c7FleetClusterA], "assessment_completed_at")
+		Expect(ok).To(BeFalse())
+	})
+
+	It("UT-DS-2833-048 [BR-AUDIT-005, CC7.2, C7-4913101229/#4913101263]: HasUndecodableWFEEvents reports the query-level identity-loss signal", func() {
+		By("A skipped WFE event type reports identity loss")
+		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{"workflowexecution.execution.started": 1}}.HasUndecodableWFEEvents()).To(BeTrue())
+		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{"workflowexecution.workflow.completed": 2}}.HasUndecodableWFEEvents()).To(BeTrue())
+
+		By("Skipped RO/EM event types do not lose WFE identity")
+		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{"orchestrator.lifecycle.completed": 1}}.HasUndecodableWFEEvents()).To(BeFalse())
+		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{"effectiveness.health.assessed": 1}}.HasUndecodableWFEEvents()).To(BeFalse())
+
+		By("A clean chain reports no loss")
+		Expect(reconstruction.ExecutionChain{}.HasUndecodableWFEEvents()).To(BeFalse())
+		Expect(reconstruction.ExecutionChain{Skipped: map[string]int{}}.HasUndecodableWFEEvents()).To(BeFalse())
 	})
 })

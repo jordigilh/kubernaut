@@ -128,7 +128,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				},
 			}
 
-			srv, err := server.NewServer(server.ServerDeps{
+			// C7 round 2 (#4913101312): declare err locally and ASSIGN the outer
+		// srv — the previous `srv, err :=` declared a shadowed local, left the
+		// outer srv nil, and every AfterEach shutdown block was skipped.
+		var err error
+		srv, err = server.NewServer(server.ServerDeps{
 				DBConnStr:     dbConnStr,
 				RedisAddr:     fmt.Sprintf("%s:%s", redisHost, redisPort),
 				RedisPassword: "",
@@ -161,11 +165,14 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			if ts != nil {
 				ts.Close()
 			}
-			// C7 (M19): close the production Server's internal audit writer —
-			// httptest.Server.Close only closes the test listener, so without
-			// Shutdown every spec leaks a background audit writer.
+			// C7 (M19) + round 2 (#4913101300): close the production Server's
+			// internal audit writer — httptest.Server.Close only closes the
+			// test listener. The shutdown error is REPORTED only after the
+			// fixture deletion below, so a failed shutdown (e.g. a DLQ drain
+			// error) can never strand seeded rows for later windowed specs.
+			var shutdownErr error
 			if srv != nil {
-				Expect(srv.Shutdown(context.Background())).To(Succeed())
+				shutdownErr = srv.Shutdown(context.Background())
 			}
 			// The specs share the public schema; the windowed LIST specs must
 			// not observe rows seeded by sibling specs, so each spec removes
@@ -175,6 +182,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					"DELETE FROM audit_events WHERE correlation_id = $1", correlationID)
 				Expect(err).ToNot(HaveOccurred())
 			}
+			Expect(shutdownErr).NotTo(HaveOccurred())
 		})
 
 		authedGet := func(path string) *http.Response {
@@ -267,16 +275,18 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					// Real producer shape (#2833 Milestone D): execution.started
 					// carries identity/phase but NO started_at (manager.go:483-518);
 					// started_at rides the terminal payloads (:663-664).
-					// C7 (M18): the full-chain trajectory is the LEGAL
-					// production success shape — a started Running directly
-					// followed by workflow.completed; the illegal
-					// Cancelling→Completed shape is the negative spec
+					// C7 round 2 (#4913101317): the normal creation lane emits
+					// the start audit while the WFE is PENDING and commits
+					// Running only after the audit succeeds
+					// (workflowexecution_pending.go:1097-1124) — the fixture
+					// records that production shape. The illegal
+					// Cancelling→Completed shape remains the negative spec
 					// (IT-DS-2833-031).
 					"event_type":       "workflowexecution.execution.started",
 					"workflow_id":      "restart-deployment",
 					"workflow_version": "v1.0.0",
 					"target_resource":  "prod/Deployment/payment-api",
-					"phase":            "Running",
+					"phase":            "Pending",
 					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
 					"execution_name":   execName,
 					"created_at":       base.Format(time.RFC3339),
@@ -476,12 +486,13 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(row.TargetResource.Value).To(Equal("prod/Deployment/payment-api"))
 
 			Expect(string(row.LatestPhase.Value)).To(Equal("Completed"))
-			// C7 (M18): the full-chain fixture models the LEGAL production
-			// success trajectory (started Running → workflow.completed); the
-			// illegal Cancelling→Completed shape moved to the negative spec
-			// below (IT-DS-2833-031).
+			// C7 round 2 (#4913101317): the full-chain trajectory is the
+			// production shape — the start audit records PENDING (the phase
+			// the WFE held while the audit was written) directly followed by
+			// the terminal workflow.completed. The illegal Cancelling→Completed
+			// shape lives in the negative spec (IT-DS-2833-031).
 			Expect(row.PhaseHistory).To(HaveLen(2))
-			Expect(string(row.PhaseHistory[0].Phase)).To(Equal("Running"))
+			Expect(string(row.PhaseHistory[0].Phase)).To(Equal("Pending"))
 			Expect(string(row.PhaseHistory[1].Phase)).To(Equal("Completed"))
 			Expect(row.Duration.Value).To(Equal("3m0s"))
 
@@ -512,6 +523,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// Correlation mode applies no window (AU-11 honesty).
 			Expect(body.Window.Applied).To(BeFalse())
 			Expect(body.Window.EventsTruncated).To(BeFalse(), "a single small lifecycle cannot hit the retrieval cap")
+			Expect(body.Window.IdentityLoss).To(BeFalse(), "a fully decodable lifecycle loses no identity evidence (C7 round 2)")
 			Expect(body.NextCursor.IsSet()).To(BeFalse())
 		})
 
@@ -962,6 +974,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(dims).To(HaveKeyWithValue("workflowexecution.workflow.completed",
 				ContainSubstring("1 audit event of this type present in the chain could not be accepted")))
 			Expect(string(row.Completeness)).To(Equal("partial"))
+			// C7 round 2 (#4913101229/#4913101263): the query-level signal — a
+			// skipped WFE event anywhere in the served population flags
+			// identity-evidence loss, query-scoped and page-order-independent.
+			Expect(body.Window.IdentityLoss).To(BeTrue(), "the corrupt WFE event loses identity evidence for the population")
 
 			By("A chain with ONLY undecodable events still yields its honest marker row")
 			skipOnly := newLifecycle()

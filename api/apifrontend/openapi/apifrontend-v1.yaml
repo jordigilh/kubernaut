@@ -1446,8 +1446,10 @@ paths:
         and a `missing_fields` array listing each dimension that could not
         be reconstructed ("dimension: reason" markers). Absent-by-design
         dimensions are marked, never fabricated: `current_spec_hash`
-        always reports "requires live assessment", and no audit event
-        carries a workflow action type. Rows without a reconstructable
+        always reports "requires live assessment", and
+        `workflow.action_type` carries its verbatim recorded value
+        (WorkflowRef.ActionType) and is marked missing only when no
+        contributing event recorded one. Rows without a reconstructable
         execution name cannot be identified by the Console and are skipped
         with the page degrading to completeness partial. The DS
         per-correlation effectiveness score is not part of the list
@@ -1596,12 +1598,16 @@ paths:
         reconstruction window fails closed not_found — never a
         substitution and never a fabricated row. A scan that cannot prove
         absence fails closed unavailable instead (503-family): a truncated
-        retrieval, or an encountered row whose execution identity could
-        not be decoded. An unscoped or partially scoped match served from
-        such a scan carries an explicit `selection` missing_fields
-        marker and degrades to partial — the newest-match claim cannot be
-        upheld; a fully qualified read (clusterId AND namespace) pins the
-        row identity and needs no disclosure.
+        retrieval, or identity-evidence loss (any in-scope chain skipped
+        WFE-family events whose payload could not be accepted — the
+        unread events may carry the requested execution). An unscoped,
+        partially scoped, or cluster-and-namespace-only match served from
+        such a scan carries an explicit `selection` missing_fields marker
+        and degrades to partial — the newest-match claim cannot be upheld
+        (a same-name, same-cluster, same-namespace reconstruction can exist
+        under a different correlation); only a FULLY qualified read
+        (correlationId AND clusterId AND namespace) pins the row identity
+        and needs no disclosure.
 
         **Effectiveness dimension**: NEVER attached on a reconstruction
         (#2837 remediation lanes F3/F4): the DS score query is
@@ -3276,7 +3282,7 @@ components:
 
     ConsoleExecutionHistoryWindow:
       type: object
-      required: [tier1_window, tier2_window, effective_window, applied, events_truncated]
+      required: [tier1_window, tier2_window, effective_window, applied, events_truncated, identity_loss]
       additionalProperties: false
       description: |
         The window bounds actually served (AU-11 window honesty): the
@@ -3304,6 +3310,14 @@ components:
             the page was built from the newest retained events and must
             not be read as the complete in-window population (AU-11
             paging honesty).
+        identity_loss:
+          type: boolean
+          description: |
+            Propagated DS identity-evidence-loss signal (C7 round 2):
+            true when any in-scope chain skipped WFE-family events whose
+            payload could not be accepted — the unread events may carry an
+            execution identity this scan cannot see, so absence claims and
+            newest-match selections over the population are uncertain.
         since:
           type: string
           format: date-time

@@ -176,6 +176,7 @@ type HistoryWindowRead struct {
 	EffectiveWindow string     `json:"effective_window"`
 	Applied         bool       `json:"applied"`
 	EventsTruncated bool       `json:"events_truncated"`
+	IdentityLoss    bool       `json:"identity_loss"`
 	Since           *time.Time `json:"since,omitempty"`
 	Until           *time.Time `json:"until,omitempty"`
 }
@@ -614,11 +615,12 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 		return stateOnlyHistoryDetail(state), err
 	}
 	if row == nil {
-		// F7 (#4905419873) + C7 (#4911065731): a truncated scan can never
-		// prove absence, and neither can a scan that encountered an
-		// unidentifiable WFE row — both fail closed unavailable (the
-		// 503-family), never a fabricated 404. A non-truncated clean miss
-		// keeps the exact-identity not_found.
+		// F7 (#4905419873) + C7 (#4911065731 + round 2 #4913101229): a
+		// truncated scan can never prove absence, and neither can a scan
+		// whose population lost identity evidence — both fail closed
+		// unavailable (the 503-family), never a fabricated 404. A
+		// non-truncated, fully-decodable miss keeps the exact-identity
+		// not_found.
 		missDetail, missErr := historyMissDetail(scan)
 		state = projection.StateOf(missErr)
 		if state == "" {
@@ -666,64 +668,39 @@ func (s *Service) GetExecutionHistory(ctx context.Context, user *auth.UserIdenti
 }
 
 // historyScan carries the exact-read resolution scan's honesty signals
-// (C7 #4911065715/#4911065731): eventsTruncated ORs the DS retrieval-cap
-// flag across all scanned pages (F7); unreadableIdentity reports that a
-// scanned row could not be identified (no decodable execution name with
-// undecodable WFE evidence present) and may therefore be the requested
-// execution or a newer namesake.
+// (C7 #4911065715/#4911065731 + C7 round 2 #4913101229/#4913101263):
+// eventsTruncated ORs the DS retrieval-cap flag across all scanned pages
+// (F7); identityLoss ORs the DS identity-evidence-loss signal across all
+// scanned pages — any in-scope chain skipped WFE-family events whose
+// payload could not be accepted, so the unread events may carry the
+// requested execution (or a newer namesake) that this scan cannot see.
+// The signal is QUERY-level: a marker's position on this page or a later
+// page cannot hide it.
 type historyScan struct {
-	eventsTruncated    bool
-	unreadableIdentity bool
-}
-
-// historyWFEEventDimensions is the closed set of WFE-family event types the
-// DS projection consumes: a nameless row carrying one of these as a
-// missing_fields dimension is an unidentifiable-but-present execution
-// (undecodable evidence), not a lifecycle marker row.
-var historyWFEEventDimensions = map[string]bool{
-	"workflowexecution.selection.completed": true,
-	"workflowexecution.execution.started":   true,
-	"workflowexecution.workflow.started":    true,
-	"workflowexecution.phase.transitioned":  true,
-	"workflowexecution.workflow.completed":  true,
-	"workflowexecution.workflow.failed":     true,
-}
-
-// rowHasUnreadableWFEIdentity reports whether a scanned row is an
-// unidentifiable execution: no decodable execution name while undecodable
-// WFE-family evidence was recorded for its chain (the skip marker's
-// dimension names the skipped event type).
-func rowHasUnreadableWFEIdentity(row *ds.ExecutionHistoryRow) bool {
-	if row.ExecutionName != "" {
-		return false
-	}
-	for i := range row.MissingFields {
-		if historyWFEEventDimensions[row.MissingFields[i].Dimension] {
-			return true
-		}
-	}
-	return false
+	eventsTruncated bool
+	identityLoss    bool
 }
 
 // historyScopeFullyQualified reports whether the exact read's scope pins the
-// row identity completely (C7 #4911065715): cluster AND namespace supplied —
-// with the execution-name match the row is uniquely identified, so no
-// newest-wins claim is made and scan limitations need no disclosure.
-// Correlation alone does NOT qualify: a re-created same-name WFE under one
-// lifecycle is a legal namesake.
+// row identity completely (C7 #4911065715 + round 2 #4913101248): correlation
+// AND cluster AND namespace supplied — with the execution-name match the row
+// is uniquely identified across the whole population (a same-name,
+// same-cluster, same-namespace reconstruction under a DIFFERENT correlation
+// is still a legal namesake), so no newest-wins claim is made and scan
+// limitations need no disclosure.
 func historyScopeFullyQualified(scope HistoryDetailScope) bool {
-	return scope.ClusterID != "" && scope.Namespace != ""
+	return scope.CorrelationID != "" && scope.ClusterID != "" && scope.Namespace != ""
 }
 
 // historySelectionLimitationMarker renders the newest-match disclosure for
-// the detail envelope's missing_fields (C7 #4911065715).
+// the detail envelope's missing_fields (C7 #4911065715 + round 2).
 func historySelectionLimitationMarker(scan historyScan) string {
 	reasons := make([]string, 0, 2)
 	if scan.eventsTruncated {
 		reasons = append(reasons, "the scan was truncated before the population was fully read")
 	}
-	if scan.unreadableIdentity {
-		reasons = append(reasons, "the scan encountered an unidentifiable execution row")
+	if scan.identityLoss {
+		reasons = append(reasons, "the scan population contains execution identity evidence that could not be decoded")
 	}
 	return "selection: the newest matching execution cannot be confirmed (" +
 		strings.Join(reasons, "; ") + ")"
@@ -739,7 +716,7 @@ func historySelectionLimitationMarker(scan historyScan) string {
 // supplied) pins the row identity: no newest-wins claim is made and no
 // disclosure is needed.
 func applyHistorySelectionDisclosure(detail *ExecutionHistoryDetail, scan historyScan, scope HistoryDetailScope) {
-	if (scan.eventsTruncated || scan.unreadableIdentity) && !historyScopeFullyQualified(scope) {
+	if (scan.eventsTruncated || scan.identityLoss) && !historyScopeFullyQualified(scope) {
 		detail.MissingFields = append(detail.MissingFields, historySelectionLimitationMarker(scan))
 		detail.Completeness = inventory.CompletenessPartial
 	}
@@ -747,10 +724,11 @@ func applyHistorySelectionDisclosure(detail *ExecutionHistoryDetail, scan histor
 
 // historyMissDetail classifies the exact read's clean miss (C7: extracted to
 // keep GetExecutionHistory within the cognitive-complexity budget): a
-// truncated scan (F7 #4905419873) or one that encountered an unidentifiable
-// WFE row (#4911065731) can never prove absence — both fail closed
-// unavailable; only a fully-read, fully-decodable miss keeps the
-// exact-identity not_found.
+// truncated scan (F7 #4905419873) or one whose population lost identity
+// evidence (#4911065731/#4913101229/#4913101263 — any in-scope chain skipped
+// WFE-family events whose payload could not be accepted) can never prove
+// absence — both fail closed unavailable; only a fully-read,
+// fully-decodable miss keeps the exact-identity not_found.
 func historyMissDetail(scan historyScan) (ExecutionHistoryDetail, error) {
 	if scan.eventsTruncated {
 		return stateOnlyHistoryDetail(inventory.StateUnavailable), &projection.StateError{
@@ -758,10 +736,10 @@ func historyMissDetail(scan historyScan) (ExecutionHistoryDetail, error) {
 			Err:   errors.New("execution history reconstruction window was truncated: the execution cannot be proven absent"),
 		}
 	}
-	if scan.unreadableIdentity {
+	if scan.identityLoss {
 		return stateOnlyHistoryDetail(inventory.StateUnavailable), &projection.StateError{
 			State: inventory.StateUnavailable,
-			Err:   errors.New("execution history scan encountered an unidentifiable execution row: the execution cannot be proven absent"),
+			Err:   errors.New("execution history scan contains undecodable execution identity evidence: the execution cannot be proven absent"),
 		}
 	}
 	// Exact-identity binding: no reconstruction inside the effective
@@ -809,10 +787,11 @@ func (s *Service) findHistoryRow(ctx context.Context, executionID string, scope 
 		// The cap signal is per DS query: any truncated page keeps the
 		// whole scan from claiming the population was fully read (AU-11).
 		scan.eventsTruncated = scan.eventsTruncated || backendPage.Window.EventsTruncated
+		// C7 round 2 (#4913101263): the identity-loss signal is QUERY-level
+		// — OR it across pages BEFORE any match returns, so a marker's
+		// position on this page or a later page cannot hide it.
+		scan.identityLoss = scan.identityLoss || backendPage.Window.IdentityLoss
 		for i := range backendPage.Rows {
-			// C7 (#4911065731): track unidentifiable rows — an undecodable
-			// WFE row may be the requested execution or a newer namesake.
-			scan.unreadableIdentity = scan.unreadableIdentity || rowHasUnreadableWFEIdentity(&backendPage.Rows[i])
 			if historyRowMatchesScope(&backendPage.Rows[i], executionID, scope) {
 				return &backendPage.Rows[i], scan, nil
 			}
@@ -1242,6 +1221,7 @@ func historyWindowFor(window ds.ExecutionHistoryWindow) HistoryWindowRead {
 		EffectiveWindow: window.EffectiveWindow,
 		Applied:         window.Applied,
 		EventsTruncated: window.EventsTruncated,
+		IdentityLoss:    window.IdentityLoss,
 		Since:           window.Since,
 		Until:           window.Until,
 	}
