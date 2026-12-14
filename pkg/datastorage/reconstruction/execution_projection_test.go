@@ -1518,8 +1518,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		// the EA table is every edge emitPhaseTransitionAudit can commit
 		// (graph-gated reconciler transitions + the ungated handleExpired
 		// completions + the cancellation path). The legality-table shape
-		// seeds the predecessor with a start/first-visible event — chain
-		// starts are never edge-validated (rev-3 chain-gated reading).
+		// seeds the predecessor with a start/first-visible event whose
+		// previous_phase is UNSET — the builder-design start shape is
+		// never edge-validated (K1b, #4907241824 narrowed the exemption
+		// to UNSET only; a SET previous_phase is edge-validated in every
+		// position).
 		const execName = "wfe-accepted-edges-001"
 		wfeExact := func(from, to string) {
 			events := []reconstruction.ExecutionChainEvent{
