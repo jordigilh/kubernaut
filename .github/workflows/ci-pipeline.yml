@@ -33,7 +33,7 @@ name: CI Pipeline
 #   - Code PRs: all CI jobs run; merge-gate checks results
 #   - Docs-only PRs: all CI jobs skipped; merge-gate auto-passes
 #   - Spike/docs PRs (docs/**, spikes/**) don't match any positive pattern (no **.go glob)
-#   - Single required check in branch protection: "Merge Gate"
+#   - Required checks (ruleset "Release Branch Protection"): "Lint (Go Services)", "Test Suite Summary"; merge-gate is an advisory aggregate
 #   - Push to main → always runs (full validation)
 #
 # Optimization Strategy:
@@ -2111,81 +2111,12 @@ jobs:
           fi
 
   # ========================================
-  # RCA DOSSIER (NON-BLOCKING)
-  # Runs after the test summary so all runtime test jobs have finished and
-  # uploaded their failure logs and must-gather artifacts. Engram downloads the
-  # failed job log and must-gather artifact transiently, builds a deterministic
-  # RR-scoped dossier, and uploads only the compact result. This job is
-  # intentionally not part of merge-gate: an RCA outage must never hide the
-  # original test failure or change branch protection semantics.
-  # ========================================
-
-  rca-dossier:
-    name: Generate RCA Dossier
-    needs: [detect-changes, summary]
-    if: always() && needs.detect-changes.outputs.code_changed == 'true' && needs.summary.result == 'failure'
-    continue-on-error: true
-    runs-on: ${{ 'ubuntu-26.04' }}
-    container: quay.io/jordigilh/engram:latest
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Inventory this failed workflow run
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -m engram.pipeline.kubernaut_corpus_inventory \
-            --repo "${{ github.repository }}" \
-            --run-id "${{ github.run_id }}" \
-            --output corpus-inventory.json
-
-      - name: Generate compact RCA dossier
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          python3 -m engram.pipeline.kubernaut_rca_backfill \
-            --inventory corpus-inventory.json \
-            --output rca-output \
-            --limit 1 \
-            --dossiers-only
-
-      - name: Publish RCA summary
-        if: always()
-        run: |
-          if [ -f rca-output/baseline-metrics.json ]; then
-            python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          import json
-          from pathlib import Path
-          metrics = json.loads(Path("rca-output/baseline-metrics.json").read_text())["metrics"]
-          print("## Engram RCA candidate")
-          print(f"- Dossiers generated: {metrics['dossiers_generated']}")
-          print(f"- Candidates promoted: {metrics['candidates_promoted']}")
-          print(f"- Promotion skipped by quality gate: {metrics['promotion_skipped_quality']}")
-          print(f"- Environment/setup failures: {metrics['environment_setup_failures']}")
-          print(f"- Unresolved failures: {metrics['unresolved_failures']}")
-          PY
-          fi
-
-      - name: Upload compact RCA output
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: rca-dossiers-${{ github.run_id }}
-          path: |
-            corpus-inventory.json
-            rca-output/baseline-metrics.json
-            rca-output/failure-anchors.jsonl
-            rca-output/**/*.json
-          retention-days: 14
-          if-no-files-found: warn
-
-  # ========================================
-  # MERGE GATE (single required check)
-  # This is the ONLY job required in branch protection.
+  # MERGE GATE (aggregate report -- NOT a required branch-protection check)
+  # The ruleset "Release Branch Protection" requires exactly two status
+  # checks: "Lint (Go Services)" and "Test Suite Summary". This job is an
+  # advisory aggregate that evaluates every CI job's result end to end.
   # - Code PRs: checks that all CI jobs passed
   # - Docs-only PRs: all CI jobs are skipped → no failures → auto-passes
-  # - Replaces the previous 3-check + ci-skip-checks.yml approach
   # ========================================
 
   merge-gate:
