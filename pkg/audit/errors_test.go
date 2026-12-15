@@ -76,9 +76,9 @@ var _ = Describe("Audit Error Types (GAP-11)", func() {
 		// UT-AU-2844-037 (CodeRabbit #2851, comment 4932130471): 404 is
 		// ROUTE-LEVEL, not event-level — the batch endpoint is temporarily
 		// unavailable; retry like 5xx so the batch is retained for a later
-		// flush instead of quarantining valid events irrevocably. Covers
-		// both typed and untyped 404s (ogenx.ToError funnels every non-2xx
-		// into HTTPError).
+		// flush instead of quarantining valid events irrevocably. A 404
+		// that fails to decode still retries via IsRetryable's fail-safe
+		// default for unknown errors.
 		It("UT-AU-2844-037: should be retryable for 404 Not Found (route-level, never quarantined)", func() {
 			err := audit.NewHTTPError(404, "Not Found")
 

@@ -67,11 +67,11 @@ func (e *HTTPError) Error() string {
 //   - 404 Not Found: ROUTE-LEVEL, not event-level (CodeRabbit #2851,
 //     comment 4932130471) — the batch endpoint is temporarily unavailable
 //     (service discovery lag, route not yet registered, pod restarting);
-//     like 5xx, a later retry can succeed once the route exists. Covers
-//     BOTH typed and untyped 404s: ogenx.ToError funnels every non-2xx
-//     into HTTPError (pkg/ogenx/error.go), so an HTML 404 from a
-//     misconfigured gateway also lands here. Quarantining valid events on
-//     a route-level 404 would irrevocably lose them.
+//     like 5xx, a later retry can succeed once the route exists. Any 404
+//     that decodes to a typed/problem response lands here; one that fails
+//     to decode (e.g. a misconfigured gateway's HTML 404) still retries
+//     via IsRetryable's fail-safe default for unknown errors. Quarantining
+//     valid events on a route-level 404 would irrevocably lose them.
 //   - 5xx server errors: transient infrastructure failures
 //
 // Other 4xx errors (400, 409, 422) are NOT retryable — they indicate invalid
