@@ -355,24 +355,30 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"Close discloses the FULL loss count, not just what retention still holds")
 		})
 
-		// UT-AU-2844-024 (round-4 review finding 1): Flush is a
-		// write-VERIFICATION contract (AC3: EM/WFE rely on nil == durably
-		// written). Events quarantined during the flush are accepted loss and
-		// MUST be disclosed as an error — never certified as verified
-		// (BR-AUDIT-005, FedRAMP AU-9).
+		// UT-AU-2844-024 (round-4 review finding 1; CodeRabbit #2851
+		// 4923531843): Flush is a write-VERIFICATION contract (AC3: EM/WFE
+		// rely on nil == durably written). Events quarantined during the
+		// flush are accepted loss and MUST be disclosed as an error — never
+		// certified as verified (BR-AUDIT-005, FedRAMP AU-9).
+		//
+		// DETERMINISTIC ATTRIBUTION (the writer gate CodeRabbit asked for):
+		// the writer parks inside the EXPLICIT flush's StoreBatch before any
+		// assertion runs — Eventually(entered) proves the explicit Flush owns
+		// the single-threaded writer, so a tick (60s away) provably cannot
+		// race the rejection attribution. releaseWriter() is one-shot, so the
+		// 400-everything bisection's subsequent probes pass freely.
 		It("UT-AU-2844-024: discloses quarantined events in the Flush result instead of reporting success", func() {
-			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
-			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			gated := newGatedDSClient()
+			gated.inner.(*MockDataStorageClient).SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+
+			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction — if a mid-spec assertion fails, the
-			// writer still gets an exit path. Close is idempotent (a no-op after
-			// the body's own Close); a REAL close here must disclose the
-			// quarantined accepted-loss, so we assert on any non-nil result.
+			// immediately after construction — unblock (LIFO) before Close so
+			// a failed mid-spec assertion can never park Close on the gate.
 			DeferCleanup(func() {
-				if closeErr := store.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
-				}
+				gated.unblock()
+				_ = store.Close()
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -381,7 +387,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
 
-			flushErr := store.Flush(ctx)
+			// The explicit Flush is the ONLY trigger (BatchSize 10 > 3 events,
+			// tick 60s away). It parks the writer inside StoreBatch.
+			flushDone := make(chan error, 1)
+			go func() { flushDone <- store.Flush(ctx) }()
+
+			// ATTRIBUTION PROOF: the writer is inside the EXPLICIT flush's
+			// write — a tick cannot interleave (single-threaded writer).
+			Eventually(gated.entered, "5s").Should(Receive(),
+				"the explicit Flush must provably own the writer (CodeRabbit 4923531843: controllable writer)")
+
+			gated.releaseWriter()
+
+			var flushErr error
+			Eventually(flushDone, "5s").Should(Receive(&flushErr))
 			Expect(flushErr).To(HaveOccurred(),
 				"AC3: a flush that quarantined events must not report a verified write")
 			Expect(flushErr.Error()).To(ContainSubstring("3 events quarantined during flush"))
@@ -389,7 +408,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the disclosure must be programmatically distinguishable from a retryable write failure")
 			Expect(flushErr.Error()).ToNot(ContainSubstring("flush failed"),
 				"the surviving writes are durable; the disclosure must not be mislabeled as a write failure")
-			Expect(mockClient.TotalEventsWritten()).To(Equal(0))
+			Expect(gated.inner.(*MockDataStorageClient).TotalEventsWritten()).To(Equal(0))
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
 
 			closeErr := store.Close()
@@ -397,29 +416,35 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 		})
 
-		// UT-AU-2844-026 (round-6 review finding 4): a flush with BOTH a
-		// quarantine and a retryable write failure must surface both facts in
-		// one error: errors.Is reaches the ErrQuarantinedDuringFlush sentinel
-		// AND the underlying write failure, and the retained (non-quarantined)
-		// events are rewritten after recovery — the disclosure never masks the
-		// failure nor vice versa.
+		// UT-AU-2844-026 (round-6 review finding 4; CodeRabbit #2851
+		// 4923531843): a flush with BOTH a quarantine and a retryable write
+		// failure must surface both facts in one error: errors.Is reaches the
+		// ErrQuarantinedDuringFlush sentinel AND the underlying write failure,
+		// and the retained (non-quarantined) events are rewritten after
+		// recovery — the disclosure never masks the failure nor vice versa.
+		//
+		// DETERMINISTIC ATTRIBUTION (plan-review round 3, finding 4): the
+		// gate is REQUIRED here too — if a tick processed the batch first,
+		// the explicit Flush would see quarantineDelta=0 and return a plain
+		// retryable error without the sentinel. Same gated structure as
+		// UT-024: Eventually(entered) proves the explicit Flush owns the
+		// writer; releaseWriter() is one-shot so bisection's 2N-1 probes pass
+		// freely (finding 5: never a per-attempt gate).
 		It("UT-AU-2844-026: mixed flush surfaces both the write failure and the quarantine disclosure", func() {
 			poison := createTestEvent()
 			poison.CorrelationID = "mixed-poison"
-			client := &poisonAndOutageClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
-			client.outage.Store(true)
+			outageClient := &poisonAndOutageClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
+			outageClient.outage.Store(true)
+			gated := newGatedClient(outageClient)
 
-			store, err := audit.NewBufferedStore(client, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction — if a mid-spec assertion fails, the
-			// writer still gets an exit path. Close is idempotent (a no-op after
-			// the body's own Close); a REAL close here must disclose the
-			// quarantined accepted-loss, so we assert on any non-nil result.
+			// immediately after construction — unblock (LIFO) before Close so
+			// a failed mid-spec assertion can never park Close on the gate.
 			DeferCleanup(func() {
-				if closeErr := store.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
-				}
+				gated.unblock()
+				_ = store.Close()
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -428,7 +453,21 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			good := createTestEvent()
 			Expect(store.StoreAudit(ctx, good)).To(Succeed())
 
-			flushErr := store.Flush(ctx)
+			// The explicit Flush parks the writer inside the FIRST StoreBatch
+			// ([poison, good] -> 400 on the poison). Bisection probes after
+			// releaseWriter() pass freely.
+			flushDone := make(chan error, 1)
+			go func() { flushDone <- store.Flush(ctx) }()
+
+			// ATTRIBUTION PROOF: the writer is inside the EXPLICIT flush's
+			// write — a tick cannot interleave.
+			Eventually(gated.entered, "5s").Should(Receive(),
+				"the explicit Flush must provably own the writer (CodeRabbit 4923531843: controllable writer)")
+
+			gated.releaseWriter()
+
+			var flushErr error
+			Eventually(flushDone, "5s").Should(Receive(&flushErr))
 			Expect(flushErr).To(HaveOccurred())
 			Expect(errors.Is(flushErr, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
 				"the quarantine half of the mixed outcome must stay reachable via errors.Is")
@@ -440,9 +479,9 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the poison event was isolated by bisection despite the concurrent outage")
 
 			// Recovery: the outage clears; the retained good event is written.
-			client.outage.Store(false)
+			outageClient.outage.Store(false)
 			Eventually(func() error { return store.Flush(ctx) }, "5s").Should(Succeed())
-			Eventually(func() int { return client.inner.TotalEventsWritten() }, "5s").Should(Equal(1),
+			Eventually(func() int { return outageClient.inner.TotalEventsWritten() }, "5s").Should(Equal(1),
 				"the retained non-poison event must be written after recovery — zero permanent loss")
 
 			Expect(store.Close()).To(HaveOccurred(), "Close still discloses the quarantined loss")
@@ -781,8 +820,13 @@ func (c *rejectIfPoisonClient) StoreBatch(ctx context.Context, events []*ogencli
 // no sleep-based timing dependence. Specs register unblock via DeferCleanup
 // AFTER the store-closing cleanup (LIFO: unblock runs before Close) so a
 // failed mid-spec assertion can never park Close on a gated writer.
+//
+// The inner client is the DataStorageClient interface so specs can gate any
+// mock (CodeRabbit #2851, comment 4923531843: the gate makes the explicit
+// Flush provably own the writer — releaseWriter() is ONE-SHOT, so bisection's
+// subsequent probe attempts pass freely and can never deadlock on the gate).
 type gatedDSClient struct {
-	inner    *MockDataStorageClient
+	inner    audit.DataStorageClient
 	entered  chan struct{}
 	release  chan struct{}
 	done     chan struct{}
@@ -793,6 +837,17 @@ type gatedDSClient struct {
 func newGatedDSClient() *gatedDSClient {
 	return &gatedDSClient{
 		inner:   NewMockDataStorageClient(),
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+}
+
+// newGatedClient wraps ANY DataStorageClient mock (e.g. poisonAndOutageClient)
+// in the deterministic writer gate.
+func newGatedClient(inner audit.DataStorageClient) *gatedDSClient {
+	return &gatedDSClient{
+		inner:   inner,
 		entered: make(chan struct{}, 1),
 		release: make(chan struct{}),
 		done:    make(chan struct{}),
