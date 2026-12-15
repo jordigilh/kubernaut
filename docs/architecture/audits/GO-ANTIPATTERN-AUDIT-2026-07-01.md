@@ -256,7 +256,7 @@ Added `internal/controller/remediationorchestrator/audit_coverage_gaps_test.go` 
 | AE-COV-002 | `emitEACreatedAudit` | RCA-detected GitOps target → `isGitopsManaged=true`, `GitopsSyncDelay`/`HashComputeDelay` populated (BR-RO-103.2) |
 | AE-COV-003 | `emitVerificationCompletedAudit` | EA terminal → correct `EaName`/`DurationMs` extracted from RR status |
 | AE-COV-004 | `emitVerificationTimedOutAudit` + `emitCompletionAudit` | expired `VerificationDeadline` → both events fire, `CrdOutcome=VerificationTimedOut` |
-| AE-COV-005 | `emitCompletionAudit` | inherited completion → `CrdOutcome=InheritedCompleted` |
+| AE-COV-005 | `emitCompletionAudit` | inherited completion → `CrdOutcome=InheritedCompleted` (superseded by #2849: now carries the CRD-committed `Remediated`) |
 | AE-COV-006 | `emitCompletionAudit` | dry-run completion (#712/#736) → `CrdOutcome=DryRun` |
 
 **Result**: `emitEACreatedAudit` 15.8%→73.7%, `emitVerificationCompletedAudit` 23.1%→76.9%, `emitVerificationTimedOutAudit` 23.1%→76.9%, `emitCompletionAudit` 36.4%→72.7%; package coverage 73.6%→75.1%. All 6 new specs pass, full package suite (376 specs) green, `go build ./...` and `golangci-lint run` (repo config) both clean. Remaining uncovered lines are the `BuildXxxEvent`/`StoreAudit` error-logging branches (require a failing audit-manager/store double; lower value, deferred).

@@ -310,7 +310,7 @@ The `WorkflowExecutionHandler.HandleStatus` detects this reason and, instead of 
 
 On subsequent reconciles, `handleExecutingPhase` short-circuits when `DeduplicatedByWE` is set:
 - Fetches the original WFE by name
-- If **Completed** → `transitionToInheritedCompleted` (Outcome=`InheritedCompleted`, skips Verifying)
+- If **Completed** → `transitionToInheritedCompleted` (CRD Outcome=`Remediated`, skips Verifying)
 - If **Failed** → `transitionToInheritedFailed` (FailurePhase=`Deduplicated`)
 - If **Deleted** → `transitionToInheritedFailed` (dangling reference)
 - If **Running** → requeue after 10s
@@ -327,14 +327,14 @@ Inherited transitions emit `InheritedCompleted` (Normal) or `InheritedFailed` (W
 
 All inherited terminal transitions emit DataStorage audit events for SOC 2 compliance:
 
-- **`transitionToInheritedCompleted`** → `orchestrator.lifecycle.completed` with `outcome="InheritedCompleted"` and duration from `rr.Status.StartTime`. Emitted only when the phase actually changed (idempotency guard: `oldPhase != Completed`).
+- **`transitionToInheritedCompleted`** → `orchestrator.lifecycle.completed` with `crd_outcome="Remediated"` (the CRD-committed value, #2849) and duration from `rr.Status.StartTime`. Emitted only when the phase actually changed (idempotency guard: `oldPhase != Completed`).
 - **`transitionToInheritedFailed`** → `orchestrator.lifecycle.failed` with `failurePhase=Deduplicated` and the propagated `failureErr` (contains original WFE name for traceability). Emitted only when the phase actually changed (idempotency guard: `oldPhase != Failed`).
 
 Both audit events use `rr.Name` as the correlation ID per DD-AUDIT-CORRELATION-002.
 
 ### Completion Notifications (BR-ORCH-045)
 
-`transitionToInheritedCompleted` calls `ensureNotificationsCreated(ctx, rr)` after setting `Outcome="InheritedCompleted"`. This creates:
+`transitionToInheritedCompleted` calls `ensureNotificationsCreated(ctx, rr)` after setting `Outcome="Remediated"`. This creates:
 - A **completion `NotificationRequest`** with the inherited outcome in its body/metadata
 - A **bulk-duplicate `NotificationRequest`** if applicable (same idempotent, deterministic-name pattern as standard completions)
 
@@ -360,7 +360,7 @@ When `recheckDuplicateBlock` detected that the original RR reached a terminal ph
 
 `recheckDuplicateBlock` now inherits the original RR's outcome directly:
 
-- **Original Completed** → `transitionToInheritedCompleted(ctx, rr, rr.Status.DuplicateOf, "RemediationRequest")` — sets `Outcome="InheritedCompleted"`, `CompletedAt`
+- **Original Completed** → `transitionToInheritedCompleted(ctx, rr, rr.Status.DuplicateOf, "RemediationRequest")` — sets `Outcome="Remediated"`, `CompletedAt`
 - **Original Failed/TimedOut/Cancelled/Skipped** → `transitionToInheritedFailed(ctx, rr, err, rr.Status.DuplicateOf, "RemediationRequest")` — sets `FailurePhase=Deduplicated`, `FailureReason` with original RR name
 - **Original Deleted** → `transitionToInheritedFailed` (dangling reference)
 - **Original Still Active** → requeue after `config.RequeueResourceBusy`
