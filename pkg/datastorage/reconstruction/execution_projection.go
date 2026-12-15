@@ -38,6 +38,7 @@ import (
 	"time"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/effectiveness"
 	eaphase "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/phase"
 	wfephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 )
@@ -106,6 +107,16 @@ const (
 	missingDimHash          = "hash"
 	missingDimRRApplication = "rr_application"
 	missingDimSignal        = "signal"
+
+	// missingDimEffectiveness (#2842): the row-qualified effectiveness
+	// score. The marker fires when no EM evidence exists (certain/uncertain
+	// reason pair) or when the recorded evidence is unattributable
+	// (withheld wording, never an absence claim — AU-3).
+	missingDimEffectiveness          = "effectiveness"
+	reasonNoEffectiveness            = "no effectiveness audit event recorded"
+	reasonNoEffectivenessUncertain   = "no decodable effectiveness audit event read for this window/page"
+	reasonScoreWithheldLegacy        = "the effectiveness score is withheld: part of the component evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded"
+	reasonScoreWithheldAmbiguous     = "the effectiveness score is withheld: part of the component evidence derives from an event whose recorded provenance matches more than one execution in this chain — another execution's evidence cannot be excluded"
 
 	reasonNoWFEStarted          = "no workflowexecution.execution.started event recorded"
 	reasonNoWFEStartedUncertain = "no decodable workflowexecution.execution.started event read for this window/page"
@@ -922,6 +933,15 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// dropped by the retrieval cap: generic "no event recorded" reasons must
 	// be qualified so they never assert a false absence (AU-3, #2833 R2).
 	existenceUncertain := len(chain.Skipped) > 0 || chain.Truncated
+	// #2842 CodeRabbit F1/N1/r4: WFE-only identity uncertainty — skipped
+	// WFE-family events (unread execution identity), DECODED unnamed WFE
+	// events (identity read but unattributable to any group), a truncated
+	// retrieval, or WINDOW-EXCLUDED identity evidence (a WFE sibling
+	// outside the served bounds) defeat the single-group "identity by
+	// exhaustion" attribution of unqualified/partially-qualified legacy
+	// evidence, so the row-qualified effectiveness score must be withheld
+	// for it.
+	wfeIdentityUncertain := chainIdentityUnproven(chain)
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 
@@ -969,11 +989,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		lifecycle, eaContradiction := buildLifecycleEvidence(
 			wrapUnassociatedLifecycleEvents(ordered), eaWithheld)
 		row := buildMarkerOnlyRow(correlationID, rowBuildContext{
-			lifecycle:          lifecycle,
-			observedAt:         observedAt,
-			existenceUncertain: existenceUncertain,
-			eaContradiction:    eaContradiction,
-			eaWithheld:         eaWithheld,
+			lifecycle:            lifecycle,
+			observedAt:           observedAt,
+			existenceUncertain:   existenceUncertain,
+			eaContradiction:      eaContradiction,
+			eaWithheld:           eaWithheld,
+			wfeIdentityUncertain: wfeIdentityUncertain,
 		})
 		applySelectionIdentity(&row, identityEvents)
 		// C7 round 3 (#4914389299): finalize the absent-by-design markers
@@ -1004,11 +1025,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		lifecycle, eaContradiction := buildLifecycleEvidence(
 			lifecycleEventsForGroup(ordered, lifecycleIdx, groupAssociations, group), false)
 		row := buildExecutionRow(correlationID, group, identityEvents, rowBuildContext{
-			lifecycle:          lifecycle,
-			observedAt:         observedAt,
-			existenceUncertain: existenceUncertain,
-			eaContradiction:    eaContradiction,
-			multiGroup:         multiGroup,
+			lifecycle:            lifecycle,
+			observedAt:           observedAt,
+			existenceUncertain:   existenceUncertain,
+			eaContradiction:      eaContradiction,
+			multiGroup:           multiGroup,
+			wfeIdentityUncertain: wfeIdentityUncertain,
 		})
 		applyUndecodableMarkers(&row, chain)
 		keyed = append(keyed, rowWithKey{row: row, key: group.key, at: group.firstEventAt})
@@ -1182,6 +1204,15 @@ type lifeEvidence struct {
 	// one execution group in the chain (I1, #4906316296) — e.g. a
 	// namespace-only event on a shared-namespace fleet chain.
 	ambiguousTainted bool
+	// partiallyQualifiedTainted (#2842 CodeRabbit r3) reports that at
+	// least one SCORE-RELEVANT contribution (EM component pair or
+	// assessment completion reason) came from a partially-qualified event
+	// (exactly one of cluster/namespace empty): the event wildcards that
+	// axis in executionKey.matches, so under identity uncertainty the
+	// score's attribution is unprovable. Set ONLY by
+	// markPartialScoreContribution — hash/scheduled/transition/RO
+	// contributions never feed the score and never set it.
+	partiallyQualifiedTainted bool
 	// eaWithheldAmbiguous reports that an EA phase transition in this
 	// evidence set was skipped because its provenance is ambiguous (K3,
 	// #4906841714): the event was READ, but its EA state is withheld
@@ -1277,12 +1308,18 @@ func buildLifecycleEvidence(events []lifecycleEvidenceEvent, skipEAPhaseTransiti
 	for _, associated := range events {
 		event := associated.event
 		legacy := event.ClusterID == "" && event.Namespace == ""
+		// partial (#2842 CodeRabbit r3): exactly one provenance axis empty —
+		// the event wildcards that axis in executionKey.matches. Real
+		// producer shape: EM events carry cluster_id only when
+		// ea.Spec.ClusterID != "" (manager.go:527-531), so namespace-only
+		// provenance is routine on hub-local deployments.
+		partial := (event.ClusterID == "") != (event.Namespace == "")
 		ambiguous := associated.ambiguous
 		switch {
 		case event.RO != nil:
 			applyROEvent(ev, event.RO, event.EventType, legacy, ambiguous)
 		case event.EM != nil:
-			if contradiction := applyEMEvent(ev, event.EM, event.EventType, legacy, ambiguous, skipEAPhaseTransitions); contradiction != "" {
+			if contradiction := applyEMEvent(ev, event.EM, event.EventType, legacy, partial, ambiguous, skipEAPhaseTransitions); contradiction != "" {
 				return ev, contradiction
 			}
 		}
@@ -1432,7 +1469,7 @@ func checkEAContinuity(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAu
 	return ""
 }
 
-func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy, ambiguous bool, skipEAPhaseTransitions bool) string {
+func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPayload, eventType string, legacy, partial, ambiguous bool, skipEAPhaseTransitions bool) string {
 	// M17 (C7): any folded EM event makes the generic "no effectiveness
 	// audit event recorded" reason false for every EM-derived dimension.
 	ev.emSeen = true
@@ -1467,6 +1504,11 @@ func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPa
 		// phase_gap staleness marker on each row, and leaves the
 		// unattributable contribution undisclosed (no verification_provenance).
 		markProvenanceContribution(ev, legacy, ambiguous, true)
+		// #2842 CodeRabbit r3: the completion reason feeds the score's
+		// assessment_status — a partially-qualified contribution here makes
+		// the score's attribution unprovable under identity uncertainty.
+		// Keep in sync with the score inputs (attachEffectivenessScore).
+		markPartialScoreContribution(ev, partial)
 	case evtEMAssessmentScheduled:
 		if p.ValidityDeadline.IsSet() {
 			ev.ea.validityUntil = p.ValidityDeadline.Value
@@ -1484,8 +1526,30 @@ func applyEMEvent(ev *lifeEvidence, p *ogenclient.EffectivenessAssessmentAuditPa
 		// entry, so it always contributes.
 		foldComponentEvent(ev, p, eventType)
 		markProvenanceContribution(ev, legacy, ambiguous, true)
+		// #2842 CodeRabbit r3: component pairs are the score's primary
+		// input — a partially-qualified contribution here makes the score's
+		// attribution unprovable under identity uncertainty. Keep in sync
+		// with the score inputs (attachEffectivenessScore); a future EM
+		// event type that feeds the score must register here too.
+		markPartialScoreContribution(ev, partial)
 	}
 	return ""
+}
+
+// markPartialScoreContribution taints the evidence set when a SCORE-RELEVANT
+// contribution (EM component pairs, assessment completion reason — the two
+// inputs of attachEffectivenessScore) came from a partially-qualified event
+// (exactly one provenance axis empty): the event wildcards that axis in
+// executionKey.matches, so under identity uncertainty (an unnamed/skipped
+// WFE sibling or truncation) the observation cannot be proven to belong to
+// the attributed execution (#2842 CodeRabbit r3). Fully-qualified events
+// never set it (exact-provenance attribution holds regardless of siblings);
+// hash/scheduled/transition/RO contributions never set it (they do not feed
+// the score).
+func markPartialScoreContribution(ev *lifeEvidence, partial bool) {
+	if partial {
+		ev.partiallyQualifiedTainted = true
+	}
 }
 
 // foldEAPhaseTransition folds one qualified EA transition (the
@@ -1538,7 +1602,15 @@ func applyAssessmentCompleted(ev *lifeEvidence, p *ogenclient.EffectivenessAsses
 	// optional CompletedAt timestamp was recorded (round 5, #4916597854).
 	ev.ea.completionEventSeen = true
 	if p.Reason.IsSet() {
-		ev.ea.completionRsn = p.Reason.Value
+		// DD-EM-002 v1.1 (mirrors the live route's
+		// applyAssessmentCompletedEvent discipline): SpecDrift is terminal
+		// and takes priority over all later reasons — an EA re-assessment
+		// completing "Full" after a SpecDrift completion must not
+		// overwrite it, or the derived effectiveness score would report
+		// component-weighted data the CRD already declared unreliable.
+		if !effectiveness.IsSpecDrift(ev.ea.completionRsn) {
+			ev.ea.completionRsn = p.Reason.Value
+		}
 	}
 	if p.CompletedAt.IsSet() {
 		ev.ea.completionAt = p.CompletedAt.Value
@@ -1739,7 +1811,20 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 		// gap-marker interplay — I2).
 		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
 	}
-	attachLifecycleEvidence(&row, lifecycle, missing, "", eaWithholdReason(eaWithheld), existenceUncertain)
+	// #2842 CodeRabbit F1 (plan-review round-1 finding 1): the marker-row
+	// path gets the SAME score-withhold rule as group rows — with no
+	// decodable WFE identity at all, unqualified legacy evidence is even
+	// LESS attributable than in the single-group case, and skipped,
+	// decoded-unnamed or truncated WFE evidence means an unseen execution
+	// may own it.
+	// Precedence note: attachEffectivenessScore checks reasons.score BEFORE
+	// reasons.ea, so a multi-identity marker row that is also
+	// legacy-tainted-and-uncertain reports the unread-evidence reason; both
+	// withhold, so only the wording differs from the I2-only case.
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{
+		ea:    eaWithholdReason(eaWithheld),
+		score: scoreTaintReason(lifecycle, false, ctx.wfeIdentityUncertain),
+	}, existenceUncertain)
 	return row
 }
 
@@ -1760,6 +1845,18 @@ type rowBuildContext struct {
 	// event be unattributable across same-name executions, so only then
 	// does its taint mark the row (review R1 on D6, #4905414516).
 	multiGroup bool
+	// wfeIdentityUncertain (#2842 CodeRabbit F1/N1/r4) reports that this chain's
+	// WFE identity evidence is NOT uniquely known: it skipped an
+	// undecodable WFE-family event (another execution's identity may be
+	// unread), carries a DECODED WFE event whose recorded identity had no
+	// name (read but unattributable to any group), the retrieval hit its
+	// cap (older events unread), or the WINDOW excluded identity evidence
+	// (a WFE sibling outside the served bounds). It is
+	// DELIBERATELY narrower than existenceUncertain (which folds in RO/EM
+	// skips too): only WFE evidence carries execution identity, so only
+	// WFE-side uncertainty defeats the single-group "identity by
+	// exhaustion" attribution of unqualified legacy evidence.
+	wfeIdentityUncertain bool
 }
 
 // eaWithholdReason picks the I2 multi-identity withhold reason for the
@@ -1859,7 +1956,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 
 	applyTerminalEvidence(&row, groupEvents, missing, existenceUncertain)
 	applyProvenanceTaintMarker(missing, lifecycle, multiGroup)
-	attachLifecycleEvidence(&row, lifecycle, missing, "", "", existenceUncertain)
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{score: scoreTaintReason(lifecycle, multiGroup, ctx.wfeIdentityUncertain)}, existenceUncertain)
 	appendAbsentByDesign(&row)
 	return row
 }
@@ -1892,6 +1989,16 @@ func deriveExecutionIdentity(row *ogenclient.ExecutionHistoryProjection, events 
 // (wildcard narrow case) or an event matching more than one group in the
 // chain. Only multi-group chains can be tainted (single-group gate
 // unchanged — UT-001's world).
+//
+// GATE DIVERGENCE (#2842 CodeRabbit F1/N1/r3): the effectiveness SCORE
+// withhold (scoreTaintReason) additionally fires on partially-qualified
+// score-relevant contributions (partiallyQualifiedTainted) and on
+// single-group chains whose WFE identity uniqueness is unproven (skipped
+// or unnamed WFE events, truncation); this MARKER stays multiGroup-only
+// with the legacy/ambiguous predicates because it describes the
+// ATTRIBUTION of dimensions already published on the row, while the score
+// is a derived single number whose wildcard contributions have no
+// attribution at all when the one-group world itself is unproven.
 func applyProvenanceTaintMarker(missing *[]ogenclient.ExecutionHistoryMissingField, lifecycle *lifeEvidence, multiGroup bool) {
 	if !multiGroup || (!lifecycle.legacyTainted && !lifecycle.ambiguousTainted) {
 		return
@@ -1920,7 +2027,7 @@ func failRowClosed(row *ogenclient.ExecutionHistoryProjection, contradiction str
 	missing := &row.MissingFields
 	addMissing(missing, missingDimPhaseTraj, contradiction)
 	addMissing(missing, missingDimFailure, contradiction)
-	attachLifecycleEvidence(row, lifecycle, missing, contradiction, "", existenceUncertain)
+	attachLifecycleEvidence(row, lifecycle, missing, withholdReasons{row: contradiction}, existenceUncertain)
 	// C7 round 3 (#4914389299): appendAbsentByDesign is NOT called here —
 	// the CALLERS finalize the absent-by-design markers after their identity
 	// enrichment (applySelectionIdentity), so a recorded action_type can
@@ -2205,26 +2312,52 @@ func buildFailure(p *ogenclient.WorkflowExecutionAuditPayload) ogenclient.Execut
 	return failure
 }
 
+// withholdReasons bundles the row-level evidence-withhold inputs of
+// attachLifecycleEvidence (#2842: the score-withhold taint joined the two
+// pre-existing reasons, and the anti-pattern parameter budget applies).
+type withholdReasons struct {
+	// row is the contradictory-row reason: every dimension is withheld.
+	row string
+	// ea is the I2 multi-identity marker-row reason: EA-derived dimensions
+	// are withheld, the RO application evidence still attaches.
+	ea string
+	// score is the #2842 multi-group provenance-taint reason: the
+	// row-qualified effectiveness score alone is withheld.
+	score string
+}
+
+// chainIdentityUnproven reports whether the chain's WFE identity evidence
+// is NOT uniquely known — the score-attribution gate's uncertainty input
+// (#2842 CodeRabbit F1/N1/r4; extracted per the complexity budget):
+// skipped WFE events, decoded-unnamed WFE events, a truncated retrieval,
+// or window-excluded identity evidence each defeat attribution by
+// exhaustion.
+func chainIdentityUnproven(chain ExecutionChain) bool {
+	return chain.HasUndecodableWFEEvents() || chain.HasUnnamedWFEEvents() || chain.Truncated || chain.WindowIncomplete
+}
+
 // attachLifecycleEvidence merges the correlation-level verification evidence
 // into the row, turning each absent dimension into an explicit missing_fields
-// marker. When withholdReason is non-empty (contradictory row), the evidence
-// is withheld and every dimension is marked with that reason. When
-// eaWithholdReason is non-empty (I2 multi-identity marker row), only the
-// EA-derived dimensions are withheld with that reason — the RO application
-// evidence still attaches.
-func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason, eaWithholdReason string, existenceUncertain bool) {
+// marker. When reasons.row is non-empty (contradictory row), the evidence
+// is withheld and every dimension is marked with that reason. When reasons.ea
+// is non-empty (I2 multi-identity marker row), only the EA-derived dimensions
+// are withheld with that reason — the RO application evidence still attaches.
+// reasons.score (#2842) withholds the row-qualified effectiveness score alone
+// (multi-group provenance taint).
+func attachLifecycleEvidence(row *ogenclient.ExecutionHistoryProjection, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, reasons withholdReasons, existenceUncertain bool) {
 	verification := ogenclient.ExecutionHistoryVerification{}
 	anySet := false
-	eaReason := withholdReason
+	eaReason := reasons.row
 	if eaReason == "" {
-		eaReason = eaWithholdReason
+		eaReason = reasons.ea
 	}
 
 	anySet = attachEAEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 	anySet = attachComponentEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
 	anySet = attachHashEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
-	anySet = attachRREvidence(&verification, ev, missing, withholdReason, existenceUncertain) || anySet
+	anySet = attachRREvidence(&verification, ev, missing, reasons.row, existenceUncertain) || anySet
 	anySet = attachSignalEvidence(&verification, ev, missing, eaReason, existenceUncertain) || anySet
+	anySet = attachEffectivenessScore(&verification, ev, missing, reasons, existenceUncertain, row.ObservedAt) || anySet
 
 	if anySet {
 		row.Verification = ogenclient.NewOptExecutionHistoryVerification(verification)
@@ -2451,6 +2584,139 @@ func attachSignalEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEv
 	}, missing, missingDimSignal, emMissingPair(ev.emSeen,
 		"effectiveness audit events were recorded but none carries signal evidence",
 		"no decodable effectiveness audit event read for this window/page carries signal evidence"), existenceUncertain)
+}
+
+// attachEffectivenessScore derives the row-qualified DD-017 v2.1
+// effectiveness score (#2842): the weighted score over exactly this row's
+// provenance-qualified component evidence — never a correlation aggregate.
+// Precedence: a contradictory row withholds everything (withholdReason);
+// the multi-group provenance taint (scoreWithholdReason) and the I2
+// multi-identity withhold (eaWithholdReason) withhold the score alone with
+// their reasons. Untainted EM evidence attaches the block; no EM evidence
+// at all marks the dimension with the certain/uncertain reason pair (AU-3).
+//
+// DECISION RECORD (#2842, adjudicated at plan approval): the
+// cluster-qualified score query is implemented INSIDE the execution-history
+// projection (this mapper) rather than as a clusterId param on the existing
+// GET /api/v1/effectiveness/{correlation_id} route (the alternative the
+// issue's review note (a) offered). The mapper-side shape is strictly
+// stronger: it derives the score from exactly the events read for this row
+// (eliminating the F3+F4 window-mismatch objection, not just the
+// cross-cluster one), it inherits this mapper's provenance-association and
+// taint discipline (legacy unqualified / multi-match ambiguity withheld
+// with honest reasons), it serves LIST and detail rows without N+1
+// per-correlation calls, and the DD-017 v2.1 formula is shared with the
+// existing route through pkg/datastorage/effectiveness so the two read
+// shapes can never drift apart.
+func attachEffectivenessScore(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, reasons withholdReasons, existenceUncertain bool, observedAt time.Time) bool {
+	switch {
+	case reasons.row != "":
+		addMissing(missing, missingDimEffectiveness, reasons.row)
+		return false
+	case reasons.score != "":
+		addMissing(missing, missingDimEffectiveness, reasons.score)
+		return false
+	case reasons.ea != "":
+		addMissing(missing, missingDimEffectiveness, reasons.ea)
+		return false
+	case ev.emSeen:
+		score, status := effectiveness.Score(ev.ea.completionRsn,
+			componentObservation(ev.components, "health"),
+			componentObservation(ev.components, "alert"),
+			componentObservation(ev.components, "metrics"))
+		block := ogenclient.ExecutionHistoryEffectiveness{
+			AssessmentStatus: status,
+			ComputedAt:       observedAt,
+		}
+		if score != nil {
+			block.Score = ogenclient.NewOptNilFloat64(*score)
+		}
+		v.Effectiveness = ogenclient.NewOptExecutionHistoryEffectiveness(block)
+		return true
+	default:
+		// Completeness invariant (#2842 review round 1, finding 3, restated
+		// r4): for modes that read the chain COMPLETELY (correlation,
+		// execution-name keyed), this marker only fires when NO EM event
+		// was folded — such a row was already partial pre-#2842 (every
+		// EM-derived recordable dimension carries its own "no effectiveness
+		// audit event recorded" marker from the same fold). A WINDOWED
+		// row's completeness is conditional on its retrieval window:
+		// WindowIncomplete reflects ACTUAL unread identity evidence, so a
+		// row it flips complete→partial was never honestly complete — the
+		// window merely made it look so (CodeRabbit r4).
+		addMissing(missing, missingDimEffectiveness,
+			reasonPair{certain: reasonNoEffectiveness, uncertain: reasonNoEffectivenessUncertain}.qualified(existenceUncertain))
+		return false
+	}
+}
+
+// componentObservation extracts one component's recorded assessed/score
+// pair from the folded evidence, in the shared scoring kernel's input
+// shape (an unset Opt means not recorded — never a fabricated zero).
+func componentObservation(components map[string]ogenclient.ExecutionHistoryComponentAssessment, component string) effectiveness.ComponentObservation {
+	ca, ok := components[component]
+	if !ok || !ca.Assessed.IsSet() || !ca.Assessed.Value {
+		return effectiveness.ComponentObservation{}
+	}
+	observation := effectiveness.ComponentObservation{Assessed: true}
+	if ca.Score.Set && !ca.Score.Null {
+		score := ca.Score.Value
+		observation.Score = &score
+	}
+	return observation
+}
+
+// reasonScoreWithheldUnproven (#2842 CodeRabbit F1/N1/r3/r4) is the withhold
+// reason when a score-relevant contribution (component pair or completion
+// reason) came from an event without complete cluster/namespace provenance
+// (fully unqualified legacy, or partially qualified with one axis empty)
+// and identity uniqueness is UNPROVEN: skipped or unnamed WFE events,
+// window-excluded identity evidence, or a truncated retrieval mean another
+// execution's identity may be unread, so the wildcard contribution cannot
+// be attributed by exhaustion.
+const reasonScoreWithheldUnproven = "the effectiveness score is withheld: part of the component/completion evidence derives from an event without complete cluster/namespace provenance (fully unqualified, or missing the cluster or the namespace) and this execution's identity cannot be uniquely confirmed (WFE identity evidence was skipped, carried no recorded name, excluded by the retrieval window, or the retrieval was truncated) — another execution's evidence cannot be excluded"
+
+// scoreTaintReason returns the effectiveness-score withhold reason (#2842):
+//   - multi-group chains with any unattributable contribution withhold with
+//     their per-case reasons — fully-unqualified legacy and multi-match
+//     ambiguity from #2837's taint discipline; additionally, a partially
+//     qualified score-relevant contribution (one provenance axis empty)
+//     under identity uncertainty withholds with the unproven reason
+//     (CodeRabbit r3 F1: the exhaustion-defeat argument is lane-independent).
+//   - single-group chains publish the score when identity is UNIQUELY
+//     KNOWN (no skipped/unnamed WFE evidence, no truncation, no
+//     window-excluded identity evidence): the wildcard contribution
+//     attributes to the one execution by exhaustion.
+//   - single-group chains with a legacy OR partially-qualified
+//     score-relevant contribution AND unproven identity uniqueness
+//     (wfeIdentityUncertain: a skipped WFE event, a decoded-unnamed WFE
+//     event, window-excluded identity evidence, or a truncated retrieval)
+//     withhold too — the unread evidence may carry another execution of
+//     the same name (CodeRabbit #2842 F1/N1/r3/r4).
+//
+// NOTE the deliberate gate divergence from applyProvenanceTaintMarker: the
+// provenance MARKER stays multiGroup-only (matching the verification
+// dimensions' attribution discipline, review R1 on D6), while the SCORE —
+// a derived single number over the whole evidence set — additionally
+// requires proven identity uniqueness. ambiguousTainted still requires
+// multiGroup by construction (an event matching >1 group implies groups).
+func scoreTaintReason(lifecycle *lifeEvidence, multiGroup, wfeIdentityUncertain bool) string {
+	if multiGroup {
+		if lifecycle.legacyTainted {
+			return reasonScoreWithheldLegacy
+		}
+		if lifecycle.ambiguousTainted {
+			return reasonScoreWithheldAmbiguous
+		}
+		if lifecycle.partiallyQualifiedTainted && wfeIdentityUncertain {
+			return reasonScoreWithheldUnproven
+		}
+		return ""
+	}
+	if (lifecycle.legacyTainted || lifecycle.partiallyQualifiedTainted) && wfeIdentityUncertain {
+		return reasonScoreWithheldUnproven
+	}
+	return ""
 }
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest

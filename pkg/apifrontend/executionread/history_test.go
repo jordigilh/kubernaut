@@ -437,7 +437,7 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 	})
 
 	Describe("GetExecutionHistory", func() {
-		It("UT-AF-2833-011 [BR-AUDIT-005, CC7.2]: resolves the exact id by bounded scan and serves detail plus the verification dimensions on one reconstruction row", func() {
+		It("UT-AF-2833-011 [BR-AUDIT-005, CC7.2]: resolves the exact id via the keyed DS query and serves detail plus the verification dimensions on one reconstruction row", func() {
 			match := historyRowFixture("we-hist")
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
 				Rows:       []ds.ExecutionHistoryRow{historyRowFixture("we-other"), match},
@@ -464,6 +464,42 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.Execution.Failure.WasExecutionFailure).NotTo(BeNil())
 			Expect(detail.State).To(Equal(inventory.StatePartial), "a row with recordable missing dimensions degrades the exact read")
 			Expect(detail.Execution.Error).To(BeNil())
+		})
+
+		It("UT-AF-2842-005 [BR-AUDIT-005, CC7.2]: the exact read resolves via ONE keyed DS query — executionId on the wire, no windowed scan", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(detail.ExecutionID).To(Equal("we-hist"))
+			Expect(source.queries).To(HaveLen(1), "the keyed query resolves the id in one DS call — no bounded page scan")
+			Expect(source.queries[0].ExecutionID).To(Equal("we-hist"))
+			Expect(source.queries[0].Limit).To(Equal(ds.ExecutionHistoryMaxLimit))
+		})
+
+		It("UT-AF-2842-006 [BR-AUDIT-005, AC-4]: the qualified row address composes into the keyed DS query", func() {
+			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{
+				Rows:   []ds.ExecutionHistoryRow{historyRowFixture("we-hist")},
+				Window: historyWindowFixture(),
+			}}}
+			service, err := newHistoryService(source, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{
+				CorrelationID: "rr-we-hist",
+				ClusterID:     "cluster-a",
+				Namespace:     testNamespace,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(source.queries).To(HaveLen(1))
+			Expect(source.queries[0].ExecutionID).To(Equal("we-hist"))
+			Expect(source.queries[0].CorrelationID).To(Equal("rr-we-hist"))
+			Expect(source.queries[0].ClusterID).To(Equal("cluster-a"))
 		})
 
 		It("UT-AF-2833-012 [AC-6, ASVS V4.1]: the exact read authorizes the distinct history get capability", func() {
@@ -533,9 +569,16 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 			Expect(detail.Execution.Target).To(BeNil())
 		})
 
-		It("UT-AF-2833-017 [BR-AUDIT-005, CR-F3/F4]: the effectiveness dimension is NEVER attached on the unqualified seam — explicit marker, no DS score call", func() {
-			By("A wired effectiveness source is never consulted; the seam marker rides the detail and the row")
+		It("UT-AF-2842-007 [BR-AUDIT-005, #2842]: a row-qualified score attaches verbatim — no marker, no DS score call; withheld/absent scores keep their per-case markers", func() {
+			By("A DS row carrying verification.effectiveness attaches the score; the wired per-correlation source is never consulted")
+			score := 0.815
+			computedAt := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
 			row := historyRowFixture("we-hist")
+			row.Verification.Effectiveness = &ds.ExecutionHistoryEffectiveness{
+				Score:            &score,
+				AssessmentStatus: "Full",
+				ComputedAt:       computedAt,
+			}
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
 			effectiveness := &stubEffectivenessSource{report: &ds.CorrelationEffectiveness{AssessmentStatus: "Full"}}
 			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
@@ -543,47 +586,74 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console audit-reconstructed execution
 
 			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(effectiveness.calls).To(BeEmpty(), "the cluster-unqualified score seam is NEVER queried on a reconstruction (F3+F4)")
-			Expect(effectiveness.forwardedNamespaces).To(BeEmpty())
+			Expect(effectiveness.calls).To(BeEmpty(), "the per-correlation score route is never queried on a reconstruction — the row-qualified score rides the DS row")
 			Expect(detail.Execution.Verification).NotTo(BeNil())
-			Expect(detail.Execution.Verification.Effectiveness).To(BeNil(), "no score may be attached on the unqualified seam")
-			Expect(detail.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"),
-				"the structured dimension: reason marker")
+			Expect(detail.Execution.Verification.Effectiveness).NotTo(BeNil())
+			Expect(detail.Execution.Verification.Effectiveness.Score).To(Equal(&score))
+			Expect(detail.Execution.Verification.Effectiveness.AssessmentStatus).To(Equal("Full"))
+			Expect(detail.Execution.Verification.Effectiveness.ComputedAt).To(Equal(&computedAt))
+			Expect(detail.MissingFields).NotTo(ContainElement(ContainSubstring("effectiveness:")),
+				"an attached score never coexists with an effectiveness marker")
 
-			By("The row carries the marker even when the row has no recorded correlation/namespace (no scoping exists to lose)")
-			unscoped := historyRowFixture("we-hist")
-			unscoped.Namespace = ""
-			source2 := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{unscoped}, Window: historyWindowFixture()}}}
-			effectiveness2 := &stubEffectivenessSource{}
-			service2, err := newHistoryService(source2, effectiveness2, authorizer, auditor)
-			Expect(err).NotTo(HaveOccurred())
-			detail2, err := service2.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
-			Expect(err).NotTo(HaveOccurred())
-			Expect(effectiveness2.calls).To(BeEmpty())
-			Expect(detail2.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"))
-
-			By("Every reconstructed row carries the marker (the list projection too)")
+			By("The list projection attaches the row-qualified score too")
 			list, err := service.ListExecutionHistory(context.Background(), historyUser(), executionread.HistoryFilters{})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(list.Executions).To(HaveLen(1))
-			Expect(list.Executions[0].MissingFields).To(ContainElement(ContainSubstring("effectiveness: cluster-unqualified effectiveness seam")))
+			Expect(list.Executions[0].Verification.Effectiveness).NotTo(BeNil())
+			Expect(list.Executions[0].Verification.Effectiveness.Score).To(Equal(&score))
+			Expect(list.Executions[0].MissingFields).NotTo(ContainElement(ContainSubstring("effectiveness:")))
+
+			By("A row without the score and without a DS marker gets the AF defense-in-depth fallback marker")
+			bare := historyRowFixture("we-bare")
+			bareSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{bare}, Window: historyWindowFixture()}}}
+			bareService, err := newHistoryService(bareSource, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			bareDetail, err := bareService.GetExecutionHistory(context.Background(), historyUser(), "we-bare", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(bareDetail.Execution.Verification.Effectiveness).To(BeNil())
+			Expect(bareDetail.MissingFields).To(ContainElement("effectiveness: no cluster-qualified effectiveness score was reconstructed from the audit events present"))
+
+			By("A DS-side absence marker carries verbatim — never double-marked by the AF fallback")
+			marked := historyRowFixture("we-marked")
+			marked.MissingFields = append(marked.MissingFields, ds.ExecutionHistoryMissingDimension{
+				Dimension: "effectiveness",
+				Reason:    "the effectiveness score is withheld: part of the component evidence derives from a legacy event without recorded cluster/namespace provenance — another cluster's same-name execution cannot be excluded",
+			})
+			markedSource := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{marked}, Window: historyWindowFixture()}}}
+			markedService, err := newHistoryService(markedSource, nil, authorizer, auditor)
+			Expect(err).NotTo(HaveOccurred())
+			markedDetail, err := markedService.GetExecutionHistory(context.Background(), historyUser(), "we-marked", executionread.HistoryDetailScope{})
+			Expect(err).NotTo(HaveOccurred())
+			effectivenessMarkers := 0
+			for _, mf := range markedDetail.Execution.MissingFields {
+				if strings.HasPrefix(mf, "effectiveness:") {
+					effectivenessMarkers++
+					Expect(mf).To(ContainSubstring("withheld"), "the DS per-case reason carries verbatim")
+				}
+			}
+			for _, mf := range markedDetail.MissingFields {
+				if strings.HasPrefix(mf, "effectiveness:") {
+					effectivenessMarkers++
+				}
+			}
+			Expect(effectivenessMarkers).To(Equal(2), "exactly one row marker and one detail marker — the DS reason, never the AF fallback")
 		})
 
-		It("UT-AF-2833-018 [BR-AUDIT-005, CR-F3/F4]: no effectiveness call happens, so no DS failure can degrade the exact read — the marker applies uniformly", func() {
+		It("UT-AF-2833-018 [BR-AUDIT-005, #2842]: no per-correlation effectiveness call happens, so no DS score failure can degrade the exact read", func() {
 			row := historyRowFixture("we-hist")
 			source := &stubExecutionHistorySource{pages: []ds.ExecutionHistoryPage{{Rows: []ds.ExecutionHistoryRow{row}, Window: historyWindowFixture()}}}
-			// A FAILING source is wired: the removed seam would have degraded
-			// the read to partial on this error. The marker lane never calls
-			// it, so the failure cannot leak into the reconstruction.
+			// A FAILING per-correlation source is wired: the row-qualified
+			// score rides the reconstruction row, so this seam is never
+			// called and its failure cannot leak into the reconstruction.
 			effectiveness := &stubEffectivenessSource{err: errors.New("ds down")}
 			service, err := newHistoryService(source, effectiveness, authorizer, auditor)
 			Expect(err).NotTo(HaveOccurred())
 
 			detail, err := service.GetExecutionHistory(context.Background(), historyUser(), "we-hist", executionread.HistoryDetailScope{})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(effectiveness.calls).To(BeEmpty(), "no call is made on the history lane")
+			Expect(effectiveness.calls).To(BeEmpty(), "no per-correlation score call is made on the history lane")
 			Expect(detail.Execution.Verification.Effectiveness).To(BeNil())
-			Expect(detail.MissingFields).To(ContainElement("effectiveness: cluster-unqualified effectiveness seam — see DS follow-up"))
+			Expect(detail.MissingFields).To(ContainElement("effectiveness: no cluster-qualified effectiveness score was reconstructed from the audit events present"))
 			Expect(detail.Completeness).To(Equal(inventory.CompletenessPartial), "partial from the row's own recordable missing dimensions — not from a score-seam failure")
 			Expect(detail.State).To(Equal(inventory.StatePartial))
 		})

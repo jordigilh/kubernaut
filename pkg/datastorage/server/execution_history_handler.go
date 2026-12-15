@@ -27,9 +27,13 @@ limitations under the License.
 // Query modes:
 //   - exact-identity: correlationId present — reconstruct every execution
 //     row for one remediation lifecycle (no window applied).
-//   - windowed LIST: no correlationId — all executions whose audit events
-//     fall within the effective (tier 2) window; this is the surface the
-//     AF console history list needs for DELETED executions.
+//   - name-keyed: executionId present without correlationId — every
+//     execution row whose recorded execution_name matches, across the
+//     candidate correlations carrying that name (no window applied); the
+//     AF console history detail read's single keyed lookup (#2842).
+//   - windowed LIST: neither identity key — all executions whose audit
+//     events fall within the effective (tier 2) window; this is the surface
+//     the AF console history list needs for DELETED executions.
 //
 // This handler orchestrates: parse/validate params (SI-10), query audit
 // events, project rows via pkg/datastorage/reconstruction, order newest
@@ -73,12 +77,18 @@ const (
 // executionHistoryRequest holds the parsed, validated request parameters.
 type executionHistoryRequest struct {
 	correlationID string
+	executionID   string
 	clusterID     string
 	tier1Window   time.Duration
 	tier2Window   time.Duration
 	limit         int
 	cursor        executionHistoryCursor
 }
+
+// maxWFExecutionNameParamLength is the K8s object-name bound on the
+// WorkflowExecution CRD's metadata.name (round 5, #4916597824 — the decode
+// seam enforces the same bound on payload execution_name values).
+const maxWFExecutionNameParamLength = 253
 
 // executionHistoryCursor is the decoded opaque pagination cursor: the sort
 // key of the last row served on the previous page (rows are ordered newest
@@ -94,7 +104,8 @@ type executionHistoryRequest struct {
 // windowed-mode continuations, so the lower bound is computed once per page
 // sequence instead of per request (elapsed time between pages used to move
 // the bound forward and silently drop boundary rows). They are minted only
-// in windowed mode (correlation mode applies no bounds) and are validated
+// in windowed mode (the identity modes — correlation and execution-name
+// keyed, #2842 — apply no bounds) and are validated
 // on continuation (width == the request's tier2 window, until not in the
 // future). They are QUERY bounds only: cursorKeysEqual never compares them
 // — position equality is sort-key-only.
@@ -169,6 +180,11 @@ func cursorKeysEqual(a, b executionHistoryCursor) bool {
 //
 // Query Parameters (all optional):
 //   - correlationId: switch to exact-identity reconstruction mode
+//   - executionId: switch to name-keyed mode (#2842) — every execution row
+//     whose recorded execution_name equals this value, across the candidate
+//     correlations carrying that name; no window is applied. Composable with
+//     correlationId (the chain read stays correlation-exact; the name filter
+//     narrows the served rows) and clusterId.
 //   - tier1Window: default "24h" (mirrors the context route's two-tier style)
 //   - tier2Window: default "2160h"; the effective LIST window
 //   - clusterId: optional fleet scoping filter (Issue #1802)
@@ -186,7 +202,8 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 	// C5-L6 (#4908387212): resolve the window bounds ONCE per page sequence:
 	// windowed continuations reuse the cursor's first-page bounds instead of
 	// recomputing from a later clock reading (which silently dropped boundary
-	// rows between pages). Correlation mode applies no bounds.
+	// rows between pages). Identity modes (correlation, executionId) apply no
+	// bounds.
 	since, until, ok := h.resolveHistoryBounds(w, req, now)
 	if !ok {
 		return
@@ -199,17 +216,62 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 
 	observedAt := time.Now().UTC()
 	allRows := h.projectExecutionRows(chains, observedAt)
+	// #2842 CodeRabbit F3: in KEYED mode, a candidate chain whose WFE
+	// events decodable-but-unnamable (execution_name empty — required-field
+	// omissions already surface via the skip signal) must weaken the miss
+	// classification BEFORE the keyed filter deletes those rows: the
+	// unreadable identity may BE the requested execution, so a keyed miss
+	// over such a population can never claim confirmed absence. LIST and
+	// correlation modes make no absence claim, so they stay on the
+	// undecodable-skip signal alone.
+	identityLoss := chainsHaveUndecodableWFEIdentity(chains)
+	if req.executionID != "" {
+		identityLoss = identityLoss || chainsHaveUnnamedWFEIdentity(chains)
+	}
+	// #2842: the name-keyed filter runs on the PROJECTED rows so the whole
+	// correlation chain still feeds reconstruction (RO/EM verification
+	// events carry no execution_name) while only the named execution's rows
+	// are served. Rows whose execution_name could not be reconstructed
+	// (marker rows) never match a keyed read.
+	if req.executionID != "" {
+		allRows = filterRowsByExecutionName(allRows, req.executionID)
+	}
 	sortExecutionHistoryRows(allRows)
 
 	meta := executionHistoryPageMeta{
 		since:           since,
 		until:           until,
 		eventsTruncated: eventsTruncated,
-		identityLoss:    chainsHaveUndecodableWFEIdentity(chains),
+		identityLoss:    identityLoss,
 	}
 	page, nextCursor := pageExecutionHistoryRows(allRows, req, since, until)
 
 	h.writeExecutionHistoryResponse(w, req, page, nextCursor, meta)
+}
+
+// keyedMode reports whether the request selects an identity mode (correlation
+// or execution-name keyed, #2842): unbounded, window.applied=false, and
+// minted cursors carry no window bounds. A windowed-mode cursor (carrying
+// first-page bounds) replayed against a keyed request is accepted with its
+// bounds ignored — the pre-existing correlation-mode precedent (rows are
+// globally sort-key ordered, so pagination stays consistent); the inverse
+// (bounds-less keyed cursor into windowed mode) is rejected 400 by
+// resolveHistoryBounds.
+func (r executionHistoryRequest) keyedMode() bool {
+	return r.correlationID != "" || r.executionID != ""
+}
+
+// filterRowsByExecutionName narrows projected rows to the named execution
+// (#2842). Exact-match on the reconstructed execution_name; marker rows
+// (unreconstructable name) never match.
+func filterRowsByExecutionName(rows []ogenclient.ExecutionHistoryProjection, executionID string) []ogenclient.ExecutionHistoryProjection {
+	filtered := make([]ogenclient.ExecutionHistoryProjection, 0, len(rows))
+	for i := range rows {
+		if rows[i].ExecutionName.IsSet() && rows[i].ExecutionName.Value == executionID {
+			filtered = append(filtered, rows[i])
+		}
+	}
+	return filtered
 }
 
 // cursorBoundFreshnessTolerance bounds how far a cursor's first-page upper
@@ -226,7 +288,7 @@ const cursorBoundFreshnessTolerance = time.Minute
 // continuation without cursor bounds is a malformed or cross-mode token —
 // 400, never a silent recompute (which would move the bound and drop rows).
 func (h *Handler) resolveHistoryBounds(w http.ResponseWriter, req executionHistoryRequest, now time.Time) (time.Time, time.Time, bool) {
-	if req.correlationID != "" {
+	if req.keyedMode() {
 		return time.Time{}, time.Time{}, true
 	}
 	cursorPresent := !req.cursor.Time.IsZero() || req.cursor.Zero
@@ -275,6 +337,7 @@ func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Re
 
 	req := executionHistoryRequest{
 		correlationID: q.Get("correlationId"),
+		executionID:   q.Get("executionId"),
 		clusterID:     q.Get("clusterId"),
 	}
 
@@ -282,6 +345,13 @@ func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Re
 		response.WriteRFC7807Error(w, http.StatusBadRequest,
 			"invalid-parameter", "Invalid Parameter",
 			fmt.Sprintf("correlationId %q is not a valid RemediationRequest name", req.correlationID), h.logger)
+		return executionHistoryRequest{}, false
+	}
+
+	// SI-10 (#2842): executionId is the WorkflowExecution CRD's
+	// metadata.name — same lowercase DNS-1123 subdomain shape as a
+	// RemediationRequest name, bounded by the K8s object-name limit.
+	if !h.validateHistoryExecutionID(w, req.executionID) {
 		return executionHistoryRequest{}, false
 	}
 
@@ -327,6 +397,23 @@ func (h *Handler) parseExecutionHistoryRequest(w http.ResponseWriter, r *http.Re
 	return req, true
 }
 
+// validateHistoryExecutionID validates the optional name-keyed mode
+// parameter (SI-10, #2842): a supplied executionId must be a valid
+// WorkflowExecution name (lowercase DNS-1123 subdomain, ≤253 chars) or the
+// request fails closed 400 problem+json before any query.
+func (h *Handler) validateHistoryExecutionID(w http.ResponseWriter, executionID string) bool {
+	if executionID == "" {
+		return true
+	}
+	if len(executionID) > maxWFExecutionNameParamLength || !executionHistoryCorrelationPattern.MatchString(executionID) {
+		response.WriteRFC7807Error(w, http.StatusBadRequest,
+			"invalid-parameter", "Invalid Parameter",
+			fmt.Sprintf("executionId %q is not a valid WorkflowExecution name", executionID), h.logger)
+		return false
+	}
+	return true
+}
+
 // queryExecutionHistoryChains executes the audit-event query for the
 // requested mode, writing the RFC 7807 error response on failure. The
 // eventsTruncated return value reports whether the audit-event query reached
@@ -337,9 +424,14 @@ func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context
 	params := reconstruction.ExecutionHistoryQuery{
 		ClusterID: req.clusterID,
 	}
-	if req.correlationID != "" {
+	switch {
+	case req.correlationID != "":
+		// Correlation mode is already chain-bounded; the executionId filter
+		// is applied to the projected rows by the handler.
 		params.CorrelationID = req.correlationID
-	} else {
+	case req.executionID != "":
+		params.ExecutionID = req.executionID
+	default:
 		params.Since = since
 		params.Until = until
 	}
@@ -348,6 +440,7 @@ func (h *Handler) queryExecutionHistoryChains(w http.ResponseWriter, ctx context
 	if err != nil {
 		h.logger.Error(err, "Failed to query audit events for execution history",
 			"correlation_id", params.CorrelationID,
+			"execution_id", params.ExecutionID,
 			"cluster_id", params.ClusterID)
 		response.WriteRFC7807Error(w, http.StatusInternalServerError,
 			"query-error", "Internal Server Error",
@@ -458,7 +551,7 @@ func pageExecutionHistoryRows(rows []ogenclient.ExecutionHistoryProjection, req 
 
 	if end < len(rows) {
 		next := executionHistorySortKey(rows[end-1])
-		if req.correlationID == "" {
+		if !req.keyedMode() {
 			next.Since, next.Until = &since, &until
 		}
 		return page, next.encode()
@@ -490,6 +583,25 @@ func chainsHaveUndecodableWFEIdentity(chains map[string]reconstruction.Execution
 	return false
 }
 
+// chainsHaveUnnamedWFEIdentity reports whether any chain carries a
+// DECODED WFE event whose execution_name is empty (#2842 CodeRabbit F3):
+// the identity was read but carries no name, so a keyed read cannot
+// attribute it — required-field omissions are NOT this case (they fail
+// strict decode and surface via chainsHaveUndecodableWFEIdentity). It
+// delegates to the chain method the score-attribution gate also uses
+// (ExecutionChain.HasUnnamedWFEEvents) — the two consumers differ (this
+// one feeds the KEYED miss classification only; the mapper's gate applies
+// to score attribution on every row), so keep the handler's keyed-only
+// call site gating this signal while the chain method stays general.
+func chainsHaveUnnamedWFEIdentity(chains map[string]reconstruction.ExecutionChain) bool {
+	for _, chain := range chains {
+		if chain.HasUnnamedWFEEvents() {
+			return true
+		}
+	}
+	return false
+}
+
 // writeExecutionHistoryResponse encodes the typed response body. The ogen
 // generated type is serialized with its jx encoder, the same serializer the
 // ogen HTTP layer uses (unset Opt fields are omitted; encoding/json would
@@ -505,7 +617,7 @@ func (h *Handler) writeExecutionHistoryResponse(w http.ResponseWriter, req execu
 		EventsTruncated: meta.eventsTruncated,
 		IdentityLoss:    meta.identityLoss,
 	}
-	if req.correlationID == "" {
+	if !req.keyedMode() {
 		window.Applied = true
 		window.Since = ogenclient.NewOptDateTime(meta.since)
 		window.Until = ogenclient.NewOptDateTime(meta.until)
