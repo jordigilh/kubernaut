@@ -46,8 +46,76 @@ type MCPServerOption func(*mcpsdk.ServerOptions)
 // of being silently dropped by the SDK's default discard logger (#2016/#2017).
 func WithMCPLogger(logger logr.Logger) MCPServerOption {
 	return func(opts *mcpsdk.ServerOptions) {
-		opts.Logger = slog.New(logr.ToSlogHandler(logger))
+		opts.Logger = slog.New(reservedKeyHandler{Handler: logr.ToSlogHandler(logger)})
 	}
+}
+
+// sdkReservedKeys are the DD-METRICS-002 keys KA's logger writes itself or
+// owns by definition (Issue #2820). The go-sdk passes some of them as its
+// own attributes (v1.9.1: "level" on "client log level set", "request_id",
+// the JSON-RPC id, on "resource subscribed"), which would repeat the key on
+// one JSON line, so they are renamed with an "mcp_" prefix. "error" is not
+// renamed: on the slog path zapr writes it only once.
+var sdkReservedKeys = map[string]string{
+	"timestamp":      "mcp_timestamp",
+	"level":          "mcp_log_level",
+	"message":        "mcp_message",
+	"service":        "mcp_service",
+	"schema_version": "mcp_schema_version",
+	"logger":         "mcp_logger",
+	"caller":         "mcp_caller",
+	"correlation_id": "mcp_correlation_id",
+	"request_id":     "mcp_request_id",
+}
+
+// reservedKeyHandler renames top-level SDK attributes that collide with the
+// line schema before handing the record to KA's logger.
+type reservedKeyHandler struct {
+	slog.Handler
+}
+
+// renameReserved renames a reserved top-level key. An empty-key group (also
+// one an slog.LogValuer resolves to) is inlined at the top level by zapr, so
+// its members are renamed too; named groups stay nested and untouched.
+func renameReserved(a slog.Attr) slog.Attr {
+	a.Value = a.Value.Resolve()
+	if a.Key == "" && a.Value.Kind() == slog.KindGroup {
+		members := a.Value.Group()
+		renamed := make([]slog.Attr, len(members))
+		for i, m := range members {
+			renamed[i] = renameReserved(m)
+		}
+		a.Value = slog.GroupValue(renamed...)
+		return a
+	}
+	if key, ok := sdkReservedKeys[a.Key]; ok {
+		a.Key = key
+	}
+	return a
+}
+
+func (h reservedKeyHandler) Handle(ctx context.Context, r slog.Record) error {
+	renamed := slog.NewRecord(r.Time, r.Level, r.Message, r.PC)
+	r.Attrs(func(a slog.Attr) bool {
+		renamed.AddAttrs(renameReserved(a))
+		return true
+	})
+	return h.Handler.Handle(ctx, renamed)
+}
+
+func (h reservedKeyHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	out := make([]slog.Attr, len(attrs))
+	for i, a := range attrs {
+		out[i] = renameReserved(a)
+	}
+	return reservedKeyHandler{Handler: h.Handler.WithAttrs(out)}
+}
+
+// WithGroup nests later attributes under the group key, so they can't
+// collide with top-level schema keys and are passed through unchanged
+// (empty-key groups inside Handle/WithAttrs are inlined and renamed above).
+func (h reservedKeyHandler) WithGroup(name string) slog.Handler {
+	return h.Handler.WithGroup(name)
 }
 
 // NewMCPServer creates a new MCP server instance configured for Kubernaut Agent

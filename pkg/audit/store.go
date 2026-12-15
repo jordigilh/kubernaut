@@ -169,8 +169,10 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 	store.wg.Add(1)
 	go store.backgroundWriter()
 
+	// Issue #2820: "service" is the logger's own schema field
+	// (DD-METRICS-002); the store's audit source name goes under its own key.
 	logger.Info("Audit store initialized",
-		"service", serviceName,
+		"audit_service", serviceName,
 		"buffer_size", config.BufferSize,
 		"batch_size", config.BatchSize,
 		"flush_interval", config.FlushInterval,

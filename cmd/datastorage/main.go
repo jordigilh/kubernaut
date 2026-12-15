@@ -108,12 +108,11 @@ func loadRunConfig(bootstrapLogger logr.Logger, logOutput io.Writer) (cfg *confi
 	dsLogging := internalconfig.LoggingConfig{Level: strings.ToUpper(cfg.Logging.Level)}
 	atomicLevel = dsLogging.NewAtomicLevel()
 	logger = kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "datastorage",
+		ServiceName: kubelog.ServiceDataStorage,
 		Output:      logOutput,
 	}, atomicLevel)
 
 	logger.Info("Configuration loaded successfully (ADR-030)",
-		"service", "data-storage",
 		"port", cfg.Server.Port,
 		"database_host", cfg.Database.Host,
 		"database_port", cfg.Database.Port,
@@ -149,7 +148,7 @@ func run() int {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "datastorage",
+		ServiceName: kubelog.ServiceDataStorage,
 	}, bootstrapLevel)
 	defer kubelog.Sync(logger)
 

@@ -285,7 +285,7 @@ func main() {
 	configPath, llmRuntimePath, addr := parseCLIFlags()
 
 	// Bootstrap logger at INFO for startup; replaced after config is loaded (#875).
-	bootstrapLogger := kubelog.NewLogger(kubelog.Options{Level: 0, ServiceName: "kubernaut-agent"})
+	bootstrapLogger := kubelog.NewLogger(kubelog.Options{Level: 0, ServiceName: kubelog.ServiceKubernautAgent})
 
 	cfg, llmRuntime, logger, atomicLevel := loadStartupConfig(configPath, llmRuntimePath, bootstrapLogger, nil)
 
@@ -464,13 +464,13 @@ func loadStartupConfig(configPath, llmRuntimePath string, bootstrapLogger logr.L
 
 	atomicLevel := cfg.Runtime.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "kubernaut-agent",
+		ServiceName: kubelog.ServiceKubernautAgent,
 		Development: cfg.Runtime.Logging.IsConsoleFormat(),
 		Output:      logOutput,
 	}, atomicLevel)
 
 	logger.Info("logging configured",
-		"level", cfg.Runtime.Logging.Level,
+		"log_level", cfg.Runtime.Logging.Level,
 		"format", cfg.Runtime.Logging.Format,
 	)
 

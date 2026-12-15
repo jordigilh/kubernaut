@@ -112,7 +112,7 @@ func newAuthMiddleware(infra *k8sInfra, interactiveCfg kaconfig.InteractiveConfi
 		Verb:         "create",
 		// Issue #2694 (BR-SECURITY-016, FedRAMP AU-2): security_event
 		// records bypass the host logger's zap sampling and level gate.
-		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: "kubernautagent"}),
+		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: kubelog.ServiceKubernautAgent}),
 	}, logger)
 	return mw, cleanup
 }

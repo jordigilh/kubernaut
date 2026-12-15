@@ -73,7 +73,7 @@ func main() {
     logger := log.NewLogger(log.Options{
         Development: false,
         Level:       0, // INFO
-        ServiceName: "data-storage",
+        ServiceName: log.ServiceDataStorage, // canonical name = cmd/ directory
     })
     defer log.Sync(logger)
 
@@ -82,6 +82,26 @@ func main() {
     handler := NewHandler(logger.WithName("handler"))
 }
 ```
+
+### Line schema (DD-METRICS-002)
+
+Every JSON line carries `timestamp` (UTC RFC 3339, fixed 9 fractional
+digits), `level` (lowercase), `service` (the `Options.ServiceName`
+constant, one of `log.CanonicalServiceNames()`), `message` and
+`schema_version` (`"1"`), plus `logger` for the `WithName` chain:
+
+```json
+{"level":"info","timestamp":"2026-12-10T09:00:00.120000000Z","logger":"datastorage.server","caller":"server/server.go:42","message":"Server started","schema_version":"1","service":"datastorage","port":8080}
+```
+
+These keys are reserved: don't pass `timestamp`, `level`, `service`,
+`message`, `schema_version` or `logger` as your own key/value pair, and
+don't pass `error` to `Error(err, ...)` (zapr already writes it). zap
+doesn't deduplicate keys, and DuckDB's `read_json` rejects a whole file
+on one object with a repeated key. `time.Time` values passed as fields use
+the same encoder, so they are written in UTC with 9 fractional digits too.
+Development mode (`Development: true`)
+writes console output and is exempt from the schema.
 
 ### CRD Controllers
 

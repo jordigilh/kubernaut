@@ -514,7 +514,7 @@ func buildFMCServers(cfg *fmcconfig.ServiceConfig, deps *fmcDeps, logger logr.Lo
 		// records bypass the host logger's zap sampling (FMC's host is
 		// zapr around zap.NewProduction, which samples 100/100) and level
 		// gate.
-		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: "fleetmetadatacache"}),
+		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: kubelog.ServiceFleetMetadataCache}),
 	}, logger)
 
 	// DD-PLATFORM-010 (Issue #2169): /readyz is registered at the top level

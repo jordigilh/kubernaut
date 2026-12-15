@@ -83,11 +83,11 @@ func loadGatewayConfig(configPath string, bootstrapLogger logr.Logger, logOutput
 	// Issue #877: Apply config-driven log level
 	atomicLevel := serverCfg.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "gateway",
+		ServiceName: kubelog.ServiceGateway,
 		Output:      logOutput,
 	}, atomicLevel)
 	ctrl.SetLogger(logger)
-	logger.Info("Log level configured from config file", "level", serverCfg.Logging.Level)
+	logger.Info("Log level configured from config file", "log_level", serverCfg.Logging.Level)
 
 	// Override configuration with environment variables (e.g., secrets only per ADR-030)
 	serverCfg.LoadFromEnv()
@@ -135,7 +135,7 @@ func parseFlagsAndBootstrapLogger() (string, logr.Logger) {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	bootstrapLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "gateway",
+		ServiceName: kubelog.ServiceGateway,
 	}, bootstrapLevel)
 	ctrl.SetLogger(bootstrapLogger)
 	return configPath, bootstrapLogger

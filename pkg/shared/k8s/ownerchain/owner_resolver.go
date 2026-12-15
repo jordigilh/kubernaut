@@ -468,7 +468,7 @@ func (r *K8sOwnerResolver) traverseOneOwnerLevel(
 	// #2649: this stop fires before any GET of the current resource, so the
 	// identity-path caller must verify the passthrough before returning it.
 	if gvk.Group != "" && gvk.Group != "apps" && gvk.Group != "batch" && gvk.Group != "autoscaling" && gvk.Group != "policy" {
-		logger.V(1).Info("CRD kind, stopping traversal", "kind", currentKind, "level", level)
+		logger.V(1).Info("CRD kind, stopping traversal", "kind", currentKind, "depth", level)
 		return ownerStepResult{stop: true, verifyPassthrough: true}
 	}
 
@@ -479,13 +479,13 @@ func (r *K8sOwnerResolver) traverseOneOwnerLevel(
 	getErr := r.getResourceMetadata(ctx, key, obj)
 	if getErr != nil && r.fallbackReader != nil {
 		logger.Info("Cache miss, retrying with direct API reader",
-			"kind", currentKind, "name", currentName, "error", getErr, "level", level)
+			"kind", currentKind, "name", currentName, "error", getErr, "depth", level)
 		getErr = r.getResourceMetadataFallback(ctx, key, obj)
 	}
 
 	if getErr != nil {
 		logger.V(1).Info("Failed to fetch resource metadata",
-			"kind", currentKind, "name", currentName, "error", getErr, "level", level,
+			"kind", currentKind, "name", currentName, "error", getErr, "depth", level,
 			"foundOwner", foundOwner)
 		if !foundOwner {
 			return ownerStepResult{err: fmt.Errorf("failed to resolve owner for %s/%s: %w", currentKind, currentName, getErr)}
@@ -496,7 +496,7 @@ func (r *K8sOwnerResolver) traverseOneOwnerLevel(
 	controllerRef := findControllerOwnerRef(obj.OwnerReferences)
 
 	logger.V(1).Info("Owner chain step",
-		"level", level, "kind", currentKind, "name", currentName,
+		"depth", level, "kind", currentKind, "name", currentName,
 		"ownerRefsCount", len(obj.OwnerReferences),
 		"hasControllerRef", controllerRef != nil,
 		"foundOwner", foundOwner,
@@ -507,7 +507,7 @@ func (r *K8sOwnerResolver) traverseOneOwnerLevel(
 	}
 
 	logger.V(1).Info("Found controller owner",
-		"level", level,
+		"depth", level,
 		"from", fmt.Sprintf("%s/%s", currentKind, currentName),
 		"to", fmt.Sprintf("%s/%s", controllerRef.Kind, controllerRef.Name))
 
@@ -533,7 +533,7 @@ func (r *K8sOwnerResolver) resolveMissingControllerRef(
 ) ownerStepResult {
 	if foundOwner || r.fallbackReader == nil {
 		r.logger.V(1).Info("No controller owner found, chain complete",
-			"kind", currentKind, "name", currentName, "level", level)
+			"kind", currentKind, "name", currentName, "depth", level)
 		return ownerStepResult{stop: true}
 	}
 
@@ -618,7 +618,7 @@ func (r *K8sOwnerResolver) verifyOwnerViaFallback(
 
 	if freshErr != nil {
 		logger.Info("Resource not found via direct API, likely deleted",
-			"kind", currentKind, "name", currentName, "error", freshErr, "level", level)
+			"kind", currentKind, "name", currentName, "error", freshErr, "depth", level)
 		return nil, fmt.Errorf("failed to resolve owner for %s/%s: not found via direct API: %w",
 			currentKind, currentName, freshErr)
 	}
@@ -626,18 +626,18 @@ func (r *K8sOwnerResolver) verifyOwnerViaFallback(
 	logger.V(1).Info("Trust-but-verify: direct API result",
 		"kind", currentKind, "name", currentName,
 		"freshOwnerRefsCount", len(freshObj.OwnerReferences),
-		"freshDeletionTimestamp", freshObj.DeletionTimestamp, "level", level)
+		"freshDeletionTimestamp", freshObj.DeletionTimestamp, "depth", level)
 
 	controllerRef := findControllerOwnerRef(freshObj.OwnerReferences)
 	if controllerRef != nil {
 		logger.Info("Stale cache detected: direct API returned ownerReference missing from cache",
 			"kind", currentKind, "name", currentName,
-			"owner", fmt.Sprintf("%s/%s", controllerRef.Kind, controllerRef.Name), "level", level)
+			"owner", fmt.Sprintf("%s/%s", controllerRef.Kind, controllerRef.Name), "depth", level)
 		return controllerRef, nil
 	}
 
 	logger.V(1).Info("Verified standalone resource via direct API (no controller owner)",
-		"kind", currentKind, "name", currentName, "level", level)
+		"kind", currentKind, "name", currentName, "depth", level)
 	// Issue #1674: errNoControllerOwner sentinel replaces the ambiguous
 	// (nil, nil) "confirmed standalone" return.
 	return nil, errNoControllerOwner
@@ -652,7 +652,7 @@ func (r *K8sOwnerResolver) verifyOwnerViaFallback(
 func (r *K8sOwnerResolver) resolveServiceToWorkload(ctx context.Context, namespace, serviceName string) (string, string, bool) {
 	if r.fallbackReader == nil {
 		r.logger.V(1).Info("Service-to-workload traversal skipped: no fallback reader",
-			"service", serviceName)
+			"k8s_service", serviceName)
 		return "", "", false
 	}
 
@@ -663,13 +663,13 @@ func (r *K8sOwnerResolver) resolveServiceToWorkload(ctx context.Context, namespa
 	key := client.ObjectKey{Namespace: namespace, Name: serviceName}
 	if err := r.fallbackReader.Get(lookupCtx, key, svc); err != nil {
 		r.logger.V(1).Info("Service-to-workload traversal: failed to get Service",
-			"service", serviceName, "error", err)
+			"k8s_service", serviceName, "error", err)
 		return "", "", false
 	}
 
 	if len(svc.Spec.Selector) == 0 {
 		r.logger.V(1).Info("Service-to-workload traversal: Service has no selector",
-			"service", serviceName)
+			"k8s_service", serviceName)
 		return "", "", false
 	}
 
@@ -680,13 +680,13 @@ func (r *K8sOwnerResolver) resolveServiceToWorkload(ctx context.Context, namespa
 	}
 	if err := r.fallbackReader.List(lookupCtx, podList, listOpts); err != nil {
 		r.logger.V(1).Info("Service-to-workload traversal: failed to list pods",
-			"service", serviceName, "selector", svc.Spec.Selector, "error", err)
+			"k8s_service", serviceName, "selector", svc.Spec.Selector, "error", err)
 		return "", "", false
 	}
 
 	if len(podList.Items) == 0 {
 		r.logger.V(1).Info("Service-to-workload traversal: no pods match selector",
-			"service", serviceName, "selector", svc.Spec.Selector)
+			"k8s_service", serviceName, "selector", svc.Spec.Selector)
 		return "", "", false
 	}
 
@@ -696,7 +696,7 @@ func (r *K8sOwnerResolver) resolveServiceToWorkload(ctx context.Context, namespa
 
 	selectedPod := podList.Items[0].Name
 	r.logger.V(1).Info("Service-to-workload traversal: resolved to pod",
-		"service", serviceName, "pod", selectedPod,
+		"k8s_service", serviceName, "pod", selectedPod,
 		"matchingPods", len(podList.Items))
 	return "Pod", selectedPod, true
 }

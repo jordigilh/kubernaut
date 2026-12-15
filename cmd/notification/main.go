@@ -165,13 +165,12 @@ func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logO
 	// Issue #878: Apply config-driven log level
 	atomicLevel := cfg.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "notification",
+		ServiceName: kubelog.ServiceNotification,
 		Output:      logOutput,
 	}, atomicLevel)
 	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
 
 	logger.Info("Configuration loaded successfully (ADR-030)",
-		"service", "notification",
 		"log_level", cfg.Logging.Level,
 		"metrics_addr", cfg.Controller.MetricsAddr,
 		"health_probe_addr", cfg.Controller.HealthProbeAddr,
@@ -217,7 +216,7 @@ func parseFlagsAndBootstrapLogger() (string, logr.Logger) {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	bootstrapLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "notification",
+		ServiceName: kubelog.ServiceNotification,
 	}, bootstrapLevel)
 	return configPath, bootstrapLogger
 }
