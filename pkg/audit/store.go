@@ -367,11 +367,6 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 	}
 }
 
-// Close flushes remaining events and stops the background worker.
-//
-// This method blocks until all buffered events are written or the max timeout is reached.
-// Call this during graceful shutdown to ensure no events are lost.
-// Safe to call multiple times (idempotent).
 // Flush forces an immediate write of all buffered events to DataStorage.
 //
 // This method is useful for:
@@ -385,6 +380,10 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 // - Does not stop the background writer (unlike Close())
 //
 // Note: Store continues accepting new events after Flush() completes.
+// The wait prefers an already-delivered flush result over context
+// cancellation or store closure (issue #2844 §4), and terminates in every
+// reachable state via the delivered result, ctx cancellation, or the
+// writer's provable exit (writerDone).
 func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 	// Check if store is closed
 	if atomic.LoadInt32(&s.closed) == 1 {
@@ -436,8 +435,10 @@ func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Contex
 		case err := <-done:
 			return s.reportFlushResult(err, " (store closed after completion)")
 		case <-s.writerDone:
-			// The writer sends done before exiting, so re-check once more in
-			// case both became ready simultaneously.
+			// The writer has exited. A result already delivered wins; a
+			// request still queued on flushChan is provably unserved — its
+			// events were drained by handleShutdown, so Close's shutdown
+			// drain owns them now.
 			if err, ok := readyFlushResult(done); ok {
 				return s.reportFlushResult(err, " (store closed after completion)")
 			}
@@ -468,6 +469,17 @@ func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
 	return nil
 }
 
+// Close flushes remaining events and stops the background worker.
+//
+// This method blocks until all buffered events are written or the max
+// timeout (30s) is reached. Call this during graceful shutdown to ensure no
+// events are lost. Safe to call multiple times (idempotent).
+//
+// Close returns an error disclosing any admission rejections (dropped),
+// unacknowledged retained batches (failed), or quarantined events
+// (non-retryable DataStorage rejections — explicit accepted loss, issue
+// #2844), so callers can observe every loss class at shutdown
+// (ADR-032 GAP-12, FedRAMP AU-9).
 func (s *BufferedAuditStore) Close() error {
 	// Check if already closed (atomic operation)
 	if !atomic.CompareAndSwapInt32(&s.closed, 0, 1) {
@@ -970,24 +982,13 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 		cancel()
 
 		if err != nil {
-			// Issue #2844 round-2 review finding 1: a 409 conflict from the
-			// batch endpoint means events with these deterministic IDs are
-			// ALREADY durably persisted (DataStorage server-side DLQ or a
-			// prior partially-acknowledged write). Per DD-AUDIT-010
-			// idempotency semantics this is a success-equivalent outcome:
-			// count the chunk as written, never retry it, and never
-			// quarantine events that are already in the unified audit
-			// table (SOC2 CC7.2 / FedRAMP AU-3: a false "poison" signal
-			// would corrupt forensic evidence and evict real evidence
-			// from the bounded quarantine).
-			if IsIdempotentConflict(err) {
-				atomic.AddInt64(&s.writtenCount, int64(len(batch)))
-				s.logger.Info("Audit batch already persisted (idempotent conflict); counted as written",
-					"batch_size", len(batch),
-				)
-				return nil
-			}
-
+			// Round-3 review finding 1: a 409 from the batch endpoint is a
+			// GENUINE id-key conflict with different logical content
+			// (DD-AUDIT-010) and the whole chunk transaction was rolled
+			// back — it is NOT success-equivalent. It flows into the
+			// normal non-retryable classification so bisection isolates
+			// the conflicting event into quarantine (observable, disclosed
+			// at Close) while valid batch-mates are written.
 			if handledErr, retry := s.handleWriteAttemptError(err, attempt, len(batch)); !retry {
 				return handledErr
 			}

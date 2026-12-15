@@ -68,7 +68,12 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 
 			body, readErr := io.ReadAll(r.Body)
 			Expect(readErr).ToNot(HaveOccurred())
-			eventCount := int64(strings.Count(string(body), `"correlation_id"`))
+			eventCount := int64(strings.Count(string(body), `"event_action"`))
+			// Counting note (round-3 review finding 5): "event_action"
+			// appears exactly once per event — only in the outer
+			// AuditEventRequest envelope; no EventData payload variant
+			// carries it. Payload fields like event_type/correlation_id
+			// can also appear inside EventData and would double-count.
 
 			if time.Now().Before(outageEnds) {
 				atomic.AddInt64(&rejected, 1)

@@ -287,15 +287,17 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
 			Expect(mockClient.BatchCount()).To(Equal(1))
 		})
-		// UT-AU-2844-016 (round-2 review finding 1): a 409 conflict means the
-		// events are already durably persisted (DD-AUDIT-010 idempotency) —
-		// it must be counted as written, never quarantined as "poison" and
-		// never retained for retry.
-		It("treats a 409 idempotent conflict as success-equivalent", func() {
-			mockClient.SetCustomError(audit.NewHTTPError(409, "audit event id conflict"))
+		// UT-AU-2844-022 (round-3 review finding 1): a 409 from the batch
+		// endpoint is a GENUINE id-key conflict (DD-AUDIT-010: event id
+		// already bound to different logical content) and the server rolls
+		// back the whole chunk transaction. It must NOT be counted as
+		// written — bisection isolates the conflicting events into
+		// quarantine and Close discloses the accepted loss (FedRAMP AU-9:
+		// no silent, counter-certified loss).
+		It("quarantines a 409 id-key conflict via bisection and discloses it at Close", func() {
+			mockClient.SetCustomError(audit.NewHTTPError(409, "audit event id conflict: already bound to a different logical event"))
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -303,12 +305,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
 
-			// The batch is consumed as written (idempotent conflict), not
-			// quarantined and not retained.
-			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(0)))
-			// No failed batches: the 409 path is success-equivalent, so a
-			// subsequent Close must not report loss.
-			Expect(store.Close()).To(Succeed())
+			// Every conflicting event is quarantined (observable), none
+			// counted as written.
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(5)))
+			Expect(mockClient.TotalEventsWritten()).To(Equal(0))
+
+			// Close discloses the accepted loss instead of certifying it as
+			// a clean shutdown.
+			err = store.Close()
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("quarantined events"))
 		})
 	})
 
