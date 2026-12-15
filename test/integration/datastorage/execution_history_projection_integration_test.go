@@ -87,7 +87,6 @@ import (
 	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
 var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (#2833 Milestone B)",
@@ -129,9 +128,8 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				redisPort = "16379"
 			}
 
-			const testToken = "it-2833-token"
-			const testUser = "system:serviceaccount:datastorage-test:it-2833"
-
+			// Issue #2854: the production auth pair from the suite's envtest
+			// harness (real TokenReview + SAR), replacing the mock seam.
 			appCfg := &dsconfig.Config{
 				Server: dsconfig.ServerConfig{
 					SignerCertDir: datastorageIntegrationSigningCertDirOrDie(),
@@ -163,18 +161,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					WriteTimeout: 30 * time.Second,
 					TLS:          datastorageIntegrationTLSConfig(),
 				},
-				DLQMaxLen: 100,
-				Authenticator: &auth.MockAuthenticator{
-					ValidUsers: map[string]string{
-						testToken: testUser,
-					},
-				},
-				Authorizer: &auth.MockAuthorizer{
-					AllowedUsers: map[string]bool{
-						testUser: true,
-					},
-				},
-				AuthNamespace: "datastorage-test",
+				DLQMaxLen:     100,
+				Authenticator: suiteAuthenticator,
+				Authorizer:    suiteAuthorizer,
+				AuthNamespace: dsAuthNamespace,
 			})
 			Expect(err).ToNot(HaveOccurred())
 			ts = httptest.NewServer(srv.Handler())
@@ -208,7 +198,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			GinkgoHelper()
 			req, err := http.NewRequest(http.MethodGet, ts.URL+path, nil)
 			ExpectWithOffset(1, err).ToNot(HaveOccurred())
-			req.Header.Set("Authorization", "Bearer it-2833-token")
+			req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 			resp, err := http.DefaultClient.Do(req)
 			ExpectWithOffset(1, err).ToNot(HaveOccurred())
 			return resp

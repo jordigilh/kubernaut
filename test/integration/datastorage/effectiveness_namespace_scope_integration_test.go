@@ -33,7 +33,6 @@ import (
 	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/repository"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
 // ========================================
@@ -77,9 +76,6 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 		}
 		redisAddr := fmt.Sprintf("%s:%s", redisHost, redisPort)
 
-		const testToken = "it-2766-token"
-		const testUser = "system:serviceaccount:datastorage-test:it-2766"
-
 		appCfg := &dsconfig.Config{
 			Server: dsconfig.ServerConfig{
 				SignerCertDir: datastorageIntegrationSigningCertDirOrDie(),
@@ -105,17 +101,11 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 				TLS:          datastorageIntegrationTLSConfig(),
 			},
 			DLQMaxLen: 100,
-			Authenticator: &auth.MockAuthenticator{
-				ValidUsers: map[string]string{
-					testToken: testUser,
-				},
-			},
-			Authorizer: &auth.MockAuthorizer{
-				AllowedUsers: map[string]bool{
-					testUser: true,
-				},
-			},
-			AuthNamespace: "datastorage-test",
+			// Issue #2854: real TokenReview + SAR from the suite's envtest
+			// harness, replacing the mock seam.
+			Authenticator: suiteAuthenticator,
+			Authorizer:    suiteAuthorizer,
+			AuthNamespace: dsAuthNamespace,
 		})
 		Expect(err).ToNot(HaveOccurred())
 
@@ -131,7 +121,7 @@ var _ = Describe("IT-DS-2766-004: effectiveness namespace scope over a real data
 	authedGet := func(url string) *http.Response {
 		req, err := http.NewRequest(http.MethodGet, url, nil)
 		ExpectWithOffset(1, err).ToNot(HaveOccurred())
-		req.Header.Set("Authorization", "Bearer it-2766-token")
+		req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 		resp, err := http.DefaultClient.Do(req)
 		ExpectWithOffset(1, err).ToNot(HaveOccurred())
 		return resp

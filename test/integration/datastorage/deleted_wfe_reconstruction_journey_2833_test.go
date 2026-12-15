@@ -109,7 +109,7 @@ import (
 	emaudit "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/audit"
 	emtypes "github.com/jordigilh/kubernaut/pkg/effectivenessmonitor/types"
 	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
+
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	wfeaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 
@@ -271,9 +271,6 @@ func newRecon2833Harness() *recon2833Harness {
 		redisPort = "16379"
 	}
 
-	const testToken = "it-recon-2833-token"
-	const testUser = "system:serviceaccount:datastorage-test:it-recon-2833"
-
 	appCfg := &dsconfig.Config{
 		Server: dsconfig.ServerConfig{
 			SignerCertDir: datastorageIntegrationSigningCertDirOrDie(),
@@ -303,22 +300,16 @@ func newRecon2833Harness() *recon2833Harness {
 			TLS:          datastorageIntegrationTLSConfig(),
 		},
 		DLQMaxLen: 100,
-		Authenticator: &auth.MockAuthenticator{
-			ValidUsers: map[string]string{
-				testToken: testUser,
-			},
-		},
-		Authorizer: &auth.MockAuthorizer{
-			AllowedUsers: map[string]bool{
-				testUser: true,
-			},
-		},
-		AuthNamespace: "datastorage-test",
+		// Issue #2854: real TokenReview + SAR from the suite's envtest
+		// harness, replacing the mock seam.
+		Authenticator: suiteAuthenticator,
+		Authorizer:    suiteAuthorizer,
+		AuthNamespace: dsAuthNamespace,
 	})
 	Expect(err).ToNot(HaveOccurred())
 	ts := httptest.NewServer(srv.Handler())
 
-	transport := recon2833BearerTransport{token: testToken}
+	transport := recon2833BearerTransport{token: suiteAuthToken}
 	dsClient, err := pkgaudit.NewOpenAPIClientAdapterWithTransport(ts.URL, 10*time.Second, transport)
 	Expect(err).ToNot(HaveOccurred())
 	ordered := &recon2833OrderedClient{
@@ -362,7 +353,7 @@ func (h *recon2833Harness) authedGetRecon2833(path string) *http.Response {
 	GinkgoHelper()
 	req, err := http.NewRequest(http.MethodGet, h.ts.URL+path, nil)
 	ExpectWithOffset(1, err).ToNot(HaveOccurred())
-	req.Header.Set("Authorization", "Bearer it-recon-2833-token")
+	req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 	resp, err := h.client.Do(req)
 	ExpectWithOffset(1, err).ToNot(HaveOccurred())
 	return resp
@@ -516,7 +507,7 @@ func newRecon2833AFChain(h *recon2833Harness) http.Handler {
 	GinkgoHelper()
 	ogenDS, err := afds.NewOgenClient(afds.OgenClientConfig{
 		BaseURL:   h.ts.URL,
-		Transport: recon2833BearerTransport{token: "it-recon-2833-token"},
+		Transport: recon2833BearerTransport{token: suiteAuthToken},
 		Timeout:   10 * time.Second,
 		Logger:    logr.Discard(),
 	})

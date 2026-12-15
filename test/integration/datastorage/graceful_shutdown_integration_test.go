@@ -34,7 +34,6 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/models"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 	"github.com/jordigilh/kubernaut/pkg/shared/health"
 )
 
@@ -1050,14 +1049,14 @@ func (g *requestGate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.handler.ServeHTTP(w, r)
 }
 
-// Token must match MockAuthenticator.ValidUsers configuration
+// Issue #2854: the token is a real TokenRequest bearer token minted by the
+// suite's envtest harness (see real_auth_harness_test.go).
 func makeAuthenticatedRequest(url string) (*http.Response, error) {
 	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
-	// Add Bearer token matching MockAuthenticator configuration
-	req.Header.Set("Authorization", "Bearer test-token")
+	req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 	return http.DefaultClient.Do(req)
 }
 
@@ -1104,28 +1103,10 @@ func createTestServerWithBackends() (*httptest.Server, *httptest.Server, *server
 		},
 	}
 
-	// DD-AUTH-014: Graceful shutdown tests use permissive mock auth
-	// These tests focus on shutdown behavior, not authentication
-	// Mock authenticator/authorizer allow all access for these tests
-	//
-	// Note: Tests that need to validate specific auth behavior should create
-	// their own server with specific mock configurations (see SAR E2E tests)
-	mockAuthenticator := &auth.MockAuthenticator{
-		ValidUsers: map[string]string{
-			"test-token": "system:serviceaccount:datastorage-test:graceful-shutdown-test",
-		},
-	}
-	mockAuthorizer := &auth.MockAuthorizer{
-		AllowedUsers: map[string]bool{
-			"system:serviceaccount:datastorage-test:graceful-shutdown-test": true,
-		},
-	}
-
-	// Create server instance (this will create its own DB connection pool)
-	// dlqMaxLen: 1000 events (default from DD-009)
-	// SOC2 Gap #9: PostgreSQL with custom hash chains for tamper detection
-	// DD-AUTH-014: Pass mock authenticator/authorizer for test environment
-	// authNamespace is "datastorage-test" for SAR checks (mock authorizer allows all)
+	// Issue #2854: real TokenReview + SAR from the suite's envtest harness,
+	// replacing the permissive mock seam. Shutdown-behavior specs run through
+	// the same production auth path as everything else; auth behavior itself
+	// is pinned by IT-DS-2854-010/020/030.
 	srv, err := server.NewServer(server.ServerDeps{
 		DBConnStr:     backend.connStr,
 		RedisAddr:     backend.redisAddr,
@@ -1133,9 +1114,9 @@ func createTestServerWithBackends() (*httptest.Server, *httptest.Server, *server
 		AppConfig:     appCfg,
 		ServerConfig:  serverCfg,
 		DLQMaxLen:     1000,
-		Authenticator: mockAuthenticator,
-		Authorizer:    mockAuthorizer,
-		AuthNamespace: "datastorage-test",
+		Authenticator: suiteAuthenticator,
+		Authorizer:    suiteAuthorizer,
+		AuthNamespace: dsAuthNamespace,
 	})
 	Expect(err).ToNot(HaveOccurred(), "Server creation should succeed")
 

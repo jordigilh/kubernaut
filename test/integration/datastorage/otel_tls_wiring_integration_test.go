@@ -56,7 +56,6 @@ import (
 	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/repository"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 	sharedtelemetry "github.com/jordigilh/kubernaut/pkg/shared/telemetry"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 )
@@ -210,9 +209,6 @@ var _ = Describe("Data Storage production wiring: OTel export over TLS (GAP-14 /
 			},
 		}
 
-		const testToken = "otel-wiring-test-token"
-		const testUser = "system:serviceaccount:test:otel-wiring"
-
 		srv, err := server.NewServer(server.ServerDeps{
 			DBConnStr:     dbConnStr,
 			RedisAddr:     redisAddr,
@@ -226,17 +222,13 @@ var _ = Describe("Data Storage production wiring: OTel export over TLS (GAP-14 /
 				TLS:          sharedtls.TLSConfig{CertDir: certDir},
 			},
 			DLQMaxLen: 100,
-			Authenticator: &auth.MockAuthenticator{
-				ValidUsers: map[string]string{
-					testToken: testUser,
-				},
-			},
-			Authorizer: &auth.MockAuthorizer{
-				AllowedUsers: map[string]bool{
-					testUser: true,
-				},
-			},
-			AuthNamespace: "test",
+			// Issue #2854: real TokenReview + SAR from the suite's envtest
+			// harness, replacing the mock seam.
+			Authenticator: suiteAuthenticator,
+			Authorizer:    suiteAuthorizer,
+			// Issue #2854: normalized to the harness namespace (SAR attribute
+			// only — the cluster-scoped binding grants in any namespace).
+			AuthNamespace: dsAuthNamespace,
 		})
 		Expect(err).ToNot(HaveOccurred())
 
@@ -292,7 +284,7 @@ var _ = Describe("Data Storage production wiring: OTel export over TLS (GAP-14 /
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
 			fmt.Sprintf("%s/api/v1/effectiveness/%s", ts.URL, corrID), nil)
 		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Authorization", "Bearer otel-wiring-test-token")
+		req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 
 		resp, err := http.DefaultClient.Do(req)
 		Expect(err).ToNot(HaveOccurred())

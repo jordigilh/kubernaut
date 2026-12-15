@@ -33,7 +33,6 @@ import (
 
 	config "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
 // BR-DS-004: DLQ Fallback HTTP 202 Response During DB Unavailability
@@ -167,17 +166,8 @@ var _ = Describe("BR-DS-004: DLQ Fallback HTTP 202 (Integration)", func() {
 			WriteTimeout: 10 * time.Second,
 			TLS:          datastorageIntegrationTLSConfig(),
 		}
-		mockAuth := &auth.MockAuthenticator{
-			ValidUsers: map[string]string{
-				"dlq-test-token": "system:serviceaccount:datastorage-test:dlq-fallback-test",
-			},
-		}
-		mockAuthz := &auth.MockAuthorizer{
-			AllowedUsers: map[string]bool{
-				"system:serviceaccount:datastorage-test:dlq-fallback-test": true,
-			},
-		}
-
+		// Issue #2854: real TokenReview + SAR from the suite's envtest
+		// harness, replacing the mock seam.
 		srv, err := server.NewServer(server.ServerDeps{
 			DBConnStr:     dbConnStr,
 			RedisAddr:     redisAddr,
@@ -186,9 +176,9 @@ var _ = Describe("BR-DS-004: DLQ Fallback HTTP 202 (Integration)", func() {
 			AppConfig:     appCfg,
 			ServerConfig:  serverCfg,
 			DLQMaxLen:     1000,
-			Authenticator: mockAuth,
-			Authorizer:    mockAuthz,
-			AuthNamespace: "datastorage-test",
+			Authenticator: suiteAuthenticator,
+			Authorizer:    suiteAuthorizer,
+			AuthNamespace: dsAuthNamespace,
 		})
 		Expect(err).ToNot(HaveOccurred(), "Server should start successfully through proxy")
 		defer func() { _ = srv.Shutdown(ctx) }()
@@ -197,7 +187,7 @@ var _ = Describe("BR-DS-004: DLQ Fallback HTTP 202 (Integration)", func() {
 		defer ts.Close()
 
 		httpClient := &http.Client{
-			Transport: &bearerTransport{token: "dlq-test-token"},
+			Transport: &bearerTransport{token: suiteAuthToken},
 			Timeout:   5 * time.Second,
 		}
 
