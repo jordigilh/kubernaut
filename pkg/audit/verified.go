@@ -62,23 +62,38 @@ import (
 // Store+Flush sequence.
 //
 // BR-AUDIT-005 / ADR-032 (nil == durably written), SOC2 CC7.2, FedRAMP AU-9.
+//
+// CodeRabbit #2851 (comment 4932130459): each verification call uses a
+// SHALLOW COPY of the caller's event as its registry identity, so two
+// concurrent calls passing the same event pointer cannot clobber each
+// other's outcome registration. The copy is what gets stored, written, and
+// quarantined — pointer matching through the writer stays consistent. The
+// nil guard is non-buffered defense (adapter implementations may
+// dereference); the buffered path already tolerated nil safely.
 func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient.AuditEventRequest) error {
 	if store == nil {
 		return fmt.Errorf("audit store is nil: cannot verify event write")
 	}
+	if event == nil {
+		return fmt.Errorf("audit event is nil: cannot verify event write")
+	}
+	// Call-local identity (CodeRabbit #2851, 4932130459): a shallow copy is
+	// safe — AuditEventRequest is all value/Opt fields plus one interface
+	// field, no mutexes (oas_schemas_gen.go).
+	local := *event
 	buffered, isBuffered := store.(*BufferedAuditStore)
 	if isBuffered {
-		buffered.beginVerification(event)
-		defer buffered.endVerification(event)
+		buffered.beginVerification(&local)
+		defer buffered.endVerification(&local)
 	}
-	if err := store.StoreAudit(ctx, event); err != nil {
+	if err := store.StoreAudit(ctx, &local); err != nil {
 		return err
 	}
 	if err := store.Flush(ctx); err != nil {
-		return classifyFlushError(store, event, err)
+		return classifyFlushError(store, &local, err)
 	}
 	if isBuffered {
-		return buffered.verifyOutcomeAfterFlush(event)
+		return buffered.verifyOutcomeAfterFlush(&local)
 	}
 	return nil
 }

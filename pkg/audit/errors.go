@@ -64,6 +64,14 @@ func (e *HTTPError) Error() string {
 //   - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
 //   - 429 Too Many Requests: transient backpressure (CodeRabbit #2851) — retried
 //     with the store's exponential backoff; the batch is retained if retries fail
+//   - 404 Not Found: ROUTE-LEVEL, not event-level (CodeRabbit #2851,
+//     comment 4932130471) — the batch endpoint is temporarily unavailable
+//     (service discovery lag, route not yet registered, pod restarting);
+//     like 5xx, a later retry can succeed once the route exists. Covers
+//     BOTH typed and untyped 404s: ogenx.ToError funnels every non-2xx
+//     into HTTPError (pkg/ogenx/error.go), so an HTML 404 from a
+//     misconfigured gateway also lands here. Quarantining valid events on
+//     a route-level 404 would irrevocably lose them.
 //   - 5xx server errors: transient infrastructure failures
 //
 // Other 4xx errors (400, 409, 422) are NOT retryable — they indicate invalid
@@ -75,6 +83,11 @@ func (e *HTTPError) IsRetryable() bool {
 		return true
 	}
 	if e.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if e.StatusCode == http.StatusNotFound {
+		// Route-level failure (CodeRabbit #2851, 4932130471): retry like 5xx
+		// so the batch is retained for a later flush instead of quarantined.
 		return true
 	}
 	return e.StatusCode >= 500 && e.StatusCode < 600

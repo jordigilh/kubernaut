@@ -603,16 +603,17 @@ var _ = Describe("BufferedAuditStore", func() {
 				_ = store.StoreAudit(ctx, event)
 			}
 
-			// Wait for bisection to fully process the batch
-			Eventually(func() int {
-				return mockClient.AttemptCount()
-			}, "5s").Should(Equal(2*10-1), "uniformly-rejected 10-event batch: every subset probed exactly once")
+			// Wait for bisection to fully process the batch. CodeRabbit #2851
+			// (4932130446): the FINAL STATE (10 quarantined) is awaited FIRST —
+			// the exact probe count is a terminal assertion, not a race; both
+			// counters are monotonic, so the reorder is safe.
+			concrete := store.(*audit.BufferedAuditStore)
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(10)))
+			Expect(mockClient.AttemptCount()).To(Equal(2*10-1),
+				"uniformly-rejected 10-event batch: every subset probed exactly once")
 
 			// GAP-10: nothing was written and nothing was re-sent as-is
 			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should not be written")
-			// Issue #2844 AC2: the rejected events are quarantined, not retained
-			concrete := store.(*audit.BufferedAuditStore)
-			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(10)))
 		})
 
 		// GAP-10: 5xx errors SHOULD be retried (server errors)

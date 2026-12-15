@@ -107,10 +107,12 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // closes shutdownCh BEFORE taking bufferMu's write lock, so admissions
 // already blocked on a full buffer abort immediately (counted as dropped,
 // surfaced by Close's disclosure) and the seal is never delayed by the
-// admission wait. The whole drain is bounded by Close's 30s timeout from
-// Close entry — no separate absolute deadline needed. New admissions after
-// Close's CAS fail fast at the closed check. The normal admission wait is
-// unchanged while the store is open.
+// admission wait. The post-seal writer drain window is then bounded by
+// Close's 30s timer (started after the seal, store.go: the select on
+// writer-done/timeout); a blocked admission's drop accounting happens under
+// its RLock, released before Close's Lock is granted, so the disclosure sees
+// it. New admissions after Close's CAS fail fast at the closed check. The
+// normal open-store admission wait is unchanged.
 //
 // DEPLOYMENT CONSTRAINT (plan review finding 8): the ≤30s drain bound holds
 // ONLY if the process actually runs to completion. Deployments MUST set

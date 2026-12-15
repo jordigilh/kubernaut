@@ -1303,6 +1303,10 @@ func (s *BufferedAuditStore) handleWriteAttemptError(err error, attempt, batchSi
 
 	// GAP-10/GAP-11/#1056: Check if error is retryable
 	// 401/403 auth errors ARE retryable (token refresh will fix)
+	// 429 backpressure IS retryable (transient; retained on exhaustion)
+	// 404 Not Found IS retryable (CodeRabbit #2851, 4932130471: ROUTE-LEVEL,
+	// not event-level — the batch endpoint is temporarily unavailable; a
+	// later retry can succeed once the route exists)
 	// 5xx and network errors ARE retryable
 	// Other 4xx errors (400, 409, 422) are NOT retryable (invalid request
 	// data; 409 = genuine event-id conflict per DD-AUDIT-010, see errors.go)

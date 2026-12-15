@@ -66,18 +66,34 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 	// compared with the parent deadline DIRECTLY; Close's shutdown result is
 	// asserted (the fifth admission deliberately drops an event).
 	It("UT-AW-2851-035: a delayed lookup consumes the audit wait's budget (no clock restart)", func() {
-		// Handler entry: the shared budget (short here so the spec is fast —
-		// the mechanism under test is deadline inheritance, not the 8s value).
-		entryCtx, cancelEntry := context.WithTimeout(context.Background(), 800*time.Millisecond)
+		// Handler entry: the shared budget (2s here so the spec stays
+		// robust on slow CI runners — the mechanism under test is deadline
+		// inheritance, not the absolute value; CodeRabbit #2851
+		// 4932130487).
+		entryCtx, cancelEntry := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelEntry()
 
-		// The lookup stalls 500ms of the 800ms budget.
+		// The lookup stalls 500ms of the 2s budget.
 		time.Sleep(500 * time.Millisecond)
 
-		// The audit seam must inherit the REMAINING ~300ms, not restart the
+		// The audit seam must inherit the REMAINING ~1.5s, not restart the
 		// full budget.
 		auditCtx, cancelAudit := admissionAuditCtx(entryCtx)
 		defer cancelAudit()
+
+		// CodeRabbit #2851 (4932130487): guard the setup-time assumption —
+		// if the runner stalls past the budget during setup, the admission
+		// would start expired and the abort-below-the-wait-limit proof
+		// below degenerates. A 500ms floor gives the ~1.5s expected
+		// remainder a 3x margin on slow runners; the full
+		// entered-the-wait-then-aborted proof (blocked admission parked,
+		// then shutdown-aborted) is covered deterministically by
+		// UT-AU-2844-036's gated structure in pkg/audit.
+		if deadline, ok := auditCtx.Deadline(); ok {
+			remaining := time.Until(deadline)
+			Expect(remaining).To(BeNumerically(">=", 500*time.Millisecond),
+				"setup must leave a meaningful remainder of the inherited budget")
+		}
 
 		// DIRECT deadline comparison (CodeRabbit #2851 4929851084): the
 		// child deadline IS the parent's — inheritance, not a fresh clock.
@@ -134,8 +150,8 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 		Expect(err).To(HaveOccurred(),
 			"the buffer-full admission must abort when the inherited budget expires")
 		Expect(err.Error()).To(ContainSubstring("context deadline exceeded"))
-		Expect(elapsed).To(BeNumerically("<", 1*time.Second),
-			"aborts within the inherited ~300ms remainder, not the store's 5s admission wait limit")
+		Expect(elapsed).To(BeNumerically("<", 2*time.Second),
+			"aborts within the inherited ~1.5s remainder, not the store's 5s admission wait limit")
 	})
 
 	// UT-AW-2851-036 (CodeRabbit #2851, 4929851122): a parent deadline LATER

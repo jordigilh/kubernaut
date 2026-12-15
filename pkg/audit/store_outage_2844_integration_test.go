@@ -18,6 +18,8 @@ package audit_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -51,18 +53,23 @@ import (
 // own backoff constants.
 var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-AUDIT-005)", func() {
 	var (
-		ctx        context.Context
-		rejected   int64
-		accepted   int64
-		server     *httptest.Server
-		outageEnds atomic.Value // time.Time; set on first request
-		firstOnce  sync.Once
+		ctx            context.Context
+		rejected       int64
+		accepted       int64
+		server         *httptest.Server
+		outageEnds     atomic.Value // time.Time; set on first request
+		firstOnce      sync.Once
+		writeErrs      chan error
+		acceptedBodies []string
+		bodiesMu       sync.Mutex
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		rejected = 0
 		accepted = 0
+		writeErrs = make(chan error, 16)
+		acceptedBodies = nil
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Assertions in a non-Ginkgo goroutine must be wrapped so a
 			// fixture/wire mismatch fails the spec with the assertion message
@@ -82,29 +89,64 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 			// carries it. Payload fields like event_type/correlation_id
 			// can also appear inside EventData and would double-count.
 
-			// CodeRabbit #2851: the outage window starts when the FIRST
-			// request arrives — setup delays cannot consume it.
+			// CodeRabbit #2851 (4932130423): the request that STARTS the
+			// outage window is rejected UNCONDITIONALLY — no clock check on
+			// the first request, so a slow handler can never let it slip
+			// through. (Clarity restructure: the previous shape also always
+			// 503'd the first request, since the window is set on it; this
+			// makes that guarantee structural rather than emergent.)
+			var ends time.Time
 			firstOnce.Do(func() {
-				outageEnds.Store(time.Now().Add(200 * time.Millisecond))
-			})
-			ends, _ := outageEnds.Load().(time.Time)
-
-			if time.Now().Before(ends) {
+				ends = time.Now().Add(200 * time.Millisecond)
+				outageEnds.Store(ends)
 				atomic.AddInt64(&rejected, 1)
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusServiceUnavailable)
 				// Wire-faithful 503 per the generated client's non-2xx
 				// decoder: RFC 7807 problem+json, so the adapter surfaces
 				// HTTPError{503} (retryable) instead of a NetworkError
 				// (adversarial review finding 2 — oas_response_decoders_gen.go
 				// only accepts application/problem+json for non-201).
+				if _, writeErr := w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`)); writeErr != nil {
+					// CodeRabbit #2851 (4932130435): fixture write failures
+					// must fail the spec, distinct from outage behavior.
+					select {
+					case writeErrs <- writeErr:
+					default:
+					}
+				}
+			})
+
+			// Later requests: the clock decides (outage window vs recovery).
+			ends, _ = outageEnds.Load().(time.Time)
+			if time.Now().Before(ends) {
+				atomic.AddInt64(&rejected, 1)
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`))
+				if _, writeErr := w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`)); writeErr != nil {
+					select {
+					case writeErrs <- writeErr:
+					default:
+					}
+				}
 				return
 			}
 			atomic.AddInt64(&accepted, eventCount)
+			// CodeRabbit #2851 (4932130408): capture the accepted body
+			// (under the mutex — the store's retries can serve concurrent
+			// requests) so the spec can assert the accepted event ID SET,
+			// not just the count.
+			bodiesMu.Lock()
+			acceptedBodies = append(acceptedBodies, string(body))
+			bodiesMu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`))
+			if _, writeErr := w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`)); writeErr != nil {
+				select {
+				case writeErrs <- writeErr:
+				default:
+				}
+			}
 		}))
 	})
 
@@ -129,21 +171,65 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 
 		concrete := store.(*audit.BufferedAuditStore)
 
-		// Emit events INTO the outage window: the first batch write fails
-		// with 503 and must be retained and retried, not lost.
+		// CodeRabbit #2851 (4932130408): DISTINCT correlation IDs per
+		// fixture — a count-only assertion cannot detect a lost-and-
+		// duplicated pair.
+		submitted := make([]string, 5)
 		for i := 0; i < 5; i++ {
-			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			ev := createTestEvent()
+			submitted[i] = fmt.Sprintf("outage-it-%d", i)
+			ev.CorrelationID = submitted[i]
+			Expect(store.StoreAudit(ctx, ev)).To(Succeed())
 		}
 
 		// After the outage recovers, a flush must durably write every event.
-		Eventually(func() int64 {
-			_ = store.Flush(ctx)
-			return atomic.LoadInt64(&accepted)
-		}, "30s", "500ms").Should(Equal(int64(5)))
+		// CodeRabbit #2851 (4932130435): the flush result is checked FIRST —
+		// accepted counters increment before the response is written, so the
+		// count alone could pass while a response write failed.
+		Eventually(func() bool {
+			if err := store.Flush(ctx); err != nil {
+				return false
+			}
+			return atomic.LoadInt64(&accepted) == 5
+		}, "30s", "500ms").Should(BeTrue(),
+			"the outage must resolve with a SUCCESSFUL flush and all 5 events accepted")
 
 		// Zero permanent loss: quarantine only applies to non-retryable
 		// rejections; a 503 outage must never quarantine events.
 		Expect(concrete.QuarantinedCount()).To(Equal(int64(0)))
 		Expect(atomic.LoadInt64(&rejected)).To(BeNumerically(">", 0), "outage window must actually have rejected writes")
+
+		// CodeRabbit #2851 (4932130408): assert the accepted event ID SET
+		// exactly matches the five submitted IDs — no loss, no duplicates,
+		// no extras. Decoding the batch envelope structurally (not a raw
+		// substring scan) so a correlation_id nested inside EventData can
+		// never inflate the count.
+		bodiesMu.Lock()
+		captured := make([]string, len(acceptedBodies))
+		copy(captured, acceptedBodies)
+		bodiesMu.Unlock()
+		Expect(captured).ToNot(BeEmpty(), "at least one accepted batch must have been captured")
+		acceptedIDs := make(map[string]int)
+		for _, body := range captured {
+			var envelope []struct {
+				CorrelationID string `json:"correlation_id"`
+			}
+			Expect(json.Unmarshal([]byte(body), &envelope)).To(Succeed(),
+				"the accepted batch body must decode as the wire-shaped event envelope")
+			for _, ev := range envelope {
+				acceptedIDs[ev.CorrelationID]++
+			}
+		}
+		Expect(acceptedIDs).To(HaveLen(5),
+			"exactly the five submitted correlation IDs must appear across the accepted batches")
+		for _, id := range submitted {
+			Expect(acceptedIDs[id]).To(Equal(1),
+				"each submitted event must be written exactly once (no loss, no duplicate): "+id)
+		}
+
+		// CodeRabbit #2851 (4932130435): any fixture write failure surfaced
+		// by the handler fails the spec instead of masquerading as outage
+		// behavior.
+		Expect(writeErrs).To(BeEmpty())
 	})
 })

@@ -73,11 +73,18 @@ var _ = Describe("Audit Error Types (GAP-11)", func() {
 			Expect(err.IsAuthError()).To(BeTrue())
 		})
 
-		It("should NOT be retryable for 404 Not Found", func() {
+		// UT-AU-2844-037 (CodeRabbit #2851, comment 4932130471): 404 is
+		// ROUTE-LEVEL, not event-level — the batch endpoint is temporarily
+		// unavailable; retry like 5xx so the batch is retained for a later
+		// flush instead of quarantining valid events irrevocably. Covers
+		// both typed and untyped 404s (ogenx.ToError funnels every non-2xx
+		// into HTTPError).
+		It("UT-AU-2844-037: should be retryable for 404 Not Found (route-level, never quarantined)", func() {
 			err := audit.NewHTTPError(404, "Not Found")
 
-			Expect(err.IsRetryable()).To(BeFalse())
+			Expect(err.IsRetryable()).To(BeTrue(), "404 route-level failures must be retried, not quarantined (CodeRabbit 4932130471)")
 			Expect(err.Is4xxError()).To(BeTrue())
+			Expect(audit.IsRetryable(err)).To(BeTrue())
 		})
 
 		It("should NOT be retryable for 422 Unprocessable Entity", func() {

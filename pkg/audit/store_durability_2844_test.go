@@ -335,11 +335,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			// every rejected event is counted, even past retention capacity
 			Eventually(func() int64 {
-				// CodeRabbit #2851 (4929851001): accept nil or the expected
-				// quarantine disclosure; any OTHER flush error fails the spec —
-				// the quarantine count alone does not validate the flush result.
+				// CodeRabbit #2851 (4929851001, 4932130356): accept nil or the
+				// PURE quarantine disclosure; any OTHER flush error fails the
+				// spec — a retained-write failure (mixed outcome) would mean
+				// events are stuck behind a retryable failure, not the
+				// all-quarantine shape this spec drives.
 				if err := store.Flush(ctx); err != nil &&
-					!errors.Is(err, audit.ErrQuarantinedDuringFlush) {
+					(!errors.Is(err, audit.ErrQuarantinedDuringFlush) || audit.IsRetainedWriteFailure(err)) {
 					Fail(fmt.Sprintf("unexpected Flush error while driving the quarantine: %v", err))
 				}
 				return concrete.QuarantinedCount()
@@ -373,16 +375,24 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction. unblock runs BEFORE Close so a
-			// failed mid-spec assertion can never park Close on the gate. The
-			// Close result is deliberately ignored here: on the happy path the
-			// body's own Close already ran (idempotent no-op); on a failed-spec
-			// path the close is real but would only add noise to an
-			// already-failing spec — the body's assertions carry the contract.
+			// CodeRabbit #2851 (4929851023 + 4932130369): failure-safe cleanup
+			// registered immediately after construction. unblock runs BEFORE
+			// Close so a failed mid-spec assertion can never park Close on the
+			// gate. The Close result is checked per-path: if the body's own
+			// Close already ran (atomic flag), the cleanup close is a no-op
+			// (nil allowed); on a failed-spec first-close, the loss disclosure
+			// MUST surface — silently discarding it would hide write failures
+			// (AGENTS.md: always handle errors).
+			bodyClosed := &atomic.Bool{}
 			DeferCleanup(func() {
 				gated.unblock()
-				_ = store.Close()
+				if bodyClosed.Load() {
+					return // no-op close after the body's checked Close
+				}
+				closeErr := store.Close()
+				Expect(closeErr).To(HaveOccurred(),
+					"the FIRST close (failed-spec path) must surface the quarantined loss")
+				Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -416,6 +426,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
 
 			closeErr := store.Close()
+			bodyClosed.Store(true)
 			Expect(closeErr).To(HaveOccurred())
 			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 		})
@@ -443,16 +454,23 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction. unblock runs BEFORE Close so a
-			// failed mid-spec assertion can never park Close on the gate. The
-			// Close result is deliberately ignored here: on the happy path the
-			// body's own Close already ran (idempotent no-op); on a failed-spec
-			// path the close is real but would only add noise to an
-			// already-failing spec — the body's assertions carry the contract.
+			// CodeRabbit #2851 (4929851023 + 4932130369): failure-safe cleanup
+			// registered immediately after construction. unblock runs BEFORE
+			// Close so a failed mid-spec assertion can never park Close on the
+			// gate. The Close result is checked per-path (atomic flag): a
+			// no-op close after the body's checked Close is allowed; a
+			// FIRST close on the failed-spec path must surface the loss
+			// (AGENTS.md: always handle errors).
+			bodyClosed := &atomic.Bool{}
 			DeferCleanup(func() {
 				gated.unblock()
-				_ = store.Close()
+				if bodyClosed.Load() {
+					return // no-op close after the body's checked Close
+				}
+				closeErr := store.Close()
+				Expect(closeErr).To(HaveOccurred(),
+					"the FIRST close (failed-spec path) must surface the quarantined loss")
+				Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -479,6 +497,15 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(flushErr).To(HaveOccurred())
 			Expect(errors.Is(flushErr, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
 				"the quarantine half of the mixed outcome must stay reachable via errors.Is")
+			// CodeRabbit #2851 (4932130356): prove the MIXED shape through the
+			// public API — a sentinel-only wrap with the 503 surviving as text
+			// would pass the errors.Is above but is NOT the contract.
+			Expect(audit.IsRetainedWriteFailure(flushErr)).To(BeTrue(),
+				"the mixed outcome must carry the retained-write-failure type, not a sentinel-only wrap")
+			var httpCause *audit.HTTPError
+			Expect(errors.As(flushErr, &httpCause)).To(BeTrue(),
+				"the typed 503 cause must stay reachable via errors.As")
+			Expect(httpCause.StatusCode).To(Equal(503))
 			Expect(flushErr.Error()).To(ContainSubstring("failed"),
 				"the write-failure half must not be masked by the disclosure")
 			Expect(flushErr.Error()).To(ContainSubstring("quarantined during flush"))
@@ -492,7 +519,9 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Eventually(func() int { return outageClient.inner.TotalEventsWritten() }, "5s").Should(Equal(1),
 				"the retained non-poison event must be written after recovery — zero permanent loss")
 
-			Expect(store.Close()).To(HaveOccurred(), "Close still discloses the quarantined loss")
+			closeErr := store.Close()
+			bodyClosed.Store(true)
+			Expect(closeErr).To(HaveOccurred(), "Close still discloses the quarantined loss")
 		})
 
 		// UT-AU-2844-031 (round-6 review findings 1 & 2; CodeRabbit #2851
@@ -539,19 +568,23 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			})
 		})
 
-		// UT-AU-2844-036 (CodeRabbit #2851, comment 4923531892): Close() must
-		// signal admissions ALREADY blocked on a full buffer BEFORE taking the
-		// write lock, so the seal is never delayed by the admission wait. The
-		// blocked admission aborts promptly (well before its 30s
-		// AdmissionWaitLimit) and is counted as dropped so Close's loss
-		// disclosure observes it.
+		// UT-AU-2844-036 (CodeRabbit #2851, comments 4923531892 + 4932130384):
+		// Close() must signal admissions ALREADY blocked on a full buffer
+		// BEFORE taking the write lock, so the seal is never delayed by the
+		// admission wait. The blocked admission aborts promptly (well before
+		// its 30s AdmissionWaitLimit) and is counted as dropped so Close's
+		// loss disclosure observes it.
+		//
+		// DETERMINISM (4932130384): a GATED writer (not a 2s write delay)
+		// wedges the buffer — the batch-full flush parks inside StoreBatch
+		// INDEFINITELY (no timer), so the buffer provably stays full until
+		// the spec releases the gate. The failure-safe cleanup (unblock +
+		// Close) is registered IMMEDIATELY after construction, BEFORE any
+		// filling StoreAudit — a failed fill assertion still exits cleanly.
 		It("UT-AU-2844-036: Close unblocks a full-buffer admission promptly via the shutdown signal", func() {
-			// Wedge the writer so the buffer stays full: the batch-full
-			// flush parks in the 2s write and the channel (cap 2) fills
-			// behind it.
-			mockClient.SetWriteDelay(2 * time.Second)
+			gated := newGatedDSClient()
 
-			store, err := audit.NewBufferedStore(mockClient, audit.Config{
+			store, err := audit.NewBufferedStore(gated, audit.Config{
 				BufferSize:         2,
 				BatchSize:          2,
 				FlushInterval:      60 * time.Second,
@@ -559,18 +592,29 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				AdmissionWaitLimit: 30 * time.Second, // far longer than the spec: only shutdown may abort it
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			DeferCleanup(func() {
+				gated.unblock()
+				_ = store.Close()
+			})
 
-			// Fill the batch (2 events -> writer parks in the 2s write) and
-			// the channel's two slots (2 more events).
+			// Fill the batch (events 1-2 -> batch-full flush parks inside
+			// the GATED StoreBatch, holding the writer indefinitely) and
+			// the channel's two slots (events 3-4).
 			for i := 0; i < 4; i++ {
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
+
+			// The writer is provably parked (gate entered) — no timer to race.
+			Eventually(gated.entered, "5s").Should(Receive(),
+				"the batch-full flush must be parked inside the gated write")
 
 			// The fifth admission blocks on the full buffer.
 			blocked := make(chan error, 1)
 			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
-			// The admission is actually parked before Close proceeds.
+			// The admission is actually parked before Close proceeds. Short
+			// window: the gate guarantees the buffer cannot drain, so 200ms
+			// of silence is conclusive (no 2s-delay race to lose).
 			Consistently(blocked, "200ms").ShouldNot(Receive())
 
 			// Close() must unblock it via shutdownCh — not wait out the
@@ -584,6 +628,9 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(admissionErr).To(HaveOccurred())
 			Expect(admissionErr.Error()).To(ContainSubstring("shutdown"),
 				"the abort must be distinguishable from a wait-limit expiry")
+
+			// Release the gated writer so Close's drain can complete.
+			gated.releaseWriter()
 
 			var closeErr error
 			Eventually(closeDone, "5s").Should(Receive(&closeErr),
@@ -708,11 +755,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// immediately after construction, that releases the gate BEFORE
 			// closing — two separate defers would run in LIFO order and park
 			// Close on the gated writer for its 30s timeout if the probe
-			// assertion failed. Close is idempotent (a no-op after the spec's
-			// own goroutine closed it) and its result is asserted, not discarded.
+			// assertion failed. Close result is checked per-path via the
+			// atomic flag (4932130369): this is a NO-LOSS spec — a FIRST
+			// close on the failed-spec path must Succeed (buffer drained,
+			// nothing retained); a no-op close after the body's checked
+			// Close allows nil. The flag is atomic because the body sets it
+			// from a non-Ginkgo goroutine (-race clean).
+			bodyClosed := &atomic.Bool{}
 			defer func() {
 				gated.unblock()
-				_ = store.Close()
+				if bodyClosed.Load() {
+					return // no-op close after the body's checked Close
+				}
+				Expect(store.Close()).To(Succeed(),
+					"UT-008 is a no-loss spec: the cleanup-time first close must succeed")
 			}()
 
 			// Batch fills (5) -> writer gated inside StoreBatch.
@@ -752,6 +808,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				defer GinkgoRecover()
 				close(closeStarted)
 				gated.unblock() // let the in-flight write complete so Close is clean
+				bodyClosed.Store(true)
 				Expect(store.Close()).To(Succeed())
 			}()
 			<-closeStarted
