@@ -70,24 +70,44 @@ func buildAuditEnvelope(req admission.Request, opts WebhookAuditOpts) *api.Audit
 // writing the admission response (CodeRabbit #2851, comment 4922874532).
 const auditWebhookResponseMargin = 2 * time.Second
 
-// admissionAuditCtx bounds the audit-store portion of an admission request
-// by a budget derived from the apiserver's webhook deadline (timeoutSeconds,
-// pinned by UT-AU-2844-025 and the authwebhook startup guard):
+// admissionRequestBudget establishes the SHARED admission budget at HANDLER
+// ENTRY (CodeRabbit #2851, comment 4924711594): one deadline spans the
+// lookup, the audit emit (including a buffer-full admission wait), and the
+// response — no stage restarts the clock, so a slow lookup consumes the
+// audit wait's budget rather than extending past the apiserver deadline.
 //
 //	budget = audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
 //
-// BufferedAuditStore's bounded blocking admission honors this context, so a
-// buffer-full wait can never consume the margin the handler needs to respond
-// — with the default 5s AdmissionWaitLimit the 8s budget is defense-in-depth
-// for near-ceiling configurations, not a behavior change; the apiserver's own
-// request-context cancellation remains the hard backstop.
-//
-// Applied at the storeAuditBestEffort choke point AND at every direct
-// admission-path StoreAudit site (see the C1 Wiring Manifest in the #2851
-// remediation plan); background emitters routed through the helper
-// (startup-reconciler, config-reload-watcher) inherit the bound harmlessly.
-func admissionAuditCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+// Every admission Handle() wraps its request context with this ONCE and
+// passes it through; storeAuditBestEffort/storeAuditBudgeted inherit the
+// remaining time (see admissionAuditCtx). Background emitters
+// (config-reload-watcher, startup-reconciler) pass context.Background()
+// without a deadline and get the same full budget applied at the audit
+// seam — bounded, just not shared with any lookup.
+func admissionRequestBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(ctx, audit.AdmissionWebhookDeadline-auditWebhookResponseMargin)
+}
+
+// admissionAuditCtx bounds the audit-store portion of an admission request
+// by the SHARED budget established at handler entry (admissionRequestBudget):
+//
+//   - a parent context that already carries a deadline (every admission
+//     Handle()) inherits its REMAINING time — the audit wait cannot restart
+//     the clock after a slow lookup (CodeRabbit #2851, comment 4924711594);
+//   - a parent without a deadline (background emitters) gets the full
+//     budget applied here.
+//
+// BufferedAuditStore's bounded blocking admission honors this context, so a
+// buffer-full wait can never consume the margin the handler needs to
+// respond; the apiserver's own request-context cancellation remains the
+// hard backstop.
+func admissionAuditCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		// The handler already established the shared entry-level budget —
+		// inherit its remaining time instead of creating a fresh one.
+		return context.WithCancel(ctx)
+	}
+	return admissionRequestBudget(ctx)
 }
 
 // storeAuditBestEffort persists an audit event, logging any error without propagating.

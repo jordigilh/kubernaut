@@ -116,6 +116,11 @@ func (h *RemediationApprovalRequestAuthHandler) isROServiceAccount(username stri
 // Handle processes the admission request for RemediationApprovalRequest
 // Implements admission.Handler interface from controller-runtime
 func (h *RemediationApprovalRequestAuthHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	// Pattern: Kubernaut Logging Standard (LOGGING_STANDARD.md)
 	// CRD controllers use ctrl.Log for structured logging
 	logger := ctrl.Log.WithName("rar-webhook")

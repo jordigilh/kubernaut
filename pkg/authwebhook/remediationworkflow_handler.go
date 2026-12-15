@@ -83,6 +83,11 @@ func NewRemediationWorkflowHandler(
 // Issue #371: UPDATE now forwards CRD spec changes to DS so that version
 // upgrades supersede the old active catalog entry.
 func (h *RemediationWorkflowHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	switch req.Operation {
 	case admissionv1.Create:
 		return h.handleCreate(ctx, req)

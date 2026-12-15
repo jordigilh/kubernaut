@@ -58,6 +58,10 @@ func NewNotificationRequestDeleteHandler(auditStore audit.AuditStore) *Notificat
 // Handle processes the admission request for NotificationRequest DELETE
 // Implements admission.Handler interface from controller-runtime
 func (h *NotificationRequestDeleteHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
 
 	// Only handle DELETE operations
 	if req.Operation != admissionv1.Delete {
