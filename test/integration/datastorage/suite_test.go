@@ -371,15 +371,25 @@ var _ = SynchronizedBeforeSuite(
 		dlqClient, err = dlq.NewClient(redisClient, logger, 10000)      // Gap 3.3: Pass max length for capacity monitoring
 		Expect(err).ToNot(HaveOccurred(), "DLQ client creation should succeed")
 
+		// Issue #2854: per-process envtest kube-apiserver + the production
+		// auth pair (TokenReview + SAR) with two real principals. Every
+		// in-process DS server built by specs uses these deps instead of
+		// the retired mock auth implementations (issue #2854).
+		GinkgoWriter.Printf("🔐 [Process %d] Starting real auth harness (envtest TokenReview/SAR)...\n", processNum)
+		startDatastorageRealAuthHarness(ctx)
+
 		GinkgoWriter.Printf("✅ [Process %d] Ready to run tests (shared public schema)\n", processNum)
 	},
 )
 
 var _ = SynchronizedAfterSuite(func() {
 	// Phase 1: Runs on ALL parallel processes (per-process cleanup).
-	// No per-process envtest (GW pattern: single shared envtest stopped in Phase 2).
+	// Issue #2854: stop this process's envtest kube-apiserver (real auth
+	// harness) before the shared-infrastructure phase.
 	processNum := GinkgoParallelProcess()
 	GinkgoWriter.Printf("🧹 [Process %d] Per-process cleanup...\n", processNum)
+
+	stopDatastorageRealAuthHarness()
 
 	// NOTE: Do NOT close db/redisClient here!
 	// Ginkgo may interrupt tests (for timeouts/failures) and run cleanup while

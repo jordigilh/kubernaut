@@ -32,7 +32,6 @@ import (
 	dsconfig "github.com/jordigilh/kubernaut/pkg/datastorage/config"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/repository"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
 // goconst dedup: test-fixture literals deduplicated below.
@@ -87,7 +86,7 @@ var _ = Describe("Context Propagation [BR-STORAGE-042]", func() {
 		req, err := http.NewRequestWithContext(cancelledCtx, http.MethodGet,
 			fmt.Sprintf("%s/api/v1/effectiveness/%s", ts.URL, corrID), nil)
 		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 
 		client := &http.Client{Timeout: 5 * time.Second}
 		_, reqErr := client.Do(req)
@@ -139,7 +138,7 @@ var _ = Describe("Context Propagation [BR-STORAGE-042]", func() {
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet,
 			fmt.Sprintf("%s/api/v1/effectiveness/%s", ts.URL, corrID), nil)
 		Expect(err).ToNot(HaveOccurred())
-		req.Header.Set("Authorization", "Bearer test-token")
+		req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 
 		resp, err := http.DefaultClient.Do(req)
 		Expect(err).ToNot(HaveOccurred())
@@ -191,9 +190,6 @@ func newContextPropagationTestServer() *httptest.Server {
 		},
 	}
 
-	const testToken = "test-token"
-	const testUser = "system:serviceaccount:test:context-propagation"
-
 	srv, err := server.NewServer(server.ServerDeps{
 		DBConnStr:     dbConnStr,
 		RedisAddr:     redisAddr,
@@ -207,16 +203,10 @@ func newContextPropagationTestServer() *httptest.Server {
 			TLS:          datastorageIntegrationTLSConfig(),
 		},
 		DLQMaxLen: 100,
-		Authenticator: &auth.MockAuthenticator{
-			ValidUsers: map[string]string{
-				testToken: testUser,
-			},
-		},
-		Authorizer: &auth.MockAuthorizer{
-			AllowedUsers: map[string]bool{
-				testUser: true,
-			},
-		},
+		// Issue #2854: real TokenReview + SAR from the suite's envtest
+		// harness, replacing the mock seam.
+		Authenticator: suiteAuthenticator,
+		Authorizer:    suiteAuthorizer,
 		AuthNamespace: "test",
 	})
 	Expect(err).ToNot(HaveOccurred())

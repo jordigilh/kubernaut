@@ -52,7 +52,6 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
@@ -108,7 +107,6 @@ var _ = Describe("#2496 authenticated history selection metadata", Label("integr
 		if redisPort == "" {
 			redisPort = "16379"
 		}
-		const token, user = "history-2496-token", "system:serviceaccount:prod:history-reader"
 		srv, err := server.NewServer(server.ServerDeps{
 			DBConnStr: fmt.Sprintf("host=%s port=%s user=slm_user password=test_password dbname=action_history sslmode=disable", pgHost, pgPort),
 			RedisAddr: redisHost + ":" + redisPort, Logger: zapr.NewLogger(zap.New(core)),
@@ -118,8 +116,10 @@ var _ = Describe("#2496 authenticated history selection metadata", Label("integr
 			},
 			ServerConfig: &server.Config{Port: 0, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, TLS: datastorageIntegrationTLSConfig()},
 			DLQMaxLen:    100, AuthNamespace: "prod",
-			Authenticator: &auth.MockAuthenticator{ValidUsers: map[string]string{token: user}},
-			Authorizer:    &auth.MockAuthorizer{AllowedUsers: map[string]bool{user: true}},
+			// Issue #2854: real TokenReview + SAR from the suite's envtest
+			// harness, replacing the mock seam.
+			Authenticator: suiteAuthenticator,
+			Authorizer:    suiteAuthorizer,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {
@@ -129,7 +129,7 @@ var _ = Describe("#2496 authenticated history selection metadata", Label("integr
 		})
 		ts = httptest.NewServer(srv.Handler())
 		DeferCleanup(ts.Close)
-		httpClient = &http.Client{Transport: &bearerTransport{token: token}, Timeout: 15 * time.Second}
+		httpClient = &http.Client{Transport: &bearerTransport{token: suiteAuthToken}, Timeout: 15 * time.Second}
 		client, err = api.NewClient(ts.URL, api.WithClient(httpClient))
 		Expect(err).NotTo(HaveOccurred())
 	})

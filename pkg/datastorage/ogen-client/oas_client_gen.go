@@ -181,8 +181,9 @@ type Invoker interface {
 	// production/E2E: a Bearer token is required (401 without it) and the
 	// authenticated principal must hold the `get` verb on
 	// `services/data-storage-service` (403 otherwise) — the same
-	// requirement the audit-write routes document. Integration tests use
-	// mock Bearer tokens.
+	// requirement the audit-write routes document. Integration tests
+	// authenticate with real TokenRequest bearer tokens against a real
+	// kube-apiserver (envtest) running the same production middleware.
 	//
 	// GET /api/v1/remediation-history/executions
 	ListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (ListExecutionHistoryRes, error)
@@ -1210,8 +1211,9 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 // production/E2E: a Bearer token is required (401 without it) and the
 // authenticated principal must hold the `get` verb on
 // `services/data-storage-service` (403 otherwise) — the same
-// requirement the audit-write routes document. Integration tests use
-// mock Bearer tokens.
+// requirement the audit-write routes document. Integration tests
+// authenticate with real TokenRequest bearer tokens against a real
+// kube-apiserver (envtest) running the same production middleware.
 //
 // GET /api/v1/remediation-history/executions
 func (c *Client) ListExecutionHistory(ctx context.Context, params ListExecutionHistoryParams) (ListExecutionHistoryRes, error) {

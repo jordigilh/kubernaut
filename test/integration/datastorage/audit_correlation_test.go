@@ -33,7 +33,6 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/datastorage/query"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/repository"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server"
-	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
 // Issue #1199: Bidirectional correlation query integration tests.
@@ -217,9 +216,6 @@ var _ = Describe("Audit Correlation Query Integration Tests (Issue #1199)", func
 			}
 			redisAddr := fmt.Sprintf("%s:%s", redisHost, redisPort)
 
-			const testToken = "it-1199-token"
-			const testUser = "system:serviceaccount:datastorage-test:it-1199"
-
 			appCfg := &dsconfig.Config{
 				Server: dsconfig.ServerConfig{
 					SignerCertDir: datastorageIntegrationSigningCertDirOrDie(),
@@ -245,17 +241,11 @@ var _ = Describe("Audit Correlation Query Integration Tests (Issue #1199)", func
 					TLS:          datastorageIntegrationTLSConfig(),
 				},
 				DLQMaxLen: 100,
-				Authenticator: &auth.MockAuthenticator{
-					ValidUsers: map[string]string{
-						testToken: testUser,
-					},
-				},
-				Authorizer: &auth.MockAuthorizer{
-					AllowedUsers: map[string]bool{
-						testUser: true,
-					},
-				},
-				AuthNamespace: "datastorage-test",
+				// Issue #2854: real TokenReview + SAR from the suite's envtest
+				// harness, replacing the mock seam.
+				Authenticator: suiteAuthenticator,
+				Authorizer:    suiteAuthorizer,
+				AuthNamespace: dsAuthNamespace,
 			})
 			Expect(err).ToNot(HaveOccurred())
 
@@ -273,7 +263,7 @@ var _ = Describe("Audit Correlation Query Integration Tests (Issue #1199)", func
 			if err != nil {
 				return nil, err
 			}
-			req.Header.Set("Authorization", "Bearer it-1199-token")
+			req.Header.Set("Authorization", "Bearer "+suiteAuthToken)
 			return http.DefaultClient.Do(req)
 		}
 
