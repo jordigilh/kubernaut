@@ -13,11 +13,11 @@ import (
 // providing consistent observability across the platform.
 //
 // Key metrics (external-facing):
-// - audit_events_dropped_total: Total events rejected at admission (buffer
-//   full beyond the admission wait limit, caller context cancelled while
-//   blocked, or store closed) — issue #2844 AC1
-// - audit_events_quarantined_total: Total events evicted after a
-//   non-retryable DataStorage rejection (explicit accepted loss) — issue #2844 AC2
+//   - audit_events_dropped_total: Total events rejected at admission (buffer
+//     full beyond the admission wait limit, caller context cancelled while
+//     blocked, or store closed) — issue #2844 AC1
+//   - audit_events_quarantined_total: Total events evicted after a
+//     non-retryable DataStorage rejection (explicit accepted loss) — issue #2844 AC2
 var (
 	// auditEventsDropped tracks the total number of events rejected at
 	// admission (buffer stayed full beyond the admission wait limit, the
@@ -73,4 +73,3 @@ func (m MetricsLabels) RecordQuarantined(n int) {
 	}
 	auditEventsQuarantined.WithLabelValues(m.Service).Add(float64(n))
 }
-

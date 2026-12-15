@@ -19,6 +19,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // ========================================
@@ -60,14 +61,20 @@ func (e *HTTPError) Error() string {
 }
 
 // IsRetryable returns true for errors that may succeed on retry:
-// - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
-// - 5xx server errors: transient infrastructure failures
+//   - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
+//   - 429 Too Many Requests: transient backpressure (CodeRabbit #2851) — retried
+//     with the store's exponential backoff; the batch is retained if retries fail
+//   - 5xx server errors: transient infrastructure failures
+//
 // Other 4xx errors (400, 409, 422) are NOT retryable — they indicate invalid
 // request data. 409 is a genuine event-id conflict (DD-AUDIT-010: the id is
 // already bound to different logical content); the conflicting events are
 // quarantined, never retried or counted as written (#2844).
 func (e *HTTPError) IsRetryable() bool {
 	if e.IsAuthError() {
+		return true
+	}
+	if e.StatusCode == http.StatusTooManyRequests {
 		return true
 	}
 	return e.StatusCode >= 500 && e.StatusCode < 600
@@ -78,10 +85,10 @@ func (e *HTTPError) IsRetryable() bool {
 // are transient when services use file-based SA token rotation (#1056).
 //
 // Note on 401 vs 403 retry semantics:
-// - 401: AuthTransport invalidates the token cache → next retry re-reads from disk → self-heals.
-// - 403: AuthTransport does NOT invalidate the cache (refresh won't fix a permissions issue).
-//   Retries for 403 rely on RBAC propagation delays resolving between attempts. If the 403
-//   persists, the batch is dropped after MaxRetries like any other exhausted-retries path.
+//   - 401: AuthTransport invalidates the token cache → next retry re-reads from disk → self-heals.
+//   - 403: AuthTransport does NOT invalidate the cache (refresh won't fix a permissions issue).
+//     Retries for 403 rely on RBAC propagation delays resolving between attempts. If the 403
+//     persists, the batch is dropped after MaxRetries like any other exhausted-retries path.
 func (e *HTTPError) IsAuthError() bool {
 	return e.StatusCode == 401 || e.StatusCode == 403
 }

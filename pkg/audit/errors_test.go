@@ -87,6 +87,26 @@ var _ = Describe("Audit Error Types (GAP-11)", func() {
 			Expect(err.Is4xxError()).To(BeTrue())
 		})
 
+		// UT-AU-2844-027 (CodeRabbit #2851): 429 is transient backpressure —
+		// retried with the store's exponential backoff and retained (never
+		// quarantined) if retries fail.
+		It("UT-AU-2844-027: should be retryable for 429 Too Many Requests", func() {
+			err := audit.NewHTTPError(429, "Too Many Requests")
+
+			Expect(err.IsRetryable()).To(BeTrue(), "429 backpressure should be retried with backoff")
+			Expect(err.Is4xxError()).To(BeTrue())
+			Expect(audit.IsRetryable(err)).To(BeTrue())
+		})
+
+		// UT-AU-2844-028: 409 (genuine id-key conflict, DD-AUDIT-010) stays
+		// NON-retryable — bisection quarantines the conflicting events.
+		It("UT-AU-2844-028: should NOT be retryable for 409 Conflict", func() {
+			err := audit.NewHTTPError(409, "audit event id conflict")
+
+			Expect(err.IsRetryable()).To(BeFalse(), "409 conflicts are isolated by bisection, not retried")
+			Expect(err.Is4xxError()).To(BeTrue())
+		})
+
 		// BEHAVIOR: 5xx errors ARE retryable (server errors)
 		// CORRECTNESS: Temporary server failures should be retried
 		It("should be retryable for 500 Internal Server Error", func() {

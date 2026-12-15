@@ -813,32 +813,26 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	}
 	event.EventData = ogenclient.NewAuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData(payload)
 
-	if err := m.store.StoreAudit(ctx, event); err != nil {
-		m.logger.Error(err, "Failed to store assessment completed audit event",
-			"correlationID", ea.Spec.CorrelationID,
-			"reason", reason)
-		return err
-	}
-
-	// Issue #2844 AC3 (BR-AUDIT-005, ADR-032): verify the write. This is
-	// EM's terminal event; StoreAudit alone only proves admission, not
-	// persistence. The explicit-flush drain in BufferedAuditStore
-	// guarantees the just-enqueued event is durably written before Flush
-	// returns (the same sequential write-verification WFE's
-	// storeMandatoryAudit already relies on — pkg/workflowexecution/audit).
+	// Issue #2844 AC3 (BR-AUDIT-005, ADR-032): verify THIS event's durable
+	// write. This is EM's terminal event; StoreAudit alone only proves
+	// admission, not persistence. StoreAuditVerified additionally closes
+	// the false-nil hole where a concurrent flush quarantines the event
+	// before the verifying Flush runs over a drained lane (round-6
+	// finding 1) while never failing this event's verification for a
+	// FOREIGN event's quarantine (round-6 finding 2).
 	//
-	// The flush is bounded by a per-call deadline so a hard DataStorage
-	// outage cannot park the EM reconcile worker for the store's full
-	// retry budget (~90s). On a bounded timeout the event stays buffered
-	// and is retried by the store's tick loop — degraded, observable, and
-	// never lost (adversarial review finding 6).
-	flushCtx, cancelFlush := context.WithTimeout(ctx, emAuditFlushTimeout)
-	defer cancelFlush()
-	if err := m.store.Flush(flushCtx); err != nil {
-		m.logger.Error(err, "Failed to flush assessment completed audit event",
+	// The verification is bounded by a per-call deadline so a hard
+	// DataStorage outage cannot park the EM reconcile worker for the
+	// store's full retry budget (~90s). On a bounded timeout the event
+	// stays buffered and is retried by the store's tick loop — degraded,
+	// observable, and never lost (adversarial review finding 6).
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, emAuditFlushTimeout)
+	defer cancelVerify()
+	if err := pkgaudit.StoreAuditVerified(verifyCtx, m.store, event); err != nil {
+		m.logger.Error(err, "Failed to verify assessment completed audit event write",
 			"correlationID", ea.Spec.CorrelationID,
 			"reason", reason)
-		return fmt.Errorf("flush assessment completed audit event: %w", err)
+		return fmt.Errorf("verify assessment completed audit event write: %w", err)
 	}
 
 	m.logger.V(2).Info("Assessment completed audit event stored",

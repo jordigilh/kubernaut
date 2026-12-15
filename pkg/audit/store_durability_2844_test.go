@@ -79,7 +79,9 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
-				defer func() { _ = store.Close() }()
+				// CodeRabbit #2851: a no-loss spec must fail if its shutdown
+				// reports a loss (AGENTS.md: never ignore errors).
+				defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
 
 				// Batch fills (5) -> writer busy writing; buffer (cap 5) fills.
 				for i := 0; i < 10; i++ {
@@ -106,7 +108,14 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 100*time.Millisecond), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
-				defer func() { _ = store.Close() }()
+				// CodeRabbit #2851: this spec deliberately drops one event at
+				// admission — Close must disclose exactly that, and silently
+				// ignoring the shutdown result would hide regressions.
+				defer func() {
+					closeErr := store.Close()
+					ExpectWithOffset(1, closeErr).To(HaveOccurred())
+					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
+				}()
 
 				for i := 0; i < 10; i++ {
 					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
@@ -127,7 +136,11 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
-				defer func() { _ = store.Close() }()
+				defer func() {
+					closeErr := store.Close()
+					ExpectWithOffset(1, closeErr).To(HaveOccurred())
+					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
+				}()
 
 				for i := 0; i < 10; i++ {
 					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
@@ -162,7 +175,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			store, err := audit.NewBufferedStore(rejecting, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851: quarantine specs must assert the disclosed
+			// accepted-loss at shutdown instead of discarding it.
+			defer func() {
+				closeErr := store.Close()
+				ExpectWithOffset(1, closeErr).To(HaveOccurred())
+				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -182,7 +201,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		It("UT-AU-2844-003: quarantines a non-retryable batch and continues processing later events", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851: quarantine specs must assert the disclosed
+			// accepted-loss at shutdown instead of discarding it.
+			defer func() {
+				closeErr := store.Close()
+				ExpectWithOffset(1, closeErr).To(HaveOccurred())
+				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -206,7 +231,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		It("UT-AU-2844-004: exposes quarantined events and logs the quarantine", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851: quarantine specs must assert the disclosed
+			// accepted-loss at shutdown instead of discarding it.
+			defer func() {
+				closeErr := store.Close()
+				ExpectWithOffset(1, closeErr).To(HaveOccurred())
+				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -312,18 +343,142 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 		})
 
-		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
+		// UT-AU-2844-026 (round-6 review finding 4): a flush with BOTH a
+		// quarantine and a retryable write failure must surface both facts in
+		// one error: errors.Is reaches the ErrQuarantinedDuringFlush sentinel
+		// AND the underlying write failure, and the retained (non-quarantined)
+		// events are rewritten after recovery — the disclosure never masks the
+		// failure nor vice versa.
+		It("UT-AU-2844-026: mixed flush surfaces both the write failure and the quarantine disclosure", func() {
+			poison := createTestEvent()
+			poison.CorrelationID = "mixed-poison"
+			client := &poisonAndOutageClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID, outage: true}
+
+			store, err := audit.NewBufferedStore(client, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			Expect(store.StoreAudit(ctx, poison)).To(Succeed())
+			good := createTestEvent()
+			Expect(store.StoreAudit(ctx, good)).To(Succeed())
+
+			flushErr := store.Flush(ctx)
+			Expect(flushErr).To(HaveOccurred())
+			Expect(errors.Is(flushErr, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+				"the quarantine half of the mixed outcome must stay reachable via errors.Is")
+			Expect(flushErr.Error()).To(ContainSubstring("failed"),
+				"the write-failure half must not be masked by the disclosure")
+			Expect(flushErr.Error()).To(ContainSubstring("quarantined during flush"))
+
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
+				"the poison event was isolated by bisection despite the concurrent outage")
+
+			// Recovery: the outage clears; the retained good event is written.
+			client.outage = false
+			Eventually(func() error { return store.Flush(ctx) }, "5s").Should(Succeed())
+			Eventually(func() int { return client.inner.TotalEventsWritten() }, "5s").Should(Equal(1),
+				"the retained non-poison event must be written after recovery — zero permanent loss")
+
+			Expect(store.Close()).To(HaveOccurred(), "Close still discloses the quarantined loss")
+		})
+
+		// UT-AU-2844-027 (round-6 review findings 1 & 2): StoreAuditVerified
+	// verifies THIS event, not just the lane. Three contracts: (a) an event
+	// quarantined by a concurrent flush (tick or foreign) between Store and
+	// Flush must fail the verification even though the flush itself returned
+	// nil; (b) a flush disclosure about OTHER events must NOT fail this
+	// event's verification (one poison event cannot wedge every condition);
+	// (c) a clean write verifies.
+	Describe("StoreAuditVerified", func() {
+		quarantiningConfig := audit.Config{
+			BufferSize:    100,
+			BatchSize:     10,
+			FlushInterval: 50 * time.Millisecond, // tick fires during the test
+			MaxRetries:    1,
+		}
+
+		It("UT-AU-2844-027a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
+			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			event := createTestEvent()
+			// Admit the event and let the 50ms tick quarantine it — the
+			// concurrent-consumption window of round-6 finding 1.
+			Expect(store.StoreAudit(ctx, event)).To(Succeed())
+			Eventually(func() int64 {
+				return store.(*audit.BufferedAuditStore).QuarantinedCount()
+			}, "5s").Should(Equal(int64(1)))
+
+			// Raw Flush now returns nil (empty lane) — the hole. The verified
+			// helper must still refuse to certify the quarantined event.
+			Expect(store.Flush(ctx)).To(Succeed(),
+				"raw Flush on a drained lane returns nil — the false-certification hole itself")
+			err = audit.StoreAuditVerified(ctx, store, event)
+			Expect(err).To(HaveOccurred(),
+				"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
+			Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue())
+			_ = store.Close()
+		})
+
+		It("UT-AU-2844-027b: verifies when only OTHER events were quarantined in the same flush", func() {
+			poison := createTestEvent()
+			poison.CorrelationID = "verified-poison"
+			client := &rejectIfPoisonClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
+
+			store, err := audit.NewBufferedStore(client, quarantiningConfig, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			// Seed the lane with a poison event; a tick flush quarantines it.
+			Expect(store.StoreAudit(ctx, poison)).To(Succeed())
+			Eventually(func() int64 {
+				return store.(*audit.BufferedAuditStore).QuarantinedCount()
+			}, "5s").Should(Equal(int64(1)))
+
+			// This caller's good event shares the lane with the poison loss.
+			good := createTestEvent()
+			Expect(audit.StoreAuditVerified(ctx, store, good)).To(Succeed(),
+				"round-6 finding 2: a foreign event's quarantine must not fail this event's verification")
+			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
+			_ = store.Close()
+		})
+
+		It("UT-AU-2844-027c: verifies a clean write", func() {
+			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(audit.StoreAuditVerified(ctx, store, createTestEvent())).To(Succeed())
+			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
+			_ = store.Close()
+		})
+	})
+
+	// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.
 		It("UT-AU-2844-005: retains the batch on retryable failure and writes it after recovery", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851: the spec deliberately triggers a failed
+			// batch (the 503 attempt) — Close must disclose that transient
+			// failure class even though the event itself was later written.
+			defer func() {
+				closeErr := store.Close()
+				ExpectWithOffset(1, closeErr).To(HaveOccurred())
+				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("failed batches"))
+			}()
 
 			mockClient.SetCustomError(audit.NewHTTPError(503, "temporarily unavailable"))
 			for i := 0; i < 5; i++ {
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
+
+			// CodeRabbit #2851: wait for a completed FAILED attempt while the
+			// outage is still active, so the spec proves retention-and-recovery
+			// instead of racing past the failure to an immediate success.
+			Eventually(func() int { return mockClient.FailureCount() }, "5s").Should(BeNumerically(">=", 1),
+				"the batch-full flush must fail at least once before recovery")
 
 			// Recover DataStorage, then force a flush of the retained batch.
 			mockClient.SetCustomError(nil)
@@ -343,7 +498,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		It("UT-AU-2844-006 (AC4 pin): proves a sequentially stored event is durably written by Flush", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851: no-loss spec — a clean shutdown is part of the contract.
+			defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
 
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			Expect(store.Flush(ctx)).To(Succeed())
@@ -416,6 +572,29 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		})
 	})
 })
+
+// poisonAndOutageClient rejects any batch containing the poison correlation
+// ID with a non-retryable 400 (quarantine path) and every other batch with a
+// retryable 503 (retention path) while the outage flag is set; clearing the
+// flag delegates to the inner mock (recovery). Used to pin the mixed-outcome
+// flush error (round-6 review finding 4).
+type poisonAndOutageClient struct {
+	inner               *MockDataStorageClient
+	poisonCorrelationID string
+	outage              bool
+}
+
+func (c *poisonAndOutageClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	if !c.outage {
+		return c.inner.StoreBatch(ctx, events)
+	}
+	for _, e := range events {
+		if e != nil && e.CorrelationID == c.poisonCorrelationID {
+			return audit.NewHTTPError(400, "schema violation: poison event")
+		}
+	}
+	return audit.NewHTTPError(503, "datastorage outage")
+}
 
 // rejectIfPoisonClient wraps a MockDataStorageClient and rejects any batch
 // containing an event with the poison correlation ID, mimicking DataStorage

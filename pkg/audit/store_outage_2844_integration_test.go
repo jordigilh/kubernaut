@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,15 +52,15 @@ import (
 var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-AUDIT-005)", func() {
 	var (
 		ctx        context.Context
-		outageEnds time.Time
 		rejected   int64
 		accepted   int64
 		server     *httptest.Server
+		outageEnds atomic.Value // time.Time; set on first request
+		firstOnce  sync.Once
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		outageEnds = time.Now().Add(200 * time.Millisecond)
 		rejected = 0
 		accepted = 0
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +82,14 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 			// carries it. Payload fields like event_type/correlation_id
 			// can also appear inside EventData and would double-count.
 
-			if time.Now().Before(outageEnds) {
+			// CodeRabbit #2851: the outage window starts when the FIRST
+			// request arrives — setup delays cannot consume it.
+			firstOnce.Do(func() {
+				outageEnds.Store(time.Now().Add(200 * time.Millisecond))
+			})
+			ends, _ := outageEnds.Load().(time.Time)
+
+			if time.Now().Before(ends) {
 				atomic.AddInt64(&rejected, 1)
 				// Wire-faithful 503 per the generated client's non-2xx
 				// decoder: RFC 7807 problem+json, so the adapter surfaces
@@ -117,7 +125,7 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 			MaxRetries: 4,
 		}, "wfe-cancel-lane-test", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
-		defer func() { _ = store.Close() }()
+		defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
 
 		concrete := store.(*audit.BufferedAuditStore)
 

@@ -407,9 +407,9 @@ var _ = Describe("BufferedAuditStore", func() {
 
 			// Create store with small buffer and a short admission bound
 			smallBufferConfig := audit.Config{
-				BufferSize:         5,                  // Very small buffer
-				BatchSize:          5,                  // Small batch
-				FlushInterval:      10 * time.Second,   // Long flush interval
+				BufferSize:         5,                // Very small buffer
+				BatchSize:          5,                // Small batch
+				FlushInterval:      10 * time.Second, // Long flush interval
 				MaxRetries:         1,
 				AdmissionWaitLimit: 100 * time.Millisecond, // Bounded rejection
 			}
@@ -577,7 +577,7 @@ var _ = Describe("BufferedAuditStore", func() {
 			// Wait for bisection to fully process the batch
 			Eventually(func() int {
 				return mockClient.AttemptCount()
-			}, "5s").Should(Equal(2*10 - 1), "uniformly-rejected 10-event batch: every subset probed exactly once")
+			}, "5s").Should(Equal(2*10-1), "uniformly-rejected 10-event batch: every subset probed exactly once")
 
 			// GAP-10: nothing was written and nothing was re-sent as-is
 			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should not be written")

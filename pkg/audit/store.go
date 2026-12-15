@@ -439,10 +439,17 @@ func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Contex
 	case <-s.closedCh:
 		// Store closed mid-flush: the writer may still be serving this very
 		// flush. Wait for a provable terminal state — the delivered result,
-		// or the writer's exit — never an arbitrary grace window.
+		// the writer's exit, or the caller's context giving up — never an
+		// arbitrary grace window (CodeRabbit #2851: ctx stays live here).
 		select {
 		case err := <-done:
 			return s.reportFlushResult(err, " (store closed after completion)")
+		case <-ctx.Done():
+			// Prefer an already-delivered result over cancellation, as above.
+			if err, ok := readyFlushResult(done); ok {
+				return s.reportFlushResult(err, " (context cancelled after completion)")
+			}
+			return fmt.Errorf("flush timeout while store closing: %w", ctx.Err())
 		case <-s.writerDone:
 			// The writer has exited. A result already delivered wins; a
 			// request still queued on flushChan is provably unserved — its
@@ -471,6 +478,15 @@ func readyFlushResult(done chan error) (error, bool) {
 // the success log when the result arrived despite cancellation/closure.
 func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
 	if err != nil {
+		var retained *retainedWriteFailureError
+		if errors.As(err, &retained) {
+			// Mixed outcome (round-6 finding 3): a retryable write failure
+			// AND a quarantine disclosure. The unwritten remainder is
+			// retained — this is a failure, logged and wrapped as one.
+			s.logger.Error(err, "❌ Flush failed with quarantined events; unwritten events retained for retry",
+				"quarantined_during_flush", retained.quarantined)
+			return fmt.Errorf("flush failed: %w", err)
+		}
 		if errors.Is(err, ErrQuarantinedDuringFlush) {
 			// Accepted-loss disclosure, NOT a write failure: the surviving
 			// events of this flush are durably written (round-5 finding 2).
@@ -544,18 +560,24 @@ func (s *BufferedAuditStore) Close() error {
 			"quarantined_count", quarantined,
 		)
 
-		// GAP-12: ADR-032 requires callers to know if events were lost
+		// GAP-12: ADR-032 requires callers to know if events were lost.
+		// Every observed shutdown loss class is disclosed together
+		// (CodeRabbit #2851): no single class may mask another.
+		var lossErrs []error
 		if dropped > 0 {
-			return fmt.Errorf("audit store closed with %d dropped events", dropped)
+			lossErrs = append(lossErrs, fmt.Errorf("%d dropped events", dropped))
 		}
 		if failedBatches > 0 {
-			return fmt.Errorf("audit store closed with %d failed batches", failedBatches)
+			lossErrs = append(lossErrs, fmt.Errorf("%d failed batches", failedBatches))
 		}
 		// Issue #2844 AC2 (issuecomment-7714722748 item 1): quarantine is an
 		// explicit accepted-loss, so Close() must disclose it to the caller —
 		// observable, never silent (FedRAMP AU-9).
 		if quarantined > 0 {
-			return fmt.Errorf("audit store closed with %d quarantined events (non-retryable DataStorage rejections; explicit accepted loss, issue #2844)", quarantined)
+			lossErrs = append(lossErrs, fmt.Errorf("%d quarantined events (non-retryable DataStorage rejections; explicit accepted loss, issue #2844)", quarantined))
+		}
+		if len(lossErrs) > 0 {
+			return fmt.Errorf("audit store closed with %w", errors.Join(lossErrs...))
 		}
 		return nil
 
@@ -824,7 +846,10 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		// Mixed outcome (round-5 finding 1): a retryable failure AND a
 		// quarantine in the same flush. Both facts must reach the caller —
 		// the write failure for retry, the quarantine for loss accounting.
-		err = fmt.Errorf("%w; %d %w (accepted loss, issue #2844)", err, quarantineDelta, ErrQuarantinedDuringFlush)
+		// The typed wrapper (round-6 finding 3) keeps both reachable via
+		// errors.Is/As so reportFlushResult and StoreAuditVerified classify
+		// it as a write failure, not a pure disclosure.
+		err = &retainedWriteFailureError{cause: err, quarantined: quarantineDelta}
 	}
 	done <- err
 }
@@ -841,6 +866,27 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 // quarantined events would repeat the same 4xx rejection (BR-AUDIT-005,
 // FedRAMP AU-9).
 var ErrQuarantinedDuringFlush = errors.New("events quarantined during flush")
+
+// retainedWriteFailureError marks a flush error carrying BOTH a retryable
+// write failure (the unwritten remainder stays retained in the batch) AND a
+// quarantine disclosure (round-6 review finding 3). It lets
+// reportFlushResult and StoreAuditVerified classify the mixed outcome as a
+// write failure — not a pure accepted-loss disclosure — while the Unwrap
+// chain keeps both the underlying cause and the ErrQuarantinedDuringFlush
+// sentinel reachable via errors.Is/As.
+type retainedWriteFailureError struct {
+	cause       error
+	quarantined int64
+}
+
+func (e *retainedWriteFailureError) Error() string {
+	return fmt.Sprintf("%s; %d events quarantined during flush (accepted loss, issue #2844)",
+		e.cause.Error(), e.quarantined)
+}
+
+func (e *retainedWriteFailureError) Unwrap() []error {
+	return []error{e.cause, ErrQuarantinedDuringFlush}
+}
 
 // writeBatchWithRetryBackoff configures the exponential backoff (with jitter)
 // applied between retry attempts in writeBatchWithRetry.

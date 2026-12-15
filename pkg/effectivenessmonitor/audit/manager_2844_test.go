@@ -18,8 +18,10 @@ package audit_test
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -36,45 +38,53 @@ import (
 // RecordAssessmentCompleted is EM's terminal event; it must gain the same
 // Store+Flush write-verification WFE already has (storeMandatoryAudit).
 //
+// CodeRabbit #2851: these specs exercise the REAL BufferedAuditStore
+// (admission, batching, retry, quarantine, flush verification) and mock
+// ONLY the external DataStorage boundary, per AGENTS.md's mock strategy —
+// a hand-rolled store double could not detect background-quarantine false
+// success or a flush mislabeling an accepted loss.
+//
 // BR-AUDIT-005, ADR-032, SOC2 CC7.2, FedRAMP AU-2/AU-3.
 func TestEffectivenessMonitorAuditManagerSuite(t *testing.T) {
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "EffectivenessMonitor Audit Manager Suite")
 }
 
-// flushRecordingStore is a minimal AuditStore double that records Store and
-// Flush calls (mock of an external-dependency seam only; the real business
-// logic under test is the EM audit Manager).
-type flushRecordingStore struct {
-	mu         sync.Mutex
-	storeCalls int
-	flushCalls int
-	storeErr   error
-	flushErr   error
-	lastEvent  *ogenclient.AuditEventRequest
+// recordingDSClient is a fake DataStorageClient (the ONLY external
+// dependency mocked here): it records written batches and can be set to
+// fail with a configurable error.
+type recordingDSClient struct {
+	mu      sync.Mutex
+	batches [][]*ogenclient.AuditEventRequest
+	err     error
 }
 
-func (s *flushRecordingStore) StoreAudit(_ context.Context, event *ogenclient.AuditEventRequest) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.storeCalls++
-	s.lastEvent = event
-	return s.storeErr
+func (c *recordingDSClient) StoreBatch(_ context.Context, events []*ogenclient.AuditEventRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.err != nil {
+		return c.err
+	}
+	batch := make([]*ogenclient.AuditEventRequest, len(events))
+	copy(batch, events)
+	c.batches = append(c.batches, batch)
+	return nil
 }
 
-func (s *flushRecordingStore) Flush(_ context.Context) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.flushCalls++
-	return s.flushErr
+func (c *recordingDSClient) totalEventsWritten() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	total := 0
+	for _, b := range c.batches {
+		total += len(b)
+	}
+	return total
 }
 
-func (s *flushRecordingStore) Close() error { return nil }
-
-func (s *flushRecordingStore) counts() (int, int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.storeCalls, s.flushCalls
+func (c *recordingDSClient) setErr(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.err = err
 }
 
 func newCompletedEA() *eav1.EffectivenessAssessment {
@@ -100,45 +110,107 @@ func newCompletedEA() *eav1.EffectivenessAssessment {
 
 var _ = Describe("Manager RecordAssessmentCompleted write-verification (Issue #2844, BR-AUDIT-005)", func() {
 	var (
-		ctx   context.Context
-		store *flushRecordingStore
-		mgr   *emaudit.Manager
+		ctx      context.Context
+		dsClient *recordingDSClient
+		store    pkgaudit.AuditStore
+		mgr      *emaudit.Manager
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
-		store = &flushRecordingStore{}
+		dsClient = &recordingDSClient{}
+		var err error
+		store, err = pkgaudit.NewBufferedStore(dsClient, pkgaudit.Config{
+			BufferSize:    100,
+			BatchSize:     100,
+			FlushInterval: 10 * time.Second,
+			MaxRetries:    1,
+		}, "effectivenessmonitor-controller", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
 		mgr = emaudit.NewManager(store, logr.Discard())
 	})
 
-	// UT-EM-2844-011: the terminal event gains a verifiable write — Flush
-	// must follow Store so persistence is verified before the caller
-	// proceeds (RED on pre-#2844 code, which never flushed).
-	It("flushes after storing the terminal assessment.completed event", func() {
+	AfterEach(func() {
+		// CodeRabbit #2851: never discard the shutdown result.
+		Expect(store.Close()).To(Succeed(), "no-loss spec: clean shutdown is part of the contract")
+	})
+
+	// UT-EM-2844-011: the terminal event gains a verifiable write — the
+	// event must be DURABLY WRITTEN (received by DataStorage) before
+	// RecordAssessmentCompleted returns nil (RED on pre-#2844 code, which
+	// never flushed — the event would still sit in the buffer).
+	It("UT-EM-2844-011: durably writes the terminal assessment.completed event before returning", func() {
 		Expect(mgr.RecordAssessmentCompleted(ctx, newCompletedEA(), "full")).To(Succeed())
 
-		storeCalls, flushCalls := store.counts()
-		Expect(storeCalls).To(Equal(1))
-		Expect(flushCalls).To(Equal(1), "RecordAssessmentCompleted must verify the write via Flush (issue #2844 AC3)")
-		Expect(store.lastEvent).ToNot(BeNil())
-		Expect(store.lastEvent.EventType).To(Equal("effectiveness.assessment.completed"))
+		Expect(dsClient.totalEventsWritten()).To(Equal(1),
+			"the Store+Flush verification contract means nil == durably written")
+		Expect(dsClient.batches).To(HaveLen(1))
+		event := dsClient.batches[0][0]
+		Expect(event).ToNot(BeNil())
+		Expect(event.EventType).To(Equal("effectiveness.assessment.completed"))
+		Expect(event.CorrelationID).To(Equal("rr-2844"))
 	})
 
 	// UT-EM-2844-012: a failed verification is surfaced to the caller —
 	// EM's terminal event must not report success on an unverified write.
-	It("surfaces a Flush failure to the caller", func() {
-		store.flushErr = context.DeadlineExceeded
+	// The real store retains the batch for the tick loop to retry.
+	It("UT-EM-2844-012: surfaces a Flush failure to the caller", func() {
+		dsClient.setErr(pkgaudit.NewHTTPError(503, "datastorage unavailable"))
 		err := mgr.RecordAssessmentCompleted(ctx, newCompletedEA(), "full")
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("flush"))
+
+		// The event is retained in the store, not lost: after recovery the
+		// shutdown drain in Close() writes it. Close also discloses the
+		// earlier failed batch (observable, not silent).
+		dsClient.setErr(nil)
+		closeErr := store.Close()
+		Expect(closeErr).To(HaveOccurred(),
+			"the earlier failed batch must be disclosed at shutdown")
+		Expect(closeErr.Error()).To(ContainSubstring("failed batches"))
+		Expect(dsClient.totalEventsWritten()).To(Equal(1),
+			"retained event is durably written by the shutdown drain after recovery")
 	})
 
-	// UT-EM-2844-013: a rejected admission is surfaced to the caller.
-	It("surfaces a Store failure to the caller", func() {
-		store.storeErr = pkgaudit.NewHTTPError(400, "rejected")
+	// UT-EM-2844-013: a rejected admission is surfaced to the caller, and
+	// no flush/write happens for the rejected event.
+	It("UT-EM-2844-013: surfaces an admission rejection to the caller", func() {
+		// A closed store rejects admission at the real StoreAudit seam.
+		Expect(store.Close()).To(Succeed())
 		err := mgr.RecordAssessmentCompleted(ctx, newCompletedEA(), "full")
 		Expect(err).To(HaveOccurred())
-		_, flushCalls := store.counts()
-		Expect(flushCalls).To(Equal(0), "no flush after a failed admission")
+		Expect(err.Error()).To(ContainSubstring("closed"))
+		Expect(dsClient.totalEventsWritten()).To(Equal(0),
+			"no write for a rejected admission")
+	})
+
+	// UT-EM-2844-014 (round-6 review finding 1, BLOCKER pin): the terminal
+	// event must NEVER be falsely certified when DataStorage 4xx-rejects it —
+	// regardless of whether the store's tick flush or the helper's own flush
+	// is the one that quarantines it. Uses its own store instance (the
+	// AfterEach clean-shutdown contract does not hold for accepted loss).
+	It("UT-EM-2844-014: never falsely succeeds when DataStorage rejects the terminal event", func() {
+		rejecting := &recordingDSClient{}
+		rejecting.setErr(pkgaudit.NewHTTPError(400, "schema violation"))
+		rejectingStore, err := pkgaudit.NewBufferedStore(rejecting, pkgaudit.Config{
+			BufferSize:    100,
+			BatchSize:     100,
+			FlushInterval: 10 * time.Second,
+			MaxRetries:    1,
+		}, "effectiveness-monitor", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+
+		rejectingMgr := emaudit.NewManager(rejectingStore, logr.Discard())
+		err = rejectingMgr.RecordAssessmentCompleted(ctx, newCompletedEA(), "full")
+		Expect(err).To(HaveOccurred(),
+			"AC3: a 4xx-rejected terminal event must never be reported as stored")
+		Expect(errors.Is(err, pkgaudit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+			"the failure must be identifiable as accepted-loss quarantine, not a retryable outage")
+
+		closeErr := rejectingStore.Close()
+		Expect(closeErr).To(HaveOccurred())
+		Expect(closeErr.Error()).To(ContainSubstring("quarantined"),
+			"the loss is disclosed at shutdown, never silent")
+		Expect(rejecting.totalEventsWritten()).To(Equal(0))
 	})
 })
