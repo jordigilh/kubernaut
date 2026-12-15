@@ -276,6 +276,29 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 			"the N2 fix removed the bare prefix from the index predicate")
 	})
 
+	It("UT-DS-2842-008 [BR-AUDIT-005, CodeRabbit-r4]: the window-excluded identity probe mirrors the main query's cluster predicate and bind layout", func() {
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+
+		By("Unscoped windowed probe: both bounds, WFE-family types, no cluster predicate")
+		probe := compact(windowExcludedIdentitySQL(false))
+		Expect(probe).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE correlation_id = ANY($1::text[]) AND event_type = ANY($2::text[]) AND (event_timestamp < $3 OR event_timestamp >= $4) GROUP BY correlation_id"))
+		Expect(probe).NotTo(ContainSubstring("cluster_id"))
+
+		By("Cluster-scoped probe: the SAME cluster predicate the main query applies")
+		scoped := compact(windowExcludedIdentitySQL(true))
+		Expect(scoped).To(ContainSubstring("AND cluster_id = $5"))
+	})
+
+	It("UT-DS-2842-009 [BR-AUDIT-005, CodeRabbit-r4]: identity modes never run the probe — the PRODUCTION mode predicate, not a copy", func() {
+		// Pins windowedMode (the same function applyWindowIdentityProbe
+		// gates on) so a future refactor cannot silently probe unbounded
+		// reads.
+		Expect(windowedMode(ExecutionHistoryQuery{CorrelationID: "rr-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{ExecutionID: "wfe-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{CorrelationID: "rr-a", ExecutionID: "wfe-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{Since: time.Now(), Until: time.Now().Add(time.Hour)})).To(BeTrue())
+	})
+
 	It("UT-DS-2842-003 [BR-AUDIT-005, CC7.2]: executionId with correlationId keeps the exact-identity chain read; the name filter stays row-level", func() {
 		combined := executionHistorySQL(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ExecutionID: "wfe-alpha-001"})
 		Expect(combined).To(ContainSubstring("AND correlation_id = $2"))

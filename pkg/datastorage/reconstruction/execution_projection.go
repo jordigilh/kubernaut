@@ -933,13 +933,15 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// dropped by the retrieval cap: generic "no event recorded" reasons must
 	// be qualified so they never assert a false absence (AU-3, #2833 R2).
 	existenceUncertain := len(chain.Skipped) > 0 || chain.Truncated
-	// #2842 CodeRabbit F1+N1: WFE-only identity uncertainty — skipped
+	// #2842 CodeRabbit F1/N1/r4: WFE-only identity uncertainty — skipped
 	// WFE-family events (unread execution identity), DECODED unnamed WFE
-	// events (identity read but unattributable to any group), or a
-	// truncated retrieval defeat the single-group "identity by exhaustion"
-	// attribution of unqualified legacy evidence, so the row-qualified
-	// effectiveness score must be withheld for it.
-	wfeIdentityUncertain := chain.HasUndecodableWFEEvents() || chain.HasUnnamedWFEEvents() || chain.Truncated
+	// events (identity read but unattributable to any group), a truncated
+	// retrieval, or WINDOW-EXCLUDED identity evidence (a WFE sibling
+	// outside the served bounds) defeat the single-group "identity by
+	// exhaustion" attribution of unqualified/partially-qualified legacy
+	// evidence, so the row-qualified effectiveness score must be withheld
+	// for it.
+	wfeIdentityUncertain := chainIdentityUnproven(chain)
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 
@@ -1843,12 +1845,13 @@ type rowBuildContext struct {
 	// event be unattributable across same-name executions, so only then
 	// does its taint mark the row (review R1 on D6, #4905414516).
 	multiGroup bool
-	// wfeIdentityUncertain (#2842 CodeRabbit F1/N1) reports that this chain's
+	// wfeIdentityUncertain (#2842 CodeRabbit F1/N1/r4) reports that this chain's
 	// WFE identity evidence is NOT uniquely known: it skipped an
 	// undecodable WFE-family event (another execution's identity may be
 	// unread), carries a DECODED WFE event whose recorded identity had no
-	// name (read but unattributable to any group), or the retrieval hit its
-	// cap (older events unread). It is
+	// name (read but unattributable to any group), the retrieval hit its
+	// cap (older events unread), or the WINDOW excluded identity evidence
+	// (a WFE sibling outside the served bounds). It is
 	// DELIBERATELY narrower than existenceUncertain (which folds in RO/EM
 	// skips too): only WFE evidence carries execution identity, so only
 	// WFE-side uncertainty defeats the single-group "identity by
@@ -2323,6 +2326,16 @@ type withholdReasons struct {
 	score string
 }
 
+// chainIdentityUnproven reports whether the chain's WFE identity evidence
+// is NOT uniquely known — the score-attribution gate's uncertainty input
+// (#2842 CodeRabbit F1/N1/r4; extracted per the complexity budget):
+// skipped WFE events, decoded-unnamed WFE events, a truncated retrieval,
+// or window-excluded identity evidence each defeat attribution by
+// exhaustion.
+func chainIdentityUnproven(chain ExecutionChain) bool {
+	return chain.HasUndecodableWFEEvents() || chain.HasUnnamedWFEEvents() || chain.Truncated || chain.WindowIncomplete
+}
+
 // attachLifecycleEvidence merges the correlation-level verification evidence
 // into the row, turning each absent dimension into an explicit missing_fields
 // marker. When reasons.row is non-empty (contradictory row), the evidence
@@ -2621,14 +2634,16 @@ func attachEffectivenessScore(v *ogenclient.ExecutionHistoryVerification, ev *li
 		v.Effectiveness = ogenclient.NewOptExecutionHistoryEffectiveness(block)
 		return true
 	default:
-		// Completeness invariant (#2842 review round 1, finding 3): this
-		// marker only fires when NO EM event was folded (emSeen=false) —
-		// and such a row was ALREADY partial pre-#2842 (every EM-derived
-		// recordable dimension carries its own "no effectiveness audit
-		// event recorded" marker from the same fold). No previously-complete
-		// row can lose completeness: a complete row has all EM dimensions,
-		// which implies emSeen, which attaches the score (untainted) or
-		// withholds it under a taint that already forced partial.
+		// Completeness invariant (#2842 review round 1, finding 3, restated
+		// r4): for modes that read the chain COMPLETELY (correlation,
+		// execution-name keyed), this marker only fires when NO EM event
+		// was folded — such a row was already partial pre-#2842 (every
+		// EM-derived recordable dimension carries its own "no effectiveness
+		// audit event recorded" marker from the same fold). A WINDOWED
+		// row's completeness is conditional on its retrieval window:
+		// WindowIncomplete reflects ACTUAL unread identity evidence, so a
+		// row it flips complete→partial was never honestly complete — the
+		// window merely made it look so (CodeRabbit r4).
 		addMissing(missing, missingDimEffectiveness,
 			reasonPair{certain: reasonNoEffectiveness, uncertain: reasonNoEffectivenessUncertain}.qualified(existenceUncertain))
 		return false
@@ -2651,14 +2666,15 @@ func componentObservation(components map[string]ogenclient.ExecutionHistoryCompo
 	return observation
 }
 
-// reasonScoreWithheldUnproven (#2842 CodeRabbit F1/N1/r3) is the withhold
+// reasonScoreWithheldUnproven (#2842 CodeRabbit F1/N1/r3/r4) is the withhold
 // reason when a score-relevant contribution (component pair or completion
 // reason) came from an event without complete cluster/namespace provenance
 // (fully unqualified legacy, or partially qualified with one axis empty)
-// and identity uniqueness is UNPROVEN: skipped or unnamed WFE events, or a
-// truncated retrieval, mean another execution's identity may be unread, so
-// the wildcard contribution cannot be attributed by exhaustion.
-const reasonScoreWithheldUnproven = "the effectiveness score is withheld: part of the component/completion evidence derives from an event without complete cluster/namespace provenance (fully unqualified, or missing the cluster or the namespace) and this execution's identity cannot be uniquely confirmed (WFE identity evidence was skipped, carried no recorded name, or the retrieval was truncated) — another execution's evidence cannot be excluded"
+// and identity uniqueness is UNPROVEN: skipped or unnamed WFE events,
+// window-excluded identity evidence, or a truncated retrieval mean another
+// execution's identity may be unread, so the wildcard contribution cannot
+// be attributed by exhaustion.
+const reasonScoreWithheldUnproven = "the effectiveness score is withheld: part of the component/completion evidence derives from an event without complete cluster/namespace provenance (fully unqualified, or missing the cluster or the namespace) and this execution's identity cannot be uniquely confirmed (WFE identity evidence was skipped, carried no recorded name, excluded by the retrieval window, or the retrieval was truncated) — another execution's evidence cannot be excluded"
 
 // scoreTaintReason returns the effectiveness-score withhold reason (#2842):
 //   - multi-group chains with any unattributable contribution withhold with
@@ -2668,14 +2684,15 @@ const reasonScoreWithheldUnproven = "the effectiveness score is withheld: part o
 //     under identity uncertainty withholds with the unproven reason
 //     (CodeRabbit r3 F1: the exhaustion-defeat argument is lane-independent).
 //   - single-group chains publish the score when identity is UNIQUELY
-//     KNOWN (no skipped/unnamed WFE evidence, no truncation): the wildcard
-//     contribution attributes to the one execution by exhaustion.
+//     KNOWN (no skipped/unnamed WFE evidence, no truncation, no
+//     window-excluded identity evidence): the wildcard contribution
+//     attributes to the one execution by exhaustion.
 //   - single-group chains with a legacy OR partially-qualified
 //     score-relevant contribution AND unproven identity uniqueness
 //     (wfeIdentityUncertain: a skipped WFE event, a decoded-unnamed WFE
-//     event, or a truncated retrieval) withhold too — the unread evidence
-//     may carry another execution of the same name (CodeRabbit #2842
-//     F1/N1/r3).
+//     event, window-excluded identity evidence, or a truncated retrieval)
+//     withhold too — the unread evidence may carry another execution of
+//     the same name (CodeRabbit #2842 F1/N1/r3/r4).
 //
 // NOTE the deliberate gate divergence from applyProvenanceTaintMarker: the
 // provenance MARKER stays multiGroup-only (matching the verification

@@ -49,6 +49,7 @@ limitations under the License.
 //	IT-DS-2842-050 a keyed read pages across same-name rows with bounds-less cursors and window.applied=false (#2842, AU-11)
 //	IT-DS-2842-060 a lost-identity correlation stays in the keyed candidate set and fails the miss closed via identity_loss (#2842, CodeRabbit F3, AU-3)
 //	IT-DS-2842-070 bulk unnamed noise cannot starve a recent named target under the retrieval cap (#2842, CodeRabbit F3, AU-11)
+//	IT-DS-2842-080 window-excluded identity evidence withholds wildcard scores in the windowed LIST (#2842, CodeRabbit r4, AU-3)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -1494,6 +1495,143 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(body.Window.EventsTruncated).To(BeTrue(),
 				"the cap cut the noise mid-population — the page must never claim completeness (AU-11)")
 			Expect(body.Window.IdentityLoss).To(BeTrue(), "the unread noise carries unattributable identity evidence")
+		})
+
+		It("IT-DS-2842-080 [BR-AUDIT-005, AU-3, CodeRabbit-r4]: window-excluded identity evidence withholds wildcard scores in the windowed LIST", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// CodeRabbit r4 counterexample: WFE B (cluster-b/prod) BEFORE the
+			// window, WFE A (cluster-a/prod) inside, and B's namespace-only
+			// health 0.9 inside. The windowed read projects only A with no
+			// uncertainty signal — pre-fix it published B's score on A; the
+			// unbounded correlation read saw B and withheld as ambiguous.
+			lc := newLifecycle()
+			const execB = "wfe-2842-window-sibling"
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, "prod", "cluster-b",
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execB,
+					"created_at":       now.Add(-20 * time.Minute).Format(time.RFC3339),
+				}, now.Add(-20*time.Minute))
+			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", lc.correlationID, "prod", "cluster-b",
+				map[string]interface{}{
+					"event_type":       "workflowexecution.workflow.completed",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Completed",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execB,
+					"started_at":       now.Add(-20 * time.Minute).Format(time.RFC3339),
+					"completed_at":     now.Add(-18 * time.Minute).Format(time.RFC3339),
+					"duration":         "2m0s",
+				}, now.Add(-18*time.Minute))
+			// A lands inside a narrow window; B's events sit outside the
+			// LOWER bound. The effective LIST bound is the tier-2 window
+			// alone (tier1Window is validated but not applied as a row
+			// filter): tier2Window=10m → Since = now-10m excludes B
+			// (-18m/-20m) and includes A (-5m/-3m) plus the health
+			// observation (-2m).
+			const execA = "wfe-2842-window-target"
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", lc.correlationID, "prod", "cluster-a",
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execA,
+					"created_at":       now.Add(-5 * time.Minute).Format(time.RFC3339),
+				}, now.Add(-5*time.Minute))
+			insertExecutionEvent("workflowexecution.workflow.completed", "workflowexecution", lc.correlationID, "prod", "cluster-a",
+				map[string]interface{}{
+					"event_type":       "workflowexecution.workflow.completed",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Completed",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   execA,
+					"started_at":       now.Add(-5 * time.Minute).Format(time.RFC3339),
+					"completed_at":     now.Add(-3 * time.Minute).Format(time.RFC3339),
+					"duration":         "2m0s",
+				}, now.Add(-3*time.Minute))
+			// The namespace-only health observation (B's, but attributable
+			// to either execution through the cluster wildcard) lands INSIDE
+			// the window.
+			insertExecutionEvent("effectiveness.health.assessed", "effectiveness", lc.correlationID, "prod", "",
+				map[string]interface{}{
+					"event_type":     "effectiveness.health.assessed",
+					"correlation_id": lc.correlationID,
+					"namespace":      "prod",
+					"component":      "health",
+					"assessed":       true,
+					"score":          0.9,
+				}, now.Add(-2*time.Minute))
+
+			By("Windowed LIST (tier2Window=10m excludes B): the score is withheld on A — the window hid a sibling")
+			resp := authedGet("/api/v1/remediation-history/executions?tier1Window=5m&tier2Window=10m")
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			ownedRows := []ogenclient.ExecutionHistoryProjection{}
+			for _, row := range body.Rows {
+				if row.CorrelationID == lc.correlationID {
+					ownedRows = append(ownedRows, row)
+				}
+			}
+			Expect(ownedRows).To(HaveLen(1), "only A is inside the window")
+			Expect(ownedRows[0].ExecutionName.Value).To(Equal(execA))
+			Expect(ownedRows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+				"the window-excluded sibling B may own the ns-only health observation (CodeRabbit r4)")
+			markerFound := false
+			for _, mf := range ownedRows[0].MissingFields {
+				if mf.Dimension == "effectiveness" {
+					Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+					markerFound = true
+				}
+			}
+			Expect(markerFound).To(BeTrue())
+
+			By("Correlation mode (unbounded) reads B too: the same evidence withholds as multi-group partial")
+			corr := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID)
+			defer corr.Body.Close()
+			var corrBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(corr.Body).Decode(&corrBody)).To(Succeed())
+			corrOwned := []ogenclient.ExecutionHistoryProjection{}
+			for _, row := range corrBody.Rows {
+				if row.CorrelationID == lc.correlationID {
+					corrOwned = append(corrOwned, row)
+				}
+			}
+			Expect(corrOwned).To(HaveLen(2), "both executions read unbounded")
+			for _, row := range corrOwned {
+				Expect(row.Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+					"list and detail agree: the observation has no provable owner")
+			}
+
+			By("Control: a fully-qualified single-execution chain keeps its score (its WFE identity events are all in-window; uncertainty alone never withholds)")
+			control := newLifecycle()
+			seedFullChain(control, executionName(control, ""), now.Add(-5*time.Minute))
+			ctrlResp := authedGet("/api/v1/remediation-history/executions?tier1Window=5m&tier2Window=10m")
+			defer ctrlResp.Body.Close()
+			var ctrlBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(ctrlResp.Body).Decode(&ctrlBody)).To(Succeed())
+			for _, row := range ctrlBody.Rows {
+				if row.CorrelationID == control.correlationID {
+					Expect(row.Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+						"a fully-read chain with complete provenance publishes its score")
+					Expect(row.Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
+				}
+			}
 		})
 
 		It("IT-DS-2842-030 [BR-AUDIT-005, SI-10]: a malformed executionId fails closed 400 problem+json before any query", func() {

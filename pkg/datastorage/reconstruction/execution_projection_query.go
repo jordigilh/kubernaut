@@ -106,6 +106,15 @@ type ExecutionChain struct {
 	// "no event exists" are weakened to "no event read" (reason pairs) and
 	// the response's window.events_truncated flag reports the cut (AU-11).
 	Truncated bool
+	// WindowIncomplete (#2842 CodeRabbit r4) reports that the WINDOWED
+	// retrieval excluded WFE identity evidence belonging to this
+	// correlation: a WFE-family event outside the served [Since, Until)
+	// bounds exists, so the chain's group set is a sample, not the
+	// correlation's full identity population — attribution by exhaustion
+	// is unprovable. Identity modes (correlation, execution-name keyed)
+	// apply no window and never set this flag; the mapper folds it into
+	// wfeIdentityUncertain for the score-attribution gate.
+	WindowIncomplete bool
 }
 
 // recordSkip adds one undecodable event of eventType to the chain's count.
@@ -209,7 +218,107 @@ func QueryExecutionHistoryEvents(
 			"undecodable_events", undecodableTotal)
 	}
 
+	// #2842 CodeRabbit r4: a WINDOWED retrieval is a sample of each
+	// correlation's event population — probe the excluded identity
+	// evidence (identity modes read unbounded and skip the probe).
+	if err := applyWindowIdentityProbe(ctx, db, logger, query, result); err != nil {
+		return nil, false, err
+	}
+
 	return result, truncated, nil
+}
+
+// windowedMode reports whether the request selects the WINDOWED LIST mode
+// (the SQL builder's default branch). The probe mirrors THIS predicate —
+// identity modes (correlation, execution-name keyed) read unbounded and
+// must never probe. Exposed for the UT that pins the mode test against
+// production (UT-DS-2842-009).
+func windowedMode(query ExecutionHistoryQuery) bool {
+	return query.CorrelationID == "" && query.ExecutionID == ""
+}
+
+// applyWindowIdentityProbe marks chains whose WFE identity evidence falls
+// outside the WINDOWED request's [Since, Until) bounds (CodeRabbit r4):
+// the served chains are a sample, so a single-group chain cannot claim
+// attribution by exhaustion. Identity modes (correlation, execution-name
+// keyed) apply no window and skip the probe; the mode test mirrors the
+// SQL builder's switch, not an implicit zero-time invariant. A defensive
+// zero-bounds skip guards future callers that select windowed mode
+// without setting bounds (fail-open would flag every WFE row).
+func applyWindowIdentityProbe(ctx context.Context, db *sql.DB, logger logr.Logger, query ExecutionHistoryQuery, chains map[string]ExecutionChain) error {
+	if !windowedMode(query) || len(chains) == 0 || query.Since.IsZero() || query.Until.IsZero() {
+		return nil
+	}
+	correlationIDs := make([]string, 0, len(chains))
+	for correlationID := range chains {
+		correlationIDs = append(correlationIDs, correlationID)
+	}
+	excluded, err := queryWindowExcludedIdentity(ctx, db, logger, query, correlationIDs)
+	if err != nil {
+		return err
+	}
+	for correlationID := range excluded {
+		chain := chains[correlationID]
+		chain.WindowIncomplete = true
+		chains[correlationID] = chain
+	}
+	return nil
+}
+
+// queryWindowExcludedIdentity probes whether the served correlations carry
+// WFE-family identity evidence OUTSIDE the windowed request's [Since,
+// Until) bounds (#2842 CodeRabbit r4): one aggregate over the page's
+// correlation set, restricted to the name-bearing WFE event types (only
+// WFE events form execution groups — RO/EM out-of-window events carry no
+// execution identity) and, when the request is cluster-scoped, to the SAME
+// cluster predicate the main query applies (a foreign cluster's sibling
+// can never be confused with the served population's evidence). Served by
+// idx_audit_events_correlation_id. Both bounds matter: the lower bound
+// drops older siblings; the upper bound (frozen first-page `now` on
+// continuations, C5-L6) drops events written since the page sequence
+// started.
+func queryWindowExcludedIdentity(ctx context.Context, db *sql.DB, logger logr.Logger, query ExecutionHistoryQuery, correlationIDs []string) (map[string]bool, error) {
+	sqlStr := windowExcludedIdentitySQL(query.ClusterID != "")
+	args := []interface{}{correlationIDs, executionHistoryNameBearingEventTypes, query.Since, query.Until}
+	if query.ClusterID != "" {
+		args = append(args, query.ClusterID)
+	}
+
+	rows, err := db.QueryContext(ctx, sqlStr, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to probe window-excluded identity evidence: %w", err)
+	}
+	defer func() {
+		if err := rows.Close(); err != nil {
+			logger.Error(err, "Failed to close window-excluded identity probe rows")
+		}
+	}()
+
+	excluded := make(map[string]bool)
+	for rows.Next() {
+		var correlationID string
+		if err := rows.Scan(&correlationID); err != nil {
+			return nil, fmt.Errorf("failed to scan window-excluded identity probe row: %w", err)
+		}
+		excluded[correlationID] = true
+	}
+	return excluded, rows.Err()
+}
+
+// windowExcludedIdentitySQL builds the probe statement. The cluster
+// predicate mirrors the main windowed query's exactly (NULL-cluster legacy
+// rows are excluded in both, so the probe and the taint gates agree on
+// cluster-scoped reads).
+func windowExcludedIdentitySQL(clusterScoped bool) string {
+	sqlStr := `
+		SELECT correlation_id FROM audit_events
+		WHERE correlation_id = ANY($1::text[])
+			AND event_type = ANY($2::text[])
+			AND (event_timestamp < $3 OR event_timestamp >= $4)`
+	if clusterScoped {
+		sqlStr += ` AND cluster_id = $5`
+	}
+	return sqlStr + ` GROUP BY correlation_id`
 }
 
 // HasUndecodableWFEEvents reports whether any WFE-family event present in

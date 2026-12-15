@@ -2992,6 +2992,24 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"complete provenance attributes exactly — the unnamed sibling cannot own this observation")
 		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.7, 1e-9))
 
+		By("CodeRabbit r4 windowed-control pin: fully-qualified evidence + WindowIncomplete still PUBLISHES (uncertainty alone never withholds)")
+		windowQualified := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), qualifiedHealth)
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: windowQualified, WindowIncomplete: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+			"complete provenance attributes exactly even when the window excluded a sibling (CodeRabbit r4 fix prompt)")
+		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.7, 1e-9))
+
+		By("CodeRabbit r4 case: WINDOW-EXCLUDED identity evidence — an out-of-window WFE sibling defeats exhaustion the same way")
+		windowIncompleteChain := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), nsOnlyHealth)
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: windowIncompleteChain, WindowIncomplete: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"the window hid a sibling execution's identity — the partial observation has no provable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
 		By("CodeRabbit r3 multi-group pin: a partial contribution matching ONE group of a multi-group chain withholds under identity uncertainty")
 		// Groups (cluster-a/prod) and (cluster-b/dev); a namespace-only
 		// "prod" event matches only A (not ambiguous), and an unnamed WFE
