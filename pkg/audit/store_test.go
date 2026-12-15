@@ -401,9 +401,11 @@ var _ = Describe("BufferedAuditStore", func() {
 		// the rejection path stays proven: the caller MUST still learn the
 		// event was not accepted (BR-AUDIT-005, FedRAMP AU-9).
 		It("should return error when buffer stays full beyond the admission wait limit (ADR-032 compliance)", func() {
-			// Slow down the background writer so buffer stays full
-			mockClient.SetWriteDelay(2 * time.Second)
-			defer mockClient.SetWriteDelay(0)
+			// CodeRabbit #2851 (4924879361): hold the writer with a release
+			// channel instead of a sleep — the buffer stays provably full for
+			// the whole assertion window, so the test cannot become
+			// timing-dependent if the delay expires early.
+			gated := newGatedDSClient()
 
 			// Create store with small buffer and a short admission bound
 			smallBufferConfig := audit.Config{
@@ -413,11 +415,10 @@ var _ = Describe("BufferedAuditStore", func() {
 				MaxRetries:         1,
 				AdmissionWaitLimit: 100 * time.Millisecond, // Bounded rejection
 			}
-			smallStore, err := audit.NewBufferedStore(mockClient, smallBufferConfig, "test-service", logger)
+			smallStore, err := audit.NewBufferedStore(gated, smallBufferConfig, "test-service", logger)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = smallStore.Close() }()
 
-			// Rapidly fill the small buffer (background worker is slow)
+			// Rapidly fill the small buffer (background worker is gated)
 			var bufferFullErr error
 			for i := 0; i < 20; i++ { // Try more events than buffer can hold
 				event := createTestEvent()
@@ -426,6 +427,10 @@ var _ = Describe("BufferedAuditStore", func() {
 					break
 				}
 			}
+			// The writer is provably still inside the gated write: the
+			// rejection was caused by the admission bound, not a drained lane.
+			Expect(gated.entered).To(Receive(),
+				"the writer must still be held inside its write at the rejection point")
 
 			// GAP-9: Should have received buffer full error after the bound
 			// ADR-032: Caller MUST know event was not accepted
@@ -435,6 +440,14 @@ var _ = Describe("BufferedAuditStore", func() {
 			// an immediate drop — the base revision's drop error also matched
 			// the assertion above; only the bounded-blocking rejection says this.
 			Expect(bufferFullErr.Error()).To(ContainSubstring("admission wait limit"))
+
+			// Release the writer AFTER the assertions, then close: the spec
+			// deliberately drops one event at admission, so Close must
+			// disclose exactly that loss class.
+			gated.unblock()
+			closeErr := smallStore.Close()
+			Expect(closeErr).To(HaveOccurred())
+			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
 		})
 	})
 
