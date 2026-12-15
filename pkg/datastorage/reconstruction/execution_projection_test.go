@@ -224,6 +224,12 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		}, observedAt)
 	}
 
+	// buildRowsChain is the full-control variant (skips AND the retrieval
+	// truncation flag — #2842 CodeRabbit F1 cases).
+	buildRowsChain := func(chain reconstruction.ExecutionChain) []ogenclient.ExecutionHistoryProjection {
+		return reconstruction.BuildExecutionHistoryRows("rr-test-123", chain, observedAt)
+	}
+
 	// fullChainEvents is the COMPLETE-lifecycle fixture (UT-001's chain): a
 	// chain that projects a COMPLETE row — every recordable dimension is
 	// carried. Shared with UT-DS-2833-009 so its skip marker is tested
@@ -283,7 +289,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				p.CrdOutcome = ogenclient.NewOptString("Remediated")
 			}),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(14*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 				p.SignalName = ogenclient.NewOptString("HighCPUUsage")
 				p.CompletedAt = ogenclient.NewOptDateTime(baseTimestamp.Add(14 * time.Minute))
 			}),
@@ -336,7 +342,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(row.Verification.IsSet()).To(BeTrue())
 		v := row.Verification.Value
 		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
-		Expect(v.AssessmentReason.Value).To(Equal("full"))
+		Expect(v.AssessmentReason.Value).To(Equal("Full"))
 		Expect(v.AssessmentCompletedAt.IsSet()).To(BeTrue())
 		Expect(v.ValidityDeadline.IsSet()).To(BeTrue())
 		Expect(v.ComponentAssessments).To(HaveLen(3))
@@ -570,7 +576,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			executionStarted(baseTimestamp.Add(2*time.Minute), "wfe-retry-001", ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
 			workflowCompleted(baseTimestamp.Add(3*time.Minute), "wfe-retry-001"),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(4*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 			}),
 		}
 
@@ -592,7 +598,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		By("Correlation-level verification dims are shared by both rows")
 		for _, row := range rows {
 			Expect(row.Verification.IsSet()).To(BeTrue())
-			Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("full"))
+			Expect(row.Verification.Value.AssessmentReason.Value).To(Equal("Full"))
 		}
 
 		By("One contradictory execution does not fail its sibling")
@@ -1133,7 +1139,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 					ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhaseAssessing)
 			}),
 			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
-				p.Reason = ogenclient.NewOptString("full")
+				p.Reason = ogenclient.NewOptString("Full")
 			}),
 		}
 
@@ -1144,7 +1150,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(row.LatestPhase.Value).To(Equal(ogenclient.ExecutionHistoryProjectionLatestPhaseRunning))
 		v := row.Verification.Value
 		Expect(v.EaPhase.Value).To(Equal(ogenclient.ExecutionHistoryVerificationEaPhaseCompleted))
-		Expect(v.AssessmentReason.Value).To(Equal("full"))
+		Expect(v.AssessmentReason.Value).To(Equal("Full"))
 
 		By("Non-terminal EA phases never trip the terminal rule (regression guard, late-window first-visible Stabilizing→Assessing)")
 		late := []reconstruction.ExecutionChainEvent{
@@ -2730,5 +2736,403 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			"a completion event without a timestamp is still completion evidence — the stale Assessing phase must be disclosed")
 		Expect(mf.Reason).To(ContainSubstring("no terminal EA phase transition evidence was read"))
 		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-RECON-2842-001 [BR-AUDIT-005, CC7.2]: a complete chain attaches the row-qualified DD-017 v2.1 weighted score — never a correlation aggregate", func() {
+		const execName = "wfe-2842-score-001"
+		rows := buildRows(fullChainEvents(execName), nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("The score derives from the row's own component evidence with the DD-017 v2.1 weights")
+		Expect(row.Verification.IsSet()).To(BeTrue())
+		eff := row.Verification.Value.Effectiveness
+		Expect(eff.IsSet()).To(BeTrue(), "a chain whose component evidence was recorded and attributable carries the score")
+		// (0.9*0.40 + 0.8*0.35 + 0.7*0.25) / (0.40+0.35+0.25) = 0.815
+		Expect(eff.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
+		Expect(eff.Value.AssessmentStatus).To(Equal("Full"), "the recorded completion reason carries verbatim as the status")
+		Expect(eff.Value.ComputedAt).To(Equal(observedAt), "computed_at is the reconstruction time (read-time derivation)")
+
+		By("No effectiveness missing_fields marker coexists with the attached score")
+		_, marked := missingField(row, "effectiveness")
+		Expect(marked).To(BeFalse())
+		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessComplete),
+			"the score dimension does not degrade a complete row")
+	})
+
+	It("UT-RECON-2842-002 [BR-AUDIT-005, DD-017-v2.1]: partial component evidence redistributes weight; no reason and no score derives in_progress/no_data", func() {
+		const execName = "wfe-2842-score-002"
+		chain := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(5*time.Minute), execName),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(6*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+		}
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(1))
+		eff := rows[0].Verification.Value.Effectiveness
+		Expect(eff.IsSet()).To(BeTrue())
+		// Weight redistribution: health alone carries the full weight.
+		Expect(eff.Value.Score.Value).To(BeNumerically("~", 0.9, 1e-9))
+		Expect(eff.Value.AssessmentStatus).To(Equal("in_progress"),
+			"component events exist but no assessment completion was recorded")
+
+		By("A component event with no recorded score contributes no weight — no_data score stays null")
+		chainNoScore := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(5*time.Minute), execName),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(6*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(false)
+			}),
+		}
+		rows = buildRows(chainNoScore, nil)
+		eff = rows[0].Verification.Value.Effectiveness
+		Expect(eff.IsSet()).To(BeTrue())
+		Expect(eff.Value.Score.Set).To(BeFalse(), "no scored component -> explicit null score, never a fabricated zero")
+		Expect(eff.Value.AssessmentStatus).To(Equal("no_data"))
+	})
+
+	It("UT-RECON-2842-003 [BR-AUDIT-005, DD-EM-002-v1.1]: SpecDrift short-circuits the score to a RECORDED 0.0 and is terminal over later reasons", func() {
+		const execName = "wfe-2842-score-003"
+		chain := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(5*time.Minute), execName),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(6*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(7*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("SpecDrift")
+			}),
+			// DD-EM-002 v1.1: SpecDrift is terminal and takes priority — a
+			// later EA re-assessment completing "Full" must not overwrite it
+			// (the live route's applyAssessmentCompletedEvent discipline).
+			emEvent("effectiveness.assessment.completed", baseTimestamp.Add(8*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Reason = ogenclient.NewOptString("Full")
+			}),
+		}
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+		eff := row.Verification.Value.Effectiveness
+		Expect(eff.IsSet()).To(BeTrue())
+		Expect(eff.Value.AssessmentStatus).To(Equal("SpecDrift"))
+		Expect(eff.Value.Score.Value).To(BeNumerically("~", 0.0, 1e-9),
+			"spec drift is attribution-invalid data: a recorded 0.0, never the component-weighted score and never null")
+	})
+
+	It("UT-RECON-2842-004 [BR-AUDIT-005, AU-3]: a chain with no EM evidence marks the score missing with the certain/uncertain reason pair", func() {
+		const execName = "wfe-2842-score-004"
+		chain := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(5*time.Minute), execName),
+		}
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(1))
+		mf, ok := missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(Equal("no effectiveness audit event recorded"))
+		Expect(rows[0].Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+
+		By("A truncated retrieval weakens the claim to no-decodable-read (AU-3, #2833 R2 Finding 2)")
+		truncatedChain := reconstruction.ExecutionChain{Events: chain, Truncated: true}
+		rows = reconstruction.BuildExecutionHistoryRows("rr-test-123", truncatedChain, observedAt)
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(Equal("no decodable effectiveness audit event read for this window/page"))
+	})
+
+	It("UT-RECON-2842-005 [BR-AUDIT-005, AU-3, review-2842-(b)+CodeRabbit-F1]: unqualified component evidence withholds the score whenever identity uniqueness is unproven", func() {
+		// Two groups (fleet chain) + one fully-unqualified legacy EM
+		// component event (cluster_id AND namespace empty — real producer
+		// shape when ea.Spec.ClusterID == "" and no namespace): the wildcard
+		// matches BOTH groups, so neither row's score can be proven free of
+		// the other execution's evidence — WITHHELD with an explicit reason.
+		const execName = "wfe-2842-score-005"
+		mk := func(cluster string) []reconstruction.ExecutionChainEvent {
+			return []reconstruction.ExecutionChainEvent{
+				{
+					EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp,
+					Namespace: "prod", ClusterID: cluster,
+					WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+				},
+				{
+					EventType: "workflowexecution.workflow.completed", Timestamp: baseTimestamp.Add(5 * time.Minute),
+					Namespace: "prod", ClusterID: cluster,
+					WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted},
+				},
+			}
+		}
+		legacyHealth := reconstruction.ExecutionChainEvent{
+			EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(6 * time.Minute),
+			// No cluster, no namespace: the legacy unqualified wildcard.
+			EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+				Assessed: ogenclient.NewOptBool(true),
+				Score:    ogenclient.NewOptNilFloat64(0.9),
+			},
+		}
+		var chain []reconstruction.ExecutionChainEvent
+		chain = append(chain, mk("cluster-a")...)
+		chain = append(chain, mk("cluster-b")...)
+		chain = append(chain, legacyHealth)
+
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(2), "two clusters x same name = two rows")
+		for _, row := range rows {
+			Expect(row.Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+				"a multi-group chain's tainted evidence must not publish a per-row score")
+			mf, ok := missingField(row, "effectiveness")
+			Expect(ok).To(BeTrue())
+			Expect(mf.Reason).To(ContainSubstring("withheld"),
+				"the marker says WITHHELD, never that no event was recorded (AU-3)")
+			Expect(mf.Reason).To(ContainSubstring("legacy"))
+			_, provenance := missingField(row, "verification_provenance")
+			Expect(provenance).To(BeTrue(), "the taint rides the row alongside the existing provenance marker")
+		}
+
+		By("Single-group chain with PROVEN identity: the unqualified event attributes to the one execution by exhaustion — score published")
+		single := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), legacyHealth)
+		rows = buildRows(single, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+			"identity by exhaustion holds ONLY when every WFE event was read: one fully-read group means the wildcard event can only be this execution's evidence")
+		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.9, 1e-9))
+
+		By("CodeRabbit F1 case (a): single-group chain + a SKIPPED WFE event — the unread identity defeats exhaustion, score withheld")
+		rows = buildRows(single, map[string]int{"workflowexecution.execution.started": 1})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"a skipped WFE event may carry another same-name execution's identity")
+		mf, ok := missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit F1 case (b): single-group chain + a TRUNCATED retrieval — older identity evidence may be unread, score withheld")
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: single, Truncated: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse())
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit F1 marker-row case: zero decodable WFE identity + legacy evidence + skipped WFE event — score withheld on the marker row too")
+		markerChain := []reconstruction.ExecutionChainEvent{legacyHealth}
+		rows = buildRows(markerChain, map[string]int{"workflowexecution.execution.started": 1})
+		Expect(rows).To(HaveLen(1), "no decodable WFE events: one honest marker row")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"no execution identity at all + unread WFE evidence: the score has no attributable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit N1 case (d): a DECODED unnamed WFE sibling — invisible to groups and skips — also defeats exhaustion, score withheld")
+		unnamedSibling := reconstruction.ExecutionChainEvent{
+			EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp.Add(3 * time.Minute),
+			Namespace: "prod", ClusterID: "cluster-b",
+			WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: "", Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+		}
+		withUnnamed := append(append([]reconstruction.ExecutionChainEvent{}, single...), unnamedSibling)
+		rows = buildRows(withUnnamed, nil)
+		Expect(rows).To(HaveLen(1), "the unnamed sibling forms no group — the named execution still projects")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"the decoded-unnamed sibling may be another execution owning the wildcard observation (CodeRabbit N1)")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit N1 marker-row pin: a chain of ONLY unnamed WFE events + legacy evidence — score withheld (previously published)")
+		allUnnamed := []reconstruction.ExecutionChainEvent{unnamedSibling, legacyHealth}
+		rows = buildRows(allUnnamed, nil)
+		Expect(rows).To(HaveLen(1), "no named WFE events: one honest marker row")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"every identity signal is unnamed — the wildcard observation has no attributable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit r3 case (e): NAMESPACE-ONLY health evidence + unnamed sibling — the partial wildcard withholds too")
+		// The empty cluster axis wildcards in matches(), so the observation
+		// may belong to the unnamed cluster-b sibling.
+		const nsProd = "prod"
+		nsOnlyHealth := reconstruction.ExecutionChainEvent{
+			EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(7 * time.Minute),
+			// Real producer shape (manager.go:526-530): cluster_id is
+			// recorded only when ea.Spec.ClusterID != "" — namespace-only
+			// provenance is routine.
+			Namespace: nsProd,
+			EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+				Assessed: ogenclient.NewOptBool(true),
+				Score:    ogenclient.NewOptNilFloat64(0.9),
+			},
+		}
+		withNsOnly := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), unnamedSibling, nsOnlyHealth)
+		rows = buildRows(withNsOnly, nil)
+		Expect(rows).To(HaveLen(1), "the unnamed sibling forms no group — the named execution still projects")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"a partially-qualified score-relevant contribution under identity uncertainty has no provable owner (CodeRabbit r3)")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("without complete cluster/namespace provenance"))
+
+		By("Control: FULLY-QUALIFIED health evidence + unnamed sibling still publishes (exact-provenance attribution)")
+		qualifiedHealth := reconstruction.ExecutionChainEvent{
+			EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(8 * time.Minute),
+			Namespace: nsProd, ClusterID: "cluster-a",
+			EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+				Assessed: ogenclient.NewOptBool(true),
+				Score:    ogenclient.NewOptNilFloat64(0.7),
+			},
+		}
+		withQualified := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), unnamedSibling, qualifiedHealth)
+		rows = buildRows(withQualified, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+			"complete provenance attributes exactly — the unnamed sibling cannot own this observation")
+		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.7, 1e-9))
+
+		By("CodeRabbit r4 windowed-control pin: fully-qualified evidence + WindowIncomplete still PUBLISHES (uncertainty alone never withholds)")
+		windowQualified := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), qualifiedHealth)
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: windowQualified, WindowIncomplete: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+			"complete provenance attributes exactly even when the window excluded a sibling (CodeRabbit r4 fix prompt)")
+		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.7, 1e-9))
+
+		By("CodeRabbit r4 case: WINDOW-EXCLUDED identity evidence — an out-of-window WFE sibling defeats exhaustion the same way")
+		windowIncompleteChain := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), nsOnlyHealth)
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: windowIncompleteChain, WindowIncomplete: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"the window hid a sibling execution's identity — the partial observation has no provable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit r3 multi-group pin: a partial contribution matching ONE group of a multi-group chain withholds under identity uncertainty")
+		// Groups (cluster-a/prod) and (cluster-b/dev); a namespace-only
+		// "prod" event matches only A (not ambiguous), and an unnamed WFE
+		// sibling leaves identity unproven — the score withholds.
+		var mgChain []reconstruction.ExecutionChainEvent
+		mgChain = append(mgChain, mk("cluster-a")...)
+		mgDev := []reconstruction.ExecutionChainEvent{
+			{
+				EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp,
+				Namespace: "dev", ClusterID: "cluster-b",
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+			},
+			{
+				EventType: "workflowexecution.workflow.completed", Timestamp: baseTimestamp.Add(5 * time.Minute),
+				Namespace: "dev", ClusterID: "cluster-b",
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted},
+			},
+		}
+		mgChain = append(mgChain, mgDev...)
+		mgChain = append(mgChain, unnamedSibling, nsOnlyHealth)
+		rows = buildRows(mgChain, nil)
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			Expect(row.Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+				"no row may publish: the partial contribution's owner is unprovable, and the sibling row has no EM evidence at all")
+			mf, ok = missingField(row, "effectiveness")
+			Expect(ok).To(BeTrue())
+			if row.Namespace.Value == nsProd {
+				// The ns-only observation associated to this group: its
+				// owner is unprovable under identity uncertainty.
+				Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+			} else {
+				// The dev group matched no EM event: an honest absence.
+				Expect(mf.Reason).To(ContainSubstring("no effectiveness audit event recorded"))
+			}
+		}
+	})
+
+	It("UT-RECON-2842-006 [BR-AUDIT-005, CC7.2, AC-4]: fleet clusters sharing RR+WFE names each carry their own cluster-qualified score", func() {
+		// Cross-cluster isolation: cluster-a's health score must not leak
+		// into cluster-b's row and vice versa — the score is computed from
+		// each row's own provenance-qualified evidence slice.
+		const execName = "wfe-2842-score-006"
+		chainFor := func(cluster string, score float64) []reconstruction.ExecutionChainEvent {
+			return []reconstruction.ExecutionChainEvent{
+				{
+					EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp,
+					Namespace: "prod", ClusterID: cluster,
+					WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+				},
+				{
+					EventType: "workflowexecution.workflow.completed", Timestamp: baseTimestamp.Add(5 * time.Minute),
+					Namespace: "prod", ClusterID: cluster,
+					WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted},
+				},
+				{
+					EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(6 * time.Minute),
+					Namespace: "prod", ClusterID: cluster,
+					EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+						Assessed: ogenclient.NewOptBool(true),
+						Score:    ogenclient.NewOptNilFloat64(score),
+					},
+				},
+			}
+		}
+		var chain []reconstruction.ExecutionChainEvent
+		chain = append(chain, chainFor("cluster-a", 0.9)...)
+		chain = append(chain, chainFor("cluster-b", 0.1)...)
+
+		rows := buildRows(chain, nil)
+		Expect(rows).To(HaveLen(2))
+		scores := map[string]float64{}
+		for _, row := range rows {
+			eff := row.Verification.Value.Effectiveness
+			Expect(eff.IsSet()).To(BeTrue())
+			scores[row.ClusterID.Value] = eff.Value.Score.Value
+		}
+		Expect(scores["cluster-a"]).To(BeNumerically("~", 0.9, 1e-9))
+		Expect(scores["cluster-b"]).To(BeNumerically("~", 0.1, 1e-9),
+			"each cluster's row carries its OWN evidence's score — cross-cluster pollution is structurally impossible")
+	})
+
+	It("UT-RECON-2842-007 [BR-AUDIT-005, AU-3]: contradictory and multi-identity rows withhold the score with their row-level reasons", func() {
+		const execName = "wfe-2842-score-007"
+		contradiction := []reconstruction.ExecutionChainEvent{
+			executionStarted(baseTimestamp, execName, ogenclient.WorkflowExecutionAuditPayloadPhaseRunning),
+			workflowCompleted(baseTimestamp.Add(time.Minute), execName),
+			workflowFailed(baseTimestamp.Add(2*time.Minute), execName),
+			emEvent("effectiveness.health.assessed", baseTimestamp.Add(3*time.Minute), func(p *ogenclient.EffectivenessAssessmentAuditPayload) {
+				p.Assessed = ogenclient.NewOptBool(true)
+				p.Score = ogenclient.NewOptNilFloat64(0.9)
+			}),
+		}
+		rows := buildRows(contradiction, nil)
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+		Expect(row.Error.IsSet()).To(BeTrue(), "sanity: the chain is contradictory")
+		mf, ok := missingField(row, "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(Equal(row.Error.Value.Detail),
+			"the contradiction reason withholds the derived score exactly as it withholds every other dimension")
+
+		By("Marker-only row with multi-identity lifecycle evidence withholds EA-derived dimensions including the score")
+		markerMulti := []reconstruction.ExecutionChainEvent{
+			{
+				EventType: "effectiveness.assessment.completed", Timestamp: baseTimestamp,
+				Namespace: "prod", ClusterID: "cluster-a",
+				EM: &ogenclient.EffectivenessAssessmentAuditPayload{Reason: ogenclient.NewOptString("Full")},
+			},
+			{
+				EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(time.Minute),
+				Namespace: "other-ns", ClusterID: "cluster-b",
+				EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+					Assessed: ogenclient.NewOptBool(true),
+					Score:    ogenclient.NewOptNilFloat64(0.9),
+				},
+			},
+		}
+		rows = buildRows(markerMulti, nil)
+		Expect(rows).To(HaveLen(1))
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("withheld"))
+		Expect(mf.Reason).To(ContainSubstring("identities"))
 	})
 })

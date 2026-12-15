@@ -1312,10 +1312,16 @@ paths:
           execution row for one remediation lifecycle (the CC7.2 reconstruction
           join key). No window is applied in this mode (`window.applied` is
           false).
-        - **windowed LIST**: omit `correlationId` to list execution rows whose
-          events fall within the effective window (the tier 2 window, which
-          must be greater than the tier 1 window — mirroring the context
-          route's two-tier parameter contract).
+        - **name-keyed**: pass `executionId` (without `correlationId`) to
+          serve every execution row whose recorded execution name matches,
+          across the correlations carrying that name; no window is applied
+          (`window.applied` is false). Composable with `correlationId` (the
+          chain read stays correlation-exact; only the named execution's rows
+          are served).
+        - **windowed LIST**: omit both identity keys to list execution rows
+          whose events fall within the effective window (the tier 2 window,
+          which must be greater than the tier 1 window — mirroring the
+          context route's two-tier parameter contract).
 
         **Per-row honesty markers** (ratified per-dimension-marker policy):
         every row carries `source: "audit-reconstruction"`, `observed_at`
@@ -1331,11 +1337,16 @@ paths:
         workflow.failed present) fails the row closed with an explicit
         per-row `error` state instead of a best-effort row.
 
-        **Effectiveness score**: NOT computed by this route. The rows carry
-        the RECORDED per-component assessed/score pairs (health/alert/
-        metrics) as recorded evidence observations only — this operation
-        does not provide and must not be read as a row-qualified
-        effectiveness score for a reconstructed execution.
+        **Effectiveness score**: the row-qualified DD-017 v2.1 weighted
+        score (`verification.effectiveness`, #2842) is derived from exactly
+        the provenance-qualified component evidence the row was
+        reconstructed from — never a correlation-wide aggregate. A tainted
+        (legacy unqualified or multi-match) or absent evidence set leaves
+        an explicit `missing_fields` marker instead of a fabricated score;
+        the RECORDED per-component assessed/score pairs
+        (health/alert/metrics) remain as recorded evidence observations.
+        This is not a row-keyed substitute for the per-correlation
+        `GET /api/v1/effectiveness/{correlation_id}` route.
 
         **Window honesty (AU-11)**: the response echoes the window bounds
         actually served and never implies a total row count. Rows are returned
@@ -1368,6 +1379,36 @@ paths:
             type: string
             pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
           example: "rr-prometheus-alert-highcpu-abc123"
+        - name: executionId
+          in: query
+          required: false
+          description: |
+            Name-keyed mode (Issue #2842, DS-lane follow-up from #2837):
+            restricts the response to execution rows whose reconstructed
+            execution_name equals this value. Without correlationId the
+            candidate correlations are narrowed server-side to those whose
+            audit events record this execution name — plus, for honesty of
+            the miss classification, correlations carrying WFE identity
+            evidence that could not be named (an absent/undecodable or
+            empty-string execution_name on one of the six name-bearing
+            workflowexecution event types): their unread identity may be
+            the requested execution, so such evidence surfaces via
+            window.identity_loss instead of letting the read claim a
+            confirmed absence. NO window filter is applied (a retained row
+            older than the tier windows stays resolvable, matching the
+            correlation-mode discipline); the whole correlation chain still
+            feeds reconstruction so the named execution's verification
+            dimensions are complete. Composable with correlationId (chain
+            read stays correlation-exact; only the named execution's rows
+            are served) and clusterId (fleet scope). Malformed values fail
+            closed with 400 (SI-10). The value is the WorkflowExecution CRD
+            metadata.name: a lowercase DNS-1123 subdomain, at most 253
+            characters.
+          schema:
+            type: string
+            maxLength: 253
+            pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$'
+          example: "wfe-restart-payment-api-abc123"
         - name: tier1Window
           in: query
           required: false
@@ -6951,6 +6992,56 @@ components:
         failure_message:
           type: string
           description: Recorded detailed failure message.
+    ExecutionHistoryEffectiveness:
+      type: object
+      additionalProperties: false
+      description: |
+        Cluster-qualified effectiveness score for ONE reconstructed
+        execution row (Issue #2842, DS-lane follow-up from #2837). The
+        DD-017 v2.1 weighted score is computed from exactly the
+        provenance-qualified component evidence this row was reconstructed
+        from — the mapper's per-(cluster, namespace) evidence slice — never
+        a correlation-wide aggregate, so a same-name request on another
+        cluster cannot pollute it and a window cut cannot mismatch it.
+        Derive, never fabricate: the block is present only when component
+        evidence was recorded and attributable; a tainted (legacy
+        unqualified or multi-match) or empty evidence set leaves an
+        explicit missing_fields marker instead. SpecDrift short-circuits
+        to a RECORDED 0.0 (DD-EM-002 v1.1): a recorded zero is
+        attribution-invalid drift data, never missing data.
+      required:
+        - assessment_status
+        - computed_at
+      properties:
+        score:
+          type: number
+          format: double
+          nullable: true
+          description: |
+            Weighted effectiveness score (0.0 to 1.0) per DD-017 v2.1:
+            (health * 0.40 + alert * 0.35 + metrics * 0.25) over the total
+            weight of assessed components with a recorded score (weight
+            redistributed over the assessed subset). Null when no component
+            score was recorded. SpecDrift: forced to 0.0.
+        assessment_status:
+          type: string
+          description: |
+            The recorded assessment completion reason, verbatim CRD
+            vocabulary (Full, Partial, NoExecution, MetricsTimedOut,
+            Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the
+            derived in_progress / no_data when no completion was recorded
+            (in_progress = at least one ASSESSED component without a
+            completion event — an assessed component without a recorded
+            score still counts; no_data = no assessed component evidence
+            and no completion reason). SpecDrift is terminal and takes
+            priority over later recorded reasons (DD-EM-002 v1.1).
+        computed_at:
+          type: string
+          format: date-time
+          description: |
+            Time the score was computed. A reconstruction derives the score
+            at read time from the immutable audit trail, so this equals the
+            row's observed_at (time of reconstruction).
     ExecutionHistoryVerification:
       type: object
       additionalProperties: false
@@ -6959,6 +7050,8 @@ components:
         and RemediationOrchestrator audit events. Absent dimensions are
         listed on the row's missing_fields, never fabricated.
       properties:
+        effectiveness:
+          $ref: '#/components/schemas/ExecutionHistoryEffectiveness'
         ea_phase:
           type: string
           enum: [Pending, WaitingForPropagation, Stabilizing, Assessing, Cancelling, Completed, Failed, Cancelled]

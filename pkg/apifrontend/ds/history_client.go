@@ -42,11 +42,14 @@ const (
 // ExecutionHistoryQuery is the bounded query for the DS audit-reconstructed
 // execution-history projection (GET /api/v1/remediation-history/executions,
 // Issue #2833 Milestone B). A non-empty CorrelationID selects the
-// exact-identity reconstruction mode; an empty one selects the windowed
-// LIST mode. Zero windows mean "omit the parameter" so the DS defaults
+// exact-identity reconstruction mode; a non-empty ExecutionID selects the
+// name-keyed mode (#2842 — the detail read's single keyed lookup,
+// composable with CorrelationID); both empty selects the windowed LIST
+// mode. Zero windows mean "omit the parameter" so the DS defaults
 // (tier1 24h, tier2 2160h) apply.
 type ExecutionHistoryQuery struct {
 	CorrelationID string
+	ExecutionID   string
 	Tier1Window   time.Duration
 	Tier2Window   time.Duration
 	ClusterID     string
@@ -135,6 +138,17 @@ type ExecutionHistorySignalEvidence struct {
 	ActiveCount   *int32
 }
 
+// ExecutionHistoryEffectiveness is the row-qualified effectiveness score
+// (#2842): the DD-017 v2.1 weighted score derived from exactly the
+// provenance-qualified component evidence this row was reconstructed
+// from. Score is nil when no component score was recorded (an explicit
+// absence, never a zero); SpecDrift is a recorded 0.0.
+type ExecutionHistoryEffectiveness struct {
+	Score            *float64
+	AssessmentStatus string
+	ComputedAt       time.Time
+}
+
 // ExecutionHistoryVerification is the verification-dimension evidence
 // reconstructed from EffectivenessAssessment and RemediationOrchestrator
 // audit events. Absent dimensions are carried on the row's MissingFields,
@@ -148,6 +162,11 @@ type ExecutionHistoryVerification struct {
 	Hash                  *ExecutionHistoryHashEvidence
 	RRApplication         *ExecutionHistoryRRApplication
 	Signal                *ExecutionHistorySignalEvidence
+	// Effectiveness is the row-qualified score (#2842): present only when
+	// the row's component evidence was recorded and attributable; a
+	// tainted or empty evidence set leaves the row's MissingFields marker
+	// instead.
+	Effectiveness *ExecutionHistoryEffectiveness
 }
 
 // ExecutionHistoryRow is the sanitized, redacted DS reconstruction row as
@@ -209,6 +228,9 @@ func executionHistoryQueryParams(opts ExecutionHistoryQuery) ogenclient.ListExec
 	params := ogenclient.ListExecutionHistoryParams{}
 	if opts.CorrelationID != "" {
 		params.CorrelationId = ogenclient.NewOptString(opts.CorrelationID)
+	}
+	if opts.ExecutionID != "" {
+		params.ExecutionId = ogenclient.NewOptString(opts.ExecutionID)
 	}
 	if opts.Tier1Window > 0 {
 		params.Tier1Window = ogenclient.NewOptString(opts.Tier1Window.String())
@@ -413,6 +435,17 @@ func projectExecutionHistoryVerification(verification *ogenclient.ExecutionHisto
 			signal.ActiveCount = &activeCount
 		}
 		projected.Signal = signal
+	}
+	if verification.Effectiveness.Set {
+		effectiveness := &ExecutionHistoryEffectiveness{
+			AssessmentStatus: verification.Effectiveness.Value.AssessmentStatus,
+			ComputedAt:       verification.Effectiveness.Value.ComputedAt,
+		}
+		if verification.Effectiveness.Value.Score.Set && !verification.Effectiveness.Value.Score.Null {
+			score := verification.Effectiveness.Value.Score.Value
+			effectiveness.Score = &score
+		}
+		projected.Effectiveness = effectiveness
 	}
 	return projected
 }

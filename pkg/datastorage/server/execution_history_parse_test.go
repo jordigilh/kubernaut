@@ -31,6 +31,7 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
@@ -77,5 +78,36 @@ var _ = Describe("BR-AUDIT-005/SI-10: execution-history request parse (#2833 CR 
 		Expect(ok).To(BeTrue())
 		Expect(req.correlationID).To(Equal("rr-alpha"))
 		Expect(req.limit).To(Equal(10))
+	})
+
+	It("UT-DS-2842-004 [BR-AUDIT-005, SI-10]: executionId parses as a WorkflowExecution name or fails closed 400 problem+json", func() {
+		h := &Handler{logger: logr.Discard()}
+
+		By("A well-formed executionId parses (dotted subdomain shape included)")
+		w, r := newParseRecorder("executionId=wfe-alpha-001")
+		req, ok := h.parseExecutionHistoryRequest(w, r)
+		Expect(ok).To(BeTrue())
+		Expect(req.executionID).To(Equal("wfe-alpha-001"))
+		Expect(w.Code).To(Equal(http.StatusOK))
+
+		By("An uppercase name is rejected (SI-10: a malformed id is never a real WFE name)")
+		w, r = newParseRecorder("executionId=WFE-Alpha")
+		_, ok = h.parseExecutionHistoryRequest(w, r)
+		Expect(ok).To(BeFalse())
+		Expect(w.Code).To(Equal(http.StatusBadRequest))
+		Expect(w.Header().Get("Content-Type")).To(ContainSubstring("application/problem+json"))
+		Expect(w.Body.String()).To(ContainSubstring("not a valid WorkflowExecution name"))
+
+		By("An over-bound name is rejected before any query (253 = the K8s CRD metadata.name bound)")
+		w, r = newParseRecorder("executionId="+strings.Repeat("w", 254))
+		_, ok = h.parseExecutionHistoryRequest(w, r)
+		Expect(ok).To(BeFalse())
+		Expect(w.Code).To(Equal(http.StatusBadRequest))
+
+		By("An explicitly-empty executionId stays the windowed LIST first page")
+		w, r = newParseRecorder("executionId=")
+		req, ok = h.parseExecutionHistoryRequest(w, r)
+		Expect(ok).To(BeTrue())
+		Expect(req.executionID).To(BeEmpty())
 	})
 })
