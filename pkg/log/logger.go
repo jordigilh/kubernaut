@@ -56,6 +56,7 @@ package log
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/go-logr/logr"
@@ -92,6 +93,13 @@ type Options struct {
 	// DisableStacktrace disables stack traces for error-level logs.
 	// Default: false (stack traces enabled for errors)
 	DisableStacktrace bool
+
+	// Output, when set, receives the encoded log lines instead of stderr.
+	// Production code leaves it nil (stderr, as before); tests set it to
+	// capture what the production encoder writes (Issue #2820). Honoured by
+	// NewLogger and NewLoggerWithAtomicLevel; NewSecurityEventLogger always
+	// writes to stderr and ignores it.
+	Output io.Writer
 }
 
 // DefaultOptions returns production-ready default options.
@@ -265,7 +273,13 @@ func newZapLogger(opts Options) *zap.Logger {
 // supplied AtomicLevel. Shared by NewLogger, NewLoggerWithAtomicLevel and the
 // security-event logger construction.
 func newZapLoggerWithLevel(opts Options, level zap.AtomicLevel) *zap.Logger {
-	return buildZapLogger(baseZapConfig(opts, level))
+	config := baseZapConfig(opts, level)
+	// Registered here, where the output paths are final: the security-event
+	// logger sets its own paths and never registers opts.Output.
+	if opts.Output != nil {
+		config.OutputPaths = []string{writerOutputPath(opts.Output)}
+	}
+	return buildZapLogger(config)
 }
 
 // baseZapConfig returns the zap configuration assembled from the given
