@@ -206,6 +206,15 @@ var _ = Describe("E2E-RO-2449-001: Completion Notification", Label("e2e", "notif
 
 		By("8. Waiting for RemediationRequest to transition to Verifying (#280)")
 		updatedRR := &remediationv1.RemediationRequest{}
+		// The real effectivenessmonitor controller also watches the EA RO
+		// creates in Verifying and can complete it autonomously, moving the
+		// RR through Verifying to Completed between the 500ms polls (observed
+		// on PR #2857 CI: the RR was already Completed on every poll and the
+		// Verifying-only assertion timed out). Accept both points of the
+		// transition; the manual EA drive in 8a only runs when the RR is
+		// still Verifying. The completion NotificationRequest asserted in
+		// step 9 remains the invariant either way (BR-ORCH-045 fires on
+		// transitionToCompleted regardless of who completed the EA).
 		Eventually(func() remediationv1.RemediationPhase {
 			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(rr), updatedRR); err != nil {
 				GinkgoWriter.Printf("  ⏳ RR Get error: %v\n", err)
@@ -218,20 +227,25 @@ var _ = Describe("E2E-RO-2449-001: Completion Notification", Label("e2e", "notif
 					updatedRR.Status.EnsureCompletionStatus().FailurePhase, updatedRR.Status.EnsureCompletionStatus().FailureReason)
 			}
 			return updatedRR.Status.OverallPhase
-		}, timeout, interval).Should(Equal(remediationv1.PhaseVerifying),
-			fmt.Sprintf("#280: RemediationRequest should transition to Verifying after WE completes (actual phase: %s, blockReason: %s, failurePhase: %v)",
-				updatedRR.Status.OverallPhase, updatedRR.Status.EnsureRoutingStatus().BlockReason, updatedRR.Status.EnsureCompletionStatus().FailurePhase))
+		}, timeout, interval).Should(SatisfyAny(
+			Equal(remediationv1.PhaseVerifying),
+			Equal(remediationv1.PhaseCompleted),
+		), "#280: RemediationRequest should transition to Verifying after WE completes (an autonomous EA can complete it through Verifying before the poll observes it)")
 
-		By("8a. Driving EA to completion for Verifying → Completed (#280)")
-		eaDriveName := fmt.Sprintf("ea-%s", rr.Name)
-		eaDrive := &eav1.EffectivenessAssessment{}
-		Eventually(func() error {
-			return k8sClient.Get(ctx, client.ObjectKey{Name: eaDriveName, Namespace: controllerNamespace}, eaDrive)
-		}, timeout, interval).Should(Succeed(), "EA should be created during Verifying phase")
-		eaDrive.Status.Phase = eav1.PhaseCompleted
-		eaDeadline := metav1.NewTime(time.Now().Add(10 * time.Minute))
-		eaDrive.Status.ValidityDeadline = &eaDeadline
-		Expect(k8sClient.Status().Update(ctx, eaDrive)).To(Succeed())
+		if updatedRR.Status.OverallPhase == remediationv1.PhaseCompleted {
+			By("8a. EA completed autonomously (RR already Completed) — skipping the manual EA drive")
+		} else {
+			By("8a. Driving EA to completion for Verifying → Completed (#280)")
+			eaDriveName := fmt.Sprintf("ea-%s", rr.Name)
+			eaDrive := &eav1.EffectivenessAssessment{}
+			Eventually(func() error {
+				return k8sClient.Get(ctx, client.ObjectKey{Name: eaDriveName, Namespace: controllerNamespace}, eaDrive)
+			}, timeout, interval).Should(Succeed(), "EA should be created during Verifying phase")
+			eaDrive.Status.Phase = eav1.PhaseCompleted
+			eaDeadline := metav1.NewTime(time.Now().Add(10 * time.Minute))
+			eaDrive.Status.ValidityDeadline = &eaDeadline
+			Expect(k8sClient.Status().Update(ctx, eaDrive)).To(Succeed())
+		}
 
 		By("8b. Waiting for RemediationRequest to transition to Completed")
 		Eventually(func() remediationv1.RemediationPhase {
