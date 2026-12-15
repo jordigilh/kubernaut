@@ -115,11 +115,14 @@ var _ = Describe("#2496 authenticated history selection metadata", Label("integr
 				Database: dsconfig.DatabaseConfig{MaxOpenConns: 5, MaxIdleConns: 2, ConnMaxLifetime: "1m", ConnMaxIdleTime: "1m"},
 			},
 			ServerConfig: &server.Config{Port: 0, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, TLS: datastorageIntegrationTLSConfig()},
-			DLQMaxLen:    100, AuthNamespace: "prod",
+			DLQMaxLen:    100,
 			// Issue #2854: real TokenReview + SAR from the suite's envtest
 			// harness, replacing the mock seam.
 			Authenticator: suiteAuthenticator,
 			Authorizer:    suiteAuthorizer,
+			// Issue #2854: normalized to the harness namespace (SAR attribute
+			// only — the cluster-scoped binding grants in any namespace).
+			AuthNamespace: dsAuthNamespace,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		DeferCleanup(func() {

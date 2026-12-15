@@ -184,7 +184,9 @@ func newBatchLimitTestServer(maxBatchSize int) *httptest.Server {
 		// harness, replacing the mock seam.
 		Authenticator: suiteAuthenticator,
 		Authorizer:    suiteAuthorizer,
-		AuthNamespace: "test",
+		// Issue #2854: normalized to the harness namespace (SAR attribute
+		// only — the cluster-scoped binding grants in any namespace).
+		AuthNamespace: dsAuthNamespace,
 	})
 	Expect(err).ToNot(HaveOccurred())
 

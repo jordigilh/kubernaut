@@ -226,7 +226,9 @@ var _ = Describe("Data Storage production wiring: OTel export over TLS (GAP-14 /
 			// harness, replacing the mock seam.
 			Authenticator: suiteAuthenticator,
 			Authorizer:    suiteAuthorizer,
-			AuthNamespace: "test",
+			// Issue #2854: normalized to the harness namespace (SAR attribute
+			// only — the cluster-scoped binding grants in any namespace).
+			AuthNamespace: dsAuthNamespace,
 		})
 		Expect(err).ToNot(HaveOccurred())
 

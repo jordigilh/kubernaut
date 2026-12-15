@@ -184,7 +184,9 @@ func dsServiceAccountToken(ctx context.Context, clientset kubernetes.Interface, 
 	resp, err := clientset.CoreV1().ServiceAccounts(dsAuthNamespace).CreateToken(ctx, name,
 		&authenticationv1.TokenRequest{
 			Spec: authenticationv1.TokenRequestSpec{
-				Audiences:         []string{}, // empty = valid for any audience (envtest uses localhost URLs)
+				// Empty audiences default to the apiserver's own audience on
+				// both TokenRequest and the middleware's TokenReview, so the
+				// pair always matches (envtest serves localhost URLs).
 				ExpirationSeconds: ptr.To(dsAuthTokenExpiration),
 			},
 		}, metav1.CreateOptions{})
