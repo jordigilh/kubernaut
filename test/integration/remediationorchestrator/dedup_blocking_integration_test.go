@@ -162,6 +162,8 @@ var _ = Describe("Issue #614: DuplicateInProgress Outcome Inheritance Integratio
 			"inherited-completion lifecycle.completed event should be emitted, buffered, and queryable by correlation_id")
 
 		events := queryAuditEventsOpenAPI(clientAPI, dupName, eventType)
+		Expect(events).To(HaveLen(1),
+			"re-query after Eventually must still return exactly one event (guard before indexing)")
 		payload := events[0].EventData.RemediationOrchestratorAuditPayload
 		Expect(payload.CrdOutcome.IsSet()).To(BeTrue(),
 			"crd_outcome must be set on the inherited-completion event (StartTime initialized on first reconcile)")
