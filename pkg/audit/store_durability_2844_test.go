@@ -382,7 +382,18 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			gated := newGatedDSClient()
 			gated.inner.(*MockDataStorageClient).SetCustomError(audit.NewHTTPError(400, "invalid payload"))
 
-			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			// CodeRabbit #2851 (4934732813): tick immunity — the flush
+			// interval is set far beyond any binary or CI job timeout
+			// (go test -timeout bounds every run that produces a
+			// result), so the periodic tick can NEVER fire inside this
+			// spec: only the batch-full trigger and the explicit Flush
+			// can start writes, and the sentinel-wrap assertions below
+			// fail loudly (never pass vacuously) if the explicit Flush
+			// does not own the rejection.
+			cfg := durabilityConfig(100, 10, time.Second)
+			cfg.FlushInterval = 24 * time.Hour
+
+			store, err := audit.NewBufferedStore(gated, cfg, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023 + 4932130369): failure-safe cleanup
 			// registered immediately after construction. unblock runs BEFORE
@@ -475,7 +486,14 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			outageClient.outage.Store(true)
 			gated := newGatedClient(outageClient)
 
-			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			// CodeRabbit #2851 (4934732813): tick immunity — see the
+			// UT-024 note above; the periodic tick can never fire inside
+			// a run bounded by go test -timeout, so only the batch-full
+			// trigger and the explicit Flush start writes.
+			cfg := durabilityConfig(100, 10, time.Second)
+			cfg.FlushInterval = 24 * time.Hour
+
+			store, err := audit.NewBufferedStore(gated, cfg, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023 + 4932130369): failure-safe cleanup
 			// registered immediately after construction. unblock runs BEFORE
@@ -633,21 +651,57 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeDone := make(chan error, 1)
 			closeLaunched := make(chan struct{})
 			closeChecked := &atomic.Bool{}
+			// fifthLaunched records whether the body reached the fifth
+			// (full-buffer) admission launch — the cleanup's first-close
+			// assertion depends on it (CodeRabbit #2851, 4934746359).
+			fifthLaunched := &atomic.Bool{}
 			DeferCleanup(func() {
-				gated.unblock()
 				select {
 				case <-closeLaunched:
 					if closeChecked.Load() {
 						return // the body already received and checked the result
 					}
-					// Failed-spec path: await the already-started close so
-					// the store never outlives the spec. The result is not
-					// re-asserted here — its content depends on how far the
-					// spec got; the body's assertions carry the contract.
-					Eventually(closeDone, "35s").Should(Receive(),
+					// Failed-spec path: the body launched Close only AFTER
+					// proving the fifth admission parked in the full-buffer
+					// wait, so the shutdown abort already happened
+					// deterministically (the writer was still gated when
+					// shutdownCh closed) — the first close MUST disclose
+					// the dropped admission (AGENTS.md: always handle
+					// errors; CodeRabbit #2851, 4934746359).
+					gated.unblock()
+					var closeErr error
+					Eventually(closeDone, "35s").Should(Receive(&closeErr),
 						"cleanup must await the body's already-started Close")
+					Expect(closeErr).To(HaveOccurred(),
+						"the launched close must disclose the shutdown-aborted admission")
+					Expect(closeErr.Error()).To(ContainSubstring("dropped"))
 				default:
-					_ = store.Close()
+					// The body never launched Close — the cleanup performs
+					// the (first) close itself, shutting down BEFORE
+					// unblocking the writer so the buffer is still full
+					// while shutdownCh propagates: any parked fifth
+					// admission aborts deterministically instead of racing
+					// a freed buffer slot.
+					closeRes := make(chan error, 1)
+					go func() { closeRes <- store.Close() }()
+					gated.unblock()
+					var closeErr error
+					Eventually(closeRes, "35s").Should(Receive(&closeErr),
+						"the cleanup's first close must complete")
+					if fifthLaunched.Load() {
+						// The fifth admission goroutine exists: it either
+						// aborted via the shutdown signal (counted as
+						// dropped) or hit the closed check — both surface
+						// as errors in the disclosure.
+						Expect(closeErr).To(HaveOccurred(),
+							"a close after the fifth admission launched must surface its rejection")
+					} else {
+						// No fifth admission exists: the buffer holds at
+						// most the four fill events, all drained cleanly
+						// through the (unblocked) mock — no loss classes.
+						Expect(closeErr).To(Succeed(),
+							"UT-036 with no fifth admission is a no-loss close")
+					}
 				}
 			})
 
@@ -664,6 +718,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			// The fifth admission blocks on the full buffer.
 			blocked := make(chan error, 1)
+			fifthLaunched.Store(true)
 			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
 			// CodeRabbit #2851 (4932130384): PROVE the producer reached the
@@ -933,11 +988,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 						return
 					}
 					// Failed-spec path: await the already-started close so
-					// the store never outlives the spec. The result is not
-					// re-asserted — its content depends on how far the spec
-					// got; the body's assertions carry the contract.
-					EventuallyWithOffset(1, closeDone, "35s").Should(Receive(),
+					// the store never outlives the spec, and CHECK its
+					// result (CodeRabbit #2851, 4934746359): UT-008 is a
+					// no-loss spec — the mock client is healthy and every
+					// buffered event drains, so the first close must
+					// Succeed no matter how far the spec got.
+					var closeErr error
+					EventuallyWithOffset(1, closeDone, "35s").Should(Receive(&closeErr),
 						"cleanup must await the body's already-started Close")
+					ExpectWithOffset(1, closeErr).To(Succeed(),
+						"UT-008 is a no-loss spec: the awaited close must succeed")
 				default:
 					// The body never launched Close — the cleanup performs
 					// the (first) close itself. UT-008 is a no-loss spec:
