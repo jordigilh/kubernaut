@@ -72,7 +72,7 @@ func TestBuildTransportChain_CarriesActiveSpan(t *testing.T) {
 
 	spans := recorder.GetSpans()
 	if len(spans) != 2 {
-		t.Fatalf("expected 2 spans (investigate + HTTP POST), got %d: %+v", len(spans), spans)
+		t.Fatalf("expected 2 spans (investigate + POST), got %d: %+v", len(spans), spans)
 	}
 
 	var parent, child *tracetest.SpanStub
@@ -80,12 +80,12 @@ func TestBuildTransportChain_CarriesActiveSpan(t *testing.T) {
 		switch spans[i].Name {
 		case "investigate":
 			parent = &spans[i]
-		case "HTTP POST":
+		case "POST": // otelhttp >= v0.73.0 names the client span by HTTP method
 			child = &spans[i]
 		}
 	}
 	if parent == nil || child == nil {
-		t.Fatalf("expected spans named 'investigate' and 'HTTP POST', got %+v", spans)
+		t.Fatalf("expected spans named 'investigate' and 'POST', got %+v", spans)
 	}
 	if child.Parent.SpanID() != parent.SpanContext.SpanID() {
 		t.Fatal("the LLM call span must be a direct child of the caller's active span")
