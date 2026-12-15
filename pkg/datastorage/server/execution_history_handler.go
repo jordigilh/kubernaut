@@ -104,7 +104,8 @@ const maxWFExecutionNameParamLength = 253
 // windowed-mode continuations, so the lower bound is computed once per page
 // sequence instead of per request (elapsed time between pages used to move
 // the bound forward and silently drop boundary rows). They are minted only
-// in windowed mode (correlation mode applies no bounds) and are validated
+// in windowed mode (the identity modes — correlation and execution-name
+// keyed, #2842 — apply no bounds) and are validated
 // on continuation (width == the request's tier2 window, until not in the
 // future). They are QUERY bounds only: cursorKeysEqual never compares them
 // — position equality is sort-key-only.

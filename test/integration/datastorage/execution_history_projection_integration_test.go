@@ -64,6 +64,7 @@ package datastorage
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -416,7 +417,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 		// seedEMOnlyChain writes lifecycle evidence with NO WorkflowExecution
 		// events — the honest marker-row shape (zero recorded execution time).
 		// The completion reason uses real CRD vocabulary
-		// (AssessmentReasonExpired, effectivenessassessment_types.go:78) —
+		// (AssessmentReasonExpired, effectivenessassessment_types.go:77) —
 		// #2842 surfaces it verbatim as Effectiveness.AssessmentStatus on
 		// single-identity marker rows, so the fixture must be
 		// producer-shaped (review round 2, B1).
@@ -1364,7 +1365,18 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				correlations = append(correlations, row.CorrelationID)
 			}
 			Expect(correlations).To(ConsistOf(seededCorrelations))
-			Expect(correlations[0]).ToNot(Equal(correlations[len(correlations)-1]), "newest-first across distinct correlations")
+			// Precision (review round 3, D1): the seeds land at -10/-9/-8
+			// minutes, so newest-first is an ORDERED claim — pin the exact
+			// sequence, not just distinctness.
+			Expect(correlations).To(Equal([]string{
+				seededCorrelations[2], seededCorrelations[1], seededCorrelations[0],
+			}), "newest-first: the -8m correlation serves first, the -10m one last")
+
+			By("The minted continuation cursor carries no window bounds (keyed mode is unbounded)")
+			decoded, err := base64.RawURLEncoding.DecodeString(first.NextCursor.Value)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(decoded)).NotTo(ContainSubstring(`"s":`), "no Since bound on a keyed-mode cursor")
+			Expect(string(decoded)).NotTo(ContainSubstring(`"u":`), "no Until bound on a keyed-mode cursor")
 		})
 
 		It("IT-DS-2842-030 [BR-AUDIT-005, SI-10]: a malformed executionId fails closed 400 problem+json before any query", func() {
