@@ -161,6 +161,13 @@ type BufferedAuditStore struct {
 	quarantineMu sync.Mutex
 	quarantine   []*ogenclient.AuditEventRequest
 
+	// Per-event write-verification registry (CodeRabbit #2851): outcomes for
+	// events admitted via StoreAuditVerified, tracked independently of the
+	// bounded forensic quarantine and consumed by the caller. See verified.go.
+	verificationActive int64 // atomic; >0 when any tracked event is in flight
+	verificationMu     sync.Mutex
+	verification       map[*ogenclient.AuditEventRequest]verificationOutcome
+
 	// Metrics (atomic counters for thread-safe access)
 	bufferedCount    int64
 	droppedCount     int64
@@ -410,6 +417,17 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 		// Flush request sent successfully
 	case <-ctx.Done():
 		return fmt.Errorf("flush cancelled: %w", ctx.Err())
+
+	case <-s.writerDone:
+		// CodeRabbit #2851: a caller parked on a FULL flushChan (cap 1)
+		// after the writer exited would never be served. Prefer a delivered
+		// result if the request raced through and was served before exit;
+		// otherwise fail observably — Close's shutdown drain owns the
+		// remaining events.
+		if err, ok := readyFlushResult(done); ok {
+			return s.reportFlushResult(err, " (store closed after completion)")
+		}
+		return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 	}
 
 	return s.waitFlushResult(done, ctx)
@@ -868,6 +886,14 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 // disclosure. Retrying the disclosure cannot help and re-emitting the
 // quarantined events would repeat the same 4xx rejection (BR-AUDIT-005,
 // FedRAMP AU-9).
+//
+// CodeRabbit #2851: errors.Is also matches the MIXED shape
+// (retainedWriteFailureError: a quarantine AND a retryable write failure in
+// one flush) — the sentinel alone establishes only that a quarantine
+// occurred, NOT that the other writes succeeded; the unwritten remainder is
+// retained and still needs a retry. Distinguish the shapes with
+// errors.As(&retainedWriteFailureError) (or use StoreAuditVerified, which
+// classifies by the event's own fate) before acting on the sentinel.
 var ErrQuarantinedDuringFlush = errors.New("events quarantined during flush")
 
 // retainedWriteFailureError marks a flush error carrying BOTH a retryable
@@ -954,6 +980,12 @@ func (s *BufferedAuditStore) QuarantinedCount() int64 {
 // retained forever at the head of the lane and every subsequent event
 // would pile up behind it (permanent lane wedge).
 func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventRequest, cause error) {
+	// CodeRabbit #2851: record the accepted-loss outcome for any events under
+	// per-event verification BEFORE the forensic append so registry eviction
+	// semantics (none — the registry is unbounded-by-design and
+	// caller-consumed) are independent of forensic capacity.
+	s.markVerificationQuarantined(chunk)
+
 	ids := make([]string, 0, len(chunk))
 	correlationIDs := make([]string, 0, len(chunk))
 	for _, e := range chunk {
@@ -1103,6 +1135,9 @@ func (s *BufferedAuditStore) writeBatchChunkWithRetry(batch []*ogenclient.AuditE
 
 		// Success
 		atomic.AddInt64(&s.writtenCount, int64(len(batch)))
+		// CodeRabbit #2851: record the durable-write outcome for any events
+		// under per-event verification (no-op when none are in flight).
+		s.markVerificationWritten(batch)
 
 		writeDuration := time.Since(start)
 		s.logger.V(2).Info("✅ Wrote audit batch",

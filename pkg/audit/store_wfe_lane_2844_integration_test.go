@@ -57,16 +57,18 @@ import (
 // BR-AUDIT-005 / ADR-032 / SOC2 CC7.2 / FedRAMP AU-2/AU-3/AU-9.
 var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #2844 AC5, BR-AUDIT-005)", func() {
 	var (
-		ctx      context.Context
-		rejected int64
-		accepted int64
-		server   *httptest.Server
+		ctx       context.Context
+		rejected  int64
+		accepted  int64
+		server    *httptest.Server
+		writeErrs chan error // CodeRabbit #2851: fixture write failures must fail the spec, not hide
 	)
 
 	BeforeEach(func() {
 		ctx = context.Background()
 		rejected = 0
 		accepted = 0
+		writeErrs = make(chan error, 16)
 
 		var outageEnds atomic.Value // time.Time; set on first request
 		var firstOnce sync.Once
@@ -90,13 +92,25 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 				atomic.AddInt64(&rejected, 1)
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`))
+				if _, writeErr := w.Write([]byte(`{"type":"about:blank","title":"Service Unavailable","status":503}`)); writeErr != nil {
+					// CodeRabbit #2851: fixture write failures must fail the
+					// spec, distinct from the outage behavior under test.
+					select {
+					case writeErrs <- writeErr:
+					default:
+					}
+				}
 				return
 			}
 			atomic.AddInt64(&accepted, eventCount)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
-			_, _ = w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`))
+			if _, writeErr := w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`)); writeErr != nil {
+				select {
+				case writeErrs <- writeErr:
+				default:
+				}
+			}
 		}))
 	})
 
@@ -157,5 +171,9 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 			"the outage window must actually have rejected writes")
 		Expect(concrete.QuarantinedCount()).To(Equal(int64(0)),
 			"a retryable 503 outage must never quarantine events")
+
+		// CodeRabbit #2851: any fixture write failure surfaced by the handler
+		// fails the spec instead of masquerading as outage behavior.
+		Expect(writeErrs).To(BeEmpty())
 	})
 })
