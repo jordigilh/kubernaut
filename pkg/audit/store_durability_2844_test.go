@@ -669,6 +669,15 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// 4934935981: otherwise the freed buffer slot lets the fifth
 			// admission succeed and the disclosure assertion races).
 			var blocked chan error
+			// admissionChecked records whether the body received AND
+			// asserted the fifth admission's shutdown resolution — the
+			// cleanup's launched path only needs to await `blocked`
+			// itself when the body died before consuming it
+			// (CodeRabbit #2851, 4935071162: closeLaunched signals
+			// before the Close goroutine starts, so the body can fail
+			// with the goroutine unscheduled and the admission still
+			// parked).
+			admissionChecked := &atomic.Bool{}
 			DeferCleanup(func() {
 				select {
 				case <-closeLaunched:
@@ -677,17 +686,27 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 					}
 					// Failed-spec path: the body launched Close only AFTER
 					// proving the fifth admission parked in the full-buffer
-					// wait, so the shutdown abort already happened
-					// deterministically (the writer was still gated when
-					// shutdownCh closed) — the first close MUST disclose
-					// the dropped admission (AGENTS.md: always handle
-					// errors; CodeRabbit #2851, 4934746359).
+					// wait. If the body died before the Close goroutine was
+					// scheduled, the admission may STILL be parked — await
+					// its resolution (shutdown abort or closed check; the
+					// buffer is still full while the writer stays gated,
+					// so a buffer send is impossible) BEFORE unblocking the
+					// writer (CodeRabbit #2851, 4935071162).
+					if !admissionChecked.Load() {
+						var admissionErr error
+						Eventually(blocked, "35s").Should(Receive(&admissionErr),
+							"the fifth admission must resolve via the launched close before the writer unblocks")
+						Expect(admissionErr).To(HaveOccurred(),
+							"the fifth admission must be rejected by the launched close")
+					}
 					gated.unblock()
 					var closeErr error
 					Eventually(closeDone, "35s").Should(Receive(&closeErr),
 						"cleanup must await the body's already-started Close")
-					Expect(closeErr).To(HaveOccurred(),
-						"the launched close must disclose the shutdown-aborted admission")
+					// The fifth admission provably resolved via the
+					// shutdown abort (or the closed check) — both count as
+					// dropped, so the disclosure must name that class and
+					// must not be the timeout error.
 					expectCloseDiscloses(closeErr, "dropped")
 				default:
 					// The body never launched Close — the cleanup performs
@@ -716,10 +735,11 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 						"the cleanup's first close must complete")
 					if fifthLaunched.Load() {
 						// The fifth admission resolved via the shutdown
-						// abort or the closed check — both counted, both
-						// surface in the disclosure.
-						Expect(closeErr).To(HaveOccurred(),
-							"a close after the fifth admission resolved must surface its rejection")
+						// abort or the closed check — both are counted as
+						// dropped, so the disclosure must name that class
+						// and must not be the timeout error (CodeRabbit
+						// #2851, 4935071162).
+						expectCloseDiscloses(closeErr, "dropped")
 					} else {
 						// No fifth admission exists: the buffer holds at
 						// most the four fill events, all drained cleanly
@@ -768,6 +788,10 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(admissionErr).To(HaveOccurred())
 			Expect(admissionErr.Error()).To(ContainSubstring("shutdown"),
 				"the abort must be distinguishable from a wait-limit expiry")
+			// Mark the admission resolution as consumed-and-checked so the
+			// cleanup's launched path knows it need not await `blocked`
+			// (CodeRabbit #2851, 4935071162).
+			admissionChecked.Store(true)
 
 			// Release the gated writer so Close's drain can complete.
 			gated.releaseWriter()
