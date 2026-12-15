@@ -41056,8 +41056,15 @@ type RemediationOrchestratorAuditPayload struct {
 	// Used by DS remediation history to correlate entries across cycles.
 	SignalFingerprint OptString `json:"signal_fingerprint"`
 	// The actual CRD-level outcome of the RemediationRequest (e.g., Remediated,
-	// Inconclusive, VerificationTimedOut, ManualReviewRequired).
-	// Present on completion and verification_completed events.
+	// Inconclusive, VerificationTimedOut, ManualReviewRequired), carried verbatim
+	// (crd_* discipline, #1033/#1037). Present on lifecycle completion, failure,
+	// timeout, verification_completed and verification_timed_out events whenever
+	// the RR CRD records an Outcome (#2843 producer fix); unset when the CRD
+	// outcome is empty. Events recorded before the #2843 fix may lack it on the
+	// failure/verification paths (AU-11 retention keeps them queryable).
+	// Known exception (#1037-established, pending follow-up): the inherited-
+	// completion variant of lifecycle.completed records the event-level value
+	// 'InheritedCompleted' while the CRD stores 'Remediated'.
 	CrdOutcome OptString `json:"crd_outcome"`
 	// Name of the EffectivenessAssessment CRD created by the RO.
 	// Only present for orchestrator.ea.created events.

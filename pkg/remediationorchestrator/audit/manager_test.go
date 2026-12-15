@@ -214,7 +214,7 @@ var _ = Describe("Audit Manager", func() {
 	Describe("BuildLifecycleVerificationTimedOutEvent (#280)", func() {
 		It("should build event with correct type and F-3 discriminator consistency", func() {
 			event, err := manager.BuildLifecycleVerificationTimedOutEvent(
-				"corr-verify-003", "default", "rr-verify-003", "", "ea-verify-003", 30000,
+				"corr-verify-003", "default", "rr-verify-003", "", "ea-verify-003", "", 30000,
 			)
 			Expect(err).ToNot(HaveOccurred())
 			Expect(event.EventType).To(Equal(prodaudit.EventTypeLifecycleVerificationTimedOut))
@@ -491,15 +491,14 @@ var _ = Describe("Audit Manager", func() {
 	Describe("BuildFailureEvent", func() {
 		It("should build complete orchestrator.lifecycle.completed event with failure outcome", func() {
 			gr := schema.GroupResource{Group: "kubernaut.ai", Resource: "remediationrequests"}
-			event, err := manager.BuildFailureEvent(
-				"correlation-123",
-				"default",
-				"rr-test-001",
-				"",
-				string(remediationv1.FailurePhaseWorkflowExecution),
-				apierrors.NewForbidden(gr, "rr-test-001", fmt.Errorf("RBAC permission denied")),
-				5000,
-			)
+			event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+				CorrelationID: "correlation-123",
+				Namespace:     "default",
+				RRName:        "rr-test-001",
+				FailurePhase:  string(remediationv1.FailurePhaseWorkflowExecution),
+				FailureErr:    apierrors.NewForbidden(gr, "rr-test-001", fmt.Errorf("RBAC permission denied")),
+				DurationMs:    5000,
+			})
 			Expect(err).ToNot(HaveOccurred())
 
 			validators.ValidateAuditEvent(toAuditEvent(event), validators.ExpectedAuditEvent{
@@ -529,15 +528,14 @@ var _ = Describe("Audit Manager", func() {
 
 		// BR-AUDIT-005 Gap #7: Validate ErrorDetails structure in failure events
 		It("should emit audit event with standardized ErrorDetails structure (Gap #7)", func() {
-			event, err := manager.BuildFailureEvent(
-				"correlation-789",
-				"production",
-				"rr-prod-002",
-				"",
-				string(remediationv1.FailurePhaseSignalProcessing),
-				apierrors.NewTimeoutError("timeout while enriching alert", 30),
-				15000,
-			)
+			event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+				CorrelationID: "correlation-789",
+				Namespace:     "production",
+				RRName:        "rr-prod-002",
+				FailurePhase:  string(remediationv1.FailurePhaseSignalProcessing),
+				FailureErr:    apierrors.NewTimeoutError("timeout while enriching alert", 30),
+				DurationMs:    15000,
+			})
 			Expect(err).ToNot(HaveOccurred())
 
 			// Convert to map for EventData validation
@@ -570,15 +568,14 @@ var _ = Describe("Audit Manager", func() {
 		})
 
 		It("should handle different failure phases and reasons with correct duration", func() {
-			event, err := manager.BuildFailureEvent(
-				"correlation-456",
-				"production",
-				"rr-prod-001",
-				"",
-				string(remediationv1.FailurePhaseSignalProcessing),
-				apierrors.NewTimeoutError("Enrichment timeout", 30),
-				10000,
-			)
+			event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+				CorrelationID: "correlation-456",
+				Namespace:     "production",
+				RRName:        "rr-prod-001",
+				FailurePhase:  string(remediationv1.FailurePhaseSignalProcessing),
+				FailureErr:    apierrors.NewTimeoutError("Enrichment timeout", 30),
+				DurationMs:    10000,
+			})
 			Expect(err).ToNot(HaveOccurred())
 
 			validators.ValidateAuditEvent(toAuditEvent(event), validators.ExpectedAuditEvent{
@@ -612,15 +609,14 @@ var _ = Describe("Audit Manager", func() {
 		Context("Gap #7: Error Code Mapping Logic", func() {
 			It("should map apierrors.IsInvalid to ERR_INVALID_CONFIG", func() {
 				gk := schema.GroupKind{Group: "kubernaut.ai", Kind: "RemediationRequest"}
-				event, err := manager.BuildFailureEvent(
-					"correlation-001",
-					"default",
-					"rr-test",
-					"",
-					string(remediationv1.FailurePhaseConfiguration),
-					apierrors.NewInvalid(gk, "rr-test", nil),
-					1000,
-				)
+				event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+					CorrelationID: "correlation-001",
+					Namespace:     "default",
+					RRName:        "rr-test",
+					FailurePhase:  string(remediationv1.FailurePhaseConfiguration),
+					FailureErr:    apierrors.NewInvalid(gk, "rr-test", nil),
+					DurationMs:    1000,
+				})
 				Expect(err).ToNot(HaveOccurred())
 
 				eventDataBytes, _ := json.Marshal(event.EventData)
@@ -635,15 +631,14 @@ var _ = Describe("Audit Manager", func() {
 
 			It("should map apierrors.IsForbidden to ERR_K8S_FORBIDDEN", func() {
 				gr := schema.GroupResource{Group: "kubernaut.ai", Resource: "signalprocessings"}
-				event, err := manager.BuildFailureEvent(
-					"correlation-002",
-					"default",
-					"rr-test",
-					"",
-					string(remediationv1.FailurePhaseSignalProcessing),
-					apierrors.NewForbidden(gr, "sp-test", fmt.Errorf("RBAC denied")),
-					1000,
-				)
+				event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+					CorrelationID: "correlation-002",
+					Namespace:     "default",
+					RRName:        "rr-test",
+					FailurePhase:  string(remediationv1.FailurePhaseSignalProcessing),
+					FailureErr:    apierrors.NewForbidden(gr, "sp-test", fmt.Errorf("RBAC denied")),
+					DurationMs:    1000,
+				})
 				Expect(err).ToNot(HaveOccurred())
 
 				eventDataBytes, _ := json.Marshal(event.EventData)
@@ -656,15 +651,14 @@ var _ = Describe("Audit Manager", func() {
 			})
 
 			It("should map unknown errors to ERR_INTERNAL_ORCHESTRATION", func() {
-				event, err := manager.BuildFailureEvent(
-					"correlation-003",
-					"default",
-					"rr-test",
-					"",
-					"unknown",
-					fmt.Errorf("unexpected panic in reconciler"),
-					1000,
-				)
+				event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+					CorrelationID: "correlation-003",
+					Namespace:     "default",
+					RRName:        "rr-test",
+					FailurePhase:  "unknown",
+					FailureErr:    fmt.Errorf("unexpected panic in reconciler"),
+					DurationMs:    1000,
+				})
 				Expect(err).ToNot(HaveOccurred())
 
 				eventDataBytes, _ := json.Marshal(event.EventData)
@@ -679,15 +673,14 @@ var _ = Describe("Audit Manager", func() {
 
 			It("should map apierrors.IsNotFound to ERR_K8S_NOT_FOUND", func() {
 				gr := schema.GroupResource{Group: "kubernaut.ai", Resource: "workflowexecutions"}
-				event, err := manager.BuildFailureEvent(
-					"correlation-004",
-					"default",
-					"rr-test",
-					"",
-					string(remediationv1.FailurePhaseWorkflowExecution),
-					apierrors.NewNotFound(gr, "wfe-test"),
-					1000,
-				)
+				event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+					CorrelationID: "correlation-004",
+					Namespace:     "default",
+					RRName:        "rr-test",
+					FailurePhase:  string(remediationv1.FailurePhaseWorkflowExecution),
+					FailureErr:    apierrors.NewNotFound(gr, "wfe-test"),
+					DurationMs:    1000,
+				})
 				Expect(err).ToNot(HaveOccurred())
 
 				eventDataBytes, _ := json.Marshal(event.EventData)
@@ -1277,7 +1270,14 @@ var _ = Describe("Audit Manager", func() {
 				{
 					name: "Failure",
 					build: func() error {
-						_, err := manager.BuildFailureEvent("corr", "ns", "rr", "", "phase", fmt.Errorf("reason"), 1000)
+						_, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+							CorrelationID: "corr",
+							Namespace:     "ns",
+							RRName:        "rr",
+							FailurePhase:  "phase",
+							FailureErr:    fmt.Errorf("reason"),
+							DurationMs:    1000,
+						})
 						if err != nil {
 							return err
 						}
@@ -1396,6 +1396,98 @@ var _ = Describe("Audit Manager", func() {
 				"signal_type must be populated from RR signal context")
 			Expect(payload.SignalFingerprint.Value).To(Equal("sha256:a1b2c3d4"),
 				"signal_fingerprint must be populated from RR signal context")
+		})
+	})
+
+	// ========================================
+	// Producer crd_outcome capture on failure/verification paths (Issue #2843)
+	// BR-AUDIT-005 v2.0; SOC2 CC7.2 (reconstruction completeness), FedRAMP
+	// AU-3 (record content), OWASP ASVS 7.1.2 (log record completeness).
+	// The #1033→#1037 crd_* discipline: capture the literal CRD vocabulary
+	// on every lifecycle terminal path, not only the success path.
+	// ========================================
+	Describe("Producer crd_outcome capture (Issue #2843)", func() {
+		It("UT-RO-2843-001: verification_completed carries crd_outcome verbatim [BR-AUDIT-005, AU-3]", func() {
+			event, err := manager.BuildLifecycleVerificationCompletedEvent(
+				"corr-2843-001", "default", "rr-2843-001", "", "ea-2843-001", "Remediated", 8000,
+			)
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeTrue(),
+				"verification_completed must carry crd_outcome when the RR CRD records an Outcome")
+			Expect(payload.CrdOutcome.Value).To(Equal("Remediated"),
+				"crd_outcome must carry the CRD vocabulary verbatim (crd_* discipline)")
+		})
+
+		It("UT-RO-2843-001b: verification_completed leaves crd_outcome unset for an empty CRD outcome [AU-3]", func() {
+			event, err := manager.BuildLifecycleVerificationCompletedEvent(
+				"corr-2843-001b", "default", "rr-2843-001b", "", "ea-2843-001b", "", 8000,
+			)
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeFalse(),
+				"an empty CRD outcome must remain an unset crd_outcome — never fabricated")
+		})
+
+		It("UT-RO-2843-002: verification_timed_out carries crd_outcome verbatim [BR-AUDIT-005, AU-3]", func() {
+			event, err := manager.BuildLifecycleVerificationTimedOutEvent(
+				"corr-2843-002", "default", "rr-2843-002", "", "ea-2843-002", "VerificationTimedOut", 30000,
+			)
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeTrue(),
+				"verification_timed_out must carry crd_outcome (RR commits VerificationTimedOut before emission)")
+			Expect(payload.CrdOutcome.Value).To(Equal("VerificationTimedOut"))
+		})
+
+		It("UT-RO-2843-002b: verification_timed_out leaves crd_outcome unset for an empty CRD outcome [AU-3]", func() {
+			event, err := manager.BuildLifecycleVerificationTimedOutEvent(
+				"corr-2843-002b", "default", "rr-2843-002b", "", "ea-2843-002b", "", 30000,
+			)
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeFalse())
+		})
+
+		It("UT-RO-2843-003: failure path carries crd_outcome verbatim when the CRD records one [BR-AUDIT-005, AU-3]", func() {
+			event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+				CorrelationID: "corr-2843-003",
+				Namespace:     "default",
+				RRName:        "rr-2843-003",
+				FailurePhase:  string(remediationv1.FailurePhaseApproval),
+				FailureErr:    fmt.Errorf("RAR_CREATE_COLLISION"),
+				DurationMs:    9000,
+				CrdOutcome:    "ManualReviewRequired",
+			})
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeTrue(),
+				"the failure path must carry crd_outcome when the RR CRD records an Outcome (e.g. ManualReviewRequired)")
+			Expect(payload.CrdOutcome.Value).To(Equal("ManualReviewRequired"))
+			Expect(payload.Outcome.Value).To(Equal(ogenclient.RemediationOrchestratorAuditPayloadOutcomeFailed),
+				"OpenAPI-level outcome must stay Failed (backward-compat discipline, UT-RO-1033-005)")
+		})
+
+		It("UT-RO-2843-003b: failure path leaves crd_outcome unset when the CRD outcome is empty [AU-3]", func() {
+			event, err := manager.BuildFailureEvent(prodaudit.FailureEventParams{
+				CorrelationID: "corr-2843-003b",
+				Namespace:     "default",
+				RRName:        "rr-2843-003b",
+				FailurePhase:  string(remediationv1.FailurePhaseWorkflowExecution),
+				FailureErr:    fmt.Errorf("workflow failed"),
+				DurationMs:    9000,
+			})
+			Expect(err).ToNot(HaveOccurred())
+			payload, ok := event.EventData.GetRemediationOrchestratorAuditPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.CrdOutcome.IsSet()).To(BeFalse(),
+				"a pure failure with no CRD outcome must remain unset — the CRD field is genuinely empty")
+			Expect(payload.ErrorDetails.IsSet()).To(BeTrue(), "failure evidence must stay intact")
 		})
 	})
 

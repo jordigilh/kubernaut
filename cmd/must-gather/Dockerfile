@@ -3,7 +3,7 @@
 # Base: UBI10 Standard (includes tar, gzip, findutils, coreutils pre-installed)
 # Tools: kubectl, jq for Kubernetes diagnostics
 
-FROM registry.access.redhat.com/ubi10/ubi:latest@sha256:7985bb8dd16479e7661f067fc612559d9043e7d49febae2298c94929fd305be8
+FROM registry.access.redhat.com/ubi10/ubi:latest@sha256:dd6d48c8ee2c9f29f76f8b00edbd936a8993980a0804140a9cb5a1a90533b992
 
 ARG APP_VERSION=dev
 ARG GIT_COMMIT=unknown
