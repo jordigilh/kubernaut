@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -163,6 +164,14 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				blocked := make(chan error, 1)
 				go func() { blocked <- store.StoreAudit(cancellable, createTestEvent()) }()
 
+				// CodeRabbit #2851 (4932130487): synchronize the
+				// cancellation with ENTRY into the wait — the counter
+				// proves the admission goroutine reached the bounded
+				// full-buffer select before cancel(), so the "context"
+				// error can only come from a live parked admission.
+				concrete := store.(*audit.BufferedAuditStore)
+				Eventually(func() int64 { return concrete.AdmissionsWaiting() }, "5s").Should(Equal(int64(1)),
+					"the admission must provably be parked in the bounded wait before cancellation")
 				Consistently(blocked, "100ms").ShouldNot(Receive())
 				cancel()
 
@@ -408,6 +417,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			// ATTRIBUTION PROOF: the writer is inside the EXPLICIT flush's
 			// write — a tick cannot interleave (single-threaded writer).
+			//
+			// CodeRabbit #2851 (4932191768): the entry signal alone cannot
+			// identify WHICH trigger started the write — but the flush
+			// RESULT can, structurally: only handleExplicitFlush wraps its
+			// error with ErrQuarantinedDuringFlush ("N events quarantined
+			// during flush"); handleFlushTick/handleBufferedEvent never do.
+			// If a timer had processed the batch first, this Flush would
+			// drain an empty lane and return nil — and the
+			// Expect(flushErr).To(HaveOccurred()) + sentinel assertions
+			// below would FAIL, not pass vacuously. The 60s FlushInterval
+			// (first tick 60s away, spec finishes in seconds) plus the
+			// sentinel-wrap assertion together make timer-first ordering
+			// unobservable-here provably: the pass condition requires the
+			// EXPLICIT flush to own the rejection.
 			Eventually(gated.entered, "5s").Should(Receive(),
 				"the explicit Flush must provably own the writer (CodeRabbit 4923531843: controllable writer)")
 
@@ -486,7 +509,11 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			go func() { flushDone <- store.Flush(ctx) }()
 
 			// ATTRIBUTION PROOF: the writer is inside the EXPLICIT flush's
-			// write — a tick cannot interleave.
+			// write — a tick cannot interleave. See the UT-024 note above
+			// (4932191768): the sentinel + retainedWriteFailure assertions
+			// below can ONLY be satisfied by handleExplicitFlush's
+			// wrapping — a timer-first write would leave this Flush nil and
+			// fail the spec, so timer-first ordering is unobservable-here.
 			Eventually(gated.entered, "5s").Should(Receive(),
 				"the explicit Flush must provably own the writer (CodeRabbit 4923531843: controllable writer)")
 
@@ -522,6 +549,10 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeErr := store.Close()
 			bodyClosed.Store(true)
 			Expect(closeErr).To(HaveOccurred(), "Close still discloses the quarantined loss")
+			// CodeRabbit #2851 (4932130369): HaveOccurred() alone also
+			// accepts a bare failed-batches error — the disclosure must
+			// name the QUARANTINE class this spec drove.
+			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
 		})
 
 		// UT-AU-2844-031 (round-6 review findings 1 & 2; CodeRabbit #2851
@@ -635,9 +666,15 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			blocked := make(chan error, 1)
 			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
-			// The admission is actually parked before Close proceeds. Short
-			// window: the gate guarantees the buffer cannot drain, so 200ms
-			// of silence is conclusive (no 2s-delay race to lose).
+			// CodeRabbit #2851 (4932130384): PROVE the producer reached the
+			// full-buffer wait before Close starts — AdmissionsWaiting()
+			// increments on entry into the bounded-wait select, so a
+			// producer that merely hasn't been scheduled yet reads 0. The
+			// silent-channel Consistently below is retained only as a
+			// no-progress guard; the counter is the entry proof.
+			concrete := store.(*audit.BufferedAuditStore)
+			Eventually(func() int64 { return concrete.AdmissionsWaiting() }, "5s").Should(Equal(int64(1)),
+				"the fifth admission must provably be parked in the bounded full-buffer wait")
 			Consistently(blocked, "200ms").ShouldNot(Receive())
 
 			// Close() must unblock it via shutdownCh — not wait out the
@@ -662,6 +699,85 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose the shutdown-aborted admission as a dropped event")
 			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+		})
+
+		// UT-AU-2844-039 (CodeRabbit #2851, comment 4933844705): a BLOCKED
+		// LOGGER on the admission-abort path must never delay Close's seal.
+		// The admission's logging runs OUTSIDE the buffer read-lock
+		// (admitEvent performs only atomic ops under the RLock), so the
+		// parked log call cannot hold up Close's bufferMu.Lock — the absolute
+		// 30s shutdown deadline stays honest. The blocking sink targets ONLY
+		// the shutdown-abort log line so the store's own Close logging passes
+		// through freely.
+		It("UT-AU-2844-039: a stalled logger on the admission-abort path does not delay Close's seal", func() {
+			gated := newGatedDSClient()
+			sink := &blockingAdmissionLogSink{gate: make(chan struct{})}
+
+			store, err := audit.NewBufferedStore(gated, audit.Config{
+				BufferSize:         2,
+				BatchSize:          2,
+				FlushInterval:      60 * time.Second,
+				MaxRetries:         1,
+				AdmissionWaitLimit: 30 * time.Second, // only shutdown may abort it
+			}, "test-service", logr.New(sink))
+			Expect(err).ToNot(HaveOccurred())
+			// Cleanup LIFO: un-gate the parked logger goroutine FIRST (it
+			// must exit), then release the writer and close the store.
+			DeferCleanup(func() {
+				sink.release()
+				gated.unblock()
+				_ = store.Close()
+			})
+
+			// Fill: events 1-2 fill the batch (the batch-full flush parks in
+			// the gated write), events 3-4 fill the channel's two slots.
+			for i := 0; i < 4; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+			Eventually(gated.entered, "5s").Should(Receive(),
+				"the writer must be parked inside the gated write")
+
+			// The fifth admission blocks on the full buffer.
+			blocked := make(chan error, 1)
+			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
+			// PRODUCER-ENTRY PROOF (admissionsWaiting counter, CodeRabbit
+			// #2851 4932130384): the admission is parked in the bounded
+			// wait BEFORE Close starts — a Consistently window alone cannot
+			// distinguish "blocked" from "not yet scheduled", and an
+			// unscheduled admission would see the closed flag and skip the
+			// shutdown-abort path entirely.
+			Eventually(func() int64 {
+				return store.(*audit.BufferedAuditStore).AdmissionsWaiting()
+			}, "5s").Should(Equal(int64(1)),
+				"the admission must provably be parked in the full-buffer wait")
+			Consistently(blocked, "200ms").ShouldNot(Receive())
+
+			// Close() must complete (seal + drain + disclosure) even though
+			// the aborted admission's log call is PARKED in the sink. The
+			// parked goroutine cannot return its error until the gate opens,
+			// so the admission error is asserted AFTER Close completes —
+			// the completion itself is the proof the log call is outside
+			// the read-lock (a parked log under the RLock would deadlock
+			// Close's seal on bufferMu.Lock and time this out).
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- store.Close() }()
+
+			gated.releaseWriter()
+
+			var closeErr error
+			Eventually(closeDone, "5s").Should(Receive(&closeErr),
+				"the seal and drain must complete despite the stalled logger")
+			Expect(closeErr).To(HaveOccurred(),
+				"Close must disclose the shutdown-aborted admission as a dropped event")
+			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+
+			// NOW un-park the stalled logger: the aborted admission returns
+			// its shutdown error — after Close has already completed.
+			sink.release()
+			var admissionErr error
+			Eventually(blocked, "5s").Should(Receive(&admissionErr),
+				"the aborted admission resolves once the logger unstalls")
+			Expect(admissionErr).To(MatchError(ContainSubstring("shutdown")))
 		})
 
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
@@ -786,13 +902,35 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// Close allows nil. The flag is atomic because the body sets it
 			// from a non-Ginkgo goroutine (-race clean).
 			bodyClosed := &atomic.Bool{}
+			closeStarted := make(chan struct{})
+			closeDone := make(chan error, 1)
 			defer func() {
 				gated.unblock()
-				if bodyClosed.Load() {
-					return // no-op close after the body's checked Close
+				select {
+				case <-closeStarted:
+					// CodeRabbit #2851 (4933298065): the body already
+					// launched Close — await ITS result instead of issuing
+					// a racing second Close (the second call's CAS-no-op can
+					// return before the first completes, so checking it
+					// would verify nothing). If the body already received
+					// and checked the result, bodyClosed is set and there is
+					// nothing to do.
+					if bodyClosed.Load() {
+						return
+					}
+					// Failed-spec path: await the already-started close so
+					// the store never outlives the spec. The result is not
+					// re-asserted — its content depends on how far the spec
+					// got; the body's assertions carry the contract.
+					EventuallyWithOffset(1, closeDone, "35s").Should(Receive(),
+						"cleanup must await the body's already-started Close")
+				default:
+					// The body never launched Close — the cleanup performs
+					// the (first) close itself. UT-008 is a no-loss spec:
+					// a first close on the failed-spec path must Succeed.
+					ExpectWithOffset(1, store.Close()).To(Succeed(),
+						"UT-008 is a no-loss spec: the cleanup-time first close must succeed")
 				}
-				Expect(store.Close()).To(Succeed(),
-					"UT-008 is a no-loss spec: the cleanup-time first close must succeed")
 			}()
 
 			// Batch fills (5) -> writer gated inside StoreBatch.
@@ -833,8 +971,6 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// (that both raced the cleanup's read and could let a paused
 			// goroutine fool the cleanup into skipping while the store was
 			// still running).
-			closeStarted := make(chan struct{})
-			closeDone := make(chan error, 1)
 			go func() {
 				defer GinkgoRecover()
 				close(closeStarted)
@@ -854,8 +990,11 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			var closeErr error
 			Eventually(closeDone, "35s").Should(Receive(&closeErr),
 				"the body's Close must complete before the spec ends")
-			Expect(closeErr).To(Succeed())
+			// Set the flag IMMEDIATELY after receiving — before the Succeed
+			// check — so a cleanup triggered by THIS assertion failing never
+			// re-awaits an already-consumed channel result.
 			bodyClosed.Store(true)
+			Expect(closeErr).To(Succeed())
 		})
 	})
 })
@@ -865,6 +1004,41 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 // store implementation that surfaces the sentinel without exposing a
 // membership-checkable quarantine (UT-AU-2844-032, round-9 finding 1).
 type sentinelFlushingFakeStore struct{}
+
+// blockingAdmissionLogSink is a logr.LogSink whose Info call PARKS FOREVER
+// (until release) on the admission shutdown-abort log line — simulating a
+// stalled logger (CodeRabbit #2851, comment 4933844705). Everything else
+// passes through so the store's own Close logging is unaffected. UT-039
+// proves that log call runs OUTSIDE the buffer read-lock: if it were inside,
+// Close's seal would deadlock on bufferMu.Lock and the spec would time out.
+type blockingAdmissionLogSink struct {
+	gate    chan struct{}
+	relOnce sync.Once
+}
+
+func (b *blockingAdmissionLogSink) release() {
+	b.relOnce.Do(func() { close(b.gate) })
+}
+
+func (b *blockingAdmissionLogSink) Init(logr.RuntimeInfo) {}
+
+func (b *blockingAdmissionLogSink) Enabled(int) bool { return true }
+
+func (b *blockingAdmissionLogSink) Info(_ int, msg string, _ ...interface{}) {
+	if strings.Contains(msg, "aborted by store shutdown") {
+		<-b.gate
+	}
+}
+
+func (b *blockingAdmissionLogSink) Error(_ error, msg string, _ ...interface{}) {
+	if strings.Contains(msg, "aborted by store shutdown") {
+		<-b.gate
+	}
+}
+
+func (b *blockingAdmissionLogSink) WithValues(...interface{}) logr.LogSink { return b }
+
+func (b *blockingAdmissionLogSink) WithName(string) logr.LogSink { return b }
 
 func (s *sentinelFlushingFakeStore) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
 	return nil

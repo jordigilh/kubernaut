@@ -143,6 +143,17 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 		Eventually(gated.entered, "5s").Should(Receive(),
 			"the writer must provably be inside the gated write before the admission assertion")
 
+		// CodeRabbit #2851 (4933391272): the 500ms floor is re-checked AFTER
+		// store construction and queue setup — those steps can consume the
+		// remaining deadline, and an admission that starts with an
+		// already-expired context passes the error assertions vacuously.
+		// Failing loudly here keeps the spec's "abort below the wait
+		// limit" proof sound.
+		if deadline, ok := auditCtx.Deadline(); ok {
+			Expect(time.Until(deadline)).To(BeNumerically(">=", 250*time.Millisecond),
+				"queue setup must still leave a meaningful remainder of the inherited budget")
+		}
+
 		start := time.Now()
 		err = store.StoreAudit(auditCtx, validAWAuditEvent())
 		elapsed := time.Since(start)

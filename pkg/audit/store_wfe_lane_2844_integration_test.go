@@ -18,6 +18,7 @@ package audit_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -34,6 +35,7 @@ import (
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	audit "github.com/jordigilh/kubernaut/pkg/audit"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	wfeaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 )
 
@@ -182,17 +184,43 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 			"a retryable 503 outage must never quarantine events")
 
 		// CodeRabbit #2851 (4922874563): verify the expected event IDENTITIES
-		// after recovery — the accepted batch must carry the cancel lane's
-		// phase.transitioned event type and the WFE's correlation ID.
+		// after recovery — decode the accepted batch structurally and assert
+		// the WFE identity and the Cancelling -> Cancelled phase pair, not
+		// just raw substrings. A structural decode cannot pass on a wrong
+		// wire shape.
 		bodiesMu.Lock()
 		captured := make([]string, len(acceptedBodies))
 		copy(captured, acceptedBodies)
 		bodiesMu.Unlock()
 		Expect(captured).To(HaveLen(1), "exactly one accepted batch")
-		Expect(captured[0]).To(ContainSubstring(`"event_type":"`+wfeaudit.EventTypePhaseTransitioned+`"`),
+
+		var envelope []struct {
+			EventType     string `json:"event_type"`
+			CorrelationID string `json:"correlation_id"`
+			EventData     struct {
+				ogenclient.WorkflowExecutionAuditPayload
+			} `json:"event_data"`
+		}
+		Expect(json.Unmarshal([]byte(captured[0]), &envelope)).To(Succeed(),
+			"the accepted batch body must decode as the wire-shaped event envelope")
+		Expect(envelope).To(HaveLen(1), "exactly one cancel-lane event")
+		event := envelope[0]
+		Expect(event.EventType).To(Equal(wfeaudit.EventTypePhaseTransitioned),
 			"the written event must be the cancel lane's phase.transitioned event (identity, not count)")
-		Expect(captured[0]).To(ContainSubstring(`"correlation_id":"rr-2844"`),
+		Expect(event.CorrelationID).To(Equal("rr-2844"),
 			"the written event must carry the WFE's RemediationRequestRef correlation ID")
+		payload := event.EventData.WorkflowExecutionAuditPayload
+		Expect(string(payload.EventType)).To(Equal(wfeaudit.EventTypePhaseTransitioned),
+			"the EventData discriminator must match the outer event_type")
+		Expect(payload.ExecutionName).To(Equal("wfe-2844"),
+			"the WFE identity: the recorded execution_name")
+		Expect(string(payload.Phase)).To(Equal("Cancelled"),
+			"the verbatim terminal CRD phase (crd_* discipline)")
+		previous, hasPrevious := payload.PreviousPhase.Get()
+		Expect(hasPrevious).To(BeTrue(),
+			"the transition pair must carry the pre-transition phase for trajectory reconstruction")
+		Expect(string(previous)).To(Equal("Cancelling"),
+			"the cancel lane's verbatim Cancelling -> Cancelled pair")
 
 		// CodeRabbit #2851: any fixture write failure surfaced by the handler
 		// fails the spec instead of masquerading as outage behavior.

@@ -179,6 +179,10 @@ type BufferedAuditStore struct {
 	writtenCount     int64
 	failedBatchCount int64
 	quarantinedCount int64
+	// admissionsWaiting counts StoreAudit calls currently parked in the
+	// bounded blocking-admission wait (CodeRabbit #2851,
+	// 4932130384/4932130487): producer-entry signal for tests.
+	admissionsWaiting int64
 }
 
 // quarantineCapacity bounds the in-memory forensic quarantine. On overflow
@@ -299,25 +303,76 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 	// Serialize the closed check/send with Close's channel close. The atomic
 	// flag alone cannot prevent a send-on-closed-channel race between the check
 	// and the subsequent send.
+	//
+	// CodeRabbit #2851 (comment 4923531892, verdict 4933844705): this RLock
+	// section MUST stay non-blocking — Close()'s seal (bufferMu.Lock) waits on
+	// it, so anything blocking here (notably logger calls) would break the
+	// absolute 30s shutdown deadline. admitEvent therefore performs ONLY
+	// atomic ops, channel sends, and metric records (atomic-cheap) under the
+	// RLock; ALL logging happens after the RUnlock below, keyed on the
+	// returned outcome. The drop-accounting increments stay under the RLock
+	// (released before Close's Lock is granted) so Close's disclosure
+	// observes them.
 	s.bufferMu.RLock()
-	defer s.bufferMu.RUnlock()
+	outcome, err := s.admitEvent(ctx, event)
+	s.bufferMu.RUnlock()
 
-	// Check if store is closed before sending (prevents panic during test cleanup)
-	if atomic.LoadInt32(&s.closed) == 1 {
+	switch outcome {
+	case admitEventError:
+		// Validation/closed-path failures already logged by their outcome
+		// branches or carry detail in err; no additional outcome-specific
+		// logging here (the caller returned err below).
+	case admitEventBuffered:
+		s.logger.V(2).Info("Event buffered successfully",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"total_buffered", atomic.LoadInt64(&s.bufferedCount))
+	case admitEventBufferedAfterWait:
+		s.logger.V(2).Info("Event buffered after bounded admission wait",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"total_buffered", atomic.LoadInt64(&s.bufferedCount))
+	case admitEventDroppedClosed:
 		s.logger.Error(nil, "Audit store closed; event was not accepted",
 			"event_type", event.EventType,
 			"correlation_id", event.CorrelationID)
-		atomic.AddInt64(&s.droppedCount, 1)
-		s.metrics.RecordDropped()
-		return fmt.Errorf("audit store is closed: event was not accepted")
+	case admitEventDroppedShutdown:
+		// CodeRabbit #2851 (4923531892): logging happens OUTSIDE the RLock —
+		// a blocked logger must never delay Close's seal.
+		s.logger.Info("Audit buffer full; admission aborted by store shutdown",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"dropped_count", atomic.LoadInt64(&s.droppedCount))
+	case admitEventDroppedCtxDone:
+		s.logger.Info("Audit buffer full; admission abandoned, caller context done",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"admission_wait_limit", s.config.AdmissionWaitLimit,
+			"dropped_count", atomic.LoadInt64(&s.droppedCount))
+	case admitEventDroppedWaitLimit:
+		s.logger.Info("Audit buffer full; admission wait limit exceeded, event rejected",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"admission_wait_limit", s.config.AdmissionWaitLimit,
+			"dropped_count", atomic.LoadInt64(&s.droppedCount))
 	}
-
-	s.logger.V(2).Info("Validation passed, attempting to buffer event",
-		"event_type", event.EventType,
-		"buffer_size_before", len(s.buffer))
-
-	return s.admitEvent(ctx, event)
+	return err
 }
+
+// admitOutcome labels admitEvent's result so StoreAudit can log AFTER
+// releasing the buffer read-lock (CodeRabbit #2851, comment 4933844705:
+// nothing blocking may run under the RLock — Close's seal waits on it).
+type admitOutcome int
+
+const (
+	admitEventError admitOutcome = iota // validation/closed-path failure; err carries detail
+	admitEventBuffered
+	admitEventBufferedAfterWait
+	admitEventDroppedClosed
+	admitEventDroppedCtxDone
+	admitEventDroppedShutdown
+	admitEventDroppedWaitLimit
+)
 
 // admitEvent performs the buffer admission for a validated event
 // (issue #2844 AC1, BR-AUDIT-005 / ADR-032 admission durability).
@@ -332,23 +387,33 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 // A nil ctx (defensive) degrades to Background so the select has a valid
 // Done channel.
 //
+// CodeRabbit #2851 (comment 4933844705): this method runs under the
+// buffer read-lock and therefore performs ONLY atomic ops, channel sends,
+// and metric records — NO logger calls. The caller logs after RUnlock,
+// keyed on the returned outcome; a blocked logger can never delay
+// Close()'s seal or break the absolute 30s shutdown deadline.
+//
 //nolint:contextcheck // nil-ctx hardening only: no new context is created
-func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.AuditEventRequest) error {
+func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.AuditEventRequest) (admitOutcome, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	// Check if store is closed before sending (prevents panic during test
+	// cleanup). The drop accounting happens under the caller's RLock
+	// (released before Close's Lock is granted) so Close's disclosure
+	// observes it.
+	if atomic.LoadInt32(&s.closed) == 1 {
+		atomic.AddInt64(&s.droppedCount, 1)
+		s.metrics.RecordDropped()
+		return admitEventDroppedClosed, fmt.Errorf("audit store is closed: event was not accepted")
 	}
 
 	select {
 	case s.buffer <- event:
 		// ✅ Event buffered successfully
-		newCount := atomic.AddInt64(&s.bufferedCount, 1)
-
-		s.logger.V(2).Info("Event buffered successfully",
-			"event_type", event.EventType,
-			"correlation_id", event.CorrelationID,
-			"buffer_size_after", len(s.buffer),
-			"total_buffered", newCount)
-		return nil
+		atomic.AddInt64(&s.bufferedCount, 1)
+		return admitEventBuffered, nil
 
 	default:
 		// ⚠️ Buffer full — fall through to bounded blocking admission.
@@ -357,25 +422,24 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 	timer := time.NewTimer(s.config.AdmissionWaitLimit)
 	defer timer.Stop()
 
+	// CodeRabbit #2851 (comments 4932130384/4932130487): PRODUCER-ENTRY
+	// SIGNAL — increment the wait counter for the whole bounded-wait
+	// select so tests can PROVE an admission goroutine reached the
+	// full-buffer wait before cancelling a context or starting Close
+	// (a Consistently window alone cannot distinguish "blocked" from
+	// "not yet scheduled"). Atomic-cheap: safe under the RLock.
+	atomic.AddInt64(&s.admissionsWaiting, 1)
+	defer atomic.AddInt64(&s.admissionsWaiting, -1)
+
 	select {
 	case s.buffer <- event:
-		newCount := atomic.AddInt64(&s.bufferedCount, 1)
-		s.logger.V(2).Info("Event buffered after bounded admission wait",
-			"event_type", event.EventType,
-			"correlation_id", event.CorrelationID,
-			"total_buffered", newCount)
-		return nil
+		atomic.AddInt64(&s.bufferedCount, 1)
+		return admitEventBufferedAfterWait, nil
 
 	case <-ctx.Done():
 		atomic.AddInt64(&s.droppedCount, 1)
 		s.metrics.RecordDropped()
-		s.logger.Info("Audit buffer full; admission abandoned, caller context done",
-			"event_type", event.EventType,
-			"correlation_id", event.CorrelationID,
-			"admission_wait_limit", s.config.AdmissionWaitLimit,
-			"dropped_count", atomic.LoadInt64(&s.droppedCount),
-		)
-		return fmt.Errorf("audit buffer full: admission abandoned, caller context done: %w", ctx.Err())
+		return admitEventDroppedCtxDone, fmt.Errorf("audit buffer full: admission abandoned, caller context done: %w", ctx.Err())
 
 	case <-s.shutdownCh:
 		// CodeRabbit #2851 (comment 4923531892): Close() started while this
@@ -385,23 +449,12 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 		// Close's loss disclosure observes it.
 		atomic.AddInt64(&s.droppedCount, 1)
 		s.metrics.RecordDropped()
-		s.logger.Info("Audit buffer full; admission aborted by store shutdown",
-			"event_type", event.EventType,
-			"correlation_id", event.CorrelationID,
-			"dropped_count", atomic.LoadInt64(&s.droppedCount),
-		)
-		return fmt.Errorf("audit admission aborted by store shutdown (correlation_id=%s)", event.CorrelationID)
+		return admitEventDroppedShutdown, fmt.Errorf("audit admission aborted by store shutdown (correlation_id=%s)", event.CorrelationID)
 
 	case <-timer.C:
 		atomic.AddInt64(&s.droppedCount, 1)
 		s.metrics.RecordDropped()
-		s.logger.Info("Audit buffer full; admission wait limit exceeded, event rejected",
-			"event_type", event.EventType,
-			"correlation_id", event.CorrelationID,
-			"admission_wait_limit", s.config.AdmissionWaitLimit,
-			"dropped_count", atomic.LoadInt64(&s.droppedCount),
-		)
-		return fmt.Errorf("audit buffer full: admission wait limit %s exceeded (correlation_id=%s)",
+		return admitEventDroppedWaitLimit, fmt.Errorf("audit buffer full: admission wait limit %s exceeded (correlation_id=%s)",
 			s.config.AdmissionWaitLimit, event.CorrelationID)
 	}
 }
@@ -1014,22 +1067,26 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 // events quarantined during that flush (non-retryable DataStorage rejection —
 // explicit accepted loss, issue #2844).
 //
-// Callers distinguish it from a retryable write failure with errors.Is:
-// matching means the NON-quarantined events of that flush are durably
-// written; quarantined events are accepted loss and already observable via
-// the quarantine log, audit_events_quarantined_total, and Close()'s
-// disclosure. Retrying the disclosure cannot help and re-emitting the
-// quarantined events would repeat the same 4xx rejection (BR-AUDIT-005,
-// FedRAMP AU-9).
+// The sentinel establishes ONLY that a quarantine occurred during the
+// flush — never, by itself, that the other writes succeeded (CodeRabbit
+// #2851, 4930338129: errors.Is also matches the MIXED shape below).
+// Interpretation by shape:
 //
-// CodeRabbit #2851: errors.Is also matches the MIXED shape
-// (a quarantine AND a retryable write failure in one flush) — the sentinel
-// alone establishes only that a quarantine occurred, NOT that the other
-// writes succeeded; the unwritten remainder is retained and still needs a
-// retry. Callers outside this package distinguish the shapes with the
-// PUBLIC predicate IsRetainedWriteFailure (the internal error type is not
-// exported), or use StoreAuditVerified, which classifies by the event's
-// own fate, before acting on the sentinel.
+//   - PURE disclosure (errors.Is matches, IsRetainedWriteFailure is
+//     false): the NON-quarantined events of that flush are durably
+//     written. Quarantined events are accepted loss, already observable
+//     via the quarantine log, audit_events_quarantined_total, and
+//     Close()'s disclosure. Retrying cannot help and re-emitting the
+//     quarantined events would repeat the same 4xx rejection
+//     (BR-AUDIT-005, FedRAMP AU-9).
+//
+//   - MIXED shape (retainedWriteFailureError): a quarantine AND a
+//     retryable write failure in one flush — the unwritten remainder is
+//     retained and still needs a retry. Callers outside this package
+//     distinguish the shapes with the PUBLIC predicate
+//     IsRetainedWriteFailure (the internal error type is not exported),
+//     or use StoreAuditVerified, which classifies by the event's own
+//     fate, before acting on the sentinel.
 var ErrQuarantinedDuringFlush = errors.New("events quarantined during flush")
 
 // IsRetainedWriteFailure reports whether a Flush error is a MIXED outcome:
@@ -1128,6 +1185,16 @@ func (s *BufferedAuditStore) QuarantinedEvents() []*ogenclient.AuditEventRequest
 // #2844 AC2 observability).
 func (s *BufferedAuditStore) QuarantinedCount() int64 {
 	return atomic.LoadInt64(&s.quarantinedCount)
+}
+
+// AdmissionsWaiting reports how many StoreAudit callers are currently
+// parked in the bounded blocking-admission wait on a full buffer
+// (CodeRabbit #2851, comments 4932130384/4932130487). Test/observability
+// access: lets a spec PROVE an admission goroutine entered the wait before
+// cancelling its context or starting Close — a Consistently window alone
+// cannot distinguish "blocked" from "not yet scheduled".
+func (s *BufferedAuditStore) AdmissionsWaiting() int64 {
+	return atomic.LoadInt64(&s.admissionsWaiting)
 }
 
 // quarantineChunk moves a non-retryable (4xx-rejected) chunk out of the

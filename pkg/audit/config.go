@@ -106,18 +106,27 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // Close() is NOT delayed by the admission wait — see the shutdown
 // adjudication below.
 //
-// CodeRabbit #2851 adjudication (comment 4923531892, IMPLEMENTED): Close()
-// closes shutdownCh BEFORE taking bufferMu's write lock, so admissions
-// already blocked on a full buffer abort immediately (counted as dropped,
-// surfaced by Close's disclosure) and the seal is never delayed by the
-// admission wait. The shutdown budget is ABSOLUTE from Close() ENTRY —
-// the seal and the writer drain share one 30s window (store.go:
-// drainBudgetRemaining; pinned by UT-AU-2844-038) — so the total shutdown
-// wait never exceeds 30s from entry. A blocked admission's drop
-// accounting happens under its RLock, released before Close's Lock is
-// granted, so the disclosure sees it. New admissions after Close's CAS
-// fail fast at the closed check. The normal open-store admission wait is
-// unchanged.
+// CodeRabbit #2851 adjudication (comment 4923531892, verdict 4933844705):
+// Close() closes shutdownCh BEFORE taking bufferMu's write lock, so
+// admissions already blocked on a full buffer abort immediately (counted
+// as dropped, surfaced by Close's disclosure) and the seal is never
+// delayed by the admission wait. The shutdown budget is ABSOLUTE from
+// Close() ENTRY — the seal and the writer drain share one 30s window
+// (store.go: drainBudgetRemaining; pinned by UT-AU-2844-038).
+//
+// Scope of the 30s guarantee (4933844705): it covers the seal-plus-drain
+// path THIS package controls. It relies on one load-bearing invariant —
+// every bufferMu.RLock holder performs only non-blocking work under the
+// lock (admitEvent runs atomics, channel sends, and shutdownCh/ctx/timer
+// selects ONLY; all logging happens after RUnlock), so no RLock holder can
+// stall Close's Lock beyond shutdown-propagation latency. It is NOT a
+// hard wall-clock guarantee against an RLock holder that ignores
+// shutdownCh or an external lock holder on the same mutex.
+//
+// A blocked admission's drop accounting happens under its RLock, released
+// before Close's Lock is granted, so the disclosure sees it. New
+// admissions after Close's CAS fail fast at the closed check. The normal
+// open-store admission wait is unchanged.
 //
 // DEPLOYMENT CONSTRAINT (plan review finding 8): the ≤30s drain bound holds
 // ONLY if the process actually runs to completion. Deployments MUST set
