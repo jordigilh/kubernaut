@@ -99,7 +99,15 @@ func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient
 func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, err error) error {
 	var retained *retainedWriteFailureError
 	if errors.As(err, &retained) {
-		if buffered, ok := store.(*BufferedAuditStore); ok && buffered.isQuarantined(event) {
+		buffered, isBuffered := store.(*BufferedAuditStore)
+		if !isBuffered {
+			// Fail closed (round-8 finding 1), mirroring the pure-sentinel
+			// branch: this store's quarantine cannot be membership-checked,
+			// so keep the sentinel reachable — callers escalate rather than
+			// blind-certify or misclassify an own-quarantine as retryable.
+			return fmt.Errorf("verify audit write: %w", err)
+		}
+		if buffered.isQuarantined(event) {
 			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
 				ErrQuarantinedDuringFlush)
 		}

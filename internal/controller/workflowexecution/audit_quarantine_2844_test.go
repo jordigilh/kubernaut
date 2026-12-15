@@ -281,6 +281,8 @@ var _ = Describe("Phase-transition audit quarantine terminal alarm (Issue #2844,
 		Expect(cond).ToNot(BeNil())
 		Expect(cond.Reason).To(Equal(weconditions.ReasonTransitionAuditFailed),
 			"the RECOVERABLE shape — never the terminal ReasonTransitionAuditQuarantined for a recoverable event")
+		Expect(store.(*pkgaudit.BufferedAuditStore).QuarantinedCount()).To(Equal(int64(1)),
+			"the foreign poison WAS quarantined in the same flush — this test pins the mixed shape, not a plain outage")
 
 		// Recovery: the outage clears; the hoisted retry re-emits and flips
 		// the condition True — zero permanent loss of the mandatory event.
