@@ -211,6 +211,10 @@ var _ = Describe("Manager RecordAssessmentCompleted write-verification (Issue #2
 		Expect(closeErr).To(HaveOccurred())
 		Expect(closeErr.Error()).To(ContainSubstring("quarantined"),
 			"the loss is disclosed at shutdown, never silent")
+		// CodeRabbit #2851 (4934935981): the timeout error also embeds
+		// quarantined=N — reject it explicitly.
+		Expect(closeErr.Error()).ToNot(ContainSubstring("timeout waiting"),
+			"a shutdown timeout must not pass as the quarantine disclosure")
 		Expect(rejecting.totalEventsWritten()).To(Equal(0))
 	})
 })

@@ -427,7 +427,7 @@ var _ = Describe("BufferedAuditStore", func() {
 			defer func() {
 				gated.unblock()
 				if closeErr := smallStore.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+					expectCloseDiscloses(closeErr, "dropped")
 				}
 			}()
 
@@ -458,8 +458,7 @@ var _ = Describe("BufferedAuditStore", func() {
 			// (the deferred cleanup re-runs both halves as no-ops).
 			gated.unblock()
 			closeErr := smallStore.Close()
-			Expect(closeErr).To(HaveOccurred())
-			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+			expectCloseDiscloses(closeErr, "dropped")
 		})
 	})
 

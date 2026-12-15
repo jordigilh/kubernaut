@@ -133,6 +133,10 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 			Expect(closeErr).To(HaveOccurred(),
 				"the deliberate admission drop must be disclosed at shutdown")
 			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+			// CodeRabbit #2851 (4934935981): the timeout error also
+			// embeds dropped=N — reject it explicitly.
+			Expect(closeErr.Error()).ToNot(ContainSubstring("timeout waiting"),
+				"a shutdown timeout must not pass as the drop disclosure")
 		}()
 
 		// Fill: two events fill the batch (the gated flush parks the writer),

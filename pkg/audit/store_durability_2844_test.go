@@ -71,6 +71,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		}
 	}
 
+	// expectCloseDiscloses (package-level, defined below with the other
+	// helpers) asserts that a Close/Flush error discloses the named loss
+	// class AND is not the shutdown TIMEOUT error, which also embeds the
+	// same words as counters ("dropped=N failed_batches=N quarantined=N")
+	// — a timeout must never satisfy a loss-disclosure assertion
+	// (CodeRabbit #2851, 4934935981).
+
 	Describe("AC1: bounded blocking admission", func() {
 		Context("buffer full under load", func() {
 			// (gatedDSClient is defined at package level below.)
@@ -122,7 +129,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				defer func() {
 					closeErr := store.Close()
 					ExpectWithOffset(1, closeErr).To(HaveOccurred())
-					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
+					expectCloseDiscloses(closeErr, "dropped")
 				}()
 				defer gated.unblock()
 
@@ -149,7 +156,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				defer func() {
 					closeErr := store.Close()
 					ExpectWithOffset(1, closeErr).To(HaveOccurred())
-					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
+					expectCloseDiscloses(closeErr, "dropped")
 				}()
 				defer gated.unblock()
 
@@ -202,7 +209,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			defer func() {
 				closeErr := store.Close()
 				ExpectWithOffset(1, closeErr).To(HaveOccurred())
-				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+				expectCloseDiscloses(closeErr, "quarantined")
 			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -228,7 +235,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			defer func() {
 				closeErr := store.Close()
 				ExpectWithOffset(1, closeErr).To(HaveOccurred())
-				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+				expectCloseDiscloses(closeErr, "quarantined")
 			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -258,7 +265,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			defer func() {
 				closeErr := store.Close()
 				ExpectWithOffset(1, closeErr).To(HaveOccurred())
-				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("quarantined"))
+				expectCloseDiscloses(closeErr, "quarantined")
 			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -293,7 +300,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// quarantined accepted-loss, so we assert on any non-nil result.
 			DeferCleanup(func() {
 				if closeErr := store.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+					expectCloseDiscloses(closeErr, "quarantined")
 				}
 			})
 
@@ -308,7 +315,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeErr := store.Close()
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose accepted-loss quarantines, not report a clean shutdown")
-			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+			expectCloseDiscloses(closeErr, "quarantined")
 			Expect(closeErr.Error()).To(ContainSubstring("3"))
 		})
 
@@ -329,7 +336,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// quarantined accepted-loss, so we assert on any non-nil result.
 			DeferCleanup(func() {
 				if closeErr := store.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+					expectCloseDiscloses(closeErr, "quarantined")
 				}
 			})
 
@@ -412,7 +419,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				closeErr := store.Close()
 				Expect(closeErr).To(HaveOccurred(),
 					"the FIRST close (failed-spec path) must surface the quarantined loss")
-				Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				expectCloseDiscloses(closeErr, "quarantined")
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -462,7 +469,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeErr := store.Close()
 			bodyClosed.Store(true)
 			Expect(closeErr).To(HaveOccurred())
-			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+			expectCloseDiscloses(closeErr, "quarantined")
 		})
 
 		// UT-AU-2844-026 (round-6 review finding 4; CodeRabbit #2851
@@ -511,7 +518,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				closeErr := store.Close()
 				Expect(closeErr).To(HaveOccurred(),
 					"the FIRST close (failed-spec path) must surface the quarantined loss")
-				Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				expectCloseDiscloses(closeErr, "quarantined")
 			})
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -570,7 +577,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// CodeRabbit #2851 (4932130369): HaveOccurred() alone also
 			// accepts a bare failed-batches error — the disclosure must
 			// name the QUARANTINE class this spec drove.
-			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+			expectCloseDiscloses(closeErr, "quarantined")
 		})
 
 		// UT-AU-2844-031 (round-6 review findings 1 & 2; CodeRabbit #2851
@@ -655,6 +662,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// (full-buffer) admission launch — the cleanup's first-close
 			// assertion depends on it (CodeRabbit #2851, 4934746359).
 			fifthLaunched := &atomic.Bool{}
+			// blocked receives the fifth admission's StoreAudit result.
+			// Declared here so the cleanup can AWAIT its resolution after
+			// starting Close — proving the shutdown signal reached the
+			// admission BEFORE the writer is unblocked (CodeRabbit #2851,
+			// 4934935981: otherwise the freed buffer slot lets the fifth
+			// admission succeed and the disclosure assertion races).
+			var blocked chan error
 			DeferCleanup(func() {
 				select {
 				case <-closeLaunched:
@@ -674,7 +688,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 						"cleanup must await the body's already-started Close")
 					Expect(closeErr).To(HaveOccurred(),
 						"the launched close must disclose the shutdown-aborted admission")
-					Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+					expectCloseDiscloses(closeErr, "dropped")
 				default:
 					// The body never launched Close — the cleanup performs
 					// the (first) close itself, shutting down BEFORE
@@ -684,17 +698,28 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 					// a freed buffer slot.
 					closeRes := make(chan error, 1)
 					go func() { closeRes <- store.Close() }()
+					if fifthLaunched.Load() {
+						// SYNCHRONIZATION (4934935981): await the fifth
+						// admission's OWN resolution while the writer is
+						// still gated — it can only be the shutdown abort
+						// (buffer still full) or the closed check, never
+						// a buffer send. Only then unblock the writer.
+						var admissionErr error
+						Eventually(blocked, "35s").Should(Receive(&admissionErr),
+							"the fifth admission must resolve via the shutdown signal before the writer unblocks")
+						Expect(admissionErr).To(HaveOccurred(),
+							"the fifth admission must be rejected by the cleanup's close")
+					}
 					gated.unblock()
 					var closeErr error
 					Eventually(closeRes, "35s").Should(Receive(&closeErr),
 						"the cleanup's first close must complete")
 					if fifthLaunched.Load() {
-						// The fifth admission goroutine exists: it either
-						// aborted via the shutdown signal (counted as
-						// dropped) or hit the closed check — both surface
-						// as errors in the disclosure.
+						// The fifth admission resolved via the shutdown
+						// abort or the closed check — both counted, both
+						// surface in the disclosure.
 						Expect(closeErr).To(HaveOccurred(),
-							"a close after the fifth admission launched must surface its rejection")
+							"a close after the fifth admission resolved must surface its rejection")
 					} else {
 						// No fifth admission exists: the buffer holds at
 						// most the four fill events, all drained cleanly
@@ -717,7 +742,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the batch-full flush must be parked inside the gated write")
 
 			// The fifth admission blocks on the full buffer.
-			blocked := make(chan error, 1)
+			blocked = make(chan error, 1)
 			fifthLaunched.Store(true)
 			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
@@ -753,7 +778,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeChecked.Store(true)
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose the shutdown-aborted admission as a dropped event")
-			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+			expectCloseDiscloses(closeErr, "dropped")
 		})
 
 		// UT-AU-2844-039 (CodeRabbit #2851, comment 4933844705): a BLOCKED
@@ -838,7 +863,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the seal and drain must complete despite the stalled logger")
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose the shutdown-aborted admission as a dropped event")
-			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+			expectCloseDiscloses(closeErr, "dropped")
 
 			// NOW un-park the stalled logger: the aborted admission returns
 			// its shutdown error — after Close has already completed.
@@ -920,7 +945,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// quarantined accepted-loss, so we assert on any non-nil result.
 			DeferCleanup(func() {
 				if closeErr := store.Close(); closeErr != nil {
-					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+					expectCloseDiscloses(closeErr, "quarantined")
 				}
 			})
 
@@ -1078,6 +1103,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 // store implementation that surfaces the sentinel without exposing a
 // membership-checkable quarantine (UT-AU-2844-032, round-9 finding 1).
 type sentinelFlushingFakeStore struct{}
+
+// expectCloseDiscloses asserts that a Close/Flush error discloses the
+// named loss class AND is not the shutdown TIMEOUT error, which also
+// embeds the same words as counters ("dropped=N failed_batches=N
+// quarantined=N") — a timeout must never satisfy a loss-disclosure
+// assertion (CodeRabbit #2851, 4934935981).
+func expectCloseDiscloses(err error, class string) {
+	ExpectWithOffset(1, err).To(HaveOccurred(),
+		"the close result must carry a loss disclosure")
+	ExpectWithOffset(1, err.Error()).To(ContainSubstring(class),
+		"the close result must disclose the "+class+" loss class")
+	ExpectWithOffset(1, err.Error()).ToNot(ContainSubstring("timeout waiting"),
+		"a shutdown timeout must not pass as the "+class+" loss disclosure")
+}
 
 // blockingAdmissionLogSink is a logr.LogSink whose Info call PARKS FOREVER
 // (until release) on the admission shutdown-abort log line — simulating a
