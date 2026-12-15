@@ -281,6 +281,12 @@ func (m *Manager) BuildLifecycleVerifyingStartedEvent(
 
 // BuildLifecycleVerificationCompletedEvent builds an audit event for Verifying -> Completed (#280).
 // Emitted when EA reaches terminal phase and RR transitions from Verifying to Completed.
+// Issue #2843 (BR-AUDIT-005, crd_* discipline): outcome is the RR CRD's
+// recorded completion Outcome (Remediated/Inconclusive/…), carried verbatim
+// in crd_outcome so post-cleanup reconstruction never depends on the
+// success-path lifecycle.completed event alone.
+//
+//nolint:dupl // intentionally parallel to BuildLifecycleVerificationTimedOutEvent (same envelope, distinct event type/action/outcome)
 func (m *Manager) BuildLifecycleVerificationCompletedEvent(
 	correlationID string,
 	namespace string,
@@ -310,6 +316,9 @@ func (m *Manager) BuildLifecycleVerificationCompletedEvent(
 		Namespace:  namespace,
 		EaName:     api.NewOptString(eaName),
 		DurationMs: api.NewOptInt64(durationMs),
+		// Issue #2843: capture the CRD outcome verbatim; an empty outcome
+		// stays unset — never fabricated (AU-3).
+		CrdOutcome: api.OptString{Value: outcome, Set: outcome != ""},
 	}
 	event.EventData = api.NewAuditEventRequestEventDataOrchestratorLifecycleVerificationCompletedAuditEventRequestEventData(payload)
 
@@ -318,12 +327,18 @@ func (m *Manager) BuildLifecycleVerificationCompletedEvent(
 
 // BuildLifecycleVerificationTimedOutEvent builds an audit event for Verifying timeout (#280).
 // Emitted when VerificationDeadline expires and RR transitions to Completed with VerificationTimedOut.
+// Issue #2843 (BR-AUDIT-005, crd_* discipline): crdOutcome is the RR CRD's
+// recorded completion Outcome ("VerificationTimedOut" on this path — the
+// handler commits it before emitting), carried verbatim in crd_outcome.
+//
+//nolint:dupl // intentionally parallel to BuildLifecycleVerificationCompletedEvent (same envelope, distinct event type/action/outcome)
 func (m *Manager) BuildLifecycleVerificationTimedOutEvent(
 	correlationID string,
 	namespace string,
 	rrName string,
 	clusterName string,
 	eaName string,
+	crdOutcome string,
 	durationMs int64,
 ) (*api.AuditEventRequest, error) {
 	event := audit.NewAuditEventRequest()
@@ -346,6 +361,9 @@ func (m *Manager) BuildLifecycleVerificationTimedOutEvent(
 		Namespace:  namespace,
 		EaName:     api.NewOptString(eaName),
 		DurationMs: api.NewOptInt64(durationMs),
+		// Issue #2843: capture the CRD outcome verbatim; an empty outcome
+		// stays unset — never fabricated (AU-3).
+		CrdOutcome: api.OptString{Value: crdOutcome, Set: crdOutcome != ""},
 	}
 	event.EventData = api.NewAuditEventRequestEventDataOrchestratorLifecycleVerificationTimedOutAuditEventRequestEventData(payload)
 
@@ -540,22 +558,38 @@ func (m *Manager) BuildCompletionEvent(
 	return event, nil
 }
 
+// FailureEventParams carries the failure-event construction inputs.
+// Extracted per AGENTS.md's 8+-param Options-pattern rule when Issue #2843
+// added CrdOutcome (an 8th parameter).
+type FailureEventParams struct {
+	CorrelationID string
+	Namespace     string
+	RRName        string
+	ClusterName   string
+	FailurePhase  string
+	FailureErr    error
+	DurationMs    int64
+	// CrdOutcome is the RR CRD's recorded completion Outcome, carried
+	// verbatim in crd_outcome (Issue #2843, crd_* discipline). Empty on pure
+	// failure paths — the CRD field is genuinely empty, so crd_outcome stays
+	// unset rather than fabricated (AU-3). Set e.g. ManualReviewRequired when
+	// an approval-creation failure records a terminal outcome.
+	CrdOutcome string
+}
+
 // BuildFailureEvent builds an audit event for remediation lifecycle failure.
 // Per DD-AUDIT-003: orchestrator.lifecycle.completed (P1) with failure outcome
 // DD-AUDIT-002 V2.0: Uses OpenAPI types directly
 // BR-AUDIT-005 Gap #7: Now includes standardized error_details for SOC2 compliance
+// Issue #2843 (BR-AUDIT-005, crd_* discipline): captures the CRD completion
+// Outcome in crd_outcome when the failure path records one.
 //
 // F-6 SOC2 Audit Fix: Changed failureErr from string to error type.
 // Uses ClassifyError for typed error classification instead of string matching.
-func (m *Manager) BuildFailureEvent(
-	correlationID string,
-	namespace string,
-	rrName string,
-	clusterName string,
-	failurePhase string,
-	failureErr error,
-	durationMs int64,
-) (*api.AuditEventRequest, error) {
+func (m *Manager) BuildFailureEvent(params FailureEventParams) (*api.AuditEventRequest, error) {
+	correlationID, namespace, rrName := params.CorrelationID, params.Namespace, params.RRName
+	failurePhase, failureErr, durationMs := params.FailurePhase, params.FailureErr, params.DurationMs
+
 	// F-6: Use typed error classification instead of strings.Contains
 	classification := ClassifyError(failureErr)
 
@@ -586,8 +620,8 @@ func (m *Manager) BuildFailureEvent(
 	audit.SetCorrelationID(event, correlationID)
 	audit.SetNamespace(event, namespace)
 	// DD-AUDIT-003 v2.2: Fleet cluster provenance (CC8.1)
-	if clusterName != "" {
-		audit.SetClusterID(event, clusterName)
+	if params.ClusterName != "" {
+		audit.SetClusterID(event, params.ClusterName)
 	}
 	audit.SetDuration(event, int(durationMs))
 
@@ -602,6 +636,9 @@ func (m *Manager) BuildFailureEvent(
 		FailurePhase:  ToOptFailurePhase(failurePhase),
 		FailureReason: ToOptFailureReason(failureReason),
 		ErrorDetails:  toOptErrorDetails(errorDetails), // Gap #7: Standardized error_details for SOC2 compliance
+		// Issue #2843: capture the CRD outcome verbatim; an empty outcome
+		// stays unset — never fabricated (AU-3).
+		CrdOutcome: api.OptString{Value: params.CrdOutcome, Set: params.CrdOutcome != ""},
 	}
 	event.EventData = api.NewAuditEventRequestEventDataOrchestratorLifecycleCompletedAuditEventRequestEventData(payload) // DD-AUDIT-003: Use lifecycle.completed discriminator
 
