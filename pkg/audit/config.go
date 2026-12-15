@@ -123,6 +123,15 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // hard wall-clock guarantee against an RLock holder that ignores
 // shutdownCh or an external lock holder on the same mutex.
 //
+// Logger scope (verdict 4934599496): the budget clock starts AFTER
+// Close's opening log line (store.go — a stalled logger cannot consume
+// the budget before the shutdown work begins), and the decision +
+// writer stop / ctxCancel complete within budget. Post-decision logging
+// (the summary or timeout messages) sits outside the window: a logger
+// that blocks indefinitely wedges the entire process, not just audit
+// shutdown — that failure mode is process-global infrastructure, out of
+// scope for this deadline.
+//
 // A blocked admission's drop accounting happens under its RLock, released
 // before Close's Lock is granted, so the disclosure sees it. New
 // admissions after Close's CAS fail fast at the closed check. The normal

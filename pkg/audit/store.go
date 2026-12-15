@@ -674,11 +674,23 @@ func drainBudgetRemaining(entry time.Time) time.Duration {
 // #2844), so callers can observe every loss class at shutdown
 // (ADR-032 GAP-12, FedRAMP AU-9).
 func (s *BufferedAuditStore) Close() error {
+	// Pre-budget logging (CodeRabbit #2851, verdict 4934599496): the
+	// opening log runs BEFORE the deadline clock starts so a stalled
+	// logger cannot consume the 30s budget. The already-closed no-op log
+	// likewise sits outside the window. BOUND SCOPE: the budget covers
+	// the seal + drain wait — the only by-design unbounded operation.
+	// Pathological logger stalls AFTER the budget decision (the summary
+	// or timeout logs) delay Close's return but not the decision: the
+	// writer was stopped or ctxCancel'd within budget. A logger that
+	// blocks indefinitely wedges the entire process, not just shutdown —
+	// out of scope for this deadline (see MaxAdmissionWaitLimit doc).
+	s.logger.Info("Closing audit store, flushing remaining events")
+
 	// ABSOLUTE shutdown deadline (CodeRabbit #2851, comment 4923531892):
-	// the 30s budget starts at Close() ENTRY and spans BOTH the seal
-	// below (shutdown signal + buffer close) and the drain wait — the
-	// pre-seal work consumes the same window, so the total shutdown wait
-	// is bounded absolutely from entry, never seal-entry + 30s.
+	// the 30s budget starts here and spans BOTH the seal below (shutdown
+	// signal + buffer close) and the drain wait — pre-seal work consumes
+	// the same window, so the total shutdown wait is bounded absolutely
+	// from this point, never seal-entry + 30s.
 	entry := time.Now()
 
 	// Check if already closed (atomic operation)
@@ -686,8 +698,6 @@ func (s *BufferedAuditStore) Close() error {
 		s.logger.V(1).Info("Audit store already closed, skipping")
 		return nil
 	}
-
-	s.logger.Info("Closing audit store, flushing remaining events")
 
 	// CodeRabbit #2851 (comment 4923531892): signal shutdown to admissions
 	// ALREADY blocked on a full buffer BEFORE taking the write lock, so the

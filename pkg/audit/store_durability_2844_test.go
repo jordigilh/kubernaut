@@ -762,6 +762,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			closeDone := make(chan error, 1)
 			go func() { closeDone <- store.Close() }()
 
+			// SELECT-RACE GUARD: AdmissionsWaiting drops to 0 when the
+			// admission's select RETURNS — at that moment the buffer is
+			// still provably full (the writer is still gated), so the ONLY
+			// ready case was shutdownCh: the shutdown-abort branch is
+			// taken deterministically. Releasing the writer before this
+			// point would free a buffer slot and leave BOTH select cases
+			// ready — Go picks randomly, and a buffer-send win would
+			// produce a clean Close with no drop disclosure (race-run
+			// flake, observed 2026-12-15).
+			Eventually(func() int64 {
+				return store.(*audit.BufferedAuditStore).AdmissionsWaiting()
+			}, "5s").Should(Equal(int64(0)),
+				"the admission must take the shutdown-abort branch while the buffer is still full")
+
 			gated.releaseWriter()
 
 			var closeErr error
