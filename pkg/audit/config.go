@@ -98,21 +98,26 @@ const DefaultAdmissionWaitLimit = 5 * time.Second
 // finding 4).
 const AdmissionWebhookDeadline = 10 * time.Second
 
-// MaxAdmissionWaitLimit caps Config.AdmissionWaitLimit. A blocked StoreAudit
-// sender holds the store's buffer read-lock for the whole admission wait, so
-// an oversized bound would delay Close()'s channel-close (and graceful
-// shutdown) by the same amount (issue #2844 adversarial review finding 4).
+// MaxAdmissionWaitLimit caps Config.AdmissionWaitLimit. While the store is
+// OPEN, a blocked StoreAudit sender can wait the full AdmissionWaitLimit
+// under the buffer read-lock; the cap bounds that wait to a known horizon
+// so an overloaded audit lane degrades to a logged rejection instead of
+// parking callers indefinitely (issue #2844 adversarial review finding 4).
+// Close() is NOT delayed by the admission wait — see the shutdown
+// adjudication below.
 //
 // CodeRabbit #2851 adjudication (comment 4923531892, IMPLEMENTED): Close()
 // closes shutdownCh BEFORE taking bufferMu's write lock, so admissions
 // already blocked on a full buffer abort immediately (counted as dropped,
 // surfaced by Close's disclosure) and the seal is never delayed by the
-// admission wait. The post-seal writer drain window is then bounded by
-// Close's 30s timer (started after the seal, store.go: the select on
-// writer-done/timeout); a blocked admission's drop accounting happens under
-// its RLock, released before Close's Lock is granted, so the disclosure sees
-// it. New admissions after Close's CAS fail fast at the closed check. The
-// normal open-store admission wait is unchanged.
+// admission wait. The shutdown budget is ABSOLUTE from Close() ENTRY —
+// the seal and the writer drain share one 30s window (store.go:
+// drainBudgetRemaining; pinned by UT-AU-2844-038) — so the total shutdown
+// wait never exceeds 30s from entry. A blocked admission's drop
+// accounting happens under its RLock, released before Close's Lock is
+// granted, so the disclosure sees it. New admissions after Close's CAS
+// fail fast at the closed check. The normal open-store admission wait is
+// unchanged.
 //
 // DEPLOYMENT CONSTRAINT (plan review finding 8): the ≤30s drain bound holds
 // ONLY if the process actually runs to completion. Deployments MUST set

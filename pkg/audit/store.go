@@ -585,6 +585,28 @@ func (s *BufferedAuditStore) reportFlushResult(err error, ctxKind flushResultCon
 	return nil
 }
 
+// closeDrainBudget is the ABSOLUTE shutdown budget: Close()'s seal
+// (shutdown signal + buffer close) and writer drain together may not
+// exceed this, measured from Close() entry (CodeRabbit #2851, comment
+// 4923531892). Keep aligned with MaxAdmissionWaitLimit's deployment
+// guidance in config.go (terminationGracePeriodSeconds ≥ 30s).
+const closeDrainBudget = 30 * time.Second
+
+// drainBudgetRemaining returns the portion of Close()'s drain budget left
+// measured from Close() ENTRY (CodeRabbit #2851, comment 4923531892: the
+// absolute shutdown deadline). Pre-seal work (shutdown signal + buffer
+// close waiting out any admission's RLock) consumes the same window, so
+// the drain timer gets only what remains — flooring at zero so a
+// budget-exhausted seal times the drain out immediately instead of
+// restarting a fresh 30s window.
+func drainBudgetRemaining(entry time.Time) time.Duration {
+	remaining := closeDrainBudget - time.Since(entry)
+	if remaining < 0 {
+		return 0
+	}
+	return remaining
+}
+
 // Close flushes remaining events and stops the background worker.
 //
 // This method blocks until all buffered events are written or the max
@@ -597,6 +619,13 @@ func (s *BufferedAuditStore) reportFlushResult(err error, ctxKind flushResultCon
 // #2844), so callers can observe every loss class at shutdown
 // (ADR-032 GAP-12, FedRAMP AU-9).
 func (s *BufferedAuditStore) Close() error {
+	// ABSOLUTE shutdown deadline (CodeRabbit #2851, comment 4923531892):
+	// the 30s budget starts at Close() ENTRY and spans BOTH the seal
+	// below (shutdown signal + buffer close) and the drain wait — the
+	// pre-seal work consumes the same window, so the total shutdown wait
+	// is bounded absolutely from entry, never seal-entry + 30s.
+	entry := time.Now()
+
 	// Check if already closed (atomic operation)
 	if !atomic.CompareAndSwapInt32(&s.closed, 0, 1) {
 		s.logger.V(1).Info("Audit store already closed, skipping")
@@ -672,7 +701,7 @@ func (s *BufferedAuditStore) Close() error {
 		}
 		return nil
 
-	case <-time.After(30 * time.Second):
+	case <-time.After(drainBudgetRemaining(entry)):
 		// Timeout waiting for background worker -- cancel context to abort any stuck retries
 		s.ctxCancel()
 		s.logger.Error(nil, "Timeout waiting for audit store to close",

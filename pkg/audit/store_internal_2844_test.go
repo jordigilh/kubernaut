@@ -421,3 +421,30 @@ var _ = Describe("StoreAuditVerified internal seams (Issue #2844, CodeRabbit #28
 		Expect(store.Close()).To(MatchError(ContainSubstring("quarantined")))
 	})
 })
+
+// UT-AU-2844-038 (CodeRabbit #2851, comment 4923531892 — the absolute
+// shutdown deadline): Close()'s 30s drain budget is measured from Close()
+// ENTRY, spanning BOTH the seal (shutdown signal + buffer close) and the
+// drain — pre-seal work consumes the same window, so the total shutdown
+// wait is bounded absolutely, not from the seal.
+var _ = Describe("drainBudgetRemaining (Issue #2844, CodeRabbit #2851 4923531892)", func() {
+	It("UT-AU-2844-038: returns the full budget when Close just entered", func() {
+		Expect(drainBudgetRemaining(time.Now())).To(BeNumerically("<=", closeDrainBudget))
+		Expect(drainBudgetRemaining(time.Now())).To(BeNumerically(">", 29*time.Second))
+	})
+
+	It("UT-AU-2844-038: subtracts pre-seal time from the drain window", func() {
+		// Close spent 5s sealing (slow admission abort path): only 25s of
+		// drain budget remain — the total stays ≤30s from entry.
+		Expect(drainBudgetRemaining(time.Now().Add(-5*time.Second))).
+			To(BeNumerically("<=", 25*time.Second))
+		Expect(drainBudgetRemaining(time.Now().Add(-5*time.Second))).
+			To(BeNumerically(">", 24*time.Second))
+	})
+
+	It("UT-AU-2844-038: floors at zero when the budget is exhausted pre-drain", func() {
+		// Sealing alone outlived the budget: the drain must time out
+		// immediately, never extend past the absolute deadline.
+		Expect(drainBudgetRemaining(time.Now().Add(-31*time.Second))).To(Equal(time.Duration(0)))
+	})
+})
