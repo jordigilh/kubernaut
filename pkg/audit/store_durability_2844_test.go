@@ -592,9 +592,32 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				AdmissionWaitLimit: 30 * time.Second, // far longer than the spec: only shutdown may abort it
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4932130394): the cleanup is registered
+			// IMMEDIATELY after construction — before any filling
+			// StoreAudit — AND it AWAITS the body's already-started Close
+			// result instead of treating a second Close() as proof the
+			// first completed. If the spec fails before the body launches
+			// Close, the cleanup performs the close itself. Either way the
+			// writer/ticker get an exit path (AGENTS.md goroutine rule).
+			closeDone := make(chan error, 1)
+			closeLaunched := make(chan struct{})
+			closeChecked := &atomic.Bool{}
 			DeferCleanup(func() {
 				gated.unblock()
-				_ = store.Close()
+				select {
+				case <-closeLaunched:
+					if closeChecked.Load() {
+						return // the body already received and checked the result
+					}
+					// Failed-spec path: await the already-started close so
+					// the store never outlives the spec. The result is not
+					// re-asserted here — its content depends on how far the
+					// spec got; the body's assertions carry the contract.
+					Eventually(closeDone, "35s").Should(Receive(),
+						"cleanup must await the body's already-started Close")
+				default:
+					_ = store.Close()
+				}
 			})
 
 			// Fill the batch (events 1-2 -> batch-full flush parks inside
@@ -619,7 +642,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			// Close() must unblock it via shutdownCh — not wait out the
 			// 30s AdmissionWaitLimit (which would deadlock the spec).
-			closeDone := make(chan error, 1)
+			close(closeLaunched)
 			go func() { closeDone <- store.Close() }()
 
 			var admissionErr error
@@ -635,6 +658,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			var closeErr error
 			Eventually(closeDone, "5s").Should(Receive(&closeErr),
 				"Close must complete after unblocking the admission")
+			closeChecked.Store(true)
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose the shutdown-aborted admission as a dropped event")
 			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
@@ -803,18 +827,35 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// Close concurrently with the writer gated: cleanup unblocks the
 			// writer, the buffer-closed branch runs, and the pending Flush
 			// must resolve promptly (not wait for its 30s context).
+			// CodeRabbit #2851 (4933247532): bodyClosed is stored only AFTER
+			// the Close result is RECEIVED AND CHECKED on the Ginkgo
+			// goroutine — never set pre-Close in the spawned goroutine
+			// (that both raced the cleanup's read and could let a paused
+			// goroutine fool the cleanup into skipping while the store was
+			// still running).
 			closeStarted := make(chan struct{})
+			closeDone := make(chan error, 1)
 			go func() {
 				defer GinkgoRecover()
 				close(closeStarted)
 				gated.unblock() // let the in-flight write complete so Close is clean
-				bodyClosed.Store(true)
-				Expect(store.Close()).To(Succeed())
+				closeDone <- store.Close()
 			}()
 			<-closeStarted
 
 			var flushResult error
 			Eventually(flushErr, "5s").Should(Receive(&flushResult), "pending flush must not park forever when the store closes")
+
+			// The spec's own shutdown contract: wait for the body's Close
+			// result (never a cleanup no-op) — a no-loss spec, Close must
+			// Succeed. The flag is set only on the Ginkgo goroutine, after
+			// the result is checked — the cleanup can never observe a
+			// "closed" state that hasn't been verified (-race clean).
+			var closeErr error
+			Eventually(closeDone, "35s").Should(Receive(&closeErr),
+				"the body's Close must complete before the spec ends")
+			Expect(closeErr).To(Succeed())
+			bodyClosed.Store(true)
 		})
 	})
 })
