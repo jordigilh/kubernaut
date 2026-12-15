@@ -154,7 +154,7 @@ var _ = Describe("BR-AUDIT-005: CR-lifetime boundary honesty (#2833 Milestone D)
 			// same DS the journeys wrote to.
 			ogenDS, err := afds.NewOgenClient(afds.OgenClientConfig{
 				BaseURL:   h.ts.URL,
-				Transport: recon2833BearerTransport{token: "it-recon-2833-token"},
+				Transport: recon2833BearerTransport{token: suiteAuthToken},
 				Timeout:   10 * time.Second,
 				Logger:    logr.Discard(),
 			})
