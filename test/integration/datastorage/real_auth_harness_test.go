@@ -35,11 +35,14 @@ package datastorage
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	authorizationv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -56,6 +59,11 @@ import (
 // DD-AUTH-011): base "get" router-wide, plus route-level "create" (write)
 // and "update" (mutate) on services/data-storage-service.
 const dsAuthClusterRole = "ds-it-real-auth"
+
+// dsAuthVerbs are the tiered SAR verbs the production /api/v1 middleware
+// checks. Shared by the ClusterRole rules and the propagation probe so the
+// gate can never prove a verb the binding does not grant.
+var dsAuthVerbs = []string{"get", "create", "update"}
 
 // Names of the two real principals provisioned per parallel process. Each
 // process runs its own envtest apiserver, so plain names cannot collide.
@@ -123,7 +131,7 @@ func startDatastorageRealAuthHarness(ctx context.Context) {
 			APIGroups:     []string{""},
 			Resources:     []string{"services"},
 			ResourceNames: []string{"data-storage-service"},
-			Verbs:         []string{"get", "create", "update"},
+			Verbs:         dsAuthVerbs,
 		}},
 	}
 	_, err = clientset.RbacV1().ClusterRoles().Create(ctx, cr, metav1.CreateOptions{})
@@ -134,6 +142,11 @@ func startDatastorageRealAuthHarness(ctx context.Context) {
 	// Authorized principal: SA + ClusterRoleBinding + real TokenRequest token.
 	dsCreateServiceAccount(ctx, clientset, dsAuthorizedSA)
 	dsBindServiceAccountToClusterRole(ctx, clientset, dsAuthorizedSA, dsAuthClusterRole)
+	// CodeRabbit (#2857): the apiserver's RBAC authorizer is informer-backed,
+	// so the binding above becomes effective asynchronously — gate setup on a
+	// real SubjectAccessReview for every verb the production middleware
+	// checks, so no spec can observe a not-yet-propagated 403.
+	dsWaitForRBACPropagation(ctx, clientset)
 	suiteAuthToken = dsServiceAccountToken(ctx, clientset, dsAuthorizedSA)
 	Expect(suiteAuthToken).ToNot(BeEmpty(), "authorized SA token must not be empty")
 
@@ -148,9 +161,50 @@ func startDatastorageRealAuthHarness(ctx context.Context) {
 // kube-apiserver (SynchronizedAfterSuite phase 1).
 func stopDatastorageRealAuthHarness() {
 	if dsAuthEnv != nil {
-		_ = dsAuthEnv.Stop()
+		// Report but do not fail: an Expect here would abort the remaining
+		// suite cleanup (shared Podman infra teardown runs in phase 2).
+		if err := dsAuthEnv.Stop(); err != nil {
+			GinkgoWriter.Printf("⚠️  [Process %d] envtest stop failed: %v\n", GinkgoParallelProcess(), err)
+		}
 		dsAuthEnv = nil
 	}
+}
+
+// dsWaitForRBACPropagation blocks until the apiserver's RBAC authorizer
+// actually grants the authorized SA every verb the production DS middleware
+// checks (DD-AUTH-011 tiered SAR: get base, create write, update mutate).
+// The probe is a real SubjectAccessReview with exactly the attributes
+// K8sAuthorizer sends (pkg/shared/auth/k8s_auth.go: user string,
+// namespace, group "", resource "services", name "data-storage-service"),
+// so "allowed" here proves what the middleware will ask at request time.
+func dsWaitForRBACPropagation(ctx context.Context, clientset kubernetes.Interface) {
+	GinkgoHelper()
+	authUser := fmt.Sprintf("system:serviceaccount:%s:%s", dsAuthNamespace, dsAuthorizedSA)
+	Eventually(func() error {
+		for _, verb := range dsAuthVerbs {
+			resp, err := clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx,
+				&authorizationv1.SubjectAccessReview{
+					Spec: authorizationv1.SubjectAccessReviewSpec{
+						User: authUser,
+						ResourceAttributes: &authorizationv1.ResourceAttributes{
+							Namespace: dsAuthNamespace,
+							Verb:      verb,
+							Group:     "",
+							Resource:  "services",
+							Name:      "data-storage-service",
+						},
+					},
+				}, metav1.CreateOptions{})
+			if err != nil {
+				return fmt.Errorf("sar probe (%s): %w", verb, err)
+			}
+			if !resp.Status.Allowed {
+				return fmt.Errorf("verb %q on services/data-storage-service not yet allowed for %s", verb, authUser)
+			}
+		}
+		return nil
+	}).WithTimeout(10*time.Second).WithPolling(100*time.Millisecond).
+		Should(Succeed(), "authorized SA RBAC must propagate before setup returns")
 }
 
 // dsCreateServiceAccount creates a real ServiceAccount in dsAuthNamespace.

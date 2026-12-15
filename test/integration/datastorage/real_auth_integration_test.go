@@ -182,26 +182,27 @@ var _ = Describe("IT-DS-2854: real K8s authentication/authorization (Issue #2854
 
 		It("IT-DS-2854-010 [BR-AUDIT-005, AC-6]: a real SA token bound to the suite RBAC passes the production middleware (TokenReview + SAR)", func() {
 			resp := doGet(suiteAuthToken, "/api/v1/audit/events?correlation_id="+uuid.New().String())
-			defer func() { _ = resp.Body.Close() }()
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 			// The middleware contract under test: real TokenReview accepted
 			// the token AND real SAR granted get on services/data-storage-service,
-			// so the request reaches the handler (any non-401/403 status).
-			Expect(resp.StatusCode).To(SatisfyAll(
-				Not(Equal(http.StatusUnauthorized)),
-				Not(Equal(http.StatusForbidden)),
-			), "authorized real principal must pass the real auth middleware")
+			// and the handler served the query. 200 (including the empty-result
+			// shape) is the only acceptable outcome: a 401/403 means the real
+			// middleware rejected the principal, and a 500 means a TokenReview/
+			// SAR outage or backend failure — none may pass silently.
+			Expect(resp.StatusCode).To(Equal(http.StatusOK),
+				"authorized real principal must pass the real auth middleware and reach the handler (a 500 would mean a TokenReview/SAR outage or backend failure)")
 		})
 
 		It("IT-DS-2854-020 [AC-6, ASVS V4.1.3]: a real SA with no RBAC binding is denied 403 by the real SAR authorizer (deny-by-default)", func() {
 			resp := doGet(dsDeniedSAToken, "/api/v1/audit/events?correlation_id="+uuid.New().String())
-			defer func() { _ = resp.Body.Close() }()
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 			Expect(resp.StatusCode).To(Equal(http.StatusForbidden),
 				"real denied principal must be rejected by the production SAR middleware, not a stub's canned answer")
 		})
 
 		It("IT-DS-2854-030 [ASVS V4.1.1, BR-SECURITY-016]: a garbage bearer token is rejected 401 by the real TokenReview authenticator", func() {
 			resp := doGet("not-a-real-kubernetes-token", "/api/v1/audit/events?correlation_id="+uuid.New().String())
-			defer func() { _ = resp.Body.Close() }()
+			defer func() { Expect(resp.Body.Close()).To(Succeed()) }()
 			Expect(resp.StatusCode).To(Equal(http.StatusUnauthorized),
 				"invalid credentials must be rejected by the production TokenReview middleware")
 		})
