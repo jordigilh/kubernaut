@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -70,36 +72,39 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 	Describe("AC1: bounded blocking admission", func() {
 		Context("buffer full under load", func() {
+			// (gatedDSClient is defined at package level below.)
+
 			// UT-AU-2844-001: A buffer-full StoreAudit blocks until buffer
 			// space frees (admission durability — the event is never
 			// silently dropped while the store is open and the caller is
 			// willing to wait).
 			It("UT-AU-2844-001: blocks until space frees, then accepts the event (no loss)", func() {
-				// Occupy the background writer with a slow batch-full flush
-				// so the buffer channel actually fills (the writer otherwise
-				// drains the channel into its batch immediately).
-				mockClient.SetWriteDelay(500 * time.Millisecond)
-				defer mockClient.SetWriteDelay(0)
-
-				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
+				gated := newGatedDSClient()
+				store, err := audit.NewBufferedStore(gated, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
 				// CodeRabbit #2851: a no-loss spec must fail if its shutdown
-				// reports a loss (AGENTS.md: never ignore errors).
+				// reports a loss (AGENTS.md: never ignore errors). DeferCleanup
+				// is LIFO: the gate's unblock runs BEFORE Close, so a failed
+				// mid-spec assertion can never park Close on a gated writer.
 				defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
+				defer gated.unblock()
 
-				// Batch fills (5) -> writer busy writing; buffer (cap 5) fills.
+				// Batch fills (5) -> writer gated inside StoreBatch; buffer (cap 5) fills.
 				for i := 0; i < 10; i++ {
 					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 				}
+				Eventually(gated.entered, "5s").Should(Receive(),
+					"the writer must provably be inside the gated write before the admission assertions")
 
 				blocked := make(chan error, 1)
 				go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
-				// Still blocked: writer is busy and the buffer is full.
+				// Still blocked: writer is gated and the buffer is full.
 				Consistently(blocked, "200ms").ShouldNot(Receive())
 
-				// The writer finishes its slow write, drains the buffer, and
-				// the blocked admission proceeds — no loss under load.
+				// Release the writer: the write completes, the buffer drains,
+				// and the blocked admission proceeds — no loss under load.
+				gated.releaseWriter()
 				Eventually(blocked, "10s").Should(Receive(Succeed()))
 			})
 
@@ -107,10 +112,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// wait limit the caller gets an observable error, never an
 			// unbounded park (deadlock-hazard bound, #2844 amendment 1).
 			It("UT-AU-2844-002a: returns an observable error once the admission wait limit is exceeded", func() {
-				mockClient.SetWriteDelay(2 * time.Second)
-				defer mockClient.SetWriteDelay(0)
-
-				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 100*time.Millisecond), "test-service", logger.logr)
+				gated := newGatedDSClient()
+				store, err := audit.NewBufferedStore(gated, durabilityConfig(5, 5, 100*time.Millisecond), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
 				// CodeRabbit #2851: this spec deliberately drops one event at
 				// admission — Close must disclose exactly that, and silently
@@ -120,37 +123,43 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 					ExpectWithOffset(1, closeErr).To(HaveOccurred())
 					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
 				}()
+				defer gated.unblock()
 
 				for i := 0; i < 10; i++ {
 					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 				}
+				Eventually(gated.entered, "5s").Should(Receive(),
+					"the writer stays gated for the whole assertion window")
 
 				start := time.Now()
 				err = store.StoreAudit(ctx, createTestEvent())
 				Expect(err).To(HaveOccurred())
 				Expect(err.Error()).To(ContainSubstring("buffer full"))
-				Expect(err.Error()).To(ContainSubstring("admission wait limit"))
+				Expect(err.Error()).To(ContainSubstring("admission wait limit"),
+					"the rejection must report admission-wait expiry, not an immediate drop (CodeRabbit #2851)")
 				Expect(time.Since(start)).To(BeNumerically(">=", 90*time.Millisecond))
 			})
 
 			// UT-AU-2844-002b: blocking honors caller context cancellation.
 			It("UT-AU-2844-002b: honors caller context cancellation while blocked", func() {
-				mockClient.SetWriteDelay(2 * time.Second)
-				defer mockClient.SetWriteDelay(0)
-
-				store, err := audit.NewBufferedStore(mockClient, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
+				gated := newGatedDSClient()
+				store, err := audit.NewBufferedStore(gated, durabilityConfig(5, 5, 5*time.Second), "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
 				defer func() {
 					closeErr := store.Close()
 					ExpectWithOffset(1, closeErr).To(HaveOccurred())
 					ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("dropped"))
 				}()
+				defer gated.unblock()
 
 				for i := 0; i < 10; i++ {
 					Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 				}
+				Eventually(gated.entered, "5s").Should(Receive(),
+					"the writer stays gated for the whole assertion window")
 
 				cancellable, cancel := context.WithCancel(ctx)
+				defer cancel()
 				blocked := make(chan error, 1)
 				go func() { blocked <- store.StoreAudit(cancellable, createTestEvent()) }()
 
@@ -361,7 +370,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		It("UT-AU-2844-026: mixed flush surfaces both the write failure and the quarantine disclosure", func() {
 			poison := createTestEvent()
 			poison.CorrelationID = "mixed-poison"
-			client := &poisonAndOutageClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID, outage: true}
+			client := &poisonAndOutageClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
+			client.outage.Store(true)
 
 			store, err := audit.NewBufferedStore(client, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
@@ -384,7 +394,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the poison event was isolated by bisection despite the concurrent outage")
 
 			// Recovery: the outage clears; the retained good event is written.
-			client.outage = false
+			client.outage.Store(false)
 			Eventually(func() error { return store.Flush(ctx) }, "5s").Should(Succeed())
 			Eventually(func() int { return client.inner.TotalEventsWritten() }, "5s").Should(Equal(1),
 				"the retained non-poison event must be written after recovery — zero permanent loss")
@@ -392,13 +402,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(store.Close()).To(HaveOccurred(), "Close still discloses the quarantined loss")
 		})
 
-		// UT-AU-2844-031 (round-6 review findings 1 & 2): StoreAuditVerified
-		// verifies THIS event, not just the lane. Three contracts: (a) an event
-		// quarantined by a concurrent flush (tick or foreign) between Store and
-		// Flush must fail the verification even though the flush itself returned
-		// nil; (b) a flush disclosure about OTHER events must NOT fail this
-		// event's verification (one poison event cannot wedge every condition);
-		// (c) a clean write verifies.
+		// UT-AU-2844-031 (round-6 review findings 1 & 2; CodeRabbit #2851
+		// 4923531856): StoreAuditVerified verifies THIS event, not just the
+		// lane. Contracts (a) an event quarantined by a concurrent flush
+		// between Store and Flush must fail the verification even though the
+		// flush itself returned nil, and (b) a flush disclosure about OTHER
+		// events must NOT fail this event's verification, are pinned at the
+		// internal verifyOutcomeAfterFlush / classifyFlushError seam in
+		// store_internal_2844_test.go — driving them through the public API
+		// would RE-SADMIT the event (the resubmission hole CodeRabbit
+		// flagged). (c) a clean write verifies, via the public API here.
 		Describe("StoreAuditVerified", func() {
 			quarantiningConfig := audit.Config{
 				BufferSize:    100,
@@ -407,59 +420,15 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				MaxRetries:    1,
 			}
 
-			It("UT-AU-2844-031a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
-				mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
-				store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
-				Expect(err).ToNot(HaveOccurred())
-
-				event := createTestEvent()
-				// Admit the event and let the 50ms tick quarantine it — the
-				// concurrent-consumption window of round-6 finding 1.
-				Expect(store.StoreAudit(ctx, event)).To(Succeed())
-				Eventually(func() int64 {
-					return store.(*audit.BufferedAuditStore).QuarantinedCount()
-				}, "5s").Should(Equal(int64(1)))
-
-				// Raw Flush now returns nil (empty lane) — the hole. The verified
-				// helper must still refuse to certify the quarantined event.
-				Expect(store.Flush(ctx)).To(Succeed(),
-					"raw Flush on a drained lane returns nil — the false-certification hole itself")
-				err = audit.StoreAuditVerified(ctx, store, event)
-				Expect(err).To(HaveOccurred(),
-					"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
-				Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue())
-				_ = store.Close()
-			})
-
-			It("UT-AU-2844-031b: verifies when only OTHER events were quarantined in the same flush", func() {
-				poison := createTestEvent()
-				poison.CorrelationID = "verified-poison"
-				client := &rejectIfPoisonClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
-
-				store, err := audit.NewBufferedStore(client, quarantiningConfig, "test-service", logger.logr)
-				Expect(err).ToNot(HaveOccurred())
-
-				// Seed the lane with a poison event; a tick flush quarantines it.
-				Expect(store.StoreAudit(ctx, poison)).To(Succeed())
-				Eventually(func() int64 {
-					return store.(*audit.BufferedAuditStore).QuarantinedCount()
-				}, "5s").Should(Equal(int64(1)))
-
-				// This caller's good event shares the lane with the poison loss.
-				good := createTestEvent()
-				Expect(audit.StoreAuditVerified(ctx, store, good)).To(Succeed(),
-					"round-6 finding 2: a foreign event's quarantine must not fail this event's verification")
-				Expect(mockClient.TotalEventsWritten()).To(Equal(1))
-				_ = store.Close()
-			})
-
 			It("UT-AU-2844-031c: verifies a clean write", func() {
 				store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
 				Expect(err).ToNot(HaveOccurred())
+				// CodeRabbit #2851 (4923531864): a no-loss spec must fail if
+				// its shutdown reports a loss (AGENTS.md: never ignore errors).
+				defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
 
 				Expect(audit.StoreAuditVerified(ctx, store, createTestEvent())).To(Succeed())
 				Expect(mockClient.TotalEventsWritten()).To(Equal(1))
-				_ = store.Close()
 			})
 
 			// UT-AU-2844-032 (round-9 finding 1): a sentinel-wrapped flush error
@@ -569,29 +538,64 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 		// UT-AU-2844-008: a Flush pending while Close() proceeds must return
 		// promptly (bounded), not park forever on a result the exiting
-		// writer will never send.
+		// writer will never send. CodeRabbit #2851 (4923531872): the spec
+		// must PROVE the flush request is queued before Close runs — a
+		// second short-ctx Flush retried inside Eventually until it returns
+		// "flush cancelled" proves the channel (cap 1) is full; that error is
+		// only reachable at the submission select.
 		It("UT-AU-2844-008: returns promptly when the store closes during a pending flush", func() {
-			mockClient.SetWriteDelay(200 * time.Millisecond)
-			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
+			gated := newGatedDSClient()
+			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			defer gated.unblock()
+			// CodeRabbit #2851 review NIT: a failed probe must not leak the
+			// store either — Close is idempotent, so a deferred Close is a
+			// safe no-op when the spec's own goroutine already closed it.
+			defer func() { _ = store.Close() }()
 
-			// Batch-full flush occupies the writer (slow write).
+			// Batch fills (5) -> writer gated inside StoreBatch.
 			for i := 0; i < 5; i++ {
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
+			Eventually(gated.entered, "5s").Should(Receive(),
+				"the writer must provably be inside the gated write")
 
 			flushCtx, flushCancel := context.WithTimeout(ctx, 30*time.Second)
 			defer flushCancel()
 			flushErr := make(chan error, 1)
 			go func() { flushErr <- store.Flush(flushCtx) }()
 
-			// Close concurrently: the writer exits after its in-flight write.
-			Expect(store.Close()).To(Succeed())
+			// Prove the first flush request is QUEUED: while the writer is
+			// gated, flushChan (cap 1) holds it, so a second short-ctx Flush
+			// must block at submission and return "flush cancelled". A
+			// failed probe consumes nothing — retry inside Eventually with a
+			// FRESH timeout each time (a pre-cancelled ctx would race the
+			// send randomly and make the proof unsound).
+			Eventually(func() string {
+				probeCtx, probeCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+				defer probeCancel()
+				err := store.Flush(probeCtx)
+				if err == nil {
+					return ""
+				}
+				return err.Error()
+			}, "5s", "50ms").Should(ContainSubstring("flush cancelled"),
+				"only a full flushChan yields the submission-cancellation error — proving the first request is queued")
 
-			// The pending Flush must resolve promptly (not wait for its
-			// 30s context): either it completed or Close took over.
+			// Close concurrently with the writer gated: cleanup unblocks the
+			// writer, the buffer-closed branch runs, and the pending Flush
+			// must resolve promptly (not wait for its 30s context).
+			closeStarted := make(chan struct{})
+			go func() {
+				defer GinkgoRecover()
+				close(closeStarted)
+				gated.unblock() // let the in-flight write complete so Close is clean
+				Expect(store.Close()).To(Succeed())
+			}()
+			<-closeStarted
+
 			var flushResult error
-			Eventually(flushErr, "2s").Should(Receive(&flushResult), "pending flush must not park forever when the store closes")
+			Eventually(flushErr, "5s").Should(Receive(&flushResult), "pending flush must not park forever when the store closes")
 		})
 	})
 })
@@ -617,14 +621,18 @@ func (s *sentinelFlushingFakeStore) Close() error { return nil }
 // retryable 503 (retention path) while the outage flag is set; clearing the
 // flag delegates to the inner mock (recovery). Used to pin the mixed-outcome
 // flush error (round-6 review finding 4).
+//
+// CodeRabbit #2851 (4923531852): the outage flag is an atomic.Bool — the
+// spec writes it while the writer goroutine may read it on a timer flush,
+// and the race-enabled shared-packages workflow must stay clean.
 type poisonAndOutageClient struct {
 	inner               *MockDataStorageClient
 	poisonCorrelationID string
-	outage              bool
+	outage              atomic.Bool
 }
 
 func (c *poisonAndOutageClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
-	if !c.outage {
+	if !c.outage.Load() {
 		return c.inner.StoreBatch(ctx, events)
 	}
 	for _, e := range events {
@@ -651,6 +659,47 @@ func (c *rejectIfPoisonClient) StoreBatch(ctx context.Context, events []*ogencli
 	}
 	return c.inner.StoreBatch(ctx, events)
 }
+
+// gatedDSClient occupies the background writer deterministically
+// (CodeRabbit #2851, 4923531877/4922874541): StoreBatch signals entry and
+// blocks on release (or the cleanup-done channel, or ctx) before delegating —
+// no sleep-based timing dependence. Specs register unblock via DeferCleanup
+// AFTER the store-closing cleanup (LIFO: unblock runs before Close) so a
+// failed mid-spec assertion can never park Close on a gated writer.
+type gatedDSClient struct {
+	inner    *MockDataStorageClient
+	entered  chan struct{}
+	release  chan struct{}
+	done     chan struct{}
+	relOnce  sync.Once
+	doneOnce sync.Once
+}
+
+func newGatedDSClient() *gatedDSClient {
+	return &gatedDSClient{
+		inner:   NewMockDataStorageClient(),
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+		done:    make(chan struct{}),
+	}
+}
+
+func (g *gatedDSClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	select {
+	case <-g.release:
+	case <-g.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return g.inner.StoreBatch(ctx, events)
+}
+
+func (g *gatedDSClient) releaseWriter() { g.relOnce.Do(func() { close(g.release) }) }
+func (g *gatedDSClient) unblock()       { g.doneOnce.Do(func() { close(g.done) }) }
 
 // errorCaptureLogger bundles an errorCaptureSink (defined in store_test.go)
 // with its logr.Logger and exposes substring matching over captured errors.

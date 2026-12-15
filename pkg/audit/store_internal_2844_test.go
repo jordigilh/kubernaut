@@ -22,13 +22,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"sigs.k8s.io/yaml"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
@@ -129,7 +129,10 @@ var _ = Describe("waitFlushResult prefer-done semantics (Issue #2844 §4, advers
 
 	AfterEach(func() {
 		if store != nil {
-			_ = store.Close()
+			// CodeRabbit #2851 (4922874549): never discard the shutdown
+			// result — these specs lose no events, so Close must succeed.
+			Expect(store.Close()).To(Succeed(),
+				"no-loss spec: a clean shutdown is part of the contract")
 			store = nil
 		}
 	})
@@ -247,23 +250,174 @@ var _ = Describe("Admission bound vs webhook deadline (Issue #2844 watch-item, i
 			AdmissionWebhookDeadline)
 	})
 
-	// UT-AU-2844-025 (round-4 review finding 4): the pin in UT-AU-2844-016
-	// compares code constants, so a drift in the manifest's timeoutSeconds
-	// would silently break the 5s < deadline safety claim. Pin the manifest
-	// itself: every webhook configuration's timeoutSeconds must equal
-	// AdmissionWebhookDeadline.
-	It("UT-AU-2844-025: config/webhook/manifests.yaml timeoutSeconds equals AdmissionWebhookDeadline", func() {
+	// UT-AU-2844-025 (round-4 review finding 4; CodeRabbit #2851 4922874552:
+	// regex skipped commented/odd lines): parse the manifest YAML and check
+	// EVERY webhooks[] entry across all configurations. Each entry must
+	// declare an explicit timeoutSeconds EQUAL to AdmissionWebhookDeadline —
+	// equality transitively implies > DefaultAdmissionWaitLimit and keeps the
+	// authwebhook startup guard and the admissionAuditCtx budget premise
+	// true; a bare "> 5s" check would let a 7s entry silently break both.
+	It("UT-AU-2844-025: every config/webhook/manifests.yaml webhooks[] entry has timeoutSeconds == AdmissionWebhookDeadline", func() {
 		data, err := os.ReadFile(filepath.Join("..", "..", "config", "webhook", "manifests.yaml"))
 		Expect(err).ToNot(HaveOccurred(), "the webhook manifest must exist in the repo")
 
-		re := regexp.MustCompile(`(?m)^\s*timeoutSeconds:\s*(\d+)\s*$`)
-		matches := re.FindAllStringSubmatch(string(data), -1)
-		Expect(matches).ToNot(BeEmpty(), "manifest must declare webhook timeouts")
-
-		want := strconv.Itoa(int(AdmissionWebhookDeadline / time.Second))
-		for _, m := range matches {
-			Expect(m[1]).To(Equal(want),
-				"a webhook timeout other than %s breaks the admission-bound safety pin (config.go)", want)
+		var checked int
+		for _, doc := range strings.Split(string(data), "\n---") {
+			if strings.TrimSpace(doc) == "" {
+				continue
+			}
+			var manifests struct {
+				Webhooks []struct {
+					Name           string `yaml:"name"`
+					TimeoutSeconds *int   `yaml:"timeoutSeconds"`
+				} `yaml:"webhooks"`
+			}
+			Expect(yaml.Unmarshal([]byte(doc), &manifests)).To(Succeed(),
+				"each manifest document must parse against the webhook schema (fixture ground-truth fidelity)")
+			want := int(AdmissionWebhookDeadline / time.Second)
+			for _, wh := range manifests.Webhooks {
+				checked++
+				Expect(wh.TimeoutSeconds).ToNot(BeNil(),
+					"webhook %s must declare an explicit timeoutSeconds (the API default is not pinned)", wh.Name)
+				Expect(*wh.TimeoutSeconds).To(Equal(want),
+					"webhook %s: a timeout other than %ds breaks the admission-bound safety pin (config.go) and the admissionAuditCtx budget premise", wh.Name, want)
+			}
 		}
+		Expect(checked).To(BeNumerically(">=", 4),
+			"all webhook configurations in the manifest must be covered by this pin")
+	})
+})
+
+// rejectAllDSClient rejects every batch with a non-retryable 400, mimicking
+// DataStorage schema validation (UT-AU-2844-031a).
+type rejectAllDSClient struct{}
+
+func (rejectAllDSClient) StoreBatch(_ context.Context, _ []*ogenclient.AuditEventRequest) error {
+	return NewHTTPError(400, "invalid payload")
+}
+
+// rejectPoisonDSClient rejects any batch containing the poison correlation
+// ID with a non-retryable 400 and records written batches (UT-AU-2844-031b).
+type rejectPoisonDSClient struct {
+	poisonCorrelationID string
+	written             [][]*ogenclient.AuditEventRequest
+}
+
+func (c *rejectPoisonDSClient) StoreBatch(_ context.Context, events []*ogenclient.AuditEventRequest) error {
+	for _, e := range events {
+		if e != nil && e.CorrelationID == c.poisonCorrelationID {
+			return NewHTTPError(400, "schema violation: poison event")
+		}
+	}
+	batch := make([]*ogenclient.AuditEventRequest, len(events))
+	copy(batch, events)
+	c.written = append(c.written, batch)
+	return nil
+}
+
+// internalVerifiedEvent builds a validation-clean event (gateway.crd.created
+// with a matching EventData discriminator) for the internal seam specs.
+func internalVerifiedEvent(correlationID string) *ogenclient.AuditEventRequest {
+	event := NewAuditEventRequest()
+	SetEventType(event, "gateway.crd.created")
+	SetEventCategory(event, "gateway")
+	SetEventAction(event, "created")
+	SetEventOutcome(event, OutcomeSuccess)
+	SetActor(event, "service", "test-service")
+	SetResource(event, "TestResource", "test-123")
+	SetCorrelationID(event, correlationID)
+	payload := ogenclient.GatewayAuditPayload{
+		EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
+		SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert,
+		SignalName:  "test-alert",
+		Namespace:   "default",
+		Fingerprint: "test-fingerprint",
+	}
+	SetEventData(event, ogenclient.NewAuditEventRequestEventDataGatewayCrdCreatedAuditEventRequestEventData(payload))
+	return event
+}
+
+// UT-AU-2844-031a/b (CodeRabbit #2851 4923531856): the two concurrent-flush
+// verification contracts, pinned at the internal verifyOutcomeAfterFlush /
+// classifyFlushError seams — driving them through the public
+// StoreAuditVerified would RE-ADMIT the event and produce its own quarantine
+// error, passing without exercising the composed false-nil guard.
+//
+// BR-AUDIT-005 / ADR-032 / SOC2 CC7.2 / FedRAMP AU-9.
+var _ = Describe("StoreAuditVerified internal seams (Issue #2844, CodeRabbit #2851)", func() {
+	ctx := context.Background()
+
+	It("UT-AU-2844-031a: verifyOutcomeAfterFlush fails on a concurrent-flush quarantine despite a nil Flush", func() {
+		iface, err := NewBufferedStore(rejectAllDSClient{}, Config{
+			BufferSize:    100,
+			BatchSize:     10,
+			FlushInterval: 50 * time.Millisecond, // tick quarantines during the test
+			MaxRetries:    1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := iface.(*BufferedAuditStore)
+
+		event := internalVerifiedEvent("verified-concurrent-corr")
+		store.beginVerification(event)
+		defer store.endVerification(event)
+
+		// Admit the event and let the 50ms tick quarantine it — the
+		// concurrent-consumption window of round-6 finding 1.
+		Expect(store.StoreAudit(ctx, event)).To(Succeed())
+		Eventually(func() int64 { return store.QuarantinedCount() }, "5s").Should(Equal(int64(1)))
+
+		// Raw Flush on the drained lane returns nil — the hole itself.
+		Expect(store.Flush(ctx)).To(Succeed(),
+			"raw Flush on a drained lane returns nil — the false-certification hole itself")
+
+		// The composed guard must still refuse to certify the quarantined event.
+		err = store.verifyOutcomeAfterFlush(event)
+		Expect(err).To(HaveOccurred(),
+			"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
+		Expect(errors.Is(err, ErrQuarantinedDuringFlush)).To(BeTrue())
+
+		// CodeRabbit #2851 (4923531864): Close must disclose the accepted loss.
+		Expect(store.Close()).To(MatchError(ContainSubstring("quarantined")))
+	})
+
+	It("UT-AU-2844-031b: classifyFlushError tolerates a foreign event's quarantine in the same flush", func() {
+		poison := internalVerifiedEvent("verified-poison")
+		good := internalVerifiedEvent("verified-good")
+		client := &rejectPoisonDSClient{poisonCorrelationID: poison.CorrelationID}
+
+		iface, err := NewBufferedStore(client, Config{
+			BufferSize:    100,
+			BatchSize:     10,
+			FlushInterval: 60 * time.Second, // only the explicit Flush processes the batch
+			MaxRetries:    1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := iface.(*BufferedAuditStore)
+
+		store.beginVerification(good)
+		defer store.endVerification(good)
+
+		// Poison and good share ONE explicit flush; bisection quarantines the
+		// poison and durably writes the good event in the same flush.
+		Expect(store.StoreAudit(ctx, poison)).To(Succeed())
+		Expect(store.StoreAudit(ctx, good)).To(Succeed())
+
+		flushErr := store.Flush(ctx)
+		Expect(flushErr).To(HaveOccurred(),
+			"the flush must disclose the poison's quarantine (accepted loss)")
+		Expect(errors.Is(flushErr, ErrQuarantinedDuringFlush)).To(BeTrue())
+
+		// THIS event's verification is unaffected by the foreign loss, and its
+		// registry outcome proves the durable write.
+		Expect(classifyFlushError(store, good, flushErr)).To(Succeed(),
+			"round-6 finding 2: a foreign event's quarantine must not fail this event's verification")
+		outcome, tracked := store.verificationOutcomeOf(good)
+		Expect(tracked).To(BeTrue())
+		Expect(outcome).To(Equal(verificationWritten))
+		Expect(client.written).To(HaveLen(1), "the good event was durably written")
+		Expect(client.written[0]).To(ContainElement(good))
+
+		// CodeRabbit #2851 (4923531864): Close must disclose the accepted loss.
+		Expect(store.Close()).To(MatchError(ContainSubstring("quarantined")))
 	})
 })

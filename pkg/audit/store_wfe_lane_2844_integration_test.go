@@ -37,7 +37,7 @@ import (
 	wfeaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 )
 
-// IT-AU-2844-026 (CodeRabbit #2851 pre-merge check, issue #2844 AC5):
+// IT-AU-2844-033 (CodeRabbit #2851 pre-merge check, issue #2844 AC5):
 // a mandatory-audit CALLER — the WFE cancel lane, driven through the REAL
 // workflowexecution audit manager's storeMandatoryAudit path
 // (RecordPhaseTransitionedFor for the Cancelling -> Cancelled pair) —
@@ -118,7 +118,7 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 		server.Close()
 	})
 
-	It("survives the outage with zero permanent loss and zero quarantine", func() {
+	It("IT-AU-2844-033: the WFE cancel lane survives the outage with zero permanent loss and zero quarantine", func() {
 		client, err := audit.NewOpenAPIClientAdapterWithTransport(server.URL, 5*time.Second, http.DefaultTransport)
 		Expect(err).ToNot(HaveOccurred())
 

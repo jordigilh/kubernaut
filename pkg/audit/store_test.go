@@ -431,6 +431,10 @@ var _ = Describe("BufferedAuditStore", func() {
 			// ADR-032: Caller MUST know event was not accepted
 			Expect(bufferFullErr).To(HaveOccurred())
 			Expect(bufferFullErr.Error()).To(ContainSubstring("buffer full"))
+			// CodeRabbit #2851 (4923531877): distinguish wait-limit expiry from
+			// an immediate drop — the base revision's drop error also matched
+			// the assertion above; only the bounded-blocking rejection says this.
+			Expect(bufferFullErr.Error()).To(ContainSubstring("admission wait limit"))
 		})
 	})
 
