@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -16,6 +17,7 @@ import (
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	"github.com/jordigilh/kubernaut/pkg/shared/cancellation"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
@@ -588,6 +590,14 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 		return fmt.Errorf("AuditManager is nil: mandatory %s audit event cannot be recorded", weaudit.EventTypePhaseTransitioned)
 	}
 	if err := r.AuditManager.RecordPhaseTransitioned(ctx, wfe, previous); err != nil {
+		if errors.Is(err, pkgaudit.ErrQuarantinedDuringFlush) {
+			// Issue #2844 (round-6 review finding 2): a quarantined event is
+			// accepted loss with a futile retry (deterministic ID repeats the
+			// same 4xx). Escalate to the terminal alarm instead of requeueing
+			// forever: the persistent condition reason plus a warning event
+			// are the alarm; the already-committed transition proceeds.
+			return r.markTransitionAuditQuarantined(ctx, wfe, previous, err)
+		}
 		logger.Error(err, "Failed to record phase transition audit event",
 			"previous", previous, "phase", wfe.Status.Phase)
 		// The A1 pending condition (False, ReasonTransitionAuditFailed,
@@ -606,6 +616,35 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 		logger.Error(err, "Failed to persist PhaseTransitionAuditRecorded condition",
 			"previous", previous, "phase", wfe.Status.Phase)
 		return fmt.Errorf("persist PhaseTransitionAuditRecorded condition: %w", err)
+	}
+	return nil
+}
+
+// markTransitionAuditQuarantined escalates a quarantined (accepted-loss)
+// phase-transition audit to the TERMINAL alarm state: the persistent
+// condition reason (ReasonTransitionAuditQuarantined, message = the
+// pre-transition phase, preserved for forensics) plus a warning K8s event
+// survive as the alarm; the already-committed transition proceeds — a
+// futile deterministic-ID retry must never wedge the cancel lane
+// (issue #2844 round-6 review finding 2, mirroring the
+// ReasonTransitionAuditUnrecoverable adjudication).
+func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
+	ctx context.Context,
+	wfe *workflowexecutionv1.WorkflowExecution,
+	previous string,
+	cause error,
+) error {
+	logger := log.FromContext(ctx)
+	logger.Error(cause, "Phase transition audit event quarantined (accepted loss); marking condition terminally",
+		"previous", previous, "phase", wfe.Status.Phase)
+	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
+		metav1.ConditionFalse, weconditions.ReasonTransitionAuditQuarantined, previous)
+	if err := r.Status().Update(ctx, wfe); err != nil {
+		return fmt.Errorf("persist quarantined PhaseTransitionAuditRecorded condition: %w", err)
+	}
+	if r.Recorder != nil {
+		r.Recorder.Event(wfe, corev1.EventTypeWarning, "PhaseTransitionAuditQuarantined",
+			"Mandatory phase-transition audit event was rejected by DataStorage and quarantined (accepted loss)")
 	}
 	return nil
 }
@@ -657,9 +696,11 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 	if cond.Status == metav1.ConditionTrue {
 		return nil
 	}
-	// Once terminally unrecoverable, do not warn or requeue again (round 2
-	// finding #5): the persistent condition reason IS the alarm.
-	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable {
+	// Once terminally unrecoverable or terminally quarantined (issue #2844
+	// round-6 finding 2), do not warn or requeue again (round 2 finding #5):
+	// the persistent condition reason IS the alarm.
+	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable ||
+		cond.Reason == weconditions.ReasonTransitionAuditQuarantined {
 		return nil
 	}
 	// cond.Message is the pre-transition phase recorded atomically by the

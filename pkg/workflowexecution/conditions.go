@@ -176,6 +176,15 @@ const (
 	// mandatory transition audit can never be re-emitted. Terminal alarm
 	// state: distinct from ReasonTransitionAuditFailed's retryable state.
 	ReasonTransitionAuditUnrecoverable = "TransitionAuditUnrecoverable"
+
+	// ReasonTransitionAuditQuarantined - the transition audit event was
+	// quarantined after a non-retryable DataStorage rejection (issue #2844
+	// AC2, explicit accepted loss; errors.Is audit.ErrQuarantinedDuringFlush).
+	// Re-emission is futile: the deterministic event ID repeats the same
+	// rejection. Terminal alarm state mirroring ReasonTransitionAuditUnrecoverable:
+	// the persistent condition reason plus a warning event survive as the
+	// alarm; reconcile and deletion proceed (round-6 review finding 2).
+	ReasonTransitionAuditQuarantined = "TransitionAuditQuarantined"
 )
 
 // Ready condition reasons
