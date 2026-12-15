@@ -190,7 +190,7 @@ var _ = Describe("AIAnalysis Error Handling Integration", func() {
 				// The "failure" is captured in the AIAnalysis audit event (analysis.failed), not the KA event.
 				for _, event := range resp.Data {
 					GinkgoWriter.Printf("    Event ID: %s, Outcome: %s\n",
-						event.EventID, event.EventOutcome)
+						event.EventID.Value, event.EventOutcome)
 
 					// Verify event outcome uses OpenAPI constant
 					Expect(event.EventOutcome).To(Equal(ogenclient.AuditEventEventOutcomeSuccess),
@@ -385,7 +385,7 @@ var _ = Describe("AIAnalysis Error Handling Integration", func() {
 				// Verify event outcome (should be success for problem resolved)
 				for _, event := range resp.Data {
 					GinkgoWriter.Printf("    Event ID: %s, Outcome: %s\n",
-						event.EventID, event.EventOutcome)
+						event.EventID.Value, event.EventOutcome)
 
 					// Verify event outcome uses OpenAPI constant
 					Expect(event.EventOutcome).To(Equal(ogenclient.AuditEventEventOutcomeSuccess),
