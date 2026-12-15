@@ -185,17 +185,23 @@ type BufferedAuditStore struct {
 	// 1–50 MiB) — a later cap raise would admit them — so they are NOT
 	// quarantined (permanent removal) but moved here, OUTSIDE the write
 	// lane (never head-of-line blocking), and retried on the writer's
-	// cycle cadence. Bounded; deduped by EventID so deterministic-id
-	// re-emissions (EM/WFE requeue) cannot fill the lane with copies;
-	// overflow routes the NEW event to the forensic quarantine (bounded
-	// memory, logged, observable). EXPLICIT ACCEPTED LOSS on crash, like
-	// the quarantine — durable spillover remains a separate feature
+	// cycle cadence. Bounded; deduped by EventID (across both queues) so
+	// deterministic-id re-emissions (EM/WFE requeue) cannot fill either
+	// with copies; when the lane is full, new events queue in the bounded
+	// deferredOverflow (comment 4936986387: recoverable-pending — the
+	// sweep promotes the oldest member back when capacity frees); only
+	// when BOTH are full does the event reach the forensic quarantine
+	// (terminal accepted loss, logged). EXPLICIT ACCEPTED LOSS on crash,
+	// like the quarantine — durable spillover remains a separate feature
 	// (#2844 amendment 2).
-	deferredMu         sync.Mutex
-	deferred           []*ogenclient.AuditEventRequest
-	deferred413Count   int64 // atomic; cumulative deferrals
-	deferred413Deduped int64 // atomic; cumulative same-EventID re-emissions dropped at defer time
-	deferredLen        int64 // atomic; current lane length (Close disclosures)
+	deferredMu             sync.Mutex
+	deferred               []*ogenclient.AuditEventRequest
+	deferredOverflow       []*ogenclient.AuditEventRequest
+	deferred413Count       int64 // atomic; cumulative deferrals
+	deferred413Deduped     int64 // atomic; cumulative same-EventID re-emissions dropped at defer time
+	deferred413OverflowCnt int64 // atomic; cumulative lane-overflow events moved to the overflow queue
+	deferredLen            int64 // atomic; current lane length (Close disclosures)
+	deferredOverflowLen    int64 // atomic; current overflow-queue length
 	// closeEntry, set under the closed CAS before close(s.buffer), lets
 	// handleShutdown (writer goroutine) compute the REMAINING drain
 	// budget so the shutdown sweep cannot exceed Close's 30s absolute
@@ -865,13 +871,17 @@ func (s *BufferedAuditStore) Close() error {
 		// CodeRabbit #2851 (comment 4935323317): deferred-413 events still
 		// unwritten at close are a loss class of their own (recoverable in
 		// life only by a cap raise; the in-memory lane dies with the
-		// process). Snapshot the CURRENT lane length under the mutex — the
-		// writer has exited (wg.Wait above), so this is stable.
+		// process). Snapshot the CURRENT lane AND overflow-queue lengths
+		// under the mutex — the writer has exited (wg.Wait above), so this
+		// is stable. Both queues are named (comment 4936986387: the
+		// overflow queue is equally recoverable-pending).
 		s.deferredMu.Lock()
 		deferredUnwritten := len(s.deferred)
+		overflowUnwritten := len(s.deferredOverflow)
 		s.deferredMu.Unlock()
-		if deferredUnwritten > 0 {
-			lossErrs = append(lossErrs, fmt.Errorf("%d events deferred (payload too large) unwritten at close", deferredUnwritten))
+		if deferredUnwritten+overflowUnwritten > 0 {
+			lossErrs = append(lossErrs, fmt.Errorf("%d events deferred (payload too large) unwritten at close (retry lane %d, overflow queue %d)",
+				deferredUnwritten+overflowUnwritten, deferredUnwritten, overflowUnwritten))
 		}
 		if len(lossErrs) > 0 {
 			return fmt.Errorf("audit store closed with %w", errors.Join(lossErrs...))
@@ -881,12 +891,14 @@ func (s *BufferedAuditStore) Close() error {
 	case <-time.After(drainBudgetRemaining(entry)):
 		// Timeout waiting for background worker -- cancel context to abort any stuck retries
 		s.ctxCancel()
-		deferredNow := atomic.LoadInt64(&s.deferredLen)
+		deferredNow := atomic.LoadInt64(&s.deferredLen) + atomic.LoadInt64(&s.deferredOverflowLen)
+		overflowNow := atomic.LoadInt64(&s.deferredOverflowLen)
 		s.logger.Error(nil, "Timeout waiting for audit store to close",
 			"dropped_count", atomic.LoadInt64(&s.droppedCount),
 			"failed_batch_count", atomic.LoadInt64(&s.failedBatchCount),
 			"quarantined_count", atomic.LoadInt64(&s.quarantinedCount),
 			"deferred_count", deferredNow,
+			"deferred_overflow_count", overflowNow,
 		)
 		// CodeRabbit #2851 NIT: disclose every observed loss class on the
 		// timeout path too — a timeout-with-quarantine shutdown must not
@@ -1434,14 +1446,16 @@ func (s *BufferedAuditStore) AdmissionsWaiting() int64 {
 // would pile up behind it (permanent lane wedge).
 //
 // CodeRabbit #2851 (comment 4935323317): the forensic quarantine holds
-// TWO eviction classes beyond poison rejections — (a) deferred-413 lane
-// OVERFLOW (bounded memory; accepted loss on crash, recoverable in life
-// only by a cap raise + re-emission) and (b) 409 id-conflicts on
-// deterministic-ID re-emissions (round-3 finding 1 ruling; for a
-// re-emission after durable persist NO DATA IS LOST — the persisted copy
-// exists in DataStorage; the quarantine marks the re-emission conflict
-// observably terminal). Both are explicit accepted-loss disclosures at
-// Close; recoverability differs and is stated in the log lines.
+// eviction classes beyond poison rejections — (a) the TERMINAL overflow
+// of the deferred-413 chain (lane AND overflow queue both full; accepted
+// loss on crash, recoverable in life only by cap raise + re-emission) and
+// (b) 409 id-conflicts on deterministic-ID re-emissions (round-3 finding
+// 1 ruling; for a same-content re-emission after durable persist NO DATA
+// IS LOST — the persisted copy exists in DataStorage; a genuine
+// different-content 409 IS accepted loss — the client cannot distinguish;
+// the quarantine marks the conflict observably terminal). Both are
+// explicit accepted-loss disclosures at Close; recoverability differs and
+// is stated in the log lines.
 func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventRequest, cause error) {
 	// CodeRabbit #2851: record the accepted-loss outcome for any events under
 	// per-event verification BEFORE the forensic append so registry eviction
@@ -1488,15 +1502,20 @@ func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventReque
 // 4935323317). The event is NOT quarantined: the rejection is bound to
 // DataStorage's OPERATOR-CONFIGURABLE request-body cap (maxBodySize,
 // clamped 1–50 MiB), so a later cap raise would admit it — it stays
-// recoverable. Deduplicated by EventID so deterministic-id re-emissions
-// (WFE requeue loop; EM same-id semantics) cannot fill the lane with
-// copies; a new copy with the same EventID is dropped here (logged) —
-// the lane's first copy owns the retry. On lane overflow the NEW event
-// goes to the forensic quarantine (bounded memory; logged; accepted loss
-// on crash, recoverable in life only by cap raise + re-emission).
+// recoverable. Deduplicated by EventID across BOTH the lane and the
+// overflow queue (round-7 plan v6 AI-2) so deterministic-id re-emissions
+// (WFE requeue loop; EM same-id semantics) cannot fill either with
+// copies; a new copy with the same EventID is dropped here (logged,
+// counted) — the first copy owns the retry. When the lane is full the NEW
+// event moves to the bounded deferred-OVERFLOW queue (comment 4936986387:
+// a recoverable path for overflow — the sweep promotes the oldest
+// overflow member back into the lane whenever capacity frees); only when
+// BOTH are full does the event reach the forensic quarantine as the
+// terminal accepted-loss class of the bounded chain (100 lane + 100
+// overflow recoverable-pending, then explicit, logged, counted loss).
 //
 // Writer-goroutine-only (all call sites descend from the writer loop), so
-// the lane needs no lock against concurrent deferral — deferredMu exists
+// the queues need no lock against concurrent deferral — deferredMu exists
 // for the Close/read-side accessors.
 func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest, cause error) {
 	// Record the recoverable-pending outcome for any events under
@@ -1511,7 +1530,7 @@ func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest
 		if id, ok := e.EventID.Get(); ok {
 			if s.deferredContains(id.String()) {
 				atomic.AddInt64(&s.deferred413Deduped, 1)
-				s.logger.Info("Audit event deferred (payload too large) dropped as duplicate; lane already holds this EventID",
+				s.logger.Info("Audit event deferred (payload too large) dropped as duplicate; lane or overflow queue already holds this EventID",
 					"event_id", id.String(),
 					"correlation_id", e.CorrelationID,
 					"deferred_deduped_total", atomic.LoadInt64(&s.deferred413Deduped),
@@ -1523,15 +1542,36 @@ func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest
 
 		s.deferredMu.Lock()
 		if len(s.deferred) >= deferred413Capacity {
-			// Lane full: the NEW event overflows to the forensic
-			// quarantine (CodeRabbit #2851 round-7 plan M5/M-R2-6:
-			// bounded memory; the lane's existing 100 keep their retry
-			// chance). quarantineChunk handles observability.
+			// Lane full: the NEW event moves to the bounded deferred-
+			// OVERFLOW queue (CodeRabbit #2851, comment 4936986387: a
+			// recoverable path for overflow events — the sweep promotes
+			// the oldest overflow member back into the lane whenever
+			// capacity frees; a cap raise eventually admits it). Only
+			// when the overflow queue is ALSO full does the event reach
+			// the forensic quarantine — the terminal accepted-loss class
+			// of the bounded chain (100 lane + 100 overflow
+			// recoverable-pending, then explicit, logged, counted loss).
+			if len(s.deferredOverflow) >= deferred413Capacity {
+				s.deferredMu.Unlock()
+				s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, cause)
+				s.logger.Info("Audit deferred-413 lane AND overflow queue full; new event quarantined (explicit accepted loss on crash; recoverable in life only by cap raise + re-emission)",
+					"deferred_lane_capacity", deferred413Capacity,
+					"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+					"correlation_id", e.CorrelationID,
+				)
+				continue
+			}
+			s.deferredOverflow = append(s.deferredOverflow, e)
 			s.deferredMu.Unlock()
-			s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, cause)
-			s.logger.Info("Audit deferred-413 lane overflow; new event quarantined (accepted loss on crash; recoverable in life by cap raise + re-emission)",
-				"deferred_lane_capacity", deferred413Capacity,
+
+			atomic.AddInt64(&s.deferred413OverflowCnt, 1)
+			atomic.AddInt64(&s.deferredOverflowLen, 1)
+			s.metrics.RecordDeferred413(1)
+
+			s.logger.Error(cause, "Audit event deferred to the overflow queue (payload too large; lane full); it is promoted into the retry lane when capacity frees",
 				"correlation_id", e.CorrelationID,
+				"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+				"mitigation", "raise the DataStorage maxBodySize cap; the store retries deferred events automatically",
 			)
 			continue
 		}
@@ -1549,12 +1589,20 @@ func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest
 	}
 }
 
-// deferredContains reports whether the deferred lane already holds an
-// event with the given EventID string. Caller must NOT hold deferredMu.
+// deferredContains reports whether the deferred lane OR the deferred-
+// overflow queue already holds an event with the given EventID string
+// (round-7 plan v6 AI-2: dedup covers BOTH queues — an event whose
+// original copy sits in overflow must not re-enter and terminate as a
+// 409 duplicate). Caller must NOT hold deferredMu.
 func (s *BufferedAuditStore) deferredContains(eventID string) bool {
 	s.deferredMu.Lock()
 	defer s.deferredMu.Unlock()
 	for _, e := range s.deferred {
+		if id, ok := e.EventID.Get(); ok && id.String() == eventID {
+			return true
+		}
+	}
+	for _, e := range s.deferredOverflow {
 		if id, ok := e.EventID.Get(); ok && id.String() == eventID {
 			return true
 		}
@@ -1597,13 +1645,27 @@ func (s *BufferedAuditStore) attemptDeferred413WithBudget(sweepBudget time.Durat
 	if sweepBudget <= 0 {
 		return
 	}
-	if atomic.LoadInt64(&s.deferredLen) == 0 {
+	// Round-7 plan v6 AI-1: the early-return guard covers BOTH queues —
+	// a drained lane with a non-empty overflow queue must still sweep so
+	// promotion can refill the lane (otherwise the overflow queue would
+	// strand unrecoverably despite free capacity).
+	if atomic.LoadInt64(&s.deferredLen) == 0 && atomic.LoadInt64(&s.deferredOverflowLen) == 0 {
 		return
 	}
 	sweepCtx, cancel := context.WithTimeout(s.ctx, sweepBudget)
 	defer cancel()
 
 	for i := 0; i < maxDeferredAttemptsPerCycle; i++ {
+		// Promotion (round-7 plan v6 item 2): ONE promotion per iteration
+		// top — whenever lane capacity frees, the OLDEST overflow member
+		// moves to the lane TAIL (FIFO preserved; ≤4 promotions/cycle;
+		// worst-case recovery for the oldest overflow member after a cap
+		// raise is bounded at ≈(lane_len + 100)/4 cycles). The guard above
+		// covers both queues, so a drained lane with a non-empty overflow
+		// queue still promotes here — the branch below is reached only
+		// when BOTH queues are empty mid-loop.
+		s.promoteDeferredOverflow()
+
 		s.deferredMu.Lock()
 		if len(s.deferred) == 0 {
 			s.deferredMu.Unlock()
@@ -1690,6 +1752,29 @@ func (s *BufferedAuditStore) attemptDeferred413WithBudget(sweepBudget time.Durat
 	}
 }
 
+// promoteDeferredOverflow moves the OLDEST overflow-queue member to the
+// lane TAIL when the lane has capacity (round-7 plan v6, CodeRabbit
+// #2851 comment 4936986387). Writer-goroutine-only. No-op when the lane
+// is full or the overflow queue is empty.
+func (s *BufferedAuditStore) promoteDeferredOverflow() {
+	s.deferredMu.Lock()
+	if len(s.deferred) >= deferred413Capacity || len(s.deferredOverflow) == 0 {
+		s.deferredMu.Unlock()
+		return
+	}
+	event := s.deferredOverflow[0]
+	s.deferredOverflow = s.deferredOverflow[1:]
+	s.deferred = append(s.deferred, event)
+	s.deferredMu.Unlock()
+
+	atomic.AddInt64(&s.deferredOverflowLen, -1)
+	atomic.AddInt64(&s.deferredLen, 1)
+	s.logger.V(2).Info("Deferred-overflow event promoted into the retry lane",
+		"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
+		"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+	)
+}
+
 // Deferred413Count reports the cumulative number of events ever moved to
 // the deferred-413 lane (CodeRabbit #2851, comment 4935323317
 // observability).
@@ -1708,6 +1793,13 @@ func (s *BufferedAuditStore) Deferred413Len() int64 {
 // implementation-review MINOR-2 observability).
 func (s *BufferedAuditStore) Deferred413DedupedCount() int64 {
 	return atomic.LoadInt64(&s.deferred413Deduped)
+}
+
+// Deferred413OverflowLen reports the CURRENT deferred-overflow queue
+// length (lane-overflow events still recoverable-pending; CodeRabbit
+// #2851, comment 4936986387).
+func (s *BufferedAuditStore) Deferred413OverflowLen() int64 {
+	return atomic.LoadInt64(&s.deferredOverflowLen)
 }
 
 // nonRetryableRejectionError signals that DataStorage rejected a chunk with

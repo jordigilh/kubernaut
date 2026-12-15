@@ -422,9 +422,13 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)))
 		})
 
-		// UT-AU-2844-042: the lane is bounded — the 101st deferred event
-		// overflows to the forensic quarantine (observable, logged).
-		It("UT-AU-2844-042: lane overflow quarantines the new event", func() {
+		// UT-AU-2844-042 (v6, CodeRabbit #2851 comment 4936986387): the
+		// lane is bounded at 100 — the 101st deferred event moves to the
+		// bounded deferred-OVERFLOW queue (recoverable-pending: the sweep
+		// promotes it back when capacity frees); only the 201st distinct
+		// event reaches the forensic quarantine as the terminal
+		// accepted-loss class of the bounded chain.
+		It("UT-AU-2844-042: lane overflow queues recoverably; the 201st quarantines", func() {
 			mock := NewMockDataStorageClient()
 			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(oversizedEvent("042"), createTestEvent()))
 			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
@@ -450,15 +454,74 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(100)),
 				"the lane fills to its bound")
 
-			// The 101st oversized singleton overflows: the NEW event goes to
-			// the forensic quarantine (bounded memory; the lane keeps its
-			// existing retry chances).
-			Expect(store.StoreAudit(ctx, oversizedEvent("overflow"))).To(Succeed())
-			_ = store.Flush(ctx)
+			// The 101st..200th oversized singletons move to the OVERFLOW
+			// queue — recoverable-pending, NOT quarantined.
+			for i := 0; i < 100; i++ {
+				Expect(store.StoreAudit(ctx, oversizedEvent("042"))).To(Succeed())
+				_ = store.Flush(ctx)
+			}
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(100)),
+				"the overflow queue fills to its bound")
 			Expect(concrete.Deferred413Len()).To(Equal(int64(100)),
 				"the lane stays at its bound")
+			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)),
+				"overflow events are recoverable-pending, never quarantined")
+
+			// The 201st distinct event is the terminal accepted-loss class:
+			// forensic quarantine, logged, observable.
+			Expect(store.StoreAudit(ctx, oversizedEvent("terminal"))).To(Succeed())
+			_ = store.Flush(ctx)
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
-				"the overflowing event is quarantined observably")
+				"the event beyond both bounds is quarantined observably")
+			Expect(concrete.Deferred413Len()).To(Equal(int64(100)))
+			Expect(concrete.Deferred413OverflowLen()).To(Equal(int64(100)))
+		})
+
+		// UT-AU-2844-053 (v6, CodeRabbit #2851 comment 4936986387): a
+		// cap-raise recovery reaches a PROMOTED overflow event — the
+		// overflow queue is a recoverable path, not a cliff. Worst-case
+		// recovery latency is bounded at ≈(lane+overflow)/4 cycles
+		// (promotion: one per attempt iteration; attempts: 4/cycle).
+		It("UT-AU-2844-053: a promoted overflow event is written after the cap is raised", func() {
+			mock := NewMockDataStorageClient()
+			big := oversizedEvent("053")
+			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(big, createTestEvent()))
+			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
+				BufferSize:    1000,
+				BatchSize:     1,
+				FlushInterval: 60 * time.Second,
+				MaxRetries:    1,
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			// Recovery spec: everything is written — Close must be clean.
+			defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+			// Fill the lane (100) and the overflow queue (1) under the low cap.
+			for i := 0; i < 101; i++ {
+				Expect(store.StoreAudit(ctx, oversizedEvent("053"))).To(Succeed())
+				_ = store.Flush(ctx)
+			}
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)),
+				"the 101st event waits in the overflow queue")
+			writtenBefore := mock.TotalEventsWritten()
+
+			// Raise the cap: the sweep writes lane members, promotion
+			// refills the lane from the overflow queue, and the promoted
+			// member is eventually written too — bounded at ~101/4 cycles,
+			// each cycle one explicit Flush (deterministic driver).
+			sizeCap.capBytes.Store(1024 * 1024)
+			for i := 0; i < 40; i++ {
+				_ = store.Flush(ctx) // each cycle: up to 4 writes/promotions
+			}
+			Eventually(func() int { return mock.TotalEventsWritten() }, "30s").Should(Equal(writtenBefore+101),
+				"every lane member AND the promoted overflow member are durably written")
+			Expect(concrete.Deferred413Len()).To(Equal(int64(0)),
+				"the lane drains")
+			Expect(concrete.Deferred413OverflowLen()).To(Equal(int64(0)),
+				"the overflow queue drains via promotion")
+			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)),
+				"no accepted loss during recovery")
 		})
 
 		// UT-AU-2844-043: Close discloses the unwritten deferred remainder
