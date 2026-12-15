@@ -42927,6 +42927,136 @@ func (s *ExecutionHistoryComponentAssessmentComponent) UnmarshalJSON(data []byte
 }
 
 // Encode implements json.Marshaler.
+func (s *ExecutionHistoryEffectiveness) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ExecutionHistoryEffectiveness) encodeFields(e *jx.Encoder) {
+	{
+		if s.Score.Set {
+			e.FieldStart("score")
+			s.Score.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("assessment_status")
+		e.Str(s.AssessmentStatus)
+	}
+	{
+		e.FieldStart("computed_at")
+		json.EncodeDateTime(e, s.ComputedAt)
+	}
+}
+
+var jsonFieldsNameOfExecutionHistoryEffectiveness = [3]string{
+	0: "score",
+	1: "assessment_status",
+	2: "computed_at",
+}
+
+// Decode decodes ExecutionHistoryEffectiveness from json.
+func (s *ExecutionHistoryEffectiveness) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ExecutionHistoryEffectiveness to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "score":
+			if err := func() error {
+				s.Score.Reset()
+				if err := s.Score.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"score\"")
+			}
+		case "assessment_status":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.AssessmentStatus = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"assessment_status\"")
+			}
+		case "computed_at":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := json.DecodeDateTime(d)
+				s.ComputedAt = v
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"computed_at\"")
+			}
+		default:
+			return errors.Errorf("unexpected field %q", k)
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ExecutionHistoryEffectiveness")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000110,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfExecutionHistoryEffectiveness) {
+					name = jsonFieldsNameOfExecutionHistoryEffectiveness[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ExecutionHistoryEffectiveness) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ExecutionHistoryEffectiveness) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *ExecutionHistoryFailure) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -44619,6 +44749,12 @@ func (s *ExecutionHistoryVerification) Encode(e *jx.Encoder) {
 // encodeFields encodes fields.
 func (s *ExecutionHistoryVerification) encodeFields(e *jx.Encoder) {
 	{
+		if s.Effectiveness.Set {
+			e.FieldStart("effectiveness")
+			s.Effectiveness.Encode(e)
+		}
+	}
+	{
 		if s.EaPhase.Set {
 			e.FieldStart("ea_phase")
 			s.EaPhase.Encode(e)
@@ -44672,15 +44808,16 @@ func (s *ExecutionHistoryVerification) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfExecutionHistoryVerification = [8]string{
-	0: "ea_phase",
-	1: "assessment_reason",
-	2: "assessment_completed_at",
-	3: "validity_deadline",
-	4: "component_assessments",
-	5: "hash",
-	6: "rr_application",
-	7: "signal",
+var jsonFieldsNameOfExecutionHistoryVerification = [9]string{
+	0: "effectiveness",
+	1: "ea_phase",
+	2: "assessment_reason",
+	3: "assessment_completed_at",
+	4: "validity_deadline",
+	5: "component_assessments",
+	6: "hash",
+	7: "rr_application",
+	8: "signal",
 }
 
 // Decode decodes ExecutionHistoryVerification from json.
@@ -44691,6 +44828,16 @@ func (s *ExecutionHistoryVerification) Decode(d *jx.Decoder) error {
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
+		case "effectiveness":
+			if err := func() error {
+				s.Effectiveness.Reset()
+				if err := s.Effectiveness.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"effectiveness\"")
+			}
 		case "ea_phase":
 			if err := func() error {
 				s.EaPhase.Reset()
@@ -53031,6 +53178,39 @@ func (s OptErrorDetails) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptErrorDetails) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ExecutionHistoryEffectiveness as json.
+func (o OptExecutionHistoryEffectiveness) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	o.Value.Encode(e)
+}
+
+// Decode decodes ExecutionHistoryEffectiveness from json.
+func (o *OptExecutionHistoryEffectiveness) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptExecutionHistoryEffectiveness to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptExecutionHistoryEffectiveness) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptExecutionHistoryEffectiveness) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }

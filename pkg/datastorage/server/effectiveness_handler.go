@@ -25,6 +25,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/datastorage/effectiveness"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/server/helpers"
 	"github.com/jordigilh/kubernaut/pkg/datastorage/validation"
 )
@@ -74,12 +75,9 @@ type EffectivenessEvent struct {
 // DD-017 v2.1 WEIGHTED SCORING
 // ============================================================================
 
-// Component base weights per DD-017 v2.1.
-const (
-	weightHealth  = 0.40
-	weightAlert   = 0.35
-	weightMetrics = 0.25
-)
+// Component base weights per DD-017 v2.1 — the single source is the
+// shared scoring kernel (pkg/datastorage/effectiveness, #2842), which the
+// execution-history projection mapper also uses for row-qualified scores.
 
 // ComputeWeightedScore computes the weighted effectiveness score from component scores.
 // Per DD-017 v2.1: score = sum(score_i * weight_i) / sum(weight_i)
@@ -87,28 +85,11 @@ const (
 // Missing components have their weight redistributed proportionally.
 // Returns nil if no components have scores.
 func ComputeWeightedScore(c *EffectivenessComponents) *float64 {
-	var totalWeight float64
-	var weightedSum float64
-
-	if c.HealthAssessed && c.HealthScore != nil {
-		totalWeight += weightHealth
-		weightedSum += *c.HealthScore * weightHealth
-	}
-	if c.AlertAssessed && c.AlertScore != nil {
-		totalWeight += weightAlert
-		weightedSum += *c.AlertScore * weightAlert
-	}
-	if c.MetricsAssessed && c.MetricsScore != nil {
-		totalWeight += weightMetrics
-		weightedSum += *c.MetricsScore * weightMetrics
-	}
-
-	if totalWeight == 0 {
-		return nil
-	}
-
-	score := weightedSum / totalWeight
-	return &score
+	return effectiveness.WeightedScore(
+		effectiveness.ComponentObservation{Assessed: c.HealthAssessed, Score: c.HealthScore},
+		effectiveness.ComponentObservation{Assessed: c.AlertAssessed, Score: c.AlertScore},
+		effectiveness.ComponentObservation{Assessed: c.MetricsAssessed, Score: c.MetricsScore},
+	)
 }
 
 // ============================================================================
@@ -242,25 +223,21 @@ func applyAssessmentCompletedEvent(resp *EffectivenessScoreResponse, eventData m
 // finalizeEffectivenessResponse applies the DD-017 v2.1 weighted scoring
 // formula (or the DD-EM-002 v1.1 spec-drift short-circuit) and derives the
 // assessment status when no "assessment.completed" event set it explicitly.
+// Both rules come from the shared scoring kernel (pkg/datastorage/
+// effectiveness, #2842) so the per-correlation route and the
+// execution-history row projection can never drift apart.
 func finalizeEffectivenessResponse(resp *EffectivenessScoreResponse) *EffectivenessScoreResponse {
-	// DD-EM-002 v1.1: Spec drift means remediation was unsuccessful.
-	// Short-circuit to score 0.0 — component scores are unreliable because
-	// the target resource spec was modified (likely by another remediation).
-	if resp.AssessmentStatus == eav1.AssessmentReasonSpecDrift {
-		score := 0.0
-		resp.Score = &score
-		return resp
+	// "no_data" is the unset sentinel (BuildEffectivenessResponse); a
+	// recorded reason — including a terminal SpecDrift — passes through
+	// DeriveStatus verbatim.
+	recordedReason := ""
+	if resp.AssessmentStatus != "no_data" {
+		recordedReason = resp.AssessmentStatus
 	}
-
-	resp.Score = ComputeWeightedScore(&resp.Components)
-
-	if resp.AssessmentStatus == "no_data" {
-		c := resp.Components
-		if c.HealthAssessed || c.AlertAssessed || c.MetricsAssessed {
-			resp.AssessmentStatus = "in_progress"
-		}
-	}
-
+	c := &resp.Components
+	resp.AssessmentStatus = effectiveness.DeriveStatus(recordedReason,
+		c.HealthAssessed || c.AlertAssessed || c.MetricsAssessed)
+	resp.Score = effectiveness.FinalizeScore(ComputeWeightedScore(c), resp.AssessmentStatus)
 	return resp
 }
 

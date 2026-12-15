@@ -71,6 +71,16 @@ func newExecutionHistoryDSServer() (*httptest.Server, *[]string) {
 				{Dimension: "current_spec_hash", Reason: "requires live assessment"},
 			},
 		}
+		verification := ogenclient.ExecutionHistoryVerification{}
+		verification.Effectiveness = ogenclient.NewOptExecutionHistoryEffectiveness(ogenclient.ExecutionHistoryEffectiveness{
+			// #2842: the row-qualified score rides the reconstruction row —
+			// the Console exact read must surface it on the wire end to
+			// end (no per-correlation score call happens).
+			Score:            ogenclient.NewOptNilFloat64(0.815),
+			AssessmentStatus: "Full",
+			ComputedAt:       observedAt,
+		})
+		row.Verification = ogenclient.NewOptExecutionHistoryVerification(verification)
 		since := observedAt.Add(-2160 * time.Hour)
 		until := observedAt
 		// F7 (#4905419873) made the gone-id outcome depend on the scan's
@@ -146,21 +156,26 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history production 
 		Expect(listBody).To(ContainSubstring(`"applied":true`))
 		Expect(listBody).To(ContainSubstring(`"events_truncated":true`), "the #2833 R1 retrieval-cap signal rides the AF window echo (AU-11)")
 
-		By("Exact: the reconstruction resolves by id with the effectiveness absence marker (nil-DS effectiveness enrichment)")
+		By("Exact: the reconstruction resolves by id with the row-qualified effectiveness score on the wire (#2842)")
 		getRecorder := httptest.NewRecorder()
 		router.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired", http.NoBody))
 		Expect(getRecorder.Code).To(Equal(http.StatusOK))
 		getBody := getRecorder.Body.String()
 		Expect(getBody).To(ContainSubstring(`"execution_id":"we-wired"`))
 		Expect(getBody).To(ContainSubstring(`"phase":"Completed"`))
+		Expect(getBody).To(ContainSubstring(`"effectiveness":{"score":0.815,"assessment_status":"Full"`),
+			"the row-qualified score reaches the Console wire end to end")
+		Expect(getBody).NotTo(ContainSubstring("effectiveness:"), "no absence marker coexists with the attached score")
 
-		By("Scoped exact read: the qualified row address reaches the DS scan (C5-L4/L5 wiring)")
+		By("Scoped exact read: the qualified row address reaches the keyed DS query (C5-L4/L5 wiring)")
 		scopedRecorder := httptest.NewRecorder()
 		router.ServeHTTP(scopedRecorder, httptest.NewRequest(http.MethodGet, "/api/v1/console/execution-history/we-wired?correlationId=rr-wired", http.NoBody))
 		Expect(scopedRecorder.Code).To(Equal(http.StatusOK))
 		Expect(scopedRecorder.Body.String()).To(ContainSubstring(`"execution_id":"we-wired"`))
+		Expect(*dsQueries).To(ContainElement(ContainSubstring("executionId=we-wired")),
+			"the #2842 keyed param flows through the production dispatch into the DS query")
 		Expect(*dsQueries).To(ContainElement(ContainSubstring("correlationId=rr-wired")),
-			"the correlation scope flows through the production dispatch into the DS scan query")
+			"the correlation scope flows through the production dispatch into the keyed DS query")
 
 		By("An unsupported query parameter on the exact read is rejected 400 (closed parameter set)")
 		rejectedRecorder := httptest.NewRecorder()

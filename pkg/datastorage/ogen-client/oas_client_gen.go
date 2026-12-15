@@ -149,10 +149,16 @@ type Invoker interface {
 	// execution row for one remediation lifecycle (the CC7.2 reconstruction
 	// join key). No window is applied in this mode (`window.applied` is
 	// false).
-	// - **windowed LIST**: omit `correlationId` to list execution rows whose
-	// events fall within the effective window (the tier 2 window, which
-	// must be greater than the tier 1 window — mirroring the context
-	// route's two-tier parameter contract).
+	// - **name-keyed**: pass `executionId` (without `correlationId`) to
+	// serve every execution row whose recorded execution name matches,
+	// across the correlations carrying that name; no window is applied
+	// (`window.applied` is false). Composable with `correlationId` (the
+	// chain read stays correlation-exact; only the named execution's rows
+	// are served).
+	// - **windowed LIST**: omit both identity keys to list execution rows
+	// whose events fall within the effective window (the tier 2 window,
+	// which must be greater than the tier 1 window — mirroring the
+	// context route's two-tier parameter contract).
 	// **Per-row honesty markers** (ratified per-dimension-marker policy):
 	// every row carries `source: "audit-reconstruction"`, `observed_at`
 	// (time of reconstruction), and a `missing_fields` array listing each
@@ -166,11 +172,16 @@ type Invoker interface {
 	// A contradictory event chain (e.g. both workflow.completed and
 	// workflow.failed present) fails the row closed with an explicit
 	// per-row `error` state instead of a best-effort row.
-	// **Effectiveness score**: NOT computed by this route. The rows carry
-	// the RECORDED per-component assessed/score pairs (health/alert/
-	// metrics) as recorded evidence observations only — this operation
-	// does not provide and must not be read as a row-qualified
-	// effectiveness score for a reconstructed execution.
+	// **Effectiveness score**: the row-qualified DD-017 v2.1 weighted
+	// score (`verification.effectiveness`, #2842) is derived from exactly
+	// the provenance-qualified component evidence the row was
+	// reconstructed from — never a correlation-wide aggregate. A tainted
+	// (legacy unqualified or multi-match) or absent evidence set leaves
+	// an explicit `missing_fields` marker instead of a fabricated score;
+	// the RECORDED per-component assessed/score pairs
+	// (health/alert/metrics) remain as recorded evidence observations.
+	// This is not a row-keyed substitute for the per-correlation
+	// `GET /api/v1/effectiveness/{correlation_id}` route.
 	// **Window honesty (AU-11)**: the response echoes the window bounds
 	// actually served and never implies a total row count. Rows are returned
 	// newest-first; `next_cursor` is present when more rows exist. When the
@@ -1178,10 +1189,16 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 // execution row for one remediation lifecycle (the CC7.2 reconstruction
 // join key). No window is applied in this mode (`window.applied` is
 // false).
-// - **windowed LIST**: omit `correlationId` to list execution rows whose
-// events fall within the effective window (the tier 2 window, which
-// must be greater than the tier 1 window — mirroring the context
-// route's two-tier parameter contract).
+// - **name-keyed**: pass `executionId` (without `correlationId`) to
+// serve every execution row whose recorded execution name matches,
+// across the correlations carrying that name; no window is applied
+// (`window.applied` is false). Composable with `correlationId` (the
+// chain read stays correlation-exact; only the named execution's rows
+// are served).
+// - **windowed LIST**: omit both identity keys to list execution rows
+// whose events fall within the effective window (the tier 2 window,
+// which must be greater than the tier 1 window — mirroring the
+// context route's two-tier parameter contract).
 // **Per-row honesty markers** (ratified per-dimension-marker policy):
 // every row carries `source: "audit-reconstruction"`, `observed_at`
 // (time of reconstruction), and a `missing_fields` array listing each
@@ -1195,11 +1212,16 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 // A contradictory event chain (e.g. both workflow.completed and
 // workflow.failed present) fails the row closed with an explicit
 // per-row `error` state instead of a best-effort row.
-// **Effectiveness score**: NOT computed by this route. The rows carry
-// the RECORDED per-component assessed/score pairs (health/alert/
-// metrics) as recorded evidence observations only — this operation
-// does not provide and must not be read as a row-qualified
-// effectiveness score for a reconstructed execution.
+// **Effectiveness score**: the row-qualified DD-017 v2.1 weighted
+// score (`verification.effectiveness`, #2842) is derived from exactly
+// the provenance-qualified component evidence the row was
+// reconstructed from — never a correlation-wide aggregate. A tainted
+// (legacy unqualified or multi-match) or absent evidence set leaves
+// an explicit `missing_fields` marker instead of a fabricated score;
+// the RECORDED per-component assessed/score pairs
+// (health/alert/metrics) remain as recorded evidence observations.
+// This is not a row-keyed substitute for the per-correlation
+// `GET /api/v1/effectiveness/{correlation_id}` route.
 // **Window honesty (AU-11)**: the response echoes the window bounds
 // actually served and never implies a total row count. Rows are returned
 // newest-first; `next_cursor` is present when more rows exist. When the
@@ -1272,6 +1294,23 @@ func (c *Client) sendListExecutionHistory(ctx context.Context, params ListExecut
 
 		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
 			if val, ok := params.CorrelationId.Get(); ok {
+				return e.EncodeValue(conv.StringToString(val))
+			}
+			return nil
+		}); err != nil {
+			return res, errors.Wrap(err, "encode query")
+		}
+	}
+	{
+		// Encode "executionId" parameter.
+		cfg := uri.QueryParameterEncodingConfig{
+			Name:    "executionId",
+			Style:   uri.QueryStyleForm,
+			Explode: true,
+		}
+
+		if err := q.EncodeParam(cfg, func(e uri.Encoder) error {
+			if val, ok := params.ExecutionId.Get(); ok {
 				return e.EncodeValue(conv.StringToString(val))
 			}
 			return nil
