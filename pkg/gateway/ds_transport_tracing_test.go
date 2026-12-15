@@ -77,7 +77,8 @@ var _ = Describe("GAP-14 / Issue #1519: Gateway outbound DS audit span (otelhttp
 		// ogen-generated Data Storage client already carries its own OTel
 		// instrumentation, producing a free extra span
 		// ("CreateAuditEventsBatch") between the admission span and the
-		// otelhttp-wrapped transport's "HTTP POST" span.
+		// otelhttp-wrapped transport's client span ("POST" since otelhttp v0.73.0,
+// which renamed the default span name from "HTTP POST" to the bare method).
 		Expect(spans).To(HaveLen(3), "expected admission + ogen client + otelhttp transport spans")
 
 		byName := map[string]*tracetest.SpanStub{}
@@ -86,7 +87,7 @@ var _ = Describe("GAP-14 / Issue #1519: Gateway outbound DS audit span (otelhttp
 		}
 		admission := byName["POST /api/v1/signals/prometheus"]
 		ogenSpan := byName["CreateAuditEventsBatch"]
-		httpSpan := byName["HTTP POST"]
+		httpSpan := byName["POST"]
 		Expect(admission).NotTo(BeNil())
 		Expect(ogenSpan).NotTo(BeNil())
 		Expect(httpSpan).NotTo(BeNil())

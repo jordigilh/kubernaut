@@ -258,7 +258,7 @@ var _ = Describe("E2E: Gap #8 - RemediationRequest TimeoutConfig Mutation Webhoo
 			Expect(webhookEvent.CorrelationID).To(Equal(correlationID))
 
 			GinkgoWriter.Printf("✅ Found %d webhook audit event(s), validating operator modification (event_id=%s)\n",
-				len(webhookEvents), webhookEvent.EventID)
+				len(webhookEvents), webhookEvent.EventID.Value)
 
 			// ========================================
 			// THEN: LastModifiedBy/LastModifiedAt populated by webhook
@@ -283,7 +283,7 @@ var _ = Describe("E2E: Gap #8 - RemediationRequest TimeoutConfig Mutation Webhoo
 				webhookEvent.EventCategory,
 				webhookEvent.EventAction,
 				webhookEvent.EventOutcome)
-			GinkgoWriter.Printf("   • Event ID: %s\n", webhookEvent.EventID)
+			GinkgoWriter.Printf("   • Event ID: %s\n", webhookEvent.EventID.Value)
 			GinkgoWriter.Printf("   • Correlation ID: %s\n", webhookEvent.CorrelationID)
 			GinkgoWriter.Printf("   • SOC2 compliance: WHO + WHAT + WHEN captured\n")
 
