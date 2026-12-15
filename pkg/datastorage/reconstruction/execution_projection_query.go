@@ -24,6 +24,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -227,6 +228,26 @@ func (c ExecutionChain) HasUndecodableWFEEvents() bool {
 	return false
 }
 
+// HasUnnamedWFEEvents (#2842 CodeRabbit N1) reports whether the chain
+// carries a DECODED WFE event whose execution_name is empty: the identity
+// was read but carries no name, so it neither forms an execution group
+// nor lands in Skipped — invisible to both the group set and
+// HasUndecodableWFEEvents. The score-attribution gate
+// (wfeIdentityUncertain) consumes it so unqualified legacy evidence is
+// never attributed "by exhaustion" while an unnamed sibling may own it;
+// the keyed-read handler additionally consumes it for the miss
+// classification (server execution_history_handler.go, keyed-only —
+// LIST/correlation modes make no absence claim).
+func (c ExecutionChain) HasUnnamedWFEEvents() bool {
+	for i := range c.Events {
+		event := &c.Events[i]
+		if event.WFE != nil && event.WFE.ExecutionName == "" {
+			return true
+		}
+	}
+	return false
+}
+
 // chainFor returns (creating if needed) the mutable chain for correlationID.
 func chainFor(chains map[string]*ExecutionChain, correlationID string) *ExecutionChain {
 	chain, ok := chains[correlationID]
@@ -262,6 +283,20 @@ var executionHistoryNameBearingEventTypes = []string{
 	evtWFPhaseTransitioned,
 	evtWFCompleted,
 	evtWFFailed,
+}
+
+// sqlNameBearingTypeList renders the six name-bearing WFE event types as
+// a literal SQL IN list (#2842 CodeRabbit N2). It is EMBEDDED in the
+// keyed subquery's arm-2 predicate and must stay byte-identical to the
+// complementary partial index predicate in migrations/021 — identical
+// literals make the planner's partial-index implication check trivial,
+// where a bound ANY($n) parameter would not be provable at plan time.
+func sqlNameBearingTypeList() string {
+	quoted := make([]string, 0, len(executionHistoryNameBearingEventTypes))
+	for _, eventType := range executionHistoryNameBearingEventTypes {
+		quoted = append(quoted, "'"+eventType+"'")
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // executionHistorySQL builds the parameterized audit_events query for the
@@ -307,10 +342,18 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		// predicate implies the index predicate, and an OR across the two
 		// arms implies neither. Arm 1 keeps the ANY($n) family filter
 		// (equality implies migrations/021's IS NOT NULL predicate); arm 2
-		// uses the LIKE literal matching the complementary partial index
-		// verbatim. The arm-2 population is bounded to corrupt/legacy
-		// unnamed events only — the payload schema REQUIRES execution_name
-		// (data-storage-v1.yaml), so healthy producers never populate it.
+		// embeds the six name-bearing types as a LITERAL IN list —
+		// CodeRabbit N2: a bare 'workflowexecution.%' prefix would also
+		// admit the healthy authwebhook workflowexecution.block.cleared
+		// event type (workflow_name, never execution_name), whose
+		// correlations' differently-named WFE events could displace an
+		// older target under the retrieval cap. The literal list is
+		// identical to the complementary partial index's predicate, so the
+		// planner's implication check is trivial (an ANY($n) bind would not
+		// be provable at plan time). With the restriction, the arm-2
+		// population is bounded to corrupt/legacy unnamed events of the
+		// six identity-bearing types only — healthy producers always set
+		// the schema-required execution_name on them.
 		// Bind layout: $1 outer event types, $2 the name, $3 the cluster
 		// when supplied (referenced once per arm — the wire protocol
 		// accepts repeated positional references), and the name-bearing
@@ -328,7 +371,7 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		sql += `
 			UNION
 			SELECT correlation_id FROM audit_events
-			WHERE event_type LIKE 'workflowexecution.%'
+			WHERE event_type IN (` + sqlNameBearingTypeList() + `)
 				AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '')`
 		if query.ClusterID != "" {
 			sql += sqlAndClusterID

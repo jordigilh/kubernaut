@@ -2874,6 +2874,31 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		mf, ok = missingField(rows[0], "effectiveness")
 		Expect(ok).To(BeTrue())
 		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit N1 case (d): a DECODED unnamed WFE sibling — invisible to groups and skips — also defeats exhaustion, score withheld")
+		unnamedSibling := reconstruction.ExecutionChainEvent{
+			EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp.Add(3 * time.Minute),
+			Namespace: "prod", ClusterID: "cluster-b",
+			WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: "", Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+		}
+		withUnnamed := append(append([]reconstruction.ExecutionChainEvent{}, single...), unnamedSibling)
+		rows = buildRows(withUnnamed, nil)
+		Expect(rows).To(HaveLen(1), "the unnamed sibling forms no group — the named execution still projects")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"the decoded-unnamed sibling may be another execution owning the wildcard observation (CodeRabbit N1)")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit N1 marker-row pin: a chain of ONLY unnamed WFE events + legacy evidence — score withheld (previously published)")
+		allUnnamed := []reconstruction.ExecutionChainEvent{unnamedSibling, legacyHealth}
+		rows = buildRows(allUnnamed, nil)
+		Expect(rows).To(HaveLen(1), "no named WFE events: one honest marker row")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"every identity signal is unnamed — the wildcard observation has no attributable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
 	})
 
 	It("UT-RECON-2842-006 [BR-AUDIT-005, CC7.2, AC-4]: fleet clusters sharing RR+WFE names each carry their own cluster-qualified score", func() {

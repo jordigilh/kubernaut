@@ -587,14 +587,16 @@ func chainsHaveUndecodableWFEIdentity(chains map[string]reconstruction.Execution
 // DECODED WFE event whose execution_name is empty (#2842 CodeRabbit F3):
 // the identity was read but carries no name, so a keyed read cannot
 // attribute it — required-field omissions are NOT this case (they fail
-// strict decode and surface via chainsHaveUndecodableWFEIdentity).
+// strict decode and surface via chainsHaveUndecodableWFEIdentity). It
+// delegates to the chain method the score-attribution gate also uses
+// (ExecutionChain.HasUnnamedWFEEvents) — the two consumers differ (this
+// one feeds the KEYED miss classification only; the mapper's gate applies
+// to score attribution on every row), so keep the handler's keyed-only
+// call site gating this signal while the chain method stays general.
 func chainsHaveUnnamedWFEIdentity(chains map[string]reconstruction.ExecutionChain) bool {
 	for _, chain := range chains {
-		for i := range chain.Events {
-			event := &chain.Events[i]
-			if event.WFE != nil && event.WFE.ExecutionName == "" {
-				return true
-			}
+		if chain.HasUnnamedWFEEvents() {
+			return true
 		}
 	}
 	return false

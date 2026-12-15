@@ -1389,8 +1389,9 @@ paths:
             audit events record this execution name — plus, for honesty of
             the miss classification, correlations carrying WFE identity
             evidence that could not be named (an absent/undecodable or
-            empty-string execution_name): their unread identity may be the
-            requested execution, so such evidence surfaces via
+            empty-string execution_name on one of the six name-bearing
+            workflowexecution event types): their unread identity may be
+            the requested execution, so such evidence surfaces via
             window.identity_loss instead of letting the read claim a
             confirmed absence. NO window filter is applied (a retained row
             older than the tier windows stays resolvable, matching the
