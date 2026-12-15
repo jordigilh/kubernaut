@@ -40938,9 +40938,10 @@ type RemediationOrchestratorAuditPayload struct {
 	// the RR CRD records an Outcome (#2843 producer fix); unset when the CRD
 	// outcome is empty. Events recorded before the #2843 fix may lack it on the
 	// failure/verification paths (AU-11 retention keeps them queryable).
-	// Known exception (#1037-established, pending follow-up): the inherited-
-	// completion variant of lifecycle.completed records the event-level value
-	// 'InheritedCompleted' while the CRD stores 'Remediated'.
+	// The inherited-completion variant carries the CRD-committed value
+	// 'Remediated' (#2849); events recorded before the #2849 fix may
+	// carry the event-level value 'InheritedCompleted' on that path
+	// (AU-11 retention keeps them queryable).
 	CrdOutcome OptString `json:"crd_outcome"`
 	// Name of the EffectivenessAssessment CRD created by the RO.
 	// Only present for orchestrator.ea.created events.

@@ -427,6 +427,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 				p.Outcome = ogenclient.NewOptRemediationOrchestratorAuditPayloadOutcome(
 					ogenclient.RemediationOrchestratorAuditPayloadOutcomeSuccess)
 				p.CrdOutcome = ogenclient.NewOptString("Remediated")
+				p.DurationMs = ogenclient.NewOptInt64(150000) // manager.go:551 always sets it
 			}),
 		}
 
