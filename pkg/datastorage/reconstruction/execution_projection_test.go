@@ -2899,6 +2899,83 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		mf, ok = missingField(rows[0], "effectiveness")
 		Expect(ok).To(BeTrue())
 		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit r3 case (e): NAMESPACE-ONLY health evidence + unnamed sibling — the partial wildcard withholds too")
+		// The empty cluster axis wildcards in matches(), so the observation
+		// may belong to the unnamed cluster-b sibling.
+		const nsProd = "prod"
+		nsOnlyHealth := reconstruction.ExecutionChainEvent{
+			EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(7 * time.Minute),
+			// Real producer shape (manager.go:526-530): cluster_id is
+			// recorded only when ea.Spec.ClusterID != "" — namespace-only
+			// provenance is routine.
+			Namespace: nsProd,
+			EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+				Assessed: ogenclient.NewOptBool(true),
+				Score:    ogenclient.NewOptNilFloat64(0.9),
+			},
+		}
+		withNsOnly := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), unnamedSibling, nsOnlyHealth)
+		rows = buildRows(withNsOnly, nil)
+		Expect(rows).To(HaveLen(1), "the unnamed sibling forms no group — the named execution still projects")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"a partially-qualified score-relevant contribution under identity uncertainty has no provable owner (CodeRabbit r3)")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("without complete cluster/namespace provenance"))
+
+		By("Control: FULLY-QUALIFIED health evidence + unnamed sibling still publishes (exact-provenance attribution)")
+		qualifiedHealth := reconstruction.ExecutionChainEvent{
+			EventType: "effectiveness.health.assessed", Timestamp: baseTimestamp.Add(8 * time.Minute),
+			Namespace: nsProd, ClusterID: "cluster-a",
+			EM: &ogenclient.EffectivenessAssessmentAuditPayload{
+				Assessed: ogenclient.NewOptBool(true),
+				Score:    ogenclient.NewOptNilFloat64(0.7),
+			},
+		}
+		withQualified := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), unnamedSibling, qualifiedHealth)
+		rows = buildRows(withQualified, nil)
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
+			"complete provenance attributes exactly — the unnamed sibling cannot own this observation")
+		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.7, 1e-9))
+
+		By("CodeRabbit r3 multi-group pin: a partial contribution matching ONE group of a multi-group chain withholds under identity uncertainty")
+		// Groups (cluster-a/prod) and (cluster-b/dev); a namespace-only
+		// "prod" event matches only A (not ambiguous), and an unnamed WFE
+		// sibling leaves identity unproven — the score withholds.
+		var mgChain []reconstruction.ExecutionChainEvent
+		mgChain = append(mgChain, mk("cluster-a")...)
+		mgDev := []reconstruction.ExecutionChainEvent{
+			{
+				EventType: "workflowexecution.execution.started", Timestamp: baseTimestamp,
+				Namespace: "dev", ClusterID: "cluster-b",
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseRunning},
+			},
+			{
+				EventType: "workflowexecution.workflow.completed", Timestamp: baseTimestamp.Add(5 * time.Minute),
+				Namespace: "dev", ClusterID: "cluster-b",
+				WFE: &ogenclient.WorkflowExecutionAuditPayload{ExecutionName: execName, Phase: ogenclient.WorkflowExecutionAuditPayloadPhaseCompleted},
+			},
+		}
+		mgChain = append(mgChain, mgDev...)
+		mgChain = append(mgChain, unnamedSibling, nsOnlyHealth)
+		rows = buildRows(mgChain, nil)
+		Expect(rows).To(HaveLen(2))
+		for _, row := range rows {
+			Expect(row.Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+				"no row may publish: the partial contribution's owner is unprovable, and the sibling row has no EM evidence at all")
+			mf, ok = missingField(row, "effectiveness")
+			Expect(ok).To(BeTrue())
+			if row.Namespace.Value == nsProd {
+				// The ns-only observation associated to this group: its
+				// owner is unprovable under identity uncertainty.
+				Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+			} else {
+				// The dev group matched no EM event: an honest absence.
+				Expect(mf.Reason).To(ContainSubstring("no effectiveness audit event recorded"))
+			}
+		}
 	})
 
 	It("UT-RECON-2842-006 [BR-AUDIT-005, CC7.2, AC-4]: fleet clusters sharing RR+WFE names each carry their own cluster-qualified score", func() {
