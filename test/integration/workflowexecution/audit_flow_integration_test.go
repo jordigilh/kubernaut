@@ -210,7 +210,7 @@ var _ = Describe("WorkflowExecution Audit Flow Integration Tests", Label("audit"
 			Expect(startedEvent.ResourceType.IsSet()).To(BeTrue())
 			Expect(startedEvent.ResourceType.Value).To(Equal("WorkflowExecution"))
 
-			GinkgoWriter.Printf("✅ execution.workflow.started audit event validated: %s\n", startedEvent.EventID)
+			GinkgoWriter.Printf("✅ execution.workflow.started audit event validated: %s\n", startedEvent.EventID.Value)
 		})
 	})
 
