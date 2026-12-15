@@ -322,3 +322,5 @@ must-gather-*.tar.gz
 liveval/
 regprobe/
 .ci-dossier/
+post_replies.sh
+replies.json
