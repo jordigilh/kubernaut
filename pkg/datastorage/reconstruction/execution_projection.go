@@ -862,15 +862,19 @@ func (p reasonPair) qualified(uncertain bool) string {
 	return p.certain
 }
 
-// crd_outcome honesty (Major 4, #2833 round 1): the RO producer emits
-// crd_outcome ONLY on the lifecycle.completed success path (outcome != ”,
-// pkg/remediationorchestrator/audit/manager.go:535). The failure path and
-// the verification events carry no crd_outcome, so the marker must say the
-// FIELD was not carried on the recorded path — not that no lifecycle event
-// exists.
+// crd_outcome honesty (Major 4, #2833 round 1; producer fix #2843): the RO
+// producer emits crd_outcome on every lifecycle terminal/verification path
+// (pkg/remediationorchestrator/audit/manager.go — the #1037 Set: outcome
+// != "" discipline) whenever the RR CRD records an Outcome. A chain whose
+// lifecycle events carry no crd_outcome is therefore EITHER an
+// outcome-less path (a pure failure — the CRD field is genuinely empty) OR
+// events that predate the fix: audit retention is >= 7 years (AU-11), so
+// pre-fix events remain queryable for years and the mapper cannot
+// distinguish the two. The marker reason says exactly that — hedged, never
+// asserting CRD-emptiness as certain.
 const (
 	missingDimCrdOutcome   = "crd_outcome"
-	reasonNoCrdOutcome     = "no lifecycle event carries crd_outcome for the recorded path (RO producer under-emission, see #2833)"
+	reasonNoCrdOutcome     = "no lifecycle event carries crd_outcome for the recorded path (CRD recorded no outcome, or events predate the #2843 producer fix)"
 	missingDimOverallPhase = "overall_phase"
 	reasonNoROTransition   = "no orchestrator lifecycle transition event recorded"
 )
@@ -1199,8 +1203,10 @@ type lifeEvidence struct {
 
 // rrApplicationEvidence is the RemediationOrchestrator lifecycle chain state.
 // lifecycleSeen distinguishes "no lifecycle events recorded" from "lifecycle
-// events recorded but crd_outcome not emitted on this path" — distinct TRUE
-// marker reasons (AU-3 honesty, #2833 round 1 Major 4).
+// events recorded but none carries crd_outcome" — distinct TRUE marker
+// reasons (AU-3 honesty, #2833 round 1 Major 4). Since the #2843 producer
+// fix, the latter means an outcome-less path OR pre-fix events (see the
+// hedged reasonNoCrdOutcome); never a producer under-emission claim.
 type rrApplicationEvidence struct {
 	overallPhase  string
 	crdOutcome    string
@@ -1297,9 +1303,12 @@ func applyROEvent(ev *lifeEvidence, p *ogenclient.RemediationOrchestratorAuditPa
 			wrote = true
 		}
 	case evtROLifecycleCompleted, evtROLifecycleFailed, evtROLifecycleVerifyCompleted, evtROLifecycleVerifyTimedOut:
-		// Only the lifecycle.completed success path carries crd_outcome in
-		// production (pkg/remediationorchestrator/audit/manager.go:535);
-		// reading it from the other types must not imply they ever supply it.
+		// Every RO terminal/verification path carries crd_outcome whenever
+		// the RR CRD records an Outcome (#2843, the #1037 Set: outcome != ""
+		// discipline); reading it from all four types stays consistent with
+		// the producer. An unset value means either an outcome-less path (a
+		// pure failure) or a pre-#2843 event — retention (AU-11) keeps both
+		// queryable, and the marker reason names the hedge.
 		if p.CrdOutcome.IsSet() {
 			ev.rr.crdOutcome = p.CrdOutcome.Value
 			wrote = true
@@ -2378,11 +2387,14 @@ func attachHashEvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvid
 
 // attachRREvidence derives the RemediationOrchestrator application-state
 // evidence (overall phase + CRD outcome) with distinct, TRUE marker reasons:
-// when lifecycle events exist but none carries crd_outcome (the real RO
-// producer's failure/verification paths), the marker says the FIELD was not
-// carried — never that events are missing when they are not (AU-3, #2833
-// round 1 Major 4). When the chain's events may exist unread, no-event
-// claims weaken to no-decodable-read claims (#2833 round 2 Finding 2).
+// when lifecycle events exist but none carries crd_outcome, the marker says
+// the FIELD was not carried — never that events are missing when they are
+// not (AU-3, #2833 round 1 Major 4). Since the #2843 producer fix this
+// state means an outcome-less path OR pre-fix events (AU-11 retention keeps
+// pre-fix events queryable for years) — the reason is hedge-qualified, never
+// asserting CRD-emptiness as certain. When the chain's events may exist
+// unread, no-event claims weaken to no-decodable-read claims (#2833 round 2
+// Finding 2).
 func attachRREvidence(v *ogenclient.ExecutionHistoryVerification, ev *lifeEvidence, missing *[]ogenclient.ExecutionHistoryMissingField, withholdReason string, existenceUncertain bool) bool {
 	if withholdReason != "" {
 		addMissing(missing, missingDimRRApplication, withholdReason)
