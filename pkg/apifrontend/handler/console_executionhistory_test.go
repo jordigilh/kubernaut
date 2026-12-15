@@ -257,9 +257,21 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		}
 	})
 
-	It("IT-AF-2833-106 [BR-AUDIT-005, CR-F3/F4]: the exact route serves the reconstruction with the effectiveness seam marker and rejects any query parameter", func() {
+	It("IT-AF-2833-106 [BR-AUDIT-005, #2842]: the exact route serves the reconstruction with the row-qualified effectiveness dimension and rejects any query parameter", func() {
+		score := 0.815
+		computedAt := time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC)
+		row := erHistoryRowFixture()
+		// #2842: the row-qualified score rides the DS row; a stub without
+		// it exercises the AF defense-in-depth marker instead.
+		row.Verification = &ds.ExecutionHistoryVerification{
+			Effectiveness: &ds.ExecutionHistoryEffectiveness{
+				Score:            &score,
+				AssessmentStatus: "Full",
+				ComputedAt:       computedAt,
+			},
+		}
 		source := &erHistorySourceStub{pages: []ds.ExecutionHistoryPage{{
-			Rows:   []ds.ExecutionHistoryRow{erHistoryRowFixture()},
+			Rows:   []ds.ExecutionHistoryRow{row},
 			Window: erHistoryWindowFixture(),
 		}}}
 		mux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, source, nil))
@@ -270,18 +282,28 @@ var _ = Describe("BR-API-021/BR-AUDIT-005: Console execution-history dispatch (I
 		Expect(body).To(HaveKeyWithValue("execution_id", "we-alpha"))
 		execution, ok := body["execution"].(map[string]any)
 		Expect(ok).To(BeTrue())
-		Expect(execution["missing_fields"]).To(ContainElement(ContainSubstring("effectiveness: cluster-unqualified effectiveness seam")),
-			"every reconstructed row carries the explicit absence marker (F3/F4)")
 
-		By("No effectiveness dimension is ever attached on the reconstruction seam")
-		verification := execution["verification"]
-		if verification != nil {
-			verificationMap, isMap := verification.(map[string]any)
-			Expect(isMap).To(BeTrue())
-			if isMap {
-				Expect(verificationMap).NotTo(HaveKey("effectiveness"))
-			}
+		By("The row-qualified score is served on the verification dimension (F3/F4 seam closed by #2842)")
+		verification := execution["verification"].(map[string]any)
+		effectiveness := verification["effectiveness"].(map[string]any)
+		Expect(effectiveness).To(HaveKeyWithValue("assessment_status", "Full"))
+		Expect(effectiveness["score"]).To(Equal(0.815))
+		for _, marker := range execution["missing_fields"].([]any) {
+			Expect(marker.(string)).NotTo(HavePrefix("effectiveness:"),
+				"an attached score never coexists with an absence marker")
 		}
+
+		By("A stub row WITHOUT the score keeps the explicit absence marker (defense-in-depth)")
+		bareSource := &erHistorySourceStub{pages: []ds.ExecutionHistoryPage{{
+			Rows:   []ds.ExecutionHistoryRow{erHistoryRowFixture()},
+			Window: erHistoryWindowFixture(),
+		}}}
+		bareMux := erHistoryMux(newExecutionHistoryHandler(allHistoryCapabilities(), auditor, bareSource, nil))
+		bare := erBody(erGet(bareMux, "/api/v1/console/execution-history/we-alpha"))
+		bareExecution := bare["execution"].(map[string]any)
+		Expect(bareExecution["missing_fields"]).To(ContainElement(
+			ContainSubstring("effectiveness: no cluster-qualified effectiveness score was reconstructed")),
+			"a row without a score carries the explicit absence marker")
 
 		Expect(erGet(mux, "/api/v1/console/execution-history/we-alpha?x=1").Code).To(Equal(http.StatusBadRequest))
 
