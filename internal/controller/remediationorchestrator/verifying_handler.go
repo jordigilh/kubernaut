@@ -107,8 +107,16 @@ func (h *VerifyingHandler) Handle(ctx context.Context, rr *remediationv1.Remedia
 		return h.completeAsVerificationTimedOut(ctx, rr, logger, "verification deadline expired, completed")
 	}
 
-	if err := h.callbacks.TrackEffectivenessStatus(ctx, rr); err != nil {
-		logger.Error(err, "Failed to track EA status during Verifying phase")
+	// PR #2848 (CodeRabbit minor 2, AU-3): the tracking callback mutates rr
+	// inside its status-update closure; when that update FAILS the committed
+	// CRD still holds Verifying with no outcome, and emitting the completion
+	// events from the mutated in-memory rr would record an outcome the CRD
+	// never stored. Requeue instead — the retry re-runs tracking from
+	// committed state and emits only then.
+	trackErr := h.callbacks.TrackEffectivenessStatus(ctx, rr)
+	if trackErr != nil {
+		logger.Error(trackErr, "Failed to track EA status during Verifying phase")
+		return phase.Requeue(config.RequeueResourceBusy, "EA status tracking failed; completion not committed"), nil
 	}
 
 	if rr.Status.OverallPhase == phase.Completed {

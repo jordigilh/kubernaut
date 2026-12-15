@@ -184,6 +184,83 @@ var _ = Describe("Issue #2843: producer crd_outcome capture on failure/verificat
 	})
 
 	// ========================================
+	// Uncommitted-outcome gate (CodeRabbit pass on PR #2848, minor 2; AU-3):
+	// TrackEffectivenessStatus mutates rr inside its status-update closure —
+	// when the update FAILS, the committed CRD still holds Verifying with no
+	// outcome, and emitting the completion events from the mutated
+	// in-memory rr would record an outcome the CRD never stored.
+	// ========================================
+	Context("uncommitted-outcome emission gate", func() {
+		It("UT-RO-2843-008: no completion audit events when the tracking status update fails [BR-AUDIT-005, AU-3]", func() {
+			scheme := setupScheme()
+			rrName := "rr-2843-uncommitted-001"
+			startTime := metav1.NewTime(time.Now().Add(-2 * time.Minute))
+			deadline := metav1.NewTime(time.Now().Add(10 * time.Minute))
+			rr := newRemediationRequest(rrName, testNs, remediationv1.PhaseVerifying)
+			rr.Status.StartTime = &startTime
+			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
+				EffectivenessAssessmentRef: &corev1.ObjectReference{
+					Kind:      "EffectivenessAssessment",
+					Name:      "ea-" + rrName,
+					Namespace: testNs,
+				},
+				VerificationDeadline: &deadline,
+			}
+			ea := &eav1.EffectivenessAssessment{
+				ObjectMeta: metav1.ObjectMeta{Name: "ea-" + rrName, Namespace: testNs},
+				Status: eav1.EffectivenessAssessmentStatus{
+					Phase:            eav1.PhaseCompleted,
+					AssessmentReason: eav1.AssessmentReasonFull,
+				},
+			}
+
+			k8sClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(rr, ea).
+				WithStatusSubresource(rr, ea).
+				Build()
+
+			emitCompleted := 0
+			emitVerificationCompleted := 0
+			cbs := noopCallbacks()
+			// The production tracking callback mutates rr inside the status
+			// update closure; this simulates the update FAILING after the
+			// in-memory mutation (the uncommitted-outcome shape).
+			cbs.TrackEffectivenessStatus = func(_ context.Context, rr *remediationv1.RemediationRequest) error {
+				rr.Status.OverallPhase = phase.Completed
+				rr.Status.EnsureCompletionStatus().Outcome = remediationv1.OutcomeRemediated
+				return errors.New("status update failed")
+			}
+			cbs.EmitCompletionAudit = func(_ context.Context, _ *remediationv1.RemediationRequest, _ string, _ int64) {
+				emitCompleted++
+			}
+			cbs.EmitVerificationCompletedAudit = func(_ context.Context, _ *remediationv1.RemediationRequest) {
+				emitVerificationCompleted++
+			}
+
+			m := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
+			h := controller.NewVerifyingHandler(
+				k8sClient, m, controller.TimeoutConfig{Verifying: 10 * time.Minute}, cbs)
+
+			_, err := h.Handle(ctx, rr)
+			Expect(err).ToNot(HaveOccurred())
+
+			Expect(emitVerificationCompleted).To(Equal(0),
+				"verification_completed must not be emitted from an UNCOMMITTED in-memory outcome (AU-3)")
+			Expect(emitCompleted).To(Equal(0),
+				"lifecycle.completed must not be emitted from an UNCOMMITTED in-memory outcome (AU-3)")
+
+			// The committed CRD state is unchanged: still Verifying, no outcome.
+			fetched := &remediationv1.RemediationRequest{}
+			Expect(k8sClient.Get(ctx, types.NamespacedName{Name: rrName, Namespace: testNs}, fetched)).
+				To(Succeed())
+			Expect(fetched.Status.OverallPhase).To(Equal(remediationv1.PhaseVerifying),
+				"the committed CRD state is the ground truth the audit trail must match")
+			Expect(fetched.Status.EnsureCompletionStatus().Outcome).To(BeEmpty())
+		})
+	})
+
+	// ========================================
 	// emitFailureAudit wiring (ApplyTransition dispatch → transitionToFailed
 	// → audit_events.go emitFailureAudit — the production entry point)
 	// ========================================

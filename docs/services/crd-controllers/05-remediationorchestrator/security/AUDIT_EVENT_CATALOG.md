@@ -28,7 +28,7 @@ Authoritative reference for all structured audit events emitted by the `remediat
 
 | Variant | Outcome | Trigger |
 |---|---|---|
-| Normal success | `success` | RR reaches terminal `Completed` phase (any CRD-level outcome — carried separately in `crd_outcome`) |
+| Normal success | `success` | RR reaches terminal `Completed` phase (any CRD-level outcome — carried separately in `crd_outcome`). **Known exception (#1037-established, pending follow-up):** the inherited-completion variant records the event-level value `InheritedCompleted` while the CRD stores `Remediated` |
 | Failure | `failure` | RR reaches terminal `Failed` phase; includes standardized `error_details` (BR-AUDIT-005 Gap #7) and `crd_outcome` (opt, #2843: set when the CRD records one, e.g. `ManualReviewRequired` on approval manual-review failures; unset on pure failures) |
 | Timeout | `failure` | Global or per-phase timeout fires (hand-built inline, not via a `Build*` method); carries `crd_outcome` (opt, #2843) when the CRD records one |
 | Retention cleanup | `success` | Expired terminal RR about to be deleted per TTL (Issue #265); uses literal action string `"retention_cleanup"`, not `ActionCompleted` |
