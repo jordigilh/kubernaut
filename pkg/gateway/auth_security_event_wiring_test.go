@@ -294,14 +294,14 @@ var _ = Describe("Gateway auth security_event wiring [Issue #2664]", Ordered, fu
 		Expect(last.record().ActorID).To(Equal(testUser))
 	})
 
-	It("IT-AUTH-2664-055: the security-event correlation_id matches the request ID returned to the client", func() {
+	It("IT-AUTH-2664-055: the security-event request_id matches the request ID returned to the client", func() {
 		status, requestID := postWithRequestID("")
 		Expect(status).To(Equal(http.StatusUnauthorized))
 		Expect(requestID).NotTo(BeEmpty(), "Gateway must return X-Request-ID")
 
 		last := logs.securityEvents()
 		Expect(last).NotTo(BeEmpty())
-		Expect(last[len(last)-1].record().CorrelationID).To(Equal(requestID),
+		Expect(last[len(last)-1].record().RequestID).To(Equal(requestID),
 			"clients and access logs must be able to find security events by the request ID they were given")
 	})
 

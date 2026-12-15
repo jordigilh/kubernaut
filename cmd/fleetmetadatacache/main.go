@@ -528,8 +528,8 @@ func buildFMCServers(cfg *fmcconfig.ServiceConfig, deps *fmcDeps, logger logr.Lo
 	// authMiddleware via the "/" delegation below.
 	topMux := http.NewServeMux()
 	topMux.HandleFunc(fmc.ReadyzPath, fmc.ReadyzHandler(deps.Ready, deps.cacheReader))
-	// Issue #2664: initialize the request correlation ID before auth so
-	// security_event records carry a non-empty correlation_id even when the
+	// Issue #2664: initialize the request ID before auth so security_event
+	// records carry a non-empty request_id (Issue #2820) even when the
 	// caller sends no X-Request-ID (the shared auth middleware falls back to
 	// chi's context value).
 	topMux.Handle("/", chimiddleware.RequestID(authMiddleware.Handler(apiMux)))
