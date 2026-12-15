@@ -166,7 +166,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			concrete := store.(*audit.BufferedAuditStore)
 
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed()) // good
-			Expect(store.StoreAudit(ctx, poison)).To(Succeed())           // poison
+			Expect(store.StoreAudit(ctx, poison)).To(Succeed())            // poison
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed()) // good
 
 			Eventually(func() int { return inner.TotalEventsWritten() }, "10s").Should(Equal(2))
@@ -279,6 +279,34 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"Close discloses the FULL loss count, not just what retention still holds")
 		})
 
+		// UT-AU-2844-024 (round-4 review finding 1): Flush is a
+		// write-VERIFICATION contract (AC3: EM/WFE rely on nil == durably
+		// written). Events quarantined during the flush are accepted loss and
+		// MUST be disclosed as an error — never certified as verified
+		// (BR-AUDIT-005, FedRAMP AU-9).
+		It("UT-AU-2844-024: discloses quarantined events in the Flush result instead of reporting success", func() {
+			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			for i := 0; i < 3; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			flushErr := store.Flush(ctx)
+			Expect(flushErr).To(HaveOccurred(),
+				"AC3: a flush that quarantined events must not report a verified write")
+			Expect(flushErr.Error()).To(ContainSubstring("3 quarantined events"))
+			Expect(mockClient.TotalEventsWritten()).To(Equal(0))
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
+
+			closeErr := store.Close()
+			Expect(closeErr).To(HaveOccurred())
+			Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+		})
+
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.
@@ -388,7 +416,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 // containing an event with the poison correlation ID, mimicking DataStorage
 // schema validation (adversarial review finding 1).
 type rejectIfPoisonClient struct {
-	inner              *MockDataStorageClient
+	inner               *MockDataStorageClient
 	poisonCorrelationID string
 }
 
@@ -404,8 +432,8 @@ func (c *rejectIfPoisonClient) StoreBatch(ctx context.Context, events []*ogencli
 // errorCaptureLogger bundles an errorCaptureSink (defined in store_test.go)
 // with its logr.Logger and exposes substring matching over captured errors.
 type errorCaptureLogger struct {
-	sink  *errorCaptureSink
-	logr  logr.Logger
+	sink *errorCaptureSink
+	logr logr.Logger
 }
 
 func newErrorCaptureLogger() *errorCaptureLogger {

@@ -19,6 +19,10 @@ package audit
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -189,5 +193,25 @@ var _ = Describe("Admission bound vs webhook deadline (Issue #2844 watch-item, i
 		Expect(DefaultAdmissionWaitLimit).To(BeNumerically("<", AdmissionWebhookDeadline),
 			"admission backpressure must degrade before the apiserver's webhook timeout (%v) fires",
 			AdmissionWebhookDeadline)
+	})
+
+	// UT-AU-2844-025 (round-4 review finding 4): the pin in UT-AU-2844-016
+	// compares code constants, so a drift in the manifest's timeoutSeconds
+	// would silently break the 5s < deadline safety claim. Pin the manifest
+	// itself: every webhook configuration's timeoutSeconds must equal
+	// AdmissionWebhookDeadline.
+	It("UT-AU-2844-025: config/webhook/manifests.yaml timeoutSeconds equals AdmissionWebhookDeadline", func() {
+		data, err := os.ReadFile(filepath.Join("..", "..", "config", "webhook", "manifests.yaml"))
+		Expect(err).ToNot(HaveOccurred(), "the webhook manifest must exist in the repo")
+
+		re := regexp.MustCompile(`(?m)^\s*timeoutSeconds:\s*(\d+)\s*$`)
+		matches := re.FindAllStringSubmatch(string(data), -1)
+		Expect(matches).ToNot(BeEmpty(), "manifest must declare webhook timeouts")
+
+		want := strconv.Itoa(int(AdmissionWebhookDeadline / time.Second))
+		for _, m := range matches {
+			Expect(m[1]).To(Equal(want),
+				"a webhook timeout other than %s breaks the admission-bound safety pin (config.go)", want)
+		}
 	})
 })

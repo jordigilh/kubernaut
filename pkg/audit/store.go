@@ -20,12 +20,12 @@ import (
 // Related: ADR-038 (Asynchronous Buffered Audit Ingestion)
 //
 // All services MUST use this interface for audit event storage to ensure:
-// - Consistent behavior across all services
-// - Bounded-impact business logic (audit failures degrade observably, never silently)
-// - Efficient batching and retry logic
-// - Admission durability (issue #2844): an open store never silently drops an
-//   event — a full buffer blocks up to the configured admission bound before
-//   degrading to an observable rejection
+//   - Consistent behavior across all services
+//   - Bounded-impact business logic (audit failures degrade observably, never silently)
+//   - Efficient batching and retry logic
+//   - Admission durability (issue #2844): an open store never silently drops an
+//     event — a full buffer blocks up to the configured admission bound before
+//     degrading to an observable rejection
 //
 // Implementation: BufferedAuditStore (see NewBufferedStore)
 type AuditStore interface {
@@ -61,6 +61,11 @@ type AuditStore interface {
 	//   delivers the pending result or provably exits (writerDone), so a
 	//   served durable write is never reported as a failure; total wait is
 	//   bounded by Close()'s 30s shutdown timeout
+	//
+	// Write-verification contract (issue #2844 AC3): a nil return certifies
+	// every flushed event is durably written. Events quarantined during the
+	// flush (non-retryable 4xx rejection — accepted loss) are disclosed via
+	// the returned error, never reported as verified (FedRAMP AU-9).
 	//
 	// Use cases:
 	// - Integration tests: Ensure events are persisted before querying
@@ -104,14 +109,14 @@ type DataStorageClient interface {
 // BufferedAuditStore implements AuditStore with asynchronous buffered writes.
 //
 // This implementation:
-// - Buffers events in memory (bounded blocking admission, issue #2844 AC1)
-// - Batches events for efficient writes
-// - Retries failed writes with exponential backoff
-// - Flushes partial batches periodically
-// - Isolates non-retryable (4xx-rejected) events into a bounded forensic
-//   quarantine by bisection so one poison event cannot wedge the lane
-//   (issue #2844 AC2) nor destroy valid batch-mates
-// - Retains retryable-failed batches in memory and reports persistence errors to Flush/Close
+//   - Buffers events in memory (bounded blocking admission, issue #2844 AC1)
+//   - Batches events for efficient writes
+//   - Retries failed writes with exponential backoff
+//   - Flushes partial batches periodically
+//   - Isolates non-retryable (4xx-rejected) events into a bounded forensic
+//     quarantine by bisection so one poison event cannot wedge the lane
+//     (issue #2844 AC2) nor destroy valid batch-mates
+//   - Retains retryable-failed batches in memory and reports persistence errors to Flush/Close
 //
 // Authority: DD-AUDIT-002 (Audit Shared Library Design)
 // Related: ADR-032 ("No Audit Loss" - server-side DLQ in DataStorage handles persistence failures)
@@ -157,11 +162,11 @@ type BufferedAuditStore struct {
 	quarantine   []*ogenclient.AuditEventRequest
 
 	// Metrics (atomic counters for thread-safe access)
-	bufferedCount     int64
-	droppedCount      int64
-	writtenCount      int64
-	failedBatchCount  int64
-	quarantinedCount  int64
+	bufferedCount    int64
+	droppedCount     int64
+	writtenCount     int64
+	failedBatchCount int64
+	quarantinedCount int64
 }
 
 // quarantineCapacity bounds the in-memory forensic quarantine. On overflow
@@ -207,17 +212,17 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 	storeCtx, storeCancel := context.WithCancel(context.Background())
 
 	store := &BufferedAuditStore{
-		buffer:    make(chan *ogenclient.AuditEventRequest, config.BufferSize),
-		flushChan: make(chan chan error, 1), // Buffered to prevent deadlock
-		client:    client,
-		logger:    logger.WithName("audit-store"),
-		config:    config,
-		metrics:   MetricsLabels{Service: serviceName},
-		done:      make(chan struct{}),
-		closedCh:  make(chan struct{}),
+		buffer:     make(chan *ogenclient.AuditEventRequest, config.BufferSize),
+		flushChan:  make(chan chan error, 1), // Buffered to prevent deadlock
+		client:     client,
+		logger:     logger.WithName("audit-store"),
+		config:     config,
+		metrics:    MetricsLabels{Service: serviceName},
+		done:       make(chan struct{}),
+		closedCh:   make(chan struct{}),
 		writerDone: make(chan struct{}),
-		ctx:       storeCtx,
-		ctxCancel: storeCancel,
+		ctx:        storeCtx,
+		ctxCancel:  storeCancel,
 	}
 
 	// Start background worker
@@ -244,10 +249,10 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 // #2844 AC1) — never silently dropped while the store is open.
 //
 // Returns an error if:
-// - The event fails validation (missing required fields)
-// - The buffer stays full beyond the admission bound (event not accepted,
-//   dropped-events metric incremented; the service continues operating)
-// - The store is closed (event not accepted)
+//   - The event fails validation (missing required fields)
+//   - The buffer stays full beyond the admission bound (event not accepted,
+//     dropped-events metric incremented; the service continues operating)
+//   - The store is closed (event not accepted)
 func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.AuditEventRequest) error {
 	if event == nil {
 		return fmt.Errorf("audit event is nil")
@@ -312,8 +317,9 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 // A nil ctx (defensive) degrades to Background so the select has a valid
 // Done channel.
 //
-//nolint:contextcheck // nil-ctx hardening only: no new context is created
 // on the normal path; the caller's ctx is used for cancellation.
+//
+//nolint:contextcheck // nil-ctx hardening only: no new context is created
 func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.AuditEventRequest) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -774,6 +780,15 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		return
 	}
 
+	// Issue #2844 (adversarial review round 4, finding 1): an explicit Flush
+	// is a write-VERIFICATION contract (AC3: EM's RecordAssessmentCompleted,
+	// WFE's storeMandatoryAudit). If events from this flush were quarantined
+	// (non-retryable 4xx rejection — accepted loss), returning nil would
+	// certify an unpersisted event as verified. Disclose the quarantine delta
+	// as an error; the write of the surviving events still succeeded, so this
+	// is a disclosure, not a retry signal (BR-AUDIT-005, FedRAMP AU-9).
+	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
+
 	written, err := s.writeBatchWithRetry(state.batch)
 	if written > 0 {
 		state.batch = state.batch[written:]
@@ -782,10 +797,17 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		state.lastFlushTime = time.Now()
 	}
 	if err == nil {
-		s.logger.V(2).Info("✅ Explicit flush completed",
-			"flushed_count", written,
-			"drained_from_buffer", drainedCount,
-			"buffer_size_after", len(s.buffer))
+		if delta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore; delta > 0 {
+			err = fmt.Errorf("flush completed with %d quarantined events (non-retryable DataStorage rejection; accepted loss, issue #2844)", delta)
+			s.logger.Error(nil, "Explicit flush completed with quarantined events",
+				"quarantined_during_flush", delta,
+				"flushed_count", written)
+		} else {
+			s.logger.V(2).Info("✅ Explicit flush completed",
+				"flushed_count", written,
+				"drained_from_buffer", drainedCount,
+				"buffer_size_after", len(s.buffer))
+		}
 	}
 	done <- err
 }

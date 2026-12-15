@@ -100,9 +100,9 @@ func newCompletedEA() *eav1.EffectivenessAssessment {
 
 var _ = Describe("Manager RecordAssessmentCompleted write-verification (Issue #2844, BR-AUDIT-005)", func() {
 	var (
-		ctx  context.Context
+		ctx   context.Context
 		store *flushRecordingStore
-		mgr  *emaudit.Manager
+		mgr   *emaudit.Manager
 	)
 
 	BeforeEach(func() {

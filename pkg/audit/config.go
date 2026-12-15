@@ -49,7 +49,9 @@ type Config struct {
 	// Recommendation: Handles transient failures (network blips, DB restarts)
 	//
 	// Retries use exponential backoff: 1s, 4s, 9s (attempt^2 seconds).
-	// After MaxRetries, the batch is dropped and logged.
+	// After MaxRetries, the batch is retained in memory and the failure is
+	// reported via failed_batch_count and the Close() error (issue #2844:
+	// retained, never silently dropped).
 	MaxRetries int
 
 	// AdmissionWaitLimit bounds how long a buffer-full StoreAudit call
@@ -208,7 +210,7 @@ func RecommendedConfig(serviceName string) Config {
 		// Aligned with platform pattern per DD-AUDIT-002 (was previously using direct DSAuditStore)
 		return Config{
 			BufferSize:    20000, // DD-AUDIT-004: LOW tier
-			BatchSize:     50,   // Smaller batches — KA emits fewer, larger events (response payloads)
+			BatchSize:     50,    // Smaller batches — KA emits fewer, larger events (response payloads)
 			FlushInterval: 500 * time.Millisecond,
 			MaxRetries:    3,
 		}
