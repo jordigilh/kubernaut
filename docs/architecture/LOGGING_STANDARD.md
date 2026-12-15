@@ -1,12 +1,18 @@
 # Logging Standard - Kubernaut Services
 
-**Version**: v2.0
-**Last Updated**: April 26, 2026
+**Version**: v2.1
+**Last Updated**: December 15, 2026
 **Status**: APPROVED & STANDARDIZED
 **Scope**: All 10 Services
 **Standard**: `go.uber.org/zap` via `pkg/log` (logr.Logger interface)
 **Log Level Source**: Config file only (no CLI flags) -- Issue #875
 **Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher`
+
+---
+
+## v2.1 Changes (Issue #2820, DD-METRICS-002 v1.7)
+
+pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent, and the `security_event` logger) write one flat JSONL line schema: `timestamp` (UTC RFC 3339, fixed 9 fractional digits), `level` (lowercase), `service` (the binary's `cmd/` directory name, `Options.ServiceName`), `message` and `schema_version` (`"1"`), plus `logger` for the `WithName` chain. The old `ts`/`msg` keys are gone from these loggers. One shared line changes for every service: the audit store's "Audit store initialized" line names its source `audit_service` instead of `service`, so on the services that still use the old keys it has `ts`/`msg` and no `service` until their #2820 PR. KA renames reserved keys the MCP go-sdk passes on its own records with an `mcp_` prefix (e.g. `level` → `mcp_log_level`). The one time encoder also formats `time.Time` field values (zap applies the encoder config's time encoder to fields too), so a time field that used to be written in the value's own zone with millisecond precision (`2026-12-10T14:30:00.000+0530`) is now UTC with 9 fractional digits (`2026-12-10T09:00:00.000005000Z`). The controller-runtime services, the audit-store loggers, FleetMetadataCache and apifrontend move to the same schema in later #2820 PRs. See [Line Schema](#line-schema-dd-metrics-002) and [DD-METRICS-002](decisions/DD-METRICS-002-jsonl-sql-log-search.md).
 
 ---
 
@@ -48,14 +54,16 @@ All services embed `internal/config.LoggingConfig` in their config struct:
 
 ```go
 type LoggingConfig struct {
-    Level string `yaml:"level"` // DEBUG, INFO, WARN, ERROR
+    Level  string `yaml:"level"`            // DEBUG, INFO, WARN, ERROR
+    Format string `yaml:"format,omitempty"` // json, console
 }
 ```
 
 Key methods:
 - `ZapLevel()` -- converts to `zapcore.Level`
 - `NewAtomicLevel()` -- creates a `zap.AtomicLevel` for runtime mutation
-- `Validate()` -- rejects unrecognised level strings
+- `Validate()` -- rejects unrecognised level and format strings
+- `IsConsoleFormat()` -- true for `format: console`. Only Kubernaut Agent reads it (`Options.Development`); console output is human-facing and exempt from the line schema, collection requires `format: json`
 ### Hot-Reload Helper: `ParseAndSetLevel()`
 
 ```go
@@ -345,14 +353,29 @@ logger.Info(fmt.Sprintf("User %s logged in", username))
 
 ## 📦 **Common Field Names** (Standardized)
 
+### Line Schema (DD-METRICS-002)
+
+Written by the logger on every line. These keys are reserved: a call site must not pass them as its own key/value pair, since zap doesn't deduplicate keys and DuckDB's `read_json` rejects a whole file on one object with a repeated key.
+
+| Field Name | Type | Description | Example |
+|------------|------|-------------|---------|
+| `timestamp` | string | UTC RFC 3339, fixed 9 fractional digits | `2026-12-10T09:00:00.120000000Z` |
+| `level` | string | lowercase level | `info` |
+| `service` | string | the binary's `cmd/` directory name, from `Options.ServiceName` (`pkg/log` `Service*` constants) | `gateway` |
+| `message` | string | log message | `Signal processed` |
+| `schema_version` | string | line schema version | `"1"` |
+| `logger` | string | `WithName` chain (present on named loggers) | `gateway.server` |
+
+Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already writes it), or a key a logger already carries (e.g. `correlation_id` on a logger that has it).
+
 ### **Standard Fields**
 
 | Field Name | Type | Description | Example |
 |------------|------|-------------|---------|
 | `correlation_id` | string | Request tracing ID | `req-20251006-abc123` |
+| `request_id` | string | per-HTTP-request id of the logging service (Gateway UUID, apifrontend `X-Request-ID` or UUID, chi `RequestID` in DataStorage, Kubernaut Agent, FleetMetadataCache); `security_event` records carry their request id here | `5b0c3f7e-...` |
 | `user_id` | string | User identifier | `user-12345` |
 | `namespace` | string | Kubernetes namespace | `production` |
-| `service` | string | Service name | `gateway` |
 | `component` | string | Component name | `signal-processor` |
 | `operation` | string | Operation name | `process_signal` |
 | `duration` | duration | Operation duration | `45ms` |
@@ -365,7 +388,6 @@ logger.Info(fmt.Sprintf("User %s logged in", username))
 ```go
 logger.Info("Signal processed",
     zap.String("correlation_id", correlationID),
-    zap.String("service", "gateway"),
     zap.String("component", "signal-processor"),
     zap.String("operation", "process_signal"),
     zap.String("namespace", namespace),
@@ -447,5 +469,5 @@ logger.Info("Signal processed",
 
 **Document Status**: Complete & Approved
 **Standard**: `go.uber.org/zap` via config file
-**Last Updated**: April 26, 2026
-**Version**: 2.0
+**Last Updated**: December 15, 2026
+**Version**: 2.1
