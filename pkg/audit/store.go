@@ -609,9 +609,11 @@ func drainBudgetRemaining(entry time.Time) time.Duration {
 
 // Close flushes remaining events and stops the background worker.
 //
-// This method blocks until all buffered events are written or the max
-// timeout (30s) is reached. Call this during graceful shutdown to ensure no
-// events are lost. Safe to call multiple times (idempotent).
+// This method blocks until all buffered events are written or the 30s
+// budget from Close() entry is exhausted — the seal (shutdown signal +
+// buffer close) and the writer drain share one absolute window
+// (CodeRabbit #2851, 4923531892). Call this during graceful shutdown to
+// ensure no events are lost. Safe to call multiple times (idempotent).
 //
 // Close returns an error disclosing any admission rejections (dropped),
 // unacknowledged retained batches (failed), or quarantined events

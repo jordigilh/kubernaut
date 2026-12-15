@@ -429,22 +429,34 @@ var _ = Describe("StoreAuditVerified internal seams (Issue #2844, CodeRabbit #28
 // wait is bounded absolutely, not from the seal.
 var _ = Describe("drainBudgetRemaining (Issue #2844, CodeRabbit #2851 4923531892)", func() {
 	It("UT-AU-2844-038: returns the full budget when Close just entered", func() {
-		Expect(drainBudgetRemaining(time.Now())).To(BeNumerically("<=", closeDrainBudget))
-		Expect(drainBudgetRemaining(time.Now())).To(BeNumerically(">", 29*time.Second))
+		// Single entry per assertion (review finding 2): the two bounds
+		// tolerate ~1s of scheduler stall without sharing a time.Now().
+		remaining := drainBudgetRemaining(time.Now())
+		Expect(remaining).To(BeNumerically("<=", closeDrainBudget))
+		Expect(closeDrainBudget - remaining).To(BeNumerically("<", time.Second))
 	})
 
 	It("UT-AU-2844-038: subtracts pre-seal time from the drain window", func() {
 		// Close spent 5s sealing (slow admission abort path): only 25s of
 		// drain budget remain — the total stays ≤30s from entry.
-		Expect(drainBudgetRemaining(time.Now().Add(-5*time.Second))).
-			To(BeNumerically("<=", 25*time.Second))
-		Expect(drainBudgetRemaining(time.Now().Add(-5*time.Second))).
-			To(BeNumerically(">", 24*time.Second))
+		remaining := drainBudgetRemaining(time.Now().Add(-5 * time.Second))
+		Expect(remaining).To(BeNumerically("<=", 25*time.Second))
+		Expect(25*time.Second - remaining).To(BeNumerically("<", time.Second))
 	})
 
 	It("UT-AU-2844-038: floors at zero when the budget is exhausted pre-drain", func() {
 		// Sealing alone outlived the budget: the drain must time out
 		// immediately, never extend past the absolute deadline.
-		Expect(drainBudgetRemaining(time.Now().Add(-31*time.Second))).To(Equal(time.Duration(0)))
+		Expect(drainBudgetRemaining(time.Now().Add(-31 * time.Second))).To(Equal(time.Duration(0)))
 	})
 })
+
+// NOTE (implementation review finding 1, deferred): UT-038 pins the
+// drainBudgetRemaining helper — Close's call site (store.go) is not
+// independently covered; reverting the drain select to a literal
+// time.After(30 * time.Second) would NOT fail this suite. A real-time
+// 30s Close integration test is impractical in CI; the helper is the
+// accepted regression seam. If a second bufferMu.RLock holder ever
+// appears that does not honor shutdownCh, the absolute deadline's
+// seal-side bound silently breaks — the single-RLock-holder invariant
+// is load-bearing and must be preserved.
