@@ -832,7 +832,10 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		if quarantineDelta > 0 {
 			err = fmt.Errorf("flush completed with %d %w (non-retryable DataStorage rejection; accepted loss, issue #2844)",
 				quarantineDelta, ErrQuarantinedDuringFlush)
-			s.logger.Error(nil, "⚠️ Explicit flush completed with quarantined events; surviving writes are durable",
+			// V(1) disclosure, not an Error: reportFlushResult re-logs the
+			// delivered result with the final classification (accepted-loss
+			// disclosures are Info there per the round-5 adjudication).
+			s.logger.V(1).Info("⚠️ Explicit flush completed with quarantined events; surviving writes are durable",
 				"quarantined_during_flush", quarantineDelta,
 				"durably_flushed_count", written-int(quarantineDelta),
 				"consumed_count", written)

@@ -36,15 +36,19 @@ import (
 // after a successful flush, and classifies flush failures precisely:
 //
 //   - admission rejection is returned as-is (the event was never accepted);
-//   - a flush error that ALSO wraps a retryable write failure
-//     (retainedWriteFailureError, the mixed outcome) is returned as a
-//     verification failure — this event may be retained unwritten, retry is
-//     meaningful;
+//   - a mixed-outcome flush error (retainedWriteFailureError: a retryable
+//     write failure AND a quarantine disclosure) is classified by THIS
+//     event's fate: quarantined → ErrQuarantinedDuringFlush (accepted loss);
+//     otherwise → an error wrapping ONLY the write-failure cause (sentinel
+//     stripped), so callers retry a recoverable event instead of
+//     escalating it to terminal accepted-loss (round-7 BLOCKER fix);
 //   - a pure ErrQuarantinedDuringFlush disclosure fails the verification
 //     ONLY when THIS event is among the quarantined (accepted loss,
 //     re-emission is futile); a disclosure about OTHER events never fails
 //     this event's verification — one poison event cannot wedge every
-//     caller's condition (round-6 finding 2);
+//     caller's condition (round-6 finding 2). A sentinel-wrapped error from
+//     a store that is not *BufferedAuditStore fails closed (no membership
+//     check possible, no blind certification);
 //   - a flush that reports success but THIS event sits in the quarantine
 //     (quarantined by an earlier concurrent flush) fails with an
 //     ErrQuarantinedDuringFlush error;
@@ -66,24 +70,8 @@ func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient
 	if err := store.StoreAudit(ctx, event); err != nil {
 		return err
 	}
-	err := store.Flush(ctx)
-	if err != nil {
-		var retained *retainedWriteFailureError
-		if errors.As(err, &retained) {
-			// Mixed outcome: this flush also had a retryable write failure,
-			// so this event may be retained unwritten — not verified.
-			return fmt.Errorf("verify audit write: %w", err)
-		}
-		if errors.Is(err, ErrQuarantinedDuringFlush) {
-			if buffered, ok := store.(*BufferedAuditStore); ok && buffered.isQuarantined(event) {
-				return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
-					ErrQuarantinedDuringFlush)
-			}
-			// Only OTHER events were quarantined; everything else in that
-			// flush — including this event — is durably written: verified.
-			return nil
-		}
-		return err
+	if err := store.Flush(ctx); err != nil {
+		return classifyFlushError(store, event, err)
 	}
 	if buffered, ok := store.(*BufferedAuditStore); ok {
 		if buffered.isQuarantined(event) {
@@ -93,6 +81,44 @@ func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient
 		}
 	}
 	return nil
+}
+
+// classifyFlushError turns a failed verification flush into this event's
+// verification verdict (issue #2844 round-6/round-7 classification):
+//
+//   - mixed outcome (retainedWriteFailureError): THIS event quarantined →
+//     accepted-loss sentinel error; otherwise → the write-failure cause
+//     with the sentinel STRIPPED, so callers retry a recoverable event
+//     instead of escalating it to terminal accepted-loss (round-7 BLOCKER);
+//   - pure sentinel disclosure: THIS event quarantined → sentinel error;
+//     otherwise → nil (foreign losses never fail this event's
+//     verification, round-6 finding 2). A sentinel from a store that is not
+//     *BufferedAuditStore fails closed — no membership check, no blind
+//     certification (round-7 finding 3);
+//   - any other flush failure is returned as-is (retryable/ctx).
+func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, err error) error {
+	var retained *retainedWriteFailureError
+	if errors.As(err, &retained) {
+		if buffered, ok := store.(*BufferedAuditStore); ok && buffered.isQuarantined(event) {
+			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
+				ErrQuarantinedDuringFlush)
+		}
+		return fmt.Errorf("verify audit write: %w", retained.cause)
+	}
+	if errors.Is(err, ErrQuarantinedDuringFlush) {
+		buffered, ok := store.(*BufferedAuditStore)
+		if !ok {
+			return fmt.Errorf("verify audit write: %w", err)
+		}
+		if buffered.isQuarantined(event) {
+			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
+				ErrQuarantinedDuringFlush)
+		}
+		// Only OTHER events were quarantined; everything else in that flush
+		// — including this event — is durably written: verified.
+		return nil
+	}
+	return err
 }
 
 // isQuarantined reports whether the exact event instance (pointer identity,

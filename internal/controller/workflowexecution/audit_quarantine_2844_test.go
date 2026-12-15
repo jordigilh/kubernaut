@@ -62,6 +62,33 @@ func (c *rejectingDSClient2844) StoreBatch(_ context.Context, _ []*ogenclient.Au
 	return pkgaudit.NewHTTPError(400, "schema violation: terminal event rejected")
 }
 
+// mixedOutcomeDSClient2844 simulates the round-7 BLOCKER shape: during the
+// outage it 400-rejects any batch containing a poison correlation ID
+// (foreign quarantine) and 503-rejects everything else (retryable failure)
+// — the SAME flush produces both a quarantine and a retained-batch failure.
+// After recovery (outage=false) writes succeed and are counted.
+type mixedOutcomeDSClient2844 struct {
+	mu                sync.Mutex
+	poisonCorrelation string
+	outage            bool
+	written           int
+}
+
+func (c *mixedOutcomeDSClient2844) StoreBatch(_ context.Context, events []*ogenclient.AuditEventRequest) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.outage {
+		c.written += len(events)
+		return nil
+	}
+	for _, e := range events {
+		if e != nil && e.CorrelationID == c.poisonCorrelation {
+			return pkgaudit.NewHTTPError(400, "schema violation: poison event")
+		}
+	}
+	return pkgaudit.NewHTTPError(503, "datastorage outage")
+}
+
 var _ = Describe("Phase-transition audit quarantine terminal alarm (Issue #2844, BR-AUDIT-005)", func() {
 	var ctx context.Context
 
@@ -170,5 +197,102 @@ var _ = Describe("Phase-transition audit quarantine terminal alarm (Issue #2844,
 
 		Expect(dsClient.batches).To(Equal(attemptsBefore),
 			"no re-emission happens for a terminally quarantined event")
+	})
+
+	// UT-WFE-2844-032 (round-7 review BLOCKER): a mixed-outcome flush — a
+	// FOREIGN poison event quarantined AND a retryable 503 failure in the
+	// same flush — must stay RECOVERABLE: the condition keeps the retryable
+	// ReasonTransitionAuditFailed shape and the retry succeeds after
+	// recovery. The sentinel leaking through the mixed error must never let
+	// the WFE lane classify a recoverable event as terminal accepted loss.
+	It("UT-WFE-2844-032: mixed foreign-quarantine + outage stays recoverable, never terminal accepted-loss", func() {
+		client := &mixedOutcomeDSClient2844{poisonCorrelation: "wfe-mixed-poison", outage: true}
+		store, err := pkgaudit.NewBufferedStore(client, pkgaudit.Config{
+			BufferSize:    100,
+			BatchSize:     100,
+			FlushInterval: 10 * time.Second, // no tick interference
+			MaxRetries:    1,
+		}, "workflowexecution-controller", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+
+		// Seed a foreign poison event into the lane BEFORE the transition.
+		poison := pkgaudit.NewAuditEventRequest()
+		pkgaudit.SetEventType(poison, "gateway.crd.created")
+		pkgaudit.SetEventCategory(poison, "gateway")
+		pkgaudit.SetEventAction(poison, "created")
+		pkgaudit.SetEventOutcome(poison, pkgaudit.OutcomeSuccess)
+		pkgaudit.SetActor(poison, "service", "test")
+		pkgaudit.SetResource(poison, "Poison", "poison-1")
+		pkgaudit.SetCorrelationID(poison, client.poisonCorrelation)
+		payload := ogenclient.GatewayAuditPayload{
+			EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
+			SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert,
+			SignalName:  "mixed-poison",
+			Namespace:   "default",
+			Fingerprint: "mixed-poison",
+		}
+		pkgaudit.SetEventData(poison, ogenclient.NewAuditEventRequestEventDataGatewayCrdCreatedAuditEventRequestEventData(payload))
+		Expect(store.StoreAudit(ctx, poison)).To(Succeed())
+
+		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "wfe-mixed-2844",
+				Namespace: "default",
+				UID:       types.UID("mixed-uid-2844"),
+			},
+			Spec: workflowexecutionv1alpha1.WorkflowExecutionSpec{
+				RemediationRequestRef: corev1.ObjectReference{
+					Name: "rr-mixed-2844",
+					UID:  "rr-uid-mixed",
+				},
+				TargetResource: "default/apps/v1/Deployment/test-app",
+				ClusterID:      "cluster-2844",
+			},
+			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
+				Phase: workflowexecutionv1alpha1.PhaseRunning,
+			},
+		}
+		scheme := runtime.NewScheme()
+		Expect(workflowexecutionv1alpha1.AddToScheme(scheme)).To(Succeed())
+		reconciler := &WorkflowExecutionReconciler{
+			Client:       fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(wfe).Build(),
+			AuditManager: weaudit.NewManager(store, logr.Discard()),
+			Recorder:     record.NewFakeRecorder(8),
+		}
+		Expect(reconciler.Client.Create(ctx, wfe)).To(Succeed())
+
+		// Commit the Cancelling transition through the real lane: the
+		// verification flush hits the mixed outcome (poison quarantined +
+		// transition event retained by the 503). The transition commit is
+		// durable; the audit retry stays pending and RECOVERABLE.
+		fetched := wfe.DeepCopy()
+		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, fetched)).To(Succeed())
+		before := fetched.DeepCopy().Status
+		fetched.Status.Phase = workflowexecutionv1alpha1.PhaseCancelling
+		commitErr := reconciler.updateCancellationStatus(ctx, fetched, before)
+		Expect(commitErr).To(HaveOccurred(),
+			"the retryable half of the mixed outcome must surface as a retryable failure")
+
+		updated := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, updated)).To(Succeed())
+		Expect(updated.Status.Phase).To(Equal(workflowexecutionv1alpha1.PhaseCancelling),
+			"the phase commit itself is durable (A1)")
+		cond := weconditions.GetCondition(updated, weconditions.ConditionTransitionAuditRecorded)
+		Expect(cond).ToNot(BeNil())
+		Expect(cond.Reason).To(Equal(weconditions.ReasonTransitionAuditFailed),
+			"the RECOVERABLE shape — never the terminal ReasonTransitionAuditQuarantined for a recoverable event")
+
+		// Recovery: the outage clears; the hoisted retry re-emits and flips
+		// the condition True — zero permanent loss of the mandatory event.
+		client.outage = false
+		Expect(reconciler.retryUnrecordedTransitionAudit(ctx, updated, logr.Discard())).To(Succeed())
+
+		reloaded := &workflowexecutionv1alpha1.WorkflowExecution{}
+		Expect(reconciler.Client.Get(ctx, types.NamespacedName{Name: wfe.Name, Namespace: wfe.Namespace}, reloaded)).To(Succeed())
+		finalCond := weconditions.GetCondition(reloaded, weconditions.ConditionTransitionAuditRecorded)
+		Expect(finalCond.Status).To(Equal(metav1.ConditionTrue),
+			"after recovery the mandatory event is durably written and the condition flips True")
+		Expect(client.written).To(BeNumerically(">=", 1),
+			"the transition event was durably written after recovery")
 	})
 })
