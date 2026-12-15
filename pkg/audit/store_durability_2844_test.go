@@ -384,7 +384,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(store.Close()).To(HaveOccurred(), "Close still discloses the quarantined loss")
 		})
 
-		// UT-AU-2844-027 (round-6 review findings 1 & 2): StoreAuditVerified
+		// UT-AU-2844-031 (round-6 review findings 1 & 2): StoreAuditVerified
 	// verifies THIS event, not just the lane. Three contracts: (a) an event
 	// quarantined by a concurrent flush (tick or foreign) between Store and
 	// Flush must fail the verification even though the flush itself returned
@@ -399,7 +399,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			MaxRetries:    1,
 		}
 
-		It("UT-AU-2844-027a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
+		It("UT-AU-2844-031a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
 			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
 			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
@@ -423,7 +423,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			_ = store.Close()
 		})
 
-		It("UT-AU-2844-027b: verifies when only OTHER events were quarantined in the same flush", func() {
+		It("UT-AU-2844-031b: verifies when only OTHER events were quarantined in the same flush", func() {
 			poison := createTestEvent()
 			poison.CorrelationID = "verified-poison"
 			client := &rejectIfPoisonClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
@@ -445,7 +445,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			_ = store.Close()
 		})
 
-		It("UT-AU-2844-027c: verifies a clean write", func() {
+		It("UT-AU-2844-031c: verifies a clean write", func() {
 			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -454,12 +454,12 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			_ = store.Close()
 		})
 
-		// UT-AU-2844-028 (round-9 finding 1): a sentinel-wrapped flush error
+		// UT-AU-2844-032 (round-9 finding 1): a sentinel-wrapped flush error
 		// from a store that is NOT *BufferedAuditStore must fail CLOSED — no
 		// quarantine membership check is possible, so never certify blindly.
 		// This pins both fail-closed branches of classifyFlushError against a
 		// future regression that inverts the guard to fail-open.
-		It("UT-AU-2844-028: fails closed for sentinel-wrapped flush errors from a non-buffered store", func() {
+		It("UT-AU-2844-032: fails closed for sentinel-wrapped flush errors from a non-buffered store", func() {
 			foreign := &sentinelFlushingFakeStore{}
 			err := audit.StoreAuditVerified(ctx, foreign, createTestEvent())
 			Expect(err).To(HaveOccurred(),
@@ -591,7 +591,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 // sentinelFlushingFakeStore is a minimal AuditStore double whose Flush always
 // returns a sentinel-wrapped error — standing in for a wrapping/decorating
 // store implementation that surfaces the sentinel without exposing a
-// membership-checkable quarantine (UT-AU-2844-028, round-9 finding 1).
+// membership-checkable quarantine (UT-AU-2844-032, round-9 finding 1).
 type sentinelFlushingFakeStore struct{}
 
 func (s *sentinelFlushingFakeStore) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
