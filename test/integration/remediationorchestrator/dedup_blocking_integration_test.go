@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
 
 // waitForProcessing waits until the RR reaches Processing via apiReader.
@@ -146,6 +147,26 @@ var _ = Describe("Issue #614: DuplicateInProgress Outcome Inheritance Integratio
 			"Behavior: outcome must be Remediated (lineage tracked via DuplicateOf + K8s events)")
 		Expect(dupRR.Status.CompletedAt).NotTo(BeNil(),
 			"Behavior: CompletedAt must be set for terminal transition")
+
+		// #2849 (BR-AUDIT-005, #2833 AC-3, SOC2 CC7.2, FedRAMP AU-3): the
+		// inherited-completion audit event must carry crd_outcome verbatim from
+		// the CRD — "Remediated", a valid CRD enum value — never the event-level
+		// "InheritedCompleted" transition name. Wiring proof: reconciler →
+		// transitionToInheritedCompleted → emitCompletionAudit → DS audit store.
+		By("Querying the DS audit store for the duplicate's lifecycle.completed event")
+		clientAPI := dsClients.OpenAPIClient
+		eventType := string(ogenclient.RemediationOrchestratorAuditPayloadEventTypeOrchestratorLifecycleCompleted)
+		Eventually(func() []ogenclient.AuditEvent {
+			return queryAuditEventsOpenAPI(clientAPI, dupName, eventType)
+		}, "10s", "500ms").Should(HaveLen(1),
+			"inherited-completion lifecycle.completed event should be emitted, buffered, and queryable by correlation_id")
+
+		events := queryAuditEventsOpenAPI(clientAPI, dupName, eventType)
+		payload := events[0].EventData.RemediationOrchestratorAuditPayload
+		Expect(payload.CrdOutcome.IsSet()).To(BeTrue(),
+			"crd_outcome must be set on the inherited-completion event (StartTime initialized on first reconcile)")
+		Expect(payload.CrdOutcome.Value).To(Equal("Remediated"),
+			"crd_outcome must carry the CRD-committed value verbatim, not the 'InheritedCompleted' transition name (#2849 AC-2/AC-3)")
 	})
 
 	It("IT-RO-614-002: Blocked/DuplicateInProgress RR inherits Failed from original RR with FailurePhaseDeduplicated", func() {

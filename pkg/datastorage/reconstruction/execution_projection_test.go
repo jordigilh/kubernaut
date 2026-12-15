@@ -422,7 +422,11 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			// never the event-level "InheritedCompleted" transition name. The
 			// inherited-vs-direct distinction lives in the dedup-lineage
 			// evidence (DuplicateOf/DeduplicatedByWE, K8s event reason), not in
-			// crd_outcome.
+			// crd_outcome. The reconstruction layer is lineage-blind — no
+			// lifecycle event field encodes dedup lineage — so the fixture
+			// intentionally carries only the producer's post-#2849 payload
+			// shape; what this test pins is that a completion event on the
+			// inherited path reconstructs a valid CRD enum value.
 			roEvent("orchestrator.lifecycle.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
 				p.Outcome = ogenclient.NewOptRemediationOrchestratorAuditPayloadOutcome(
 					ogenclient.RemediationOrchestratorAuditPayloadOutcomeSuccess)
