@@ -18,6 +18,7 @@ package audit_test
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -69,7 +70,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// space frees (admission durability — the event is never
 			// silently dropped while the store is open and the caller is
 			// willing to wait).
-			It("blocks until space frees, then accepts the event (no loss)", func() {
+			It("UT-AU-2844-001: blocks until space frees, then accepts the event (no loss)", func() {
 				// Occupy the background writer with a slow batch-full flush
 				// so the buffer channel actually fills (the writer otherwise
 				// drains the channel into its batch immediately).
@@ -99,7 +100,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// UT-AU-2844-002a: blocking is bounded — after the admission
 			// wait limit the caller gets an observable error, never an
 			// unbounded park (deadlock-hazard bound, #2844 amendment 1).
-			It("returns an observable error once the admission wait limit is exceeded", func() {
+			It("UT-AU-2844-002a: returns an observable error once the admission wait limit is exceeded", func() {
 				mockClient.SetWriteDelay(2 * time.Second)
 				defer mockClient.SetWriteDelay(0)
 
@@ -120,7 +121,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			})
 
 			// UT-AU-2844-002b: blocking honors caller context cancellation.
-			It("honors caller context cancellation while blocked", func() {
+			It("UT-AU-2844-002b: honors caller context cancellation while blocked", func() {
 				mockClient.SetWriteDelay(2 * time.Second)
 				defer mockClient.SetWriteDelay(0)
 
@@ -153,7 +154,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// validation. Used to prove bisection isolates the poison event
 		// without destroying valid batch-mates (adversarial review finding 1).
 		// UT-AU-2844-015.
-		It("isolates a poison event by bisection and writes its valid batch-mates", func() {
+		It("UT-AU-2844-015: isolates a poison event by bisection and writes its valid batch-mates", func() {
 			inner := NewMockDataStorageClient()
 			poison := createTestEvent()
 			poison.CorrelationID = "poison-corr"
@@ -178,7 +179,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// UT-AU-2844-003: a non-retryable (4xx) chunk is evicted/quarantined
 		// and the lane continues processing subsequent events — one
 		// malformed event must not permanently wedge the lane.
-		It("quarantines a non-retryable batch and continues processing later events", func() {
+		It("UT-AU-2844-003: quarantines a non-retryable batch and continues processing later events", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { _ = store.Close() }()
@@ -202,7 +203,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 		// UT-AU-2844-004: quarantined events are observable — retained for
 		// forensic inspection with correlation IDs (SOC2 CC7.2, FedRAMP AU-3).
-		It("exposes quarantined events and logs the quarantine", func() {
+		It("UT-AU-2844-004: exposes quarantined events and logs the quarantine", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { _ = store.Close() }()
@@ -229,7 +230,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// UT-AU-2844-017 (issuecomment-7714722748 item 1): quarantine is an
 		// explicit accepted-loss, so Close() must disclose it to the caller —
 		// observable, never silent (ADR-032 GAP-12, FedRAMP AU-9).
-		It("discloses quarantined events in the Close error", func() {
+		It("UT-AU-2844-017: discloses quarantined events in the Close error", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 
@@ -298,7 +299,11 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			flushErr := store.Flush(ctx)
 			Expect(flushErr).To(HaveOccurred(),
 				"AC3: a flush that quarantined events must not report a verified write")
-			Expect(flushErr.Error()).To(ContainSubstring("3 quarantined events"))
+			Expect(flushErr.Error()).To(ContainSubstring("3 events quarantined during flush"))
+			Expect(errors.Is(flushErr, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+				"the disclosure must be programmatically distinguishable from a retryable write failure")
+			Expect(flushErr.Error()).ToNot(ContainSubstring("flush failed"),
+				"the surviving writes are durable; the disclosure must not be mislabeled as a write failure")
 			Expect(mockClient.TotalEventsWritten()).To(Equal(0))
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(3)))
 
@@ -310,7 +315,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.
-		It("retains the batch on retryable failure and writes it after recovery", func() {
+		It("UT-AU-2844-005: retains the batch on retryable failure and writes it after recovery", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { _ = store.Close() }()
@@ -335,7 +340,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// (store.go handleExplicitFlush) guarantees the just-enqueued event
 		// is written before Flush returns. Guards the drain against
 		// regressions from the #2844 changes (#2844 correction note).
-		It("proves a sequentially stored event is durably written by Flush", func() {
+		It("UT-AU-2844-006 (AC4 pin): proves a sequentially stored event is durably written by Flush", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { _ = store.Close() }()
@@ -353,7 +358,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// written — bisection isolates the conflicting events into
 		// quarantine and Close discloses the accepted loss (FedRAMP AU-9:
 		// no silent, counter-certified loss).
-		It("quarantines a 409 id-key conflict via bisection and discloses it at Close", func() {
+		It("UT-AU-2844-022: quarantines a 409 id-key conflict via bisection and discloses it at Close", func() {
 			mockClient.SetCustomError(audit.NewHTTPError(409, "audit event id conflict: already bound to a different logical event"))
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
@@ -386,7 +391,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// UT-AU-2844-008: a Flush pending while Close() proceeds must return
 		// promptly (bounded), not park forever on a result the exiting
 		// writer will never send.
-		It("returns promptly when the store closes during a pending flush", func() {
+		It("UT-AU-2844-008: returns promptly when the store closes during a pending flush", func() {
 			mockClient.SetWriteDelay(200 * time.Millisecond)
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())

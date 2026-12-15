@@ -104,7 +104,7 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 		server.Close()
 	})
 
-	It("retains and eventually writes every event across the outage with zero permanent loss", func() {
+	It("IT-AU-2844-014: retains and eventually writes every event across the outage with zero permanent loss", func() {
 		client, err := audit.NewOpenAPIClientAdapterWithTransport(server.URL, 5*time.Second, http.DefaultTransport)
 		Expect(err).ToNot(HaveOccurred())
 

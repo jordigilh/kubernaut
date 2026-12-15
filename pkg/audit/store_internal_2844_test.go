@@ -53,7 +53,7 @@ func (nilDSClient) StoreBatch(_ context.Context, _ []*ogenclient.AuditEventReque
 var _ = Describe("drainBuffer vs closed buffer (Issue #2844)", func() {
 	// UT-AU-2844-009: draining a closed buffer channel must terminate
 	// immediately without appending nil events, instead of hot-spinning.
-	It("stops draining once the buffer channel is closed", func() {
+	It("UT-AU-2844-009: stops draining once the buffer channel is closed", func() {
 		iface, err := NewBufferedStore(nilDSClient{}, Config{
 			BufferSize:    10,
 			BatchSize:     10,

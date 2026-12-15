@@ -317,8 +317,6 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 // A nil ctx (defensive) degrades to Background so the select has a valid
 // Done channel.
 //
-// on the normal path; the caller's ctx is used for cancellation.
-//
 //nolint:contextcheck // nil-ctx hardening only: no new context is created
 func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.AuditEventRequest) error {
 	if ctx == nil {
@@ -473,6 +471,15 @@ func readyFlushResult(done chan error) (error, bool) {
 // the success log when the result arrived despite cancellation/closure.
 func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
 	if err != nil {
+		if errors.Is(err, ErrQuarantinedDuringFlush) {
+			// Accepted-loss disclosure, NOT a write failure: the surviving
+			// events of this flush are durably written (round-5 finding 2).
+			// Log accurately and return the disclosure as-is so callers can
+			// distinguish it from a retryable failure via errors.Is.
+			s.logger.Info("⚠️ Flush completed with quarantined events"+suffix,
+				"error", err)
+			return err
+		}
 		s.logger.Error(err, "❌ Flush failed")
 		return fmt.Errorf("flush failed: %w", err)
 	}
@@ -785,32 +792,55 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 	// WFE's storeMandatoryAudit). If events from this flush were quarantined
 	// (non-retryable 4xx rejection — accepted loss), returning nil would
 	// certify an unpersisted event as verified. Disclose the quarantine delta
-	// as an error; the write of the surviving events still succeeded, so this
-	// is a disclosure, not a retry signal (BR-AUDIT-005, FedRAMP AU-9).
+	// via ErrQuarantinedDuringFlush; the write of the surviving events still
+	// succeeded, so this is a disclosure, not a retry signal (BR-AUDIT-005,
+	// FedRAMP AU-9).
 	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
 
 	written, err := s.writeBatchWithRetry(state.batch)
 	if written > 0 {
 		state.batch = state.batch[written:]
 	}
+	// `written` counts consumed events (durably written + quarantined); the
+	// durably-written count is written - quarantineDelta (round-5 finding 4).
+	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
+
 	if err == nil {
 		state.lastFlushTime = time.Now()
-	}
-	if err == nil {
-		if delta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore; delta > 0 {
-			err = fmt.Errorf("flush completed with %d quarantined events (non-retryable DataStorage rejection; accepted loss, issue #2844)", delta)
-			s.logger.Error(nil, "Explicit flush completed with quarantined events",
-				"quarantined_during_flush", delta,
-				"flushed_count", written)
+		if quarantineDelta > 0 {
+			err = fmt.Errorf("flush completed with %d %w (non-retryable DataStorage rejection; accepted loss, issue #2844)",
+				quarantineDelta, ErrQuarantinedDuringFlush)
+			s.logger.Error(nil, "⚠️ Explicit flush completed with quarantined events; surviving writes are durable",
+				"quarantined_during_flush", quarantineDelta,
+				"durably_flushed_count", written-int(quarantineDelta),
+				"consumed_count", written)
 		} else {
 			s.logger.V(2).Info("✅ Explicit flush completed",
 				"flushed_count", written,
 				"drained_from_buffer", drainedCount,
 				"buffer_size_after", len(s.buffer))
 		}
+	} else if quarantineDelta > 0 {
+		// Mixed outcome (round-5 finding 1): a retryable failure AND a
+		// quarantine in the same flush. Both facts must reach the caller —
+		// the write failure for retry, the quarantine for loss accounting.
+		err = fmt.Errorf("%w; %d %w (accepted loss, issue #2844)", err, quarantineDelta, ErrQuarantinedDuringFlush)
 	}
 	done <- err
 }
+
+// ErrQuarantinedDuringFlush is wrapped into every Flush error that discloses
+// events quarantined during that flush (non-retryable DataStorage rejection —
+// explicit accepted loss, issue #2844).
+//
+// Callers distinguish it from a retryable write failure with errors.Is:
+// matching means the NON-quarantined events of that flush are durably
+// written; quarantined events are accepted loss and already observable via
+// the quarantine log, audit_events_quarantined_total, and Close()'s
+// disclosure. Retrying the disclosure cannot help and re-emitting the
+// quarantined events would repeat the same 4xx rejection (BR-AUDIT-005,
+// FedRAMP AU-9).
+var ErrQuarantinedDuringFlush = errors.New("events quarantined during flush")
 
 // writeBatchWithRetryBackoff configures the exponential backoff (with jitter)
 // applied between retry attempts in writeBatchWithRetry.
