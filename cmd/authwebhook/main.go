@@ -178,13 +178,16 @@ func wireAuthWebhookAuditStore(ctx context.Context, cfg *awconfig.Config) audit.
 	// breaks that, instead of silently converting buffer-full admissions
 	// into webhook timeouts (#2769 wedge precedent).
 	//
-	// CodeRabbit #2851 note: the bound is not charged against time the
-	// handler already spent — it doesn't need to be. The admission wait
-	// honors the handler's request ctx (admitEvent selects on ctx.Done),
-	// which the apiserver cancels exactly at the webhook deadline, so the
-	// WAIT can never outlive the 10s budget regardless of prior handler
-	// work (lookup + wait + response must fit the budget like any handler).
-	// This guard is defense-in-depth against a misconfigured bound.
+	// CodeRabbit #2851 (4922874532): the audit-store portion of an admission
+	// request is additionally bounded by admissionAuditCtx (pkg/authwebhook/
+	// audit_helpers.go) = AdmissionWebhookDeadline - responseMargin, applied
+	// at the storeAuditBestEffort choke point and every direct admission-path
+	// StoreAudit site — so handler work that precedes the audit emit plus the
+	// response write can never be starved by a buffer-full admission wait,
+	// and the wait itself is doubly bounded (budget AND the apiserver's
+	// request-ctx cancellation at the deadline). With the default 5s
+	// AdmissionWaitLimit the 8s budget is defense-in-depth, not a behavior
+	// change; this guard is defense-in-depth against a misconfigured bound.
 	effectiveAdmissionWait := auditConfig.AdmissionWaitLimit
 	if effectiveAdmissionWait <= 0 {
 		effectiveAdmissionWait = audit.DefaultAdmissionWaitLimit

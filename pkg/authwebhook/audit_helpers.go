@@ -65,12 +65,49 @@ func buildAuditEnvelope(req admission.Request, opts WebhookAuditOpts) *api.Audit
 	return event
 }
 
+// auditWebhookResponseMargin is reserved at the front of the admission
+// webhook deadline for handler work that precedes the audit emit plus
+// writing the admission response (CodeRabbit #2851, comment 4922874532).
+const auditWebhookResponseMargin = 2 * time.Second
+
+// admissionAuditCtx bounds the audit-store portion of an admission request
+// by a budget derived from the apiserver's webhook deadline (timeoutSeconds,
+// pinned by UT-AU-2844-025 and the authwebhook startup guard):
+//
+//	budget = audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
+//
+// BufferedAuditStore's bounded blocking admission honors this context, so a
+// buffer-full wait can never consume the margin the handler needs to respond
+// — with the default 5s AdmissionWaitLimit the 8s budget is defense-in-depth
+// for near-ceiling configurations, not a behavior change; the apiserver's own
+// request-context cancellation remains the hard backstop.
+//
+// Applied at the storeAuditBestEffort choke point AND at every direct
+// admission-path StoreAudit site (see the C1 Wiring Manifest in the #2851
+// remediation plan); background emitters routed through the helper
+// (startup-reconciler, config-reload-watcher) inherit the bound harmlessly.
+func admissionAuditCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, audit.AdmissionWebhookDeadline-auditWebhookResponseMargin)
+}
+
 // storeAuditBestEffort persists an audit event, logging any error without propagating.
 func storeAuditBestEffort(ctx context.Context, store audit.AuditStore, event *api.AuditEventRequest, loggerName, eventType string) {
-	if err := store.StoreAudit(ctx, event); err != nil {
+	budgetedCtx, cancel := admissionAuditCtx(ctx)
+	defer cancel()
+	if err := store.StoreAudit(budgetedCtx, event); err != nil {
 		logger := ctrl.Log.WithName(loggerName)
 		logger.Error(err, "Audit event storage failed (non-blocking)", "eventType", eventType)
 	}
+}
+
+// storeAuditBudgeted persists an audit event under the admission audit
+// budget (see admissionAuditCtx), PROPAGATING the error — for admission-path
+// sites whose contract reacts to audit failure (e.g. notificationrequest
+// denial). CodeRabbit #2851 (4922874532).
+func storeAuditBudgeted(ctx context.Context, store audit.AuditStore, event *api.AuditEventRequest) error {
+	auditCtx, cancel := admissionAuditCtx(ctx)
+	defer cancel()
+	return store.StoreAudit(auditCtx, event)
 }
 
 // RecordConfigReloaded records a hot-reloadable component's reload outcome

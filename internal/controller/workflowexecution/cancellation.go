@@ -628,6 +628,19 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 // futile deterministic-ID retry must never wedge the cancel lane
 // (issue #2844 round-6 review finding 2, mirroring the
 // ReasonTransitionAuditUnrecoverable adjudication).
+//
+// CodeRabbit #2851 adjudications:
+//   - The warning event is emitted BEFORE the status update so a failed
+//     status write cannot delete the deletion-surviving alarm evidence
+//     (the K8s event outlives the object; the controller log also carries
+//     the quarantine).
+//   - The condition slot is per-transition and documented lossy across
+//     consecutive transitions (#2833 A3): a LATER successful transition
+//     overwrites a Quarantined condition with Succeeded. The durable alarm
+//     evidence for the lost transition is the warning K8s event, the
+//     controller log, audit_events_quarantined_total, and Close()'s
+//     disclosure — deliberately no new condition type (schema change) for
+//     an accepted-loss class that is already observable four other ways.
 func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
 	ctx context.Context,
 	wfe *workflowexecutionv1.WorkflowExecution,
@@ -637,14 +650,14 @@ func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
 	logger := log.FromContext(ctx)
 	logger.Error(cause, "Phase transition audit event quarantined (accepted loss); marking condition terminally",
 		"previous", previous, "phase", wfe.Status.Phase)
+	if r.Recorder != nil {
+		r.Recorder.Event(wfe, corev1.EventTypeWarning, "PhaseTransitionAuditQuarantined",
+			"Mandatory phase-transition audit event was rejected by DataStorage and quarantined (accepted loss)")
+	}
 	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
 		metav1.ConditionFalse, weconditions.ReasonTransitionAuditQuarantined, previous)
 	if err := r.Status().Update(ctx, wfe); err != nil {
 		return fmt.Errorf("persist quarantined PhaseTransitionAuditRecorded condition: %w", err)
-	}
-	if r.Recorder != nil {
-		r.Recorder.Event(wfe, corev1.EventTypeWarning, "PhaseTransitionAuditQuarantined",
-			"Mandatory phase-transition audit event was rejected by DataStorage and quarantined (accepted loss)")
 	}
 	return nil
 }

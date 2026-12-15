@@ -111,7 +111,7 @@ func (h *NotificationRequestDeleteHandler) Handle(ctx context.Context, req admis
 
 	// ADR-032 §2: Deny destructive operations when audit trail cannot be recorded.
 	// FedRAMP AC-6 requires attribution for all destructive actions.
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		return admission.Denied(fmt.Sprintf("DELETE denied: audit store unavailable (%v)", err))
 	}
 

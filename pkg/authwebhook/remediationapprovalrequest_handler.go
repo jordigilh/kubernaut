@@ -536,7 +536,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitApprovalAuditEvent(ctx conte
 	// - namespace: rar.Namespace (via audit.SetNamespace)
 	// - event_action: "approval_decided" (via audit.SetEventAction)
 
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,
 			"eventAction", auditEvent.EventAction)
@@ -588,7 +588,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitSystemCancellationAudit(
 	audit.SetNamespace(auditEvent, rar.Namespace)
 	audit.SetClusterID(auditEvent, rar.Spec.ClusterID)
 	auditEvent.EventData = WrapRARApprovalPayloadWithDiscriminator(payload)
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger.Error(err, "System RAR cancellation audit storage failed", "eventType", auditEvent.EventType)
 	}
 }
@@ -629,7 +629,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitDeniedApprovalAuditEvent(ctx
 		return
 	}
 	event.EventData = WrapRARApprovalPayloadWithDiscriminator(payload)
-	if err := h.auditStore.StoreAudit(ctx, event); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, event); err != nil {
 		logger.Error(err, "Denied approval audit enqueue failed", "reason", reason)
 	}
 }

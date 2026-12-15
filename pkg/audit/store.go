@@ -602,8 +602,19 @@ func (s *BufferedAuditStore) Close() error {
 	case <-time.After(30 * time.Second):
 		// Timeout waiting for background worker -- cancel context to abort any stuck retries
 		s.ctxCancel()
-		s.logger.Error(nil, "Timeout waiting for audit store to close")
-		return fmt.Errorf("timeout waiting for audit store to close")
+		s.logger.Error(nil, "Timeout waiting for audit store to close",
+			"dropped_count", atomic.LoadInt64(&s.droppedCount),
+			"failed_batch_count", atomic.LoadInt64(&s.failedBatchCount),
+			"quarantined_count", atomic.LoadInt64(&s.quarantinedCount),
+		)
+		// CodeRabbit #2851 NIT: disclose every observed loss class on the
+		// timeout path too — a timeout-with-quarantine shutdown must not
+		// present as a bare timeout. Retained events may or may not have
+		// been written before cancellation; the timeout error says so.
+		return fmt.Errorf("timeout waiting for audit store to close (dropped=%d failed_batches=%d quarantined=%d)",
+			atomic.LoadInt64(&s.droppedCount),
+			atomic.LoadInt64(&s.failedBatchCount),
+			atomic.LoadInt64(&s.quarantinedCount))
 	}
 }
 
@@ -676,15 +687,22 @@ func (s *BufferedAuditStore) handleShutdown(state *auditWriterLoopState) {
 		batchSizeBeforeFlush := len(state.batch)
 		s.logger.V(1).Info("🛑 Flushing remaining events on shutdown",
 			"batch_size", batchSizeBeforeFlush)
+		// CodeRabbit #2851 (4922874586): separate durably-written from
+		// quarantined in the consumed count (both branches).
+		quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
 		written, err := s.writeBatchWithRetry(state.batch)
 		if written > 0 {
 			state.batch = state.batch[written:]
 		}
+		quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 		if err != nil {
-			s.logger.Error(err, "Shutdown audit flush failed; events remain unacknowledged")
+			s.logger.Error(err, "Shutdown audit flush failed; events remain unacknowledged",
+				"durably_flushed_count", written-int(quarantineDelta),
+				"quarantined_during_flush", quarantineDelta)
 		} else {
 			s.logger.Info("✅ Shutdown flush completed",
-				"flushed_count", written)
+				"durably_flushed_count", written-int(quarantineDelta),
+				"quarantined_during_flush", quarantineDelta)
 		}
 	}
 	s.logger.Info("🛑 Audit background writer stopped",
@@ -711,20 +729,27 @@ func (s *BufferedAuditStore) handleBufferedEvent(state *auditWriterLoopState, ev
 		"batch_size", batchSizeBeforeFlush,
 		"buffer_utilization", bufferUtilizationBeforeFlush,
 		"time_since_last_flush", timeSinceLastFlush)
+	// CodeRabbit #2851 (4922874586): separate durably-written from
+	// quarantined in the consumed count — a quarantine delta is possible in
+	// both the success and error branches.
+	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
 	written, err := s.writeBatchWithRetry(state.batch)
 	if written > 0 {
 		state.batch = state.batch[written:]
 	}
+	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 	if err != nil {
 		// Keep the batch for a later tick/explicit Flush. Clearing it here
 		// would turn a transient DataStorage failure into silent audit loss.
 		s.logger.Error(err, "Audit batch flush failed; retaining unsent events for retry",
-			"flushed_count", written)
+			"durably_flushed_count", written-int(quarantineDelta),
+			"quarantined_during_flush", quarantineDelta)
 		return
 	}
 	state.lastFlushTime = time.Now()
 	s.logger.V(2).Info("✅ Batch-full flush completed",
-		"flushed_count", written,
+		"durably_flushed_count", written-int(quarantineDelta),
+		"quarantined_during_flush", quarantineDelta,
 		"batch_size_after_flush", len(state.batch),
 		"buffer_utilization_after_flush", len(s.buffer))
 }
@@ -775,19 +800,25 @@ func (s *BufferedAuditStore) handleFlushTick(state *auditWriterLoopState, tickTi
 		"batch_size", batchSizeBeforeFlush,
 		"buffer_utilization", bufferUtilizationBeforeFlush,
 		"time_since_last_flush", timeSinceLastFlush)
+	// CodeRabbit #2851 (4922874586): separate durably-written from
+	// quarantined in the consumed count (both branches).
+	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
 	written, err := s.writeBatchWithRetry(state.batch)
 	if written > 0 {
 		state.batch = state.batch[written:]
 	}
+	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 	if err != nil {
 		// Keep the batch in memory so a subsequent tick or Flush can retry it.
 		s.logger.Error(err, "Audit timer flush failed; retaining unsent events for retry",
-			"flushed_count", written)
+			"durably_flushed_count", written-int(quarantineDelta),
+			"quarantined_during_flush", quarantineDelta)
 		return
 	}
 	state.lastFlushTime = time.Now()
 	s.logger.V(2).Info("✅ Timer-based flush completed",
-		"flushed_count", written,
+		"durably_flushed_count", written-int(quarantineDelta),
+		"quarantined_during_flush", quarantineDelta,
 		"batch_size_after_flush", len(state.batch),
 		"buffer_utilization_after_flush", len(s.buffer))
 }

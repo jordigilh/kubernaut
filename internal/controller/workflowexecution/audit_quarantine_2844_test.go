@@ -101,6 +101,11 @@ var _ = Describe("Phase-transition audit quarantine terminal alarm (Issue #2844,
 			MaxRetries:    1,
 		}, "workflowexecution-controller", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
+		// CodeRabbit #2851: every goroutine needs an exit path — close the
+		// store (and stop its background writer + ticker) when the spec ends.
+		// A rejecting store reports its quarantined loss at shutdown; that is
+		// the expected Close outcome here, not a failure.
+		DeferCleanup(func() { _ = store.Close() })
 
 		wfe := &workflowexecutionv1alpha1.WorkflowExecution{
 			ObjectMeta: metav1.ObjectMeta{
@@ -214,6 +219,7 @@ var _ = Describe("Phase-transition audit quarantine terminal alarm (Issue #2844,
 			MaxRetries:    1,
 		}, "workflowexecution-controller", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(func() { _ = store.Close() })
 
 		// Seed a foreign poison event into the lane BEFORE the transition.
 		poison := pkgaudit.NewAuditEventRequest()

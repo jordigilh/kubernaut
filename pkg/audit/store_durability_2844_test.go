@@ -57,9 +57,12 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 	durabilityConfig := func(bufferSize, batchSize int, admissionWait time.Duration) audit.Config {
 		return audit.Config{
-			BufferSize:         bufferSize,
-			BatchSize:          batchSize,
-			FlushInterval:      10 * time.Second, // long: no tick interference
+			BufferSize: bufferSize,
+			BatchSize:  batchSize,
+			// CodeRabbit #2851: 60s so the tick can NEVER race the explicit
+			// Flush in specs that assert which flush handled the rejection
+			// (UT-024/026) — even on a pathologically slow CI runner.
+			FlushInterval:      60 * time.Second,
 			MaxRetries:         1,
 			AdmissionWaitLimit: admissionWait,
 		}
@@ -294,13 +297,18 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			concrete := store.(*audit.BufferedAuditStore)
 
-			// Quarantine 1.2x the retention capacity.
+			// Quarantine 1.2x the retention capacity. The explicit flush (not
+			// the tick — see the 60s FlushInterval note in durabilityConfig)
+			// drives every partial batch through the rejecting writer.
 			for i := 0; i < 120; i++ {
 				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
 			}
 
-			Eventually(func() int64 { return concrete.QuarantinedCount() }, "15s").Should(Equal(int64(120)),
-				"every rejected event is counted, even past retention capacity")
+			// every rejected event is counted, even past retention capacity
+			Eventually(func() int64 {
+				_ = store.Flush(ctx) // may return the quarantine disclosure; the count is what matters
+				return concrete.QuarantinedCount()
+			}, "15s", "50ms").Should(Equal(int64(120)))
 			Eventually(func() int { return len(concrete.QuarantinedEvents()) }, "5s").Should(BeNumerically("<=", 100),
 				"retention is bounded by quarantineCapacity (oldest evicted on overflow)")
 			Expect(concrete.QuarantinedEvents()).To(HaveLen(100),
@@ -385,91 +393,91 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		})
 
 		// UT-AU-2844-031 (round-6 review findings 1 & 2): StoreAuditVerified
-	// verifies THIS event, not just the lane. Three contracts: (a) an event
-	// quarantined by a concurrent flush (tick or foreign) between Store and
-	// Flush must fail the verification even though the flush itself returned
-	// nil; (b) a flush disclosure about OTHER events must NOT fail this
-	// event's verification (one poison event cannot wedge every condition);
-	// (c) a clean write verifies.
-	Describe("StoreAuditVerified", func() {
-		quarantiningConfig := audit.Config{
-			BufferSize:    100,
-			BatchSize:     10,
-			FlushInterval: 50 * time.Millisecond, // tick fires during the test
-			MaxRetries:    1,
-		}
+		// verifies THIS event, not just the lane. Three contracts: (a) an event
+		// quarantined by a concurrent flush (tick or foreign) between Store and
+		// Flush must fail the verification even though the flush itself returned
+		// nil; (b) a flush disclosure about OTHER events must NOT fail this
+		// event's verification (one poison event cannot wedge every condition);
+		// (c) a clean write verifies.
+		Describe("StoreAuditVerified", func() {
+			quarantiningConfig := audit.Config{
+				BufferSize:    100,
+				BatchSize:     10,
+				FlushInterval: 50 * time.Millisecond, // tick fires during the test
+				MaxRetries:    1,
+			}
 
-		It("UT-AU-2844-031a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
-			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
-			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
-			Expect(err).ToNot(HaveOccurred())
+			It("UT-AU-2844-031a: fails when a concurrent tick flush quarantined the event (false-nil closed)", func() {
+				mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+				store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
 
-			event := createTestEvent()
-			// Admit the event and let the 50ms tick quarantine it — the
-			// concurrent-consumption window of round-6 finding 1.
-			Expect(store.StoreAudit(ctx, event)).To(Succeed())
-			Eventually(func() int64 {
-				return store.(*audit.BufferedAuditStore).QuarantinedCount()
-			}, "5s").Should(Equal(int64(1)))
+				event := createTestEvent()
+				// Admit the event and let the 50ms tick quarantine it — the
+				// concurrent-consumption window of round-6 finding 1.
+				Expect(store.StoreAudit(ctx, event)).To(Succeed())
+				Eventually(func() int64 {
+					return store.(*audit.BufferedAuditStore).QuarantinedCount()
+				}, "5s").Should(Equal(int64(1)))
 
-			// Raw Flush now returns nil (empty lane) — the hole. The verified
-			// helper must still refuse to certify the quarantined event.
-			Expect(store.Flush(ctx)).To(Succeed(),
-				"raw Flush on a drained lane returns nil — the false-certification hole itself")
-			err = audit.StoreAuditVerified(ctx, store, event)
-			Expect(err).To(HaveOccurred(),
-				"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
-			Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue())
-			_ = store.Close()
+				// Raw Flush now returns nil (empty lane) — the hole. The verified
+				// helper must still refuse to certify the quarantined event.
+				Expect(store.Flush(ctx)).To(Succeed(),
+					"raw Flush on a drained lane returns nil — the false-certification hole itself")
+				err = audit.StoreAuditVerified(ctx, store, event)
+				Expect(err).To(HaveOccurred(),
+					"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
+				Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue())
+				_ = store.Close()
+			})
+
+			It("UT-AU-2844-031b: verifies when only OTHER events were quarantined in the same flush", func() {
+				poison := createTestEvent()
+				poison.CorrelationID = "verified-poison"
+				client := &rejectIfPoisonClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
+
+				store, err := audit.NewBufferedStore(client, quarantiningConfig, "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
+
+				// Seed the lane with a poison event; a tick flush quarantines it.
+				Expect(store.StoreAudit(ctx, poison)).To(Succeed())
+				Eventually(func() int64 {
+					return store.(*audit.BufferedAuditStore).QuarantinedCount()
+				}, "5s").Should(Equal(int64(1)))
+
+				// This caller's good event shares the lane with the poison loss.
+				good := createTestEvent()
+				Expect(audit.StoreAuditVerified(ctx, store, good)).To(Succeed(),
+					"round-6 finding 2: a foreign event's quarantine must not fail this event's verification")
+				Expect(mockClient.TotalEventsWritten()).To(Equal(1))
+				_ = store.Close()
+			})
+
+			It("UT-AU-2844-031c: verifies a clean write", func() {
+				store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
+				Expect(err).ToNot(HaveOccurred())
+
+				Expect(audit.StoreAuditVerified(ctx, store, createTestEvent())).To(Succeed())
+				Expect(mockClient.TotalEventsWritten()).To(Equal(1))
+				_ = store.Close()
+			})
+
+			// UT-AU-2844-032 (round-9 finding 1): a sentinel-wrapped flush error
+			// from a store that is NOT *BufferedAuditStore must fail CLOSED — no
+			// quarantine membership check is possible, so never certify blindly.
+			// This pins both fail-closed branches of classifyFlushError against a
+			// future regression that inverts the guard to fail-open.
+			It("UT-AU-2844-032: fails closed for sentinel-wrapped flush errors from a non-buffered store", func() {
+				foreign := &sentinelFlushingFakeStore{}
+				err := audit.StoreAuditVerified(ctx, foreign, createTestEvent())
+				Expect(err).To(HaveOccurred(),
+					"a foreign store's sentinel disclosure must never be blind-certified")
+				Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+					"the sentinel stays reachable so callers can classify the loss")
+			})
 		})
 
-		It("UT-AU-2844-031b: verifies when only OTHER events were quarantined in the same flush", func() {
-			poison := createTestEvent()
-			poison.CorrelationID = "verified-poison"
-			client := &rejectIfPoisonClient{inner: mockClient, poisonCorrelationID: poison.CorrelationID}
-
-			store, err := audit.NewBufferedStore(client, quarantiningConfig, "test-service", logger.logr)
-			Expect(err).ToNot(HaveOccurred())
-
-			// Seed the lane with a poison event; a tick flush quarantines it.
-			Expect(store.StoreAudit(ctx, poison)).To(Succeed())
-			Eventually(func() int64 {
-				return store.(*audit.BufferedAuditStore).QuarantinedCount()
-			}, "5s").Should(Equal(int64(1)))
-
-			// This caller's good event shares the lane with the poison loss.
-			good := createTestEvent()
-			Expect(audit.StoreAuditVerified(ctx, store, good)).To(Succeed(),
-				"round-6 finding 2: a foreign event's quarantine must not fail this event's verification")
-			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
-			_ = store.Close()
-		})
-
-		It("UT-AU-2844-031c: verifies a clean write", func() {
-			store, err := audit.NewBufferedStore(mockClient, quarantiningConfig, "test-service", logger.logr)
-			Expect(err).ToNot(HaveOccurred())
-
-			Expect(audit.StoreAuditVerified(ctx, store, createTestEvent())).To(Succeed())
-			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
-			_ = store.Close()
-		})
-
-		// UT-AU-2844-032 (round-9 finding 1): a sentinel-wrapped flush error
-		// from a store that is NOT *BufferedAuditStore must fail CLOSED — no
-		// quarantine membership check is possible, so never certify blindly.
-		// This pins both fail-closed branches of classifyFlushError against a
-		// future regression that inverts the guard to fail-open.
-		It("UT-AU-2844-032: fails closed for sentinel-wrapped flush errors from a non-buffered store", func() {
-			foreign := &sentinelFlushingFakeStore{}
-			err := audit.StoreAuditVerified(ctx, foreign, createTestEvent())
-			Expect(err).To(HaveOccurred(),
-				"a foreign store's sentinel disclosure must never be blind-certified")
-			Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
-				"the sentinel stays reachable so callers can classify the loss")
-		})
-	})
-
-	// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
+		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.
 		It("UT-AU-2844-005: retains the batch on retryable failure and writes it after recovery", func() {

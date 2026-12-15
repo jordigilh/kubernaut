@@ -78,18 +78,24 @@ func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient
 		return classifyFlushError(store, event, err)
 	}
 	if isBuffered {
-		outcome, tracked := buffered.verificationOutcomeOf(event)
-		if tracked && outcome == verificationQuarantined {
-			// Round-6 finding 1: a concurrent tick/foreign flush quarantined
-			// the event before this Flush drained an empty lane.
-			return fmt.Errorf("%w: event quarantined by a concurrent flush before verification", ErrQuarantinedDuringFlush)
-		}
-		if !tracked || outcome != verificationWritten {
-			// CodeRabbit #2851: a successful flush must leave a positive
-			// durable-write outcome for this event; anything else is
-			// inconclusive — fail closed, never blind-certify.
-			return fmt.Errorf("verify audit write: event outcome inconclusive after successful flush")
-		}
+		return buffered.verifyOutcomeAfterFlush(event)
+	}
+	return nil
+}
+
+// verifyOutcomeAfterFlush is the composed false-nil guard extracted from
+// StoreAuditVerified (CodeRabbit #2851, plan item C8): a flush that reported
+// SUCCESS must leave a positive durable-write outcome for THIS event —
+// a quarantined outcome (concurrent tick/foreign flush, round-6 finding 1)
+// fails with ErrQuarantinedDuringFlush, and a missing/in-flight outcome
+// fails closed (never blind-certify).
+func (s *BufferedAuditStore) verifyOutcomeAfterFlush(event *ogenclient.AuditEventRequest) error {
+	outcome, tracked := s.verificationOutcomeOf(event)
+	if tracked && outcome == verificationQuarantined {
+		return fmt.Errorf("%w: event quarantined by a concurrent flush before verification", ErrQuarantinedDuringFlush)
+	}
+	if !tracked || outcome != verificationWritten {
+		return fmt.Errorf("verify audit write: event outcome inconclusive after successful flush")
 	}
 	return nil
 }
@@ -136,6 +142,22 @@ func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, e
 		// Only OTHER events were quarantined; everything else in that flush
 		// — including this event — is durably written: verified.
 		return nil
+	}
+	// CodeRabbit #2851 (4923531903): a plain retryable/ctx failure must not
+	// mask THIS event's already-decided outcome. Mirror-case decision: an
+	// outcome of "written" (durably written by a concurrent flush; this
+	// failure concerns other events) verifies — a futile re-emission of a
+	// deterministic-ID event risks a 409 quarantine of an already-persisted
+	// event. Quarantined → sentinel; missing/in-flight → the error as-is
+	// (retryable).
+	if buffered, ok := store.(*BufferedAuditStore); ok {
+		if buffered.verificationOutcomeIsQuarantined(event) {
+			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
+				ErrQuarantinedDuringFlush)
+		}
+		if outcome, tracked := buffered.verificationOutcomeOf(event); tracked && outcome == verificationWritten {
+			return nil
+		}
 	}
 	return err
 }

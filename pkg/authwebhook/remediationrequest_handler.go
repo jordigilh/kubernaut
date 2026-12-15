@@ -134,7 +134,7 @@ func (h *RemediationRequestStatusHandler) Handle(ctx context.Context, req admiss
 
 	// Store audit event asynchronously (buffered write)
 	// Audit failures are non-blocking but logged for observability
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger := ctrl.Log.WithName("rr-webhook")
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,

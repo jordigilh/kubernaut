@@ -40,8 +40,8 @@ func (a *Authenticator) ExtractUser(ctx context.Context, req *admissionv1.Admiss
 
 	return &AuthContext{
 		Username: username,
-		UID:      uid,       // May be empty in test environments - this is acceptable
-		Groups:   req.UserInfo.Groups,   // AUTH-004, AUTH-009, AUTH-010: Preserve group memberships for RBAC audit
-		Extra:    req.UserInfo.Extra,     // Preserve extra attributes for comprehensive audit context
+		UID:      uid,                 // May be empty in test environments - this is acceptable
+		Groups:   req.UserInfo.Groups, // AUTH-004, AUTH-009, AUTH-010: Preserve group memberships for RBAC audit
+		Extra:    req.UserInfo.Extra,  // Preserve extra attributes for comprehensive audit context
 	}, nil
 }

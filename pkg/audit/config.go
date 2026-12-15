@@ -102,6 +102,15 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // sender holds the store's buffer read-lock for the whole admission wait, so
 // an oversized bound would delay Close()'s channel-close (and graceful
 // shutdown) by the same amount (issue #2844 adversarial review finding 4).
+//
+// CodeRabbit #2851 adjudication (deferred with rationale): worst-case
+// graceful shutdown is Close()'s 30s timeout plus one admission bound
+// (≤30s), because a full-buffer admission parks on the read-lock until its
+// bound expires. This is bounded shutdown LATENCY, never audit loss, and
+// only manifests when the buffer is full at shutdown; the alternative —
+// a shutdown signal that aborts in-flight admissions mid-wait — would
+// convert backpressure into rejections precisely during the overload that
+// shutdown usually follows. Documented bound instead.
 const MaxAdmissionWaitLimit = 30 * time.Second
 
 // DefaultConfig returns the recommended default configuration for all services.

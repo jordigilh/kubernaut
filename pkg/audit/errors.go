@@ -88,7 +88,10 @@ func (e *HTTPError) IsRetryable() bool {
 //   - 401: AuthTransport invalidates the token cache → next retry re-reads from disk → self-heals.
 //   - 403: AuthTransport does NOT invalidate the cache (refresh won't fix a permissions issue).
 //     Retries for 403 rely on RBAC propagation delays resolving between attempts. If the 403
-//     persists, the batch is dropped after MaxRetries like any other exhausted-retries path.
+//     persists, the batch is RETAINED in memory after MaxRetries like any other
+//     exhausted-retries path (issue #2844: never silently dropped) and is disclosed via
+//     failed_batch_count and the Close() error — distinguish an ongoing permissions problem
+//     from audit loss by those signals.
 func (e *HTTPError) IsAuthError() bool {
 	return e.StatusCode == 401 || e.StatusCode == 403
 }

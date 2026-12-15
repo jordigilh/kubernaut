@@ -207,13 +207,13 @@ var _ = Describe("BR-WE-013: WorkflowExecution Block Cleared Audit Trail", func(
 				},
 			),
 			Entry("correlation_id uses parent RR name (DD-AUDIT-CORRELATION-001)",
-			"correlation_id",
-			func(event *ogenclient.AuditEventRequest) {
-				Expect(event.CorrelationID).To(Equal("rr-parent-wfe-field-test"),
-					"DD-AUDIT-CORRELATION-001: correlation_id must be parent RR name, not WFE name")
-			},
-		),
-		Entry("F-3 consistency: outer event_type matches EventData discriminator",
+				"correlation_id",
+				func(event *ogenclient.AuditEventRequest) {
+					Expect(event.CorrelationID).To(Equal("rr-parent-wfe-field-test"),
+						"DD-AUDIT-CORRELATION-001: correlation_id must be parent RR name, not WFE name")
+				},
+			),
+			Entry("F-3 consistency: outer event_type matches EventData discriminator",
 				"consistency",
 				func(event *ogenclient.AuditEventRequest) {
 					Expect(event.EventType).To(Equal(string(event.EventData.Type)),
