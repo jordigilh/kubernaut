@@ -27066,10 +27066,11 @@ type ExecutionHistoryEffectiveness struct {
 	// vocabulary (Full, Partial, NoExecution, MetricsTimedOut,
 	// Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the
 	// derived in_progress / no_data when no completion was recorded
-	// (in_progress = component evidence without a completion event;
-	// no_data = no scored component evidence). SpecDrift is terminal
-	// and takes priority over later recorded reasons (DD-EM-002
-	// v1.1).
+	// (in_progress = at least one ASSESSED component without a
+	// completion event — an assessed component without a recorded
+	// score still counts; no_data = no assessed component evidence
+	// and no completion reason). SpecDrift is terminal and takes
+	// priority over later recorded reasons (DD-EM-002 v1.1).
 	AssessmentStatus string `json:"assessment_status"`
 	// Time the score was computed. A reconstruction derives the score
 	// at read time from the immutable audit trail, so this equals the

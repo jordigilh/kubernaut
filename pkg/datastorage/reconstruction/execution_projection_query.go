@@ -293,22 +293,43 @@ func executionHistorySQL(query ExecutionHistoryQuery) string {
 		}
 	case query.ExecutionID != "":
 		// Name-keyed mode (#2842): narrow candidate correlations to those
-		// with a name-bearing WFE event recording this execution_name. The
-		// subquery restricts to the WFE family (the only payloads carrying
-		// execution_name) so its candidate set cannot diverge from the
-		// mapper's identity set, and the partial expression index
-		// (migrations/021) serves the predicate. Bind layout: $1 outer
-		// event types, $2 the name, $3 the cluster when supplied (bound
-		// once, referenced twice — subquery + outer predicate), and the
-		// name-bearing types fill the next position ($3 without a cluster,
-		// $4 with one — every referenced placeholder must have a bound
-		// argument).
+		// with a name-bearing WFE event recording this execution_name — and
+		// (CodeRabbit #2842 F3) ALSO those carrying WFE identity evidence
+		// that could not be named (execution_name NULL/empty in the JSONB:
+		// required-field decode failures and empty-string legacy shapes).
+		// Without the second arm, a lost-identity correlation is excluded
+		// before its skip/unnamed evidence is read, and the keyed read
+		// fabricates a confirmed miss the pre-#2842 windowed scan reported
+		// as identity-loss unavailable.
+		//
+		// UNION (not an OR inside one subquery) is forced by partial-index
+		// usability: PostgreSQL proves a partial index only when the query
+		// predicate implies the index predicate, and an OR across the two
+		// arms implies neither. Arm 1 keeps the ANY($n) family filter
+		// (equality implies migrations/021's IS NOT NULL predicate); arm 2
+		// uses the LIKE literal matching the complementary partial index
+		// verbatim. The arm-2 population is bounded to corrupt/legacy
+		// unnamed events only — the payload schema REQUIRES execution_name
+		// (data-storage-v1.yaml), so healthy producers never populate it.
+		// Bind layout: $1 outer event types, $2 the name, $3 the cluster
+		// when supplied (referenced once per arm — the wire protocol
+		// accepts repeated positional references), and the name-bearing
+		// types fill the next position ($3 without a cluster, $4 with one).
 		nameBearingBind := "$3"
 		if query.ClusterID != "" {
 			nameBearingBind = "$4"
 		}
-		sql += ` AND correlation_id IN (SELECT correlation_id FROM audit_events
+		sql += ` AND correlation_id IN (
+			SELECT correlation_id FROM audit_events
 			WHERE event_type = ANY(` + nameBearingBind + `::text[]) AND event_data->>'execution_name' = $2`
+		if query.ClusterID != "" {
+			sql += sqlAndClusterID
+		}
+		sql += `
+			UNION
+			SELECT correlation_id FROM audit_events
+			WHERE event_type LIKE 'workflowexecution.%'
+				AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '')`
 		if query.ClusterID != "" {
 			sql += sqlAndClusterID
 		}

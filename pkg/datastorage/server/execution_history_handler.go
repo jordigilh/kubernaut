@@ -216,6 +216,18 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 
 	observedAt := time.Now().UTC()
 	allRows := h.projectExecutionRows(chains, observedAt)
+	// #2842 CodeRabbit F3: in KEYED mode, a candidate chain whose WFE
+	// events decodable-but-unnamable (execution_name empty — required-field
+	// omissions already surface via the skip signal) must weaken the miss
+	// classification BEFORE the keyed filter deletes those rows: the
+	// unreadable identity may BE the requested execution, so a keyed miss
+	// over such a population can never claim confirmed absence. LIST and
+	// correlation modes make no absence claim, so they stay on the
+	// undecodable-skip signal alone.
+	identityLoss := chainsHaveUndecodableWFEIdentity(chains)
+	if req.executionID != "" {
+		identityLoss = identityLoss || chainsHaveUnnamedWFEIdentity(chains)
+	}
 	// #2842: the name-keyed filter runs on the PROJECTED rows so the whole
 	// correlation chain still feeds reconstruction (RO/EM verification
 	// events carry no execution_name) while only the named execution's rows
@@ -230,7 +242,7 @@ func (h *Handler) HandleGetExecutionHistory(w http.ResponseWriter, r *http.Reque
 		since:           since,
 		until:           until,
 		eventsTruncated: eventsTruncated,
-		identityLoss:    chainsHaveUndecodableWFEIdentity(chains),
+		identityLoss:    identityLoss,
 	}
 	page, nextCursor := pageExecutionHistoryRows(allRows, req, since, until)
 
@@ -566,6 +578,23 @@ func chainsHaveUndecodableWFEIdentity(chains map[string]reconstruction.Execution
 	for _, chain := range chains {
 		if chain.HasUndecodableWFEEvents() {
 			return true
+		}
+	}
+	return false
+}
+
+// chainsHaveUnnamedWFEIdentity reports whether any chain carries a
+// DECODED WFE event whose execution_name is empty (#2842 CodeRabbit F3):
+// the identity was read but carries no name, so a keyed read cannot
+// attribute it — required-field omissions are NOT this case (they fail
+// strict decode and surface via chainsHaveUndecodableWFEIdentity).
+func chainsHaveUnnamedWFEIdentity(chains map[string]reconstruction.ExecutionChain) bool {
+	for _, chain := range chains {
+		for i := range chain.Events {
+			event := &chain.Events[i]
+			if event.WFE != nil && event.WFE.ExecutionName == "" {
+				return true
+			}
 		}
 	}
 	return false

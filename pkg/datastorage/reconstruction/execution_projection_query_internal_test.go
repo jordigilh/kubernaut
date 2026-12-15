@@ -217,9 +217,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 		// by execution_name.
 		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
 
-		By("executionId alone: the subquery binds $2 (name) and $3 (WFE-family types); no window predicate applies")
+		By("executionId alone: the UNION subquery binds $2 (name) + $3 (WFE-family types) on arm 1 and keeps unnamed-WFE correlations via arm 2; no window predicate applies")
 		keyed := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"}))
-		Expect(keyed).To(ContainSubstring("AND correlation_id IN (SELECT correlation_id FROM audit_events WHERE event_type = ANY($3::text[]) AND event_data->>'execution_name' = $2)"))
+		Expect(keyed).To(ContainSubstring("AND correlation_id IN ( SELECT correlation_id FROM audit_events WHERE event_type = ANY($3::text[]) AND event_data->>'execution_name' = $2 UNION SELECT correlation_id FROM audit_events WHERE event_type LIKE 'workflowexecution.%' AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = ''"),
+			"arm 1 narrows by name; arm 2 (CodeRabbit F3) keeps lost-identity correlations readable")
 		Expect(keyed).NotTo(ContainSubstring("event_timestamp >="), "keyed mode is unbounded like correlation mode")
 		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"})
 		Expect(args).To(HaveLen(3), "$1 event types, $2 execution name, $3 WFE-family types")
@@ -242,9 +243,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 	It("UT-DS-2842-002 [BR-AUDIT-005, AC-4]: keyed mode composes the clusterId fleet scope on both the subquery and the outer predicate with one bind", func() {
 		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
 		scoped := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"}))
-		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type = ANY($4::text[]) AND event_data->>'execution_name' = $2 AND cluster_id = $3)"))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type = ANY($4::text[]) AND event_data->>'execution_name' = $2 AND cluster_id = $3"))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type LIKE 'workflowexecution.%' AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '') AND cluster_id = $3"))
 		Expect(scoped).To(ContainSubstring("WHERE event_type = ANY($1::text[]) AND correlation_id IN"))
-		Expect(strings.Count(scoped, "cluster_id = $3")).To(Equal(2), "the subquery and the outer predicate reuse one $3 bind")
+		// $3 is referenced once per UNION arm plus once on the outer query.
+		Expect(strings.Count(scoped, "cluster_id = $3")).To(Equal(3), "both UNION arms and the outer predicate reuse one $3 bind")
 		// $3 is REUSED (subquery + outer); $4 is the WFE-family filter.
 		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"})
 		Expect(args).To(HaveLen(4))

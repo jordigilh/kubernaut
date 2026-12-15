@@ -1386,16 +1386,22 @@ paths:
             restricts the response to execution rows whose reconstructed
             execution_name equals this value. Without correlationId the
             candidate correlations are narrowed server-side to those whose
-            audit events record this execution name and NO window filter is
-            applied (a retained row older than the tier windows stays
-            resolvable, matching the correlation-mode discipline); the whole
-            correlation chain still feeds reconstruction so the named
-            execution's verification dimensions are complete. Composable with
-            correlationId (chain read stays correlation-exact; only the named
-            execution's rows are served) and clusterId (fleet scope).
-            Malformed values fail closed with 400 (SI-10). The value is the
-            WorkflowExecution CRD metadata.name: a lowercase DNS-1123
-            subdomain, at most 253 characters.
+            audit events record this execution name — plus, for honesty of
+            the miss classification, correlations carrying WFE identity
+            evidence that could not be named (an absent/undecodable or
+            empty-string execution_name): their unread identity may be the
+            requested execution, so such evidence surfaces via
+            window.identity_loss instead of letting the read claim a
+            confirmed absence. NO window filter is applied (a retained row
+            older than the tier windows stays resolvable, matching the
+            correlation-mode discipline); the whole correlation chain still
+            feeds reconstruction so the named execution's verification
+            dimensions are complete. Composable with correlationId (chain
+            read stays correlation-exact; only the named execution's rows
+            are served) and clusterId (fleet scope). Malformed values fail
+            closed with 400 (SI-10). The value is the WorkflowExecution CRD
+            metadata.name: a lowercase DNS-1123 subdomain, at most 253
+            characters.
           schema:
             type: string
             maxLength: 253
@@ -7014,10 +7020,11 @@ components:
             vocabulary (Full, Partial, NoExecution, MetricsTimedOut,
             Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the
             derived in_progress / no_data when no completion was recorded
-            (in_progress = component evidence without a completion event;
-            no_data = no scored component evidence). SpecDrift is terminal
-            and takes priority over later recorded reasons (DD-EM-002
-            v1.1).
+            (in_progress = at least one ASSESSED component without a
+            completion event — an assessed component without a recorded
+            score still counts; no_data = no assessed component evidence
+            and no completion reason). SpecDrift is terminal and takes
+            priority over later recorded reasons (DD-EM-002 v1.1).
         computed_at:
           type: string
           format: date-time

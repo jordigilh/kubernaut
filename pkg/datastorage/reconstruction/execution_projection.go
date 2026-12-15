@@ -929,6 +929,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 	// dropped by the retrieval cap: generic "no event recorded" reasons must
 	// be qualified so they never assert a false absence (AU-3, #2833 R2).
 	existenceUncertain := len(chain.Skipped) > 0 || chain.Truncated
+	// #2842 CodeRabbit F1: WFE-only identity uncertainty — skipped
+	// WFE-family events (unread execution identity) or a truncated
+	// retrieval defeat the single-group "identity by exhaustion"
+	// attribution of unqualified legacy evidence, so the row-qualified
+	// effectiveness score must be withheld for it.
+	wfeIdentityUncertain := chain.HasUndecodableWFEEvents() || chain.Truncated
 
 	groups, identityEvents := groupExecutionEvents(ordered)
 
@@ -976,11 +982,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		lifecycle, eaContradiction := buildLifecycleEvidence(
 			wrapUnassociatedLifecycleEvents(ordered), eaWithheld)
 		row := buildMarkerOnlyRow(correlationID, rowBuildContext{
-			lifecycle:          lifecycle,
-			observedAt:         observedAt,
-			existenceUncertain: existenceUncertain,
-			eaContradiction:    eaContradiction,
-			eaWithheld:         eaWithheld,
+			lifecycle:            lifecycle,
+			observedAt:           observedAt,
+			existenceUncertain:   existenceUncertain,
+			eaContradiction:      eaContradiction,
+			eaWithheld:           eaWithheld,
+			wfeIdentityUncertain: wfeIdentityUncertain,
 		})
 		applySelectionIdentity(&row, identityEvents)
 		// C7 round 3 (#4914389299): finalize the absent-by-design markers
@@ -1011,11 +1018,12 @@ func BuildExecutionHistoryRows(correlationID string, chain ExecutionChain, obser
 		lifecycle, eaContradiction := buildLifecycleEvidence(
 			lifecycleEventsForGroup(ordered, lifecycleIdx, groupAssociations, group), false)
 		row := buildExecutionRow(correlationID, group, identityEvents, rowBuildContext{
-			lifecycle:          lifecycle,
-			observedAt:         observedAt,
-			existenceUncertain: existenceUncertain,
-			eaContradiction:    eaContradiction,
-			multiGroup:         multiGroup,
+			lifecycle:            lifecycle,
+			observedAt:           observedAt,
+			existenceUncertain:   existenceUncertain,
+			eaContradiction:      eaContradiction,
+			multiGroup:           multiGroup,
+			wfeIdentityUncertain: wfeIdentityUncertain,
 		})
 		applyUndecodableMarkers(&row, chain)
 		keyed = append(keyed, rowWithKey{row: row, key: group.key, at: group.firstEventAt})
@@ -1749,7 +1757,19 @@ func buildMarkerOnlyRow(correlationID string, ctx rowBuildContext) ogenclient.Ex
 		// gap-marker interplay — I2).
 		applyPhaseGapMarkers(missing, lifecycle.phaseGaps)
 	}
-	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{ea: eaWithholdReason(eaWithheld)}, existenceUncertain)
+	// #2842 CodeRabbit F1 (plan-review round-1 finding 1): the marker-row
+	// path gets the SAME score-withhold rule as group rows — with no
+	// decodable WFE identity at all, unqualified legacy evidence is even
+	// LESS attributable than in the single-group case, and skipped or
+	// truncated WFE evidence means an unseen execution may own it.
+	// Precedence note: attachEffectivenessScore checks reasons.score BEFORE
+	// reasons.ea, so a multi-identity marker row that is also
+	// legacy-tainted-and-uncertain reports the unread-evidence reason; both
+	// withhold, so only the wording differs from the I2-only case.
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{
+		ea:    eaWithholdReason(eaWithheld),
+		score: scoreTaintReason(lifecycle, false, ctx.wfeIdentityUncertain),
+	}, existenceUncertain)
 	return row
 }
 
@@ -1770,6 +1790,15 @@ type rowBuildContext struct {
 	// event be unattributable across same-name executions, so only then
 	// does its taint mark the row (review R1 on D6, #4905414516).
 	multiGroup bool
+	// wfeIdentityUncertain (#2842 CodeRabbit F1) reports that this chain's
+	// WFE identity evidence is NOT uniquely known: it skipped an
+	// undecodable WFE-family event (another execution's identity may be
+	// unread) or the retrieval hit its cap (older events unread). It is
+	// DELIBERATELY narrower than existenceUncertain (which folds in RO/EM
+	// skips too): only WFE evidence carries execution identity, so only
+	// WFE-side uncertainty defeats the single-group "identity by
+	// exhaustion" attribution of unqualified legacy evidence.
+	wfeIdentityUncertain bool
 }
 
 // eaWithholdReason picks the I2 multi-identity withhold reason for the
@@ -1869,7 +1898,7 @@ func buildExecutionRow(correlationID string, group executionGroup, identityEvent
 
 	applyTerminalEvidence(&row, groupEvents, missing, existenceUncertain)
 	applyProvenanceTaintMarker(missing, lifecycle, multiGroup)
-	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{score: scoreTaintReason(lifecycle, multiGroup)}, existenceUncertain)
+	attachLifecycleEvidence(&row, lifecycle, missing, withholdReasons{score: scoreTaintReason(lifecycle, multiGroup, ctx.wfeIdentityUncertain)}, existenceUncertain)
 	appendAbsentByDesign(&row)
 	return row
 }
@@ -1902,6 +1931,14 @@ func deriveExecutionIdentity(row *ogenclient.ExecutionHistoryProjection, events 
 // (wildcard narrow case) or an event matching more than one group in the
 // chain. Only multi-group chains can be tainted (single-group gate
 // unchanged — UT-001's world).
+//
+// GATE DIVERGENCE (#2842 CodeRabbit F1): the effectiveness SCORE withhold
+// (scoreTaintReason) additionally fires on single-group chains whose WFE
+// identity uniqueness is unproven (skipped WFE events or truncation); this
+// MARKER stays multiGroup-only because it describes the ATTRIBUTION of
+// dimensions already published on the row, while the score is a derived
+// single number whose wildcard contributions have no attribution at all
+// when the one-group world itself is unproven.
 func applyProvenanceTaintMarker(missing *[]ogenclient.ExecutionHistoryMissingField, lifecycle *lifeEvidence, multiGroup bool) {
 	if !multiGroup || (!lifecycle.legacyTainted && !lifecycle.ambiguousTainted) {
 		return
@@ -2554,22 +2591,45 @@ func componentObservation(components map[string]ogenclient.ExecutionHistoryCompo
 	return observation
 }
 
-// scoreTaintReason returns the effectiveness-score withhold reason for a
-// multi-group row whose evidence set mixed qualified provenance with an
-// unattributable contribution (#2842, review note (b)): the same taint
-// predicate as applyProvenanceTaintMarker (fully-unqualified legacy
-// wildcard / multi-match ambiguity), with score-specific withheld
-// wording. Single-group chains attribute ALL their evidence to the one
-// execution by construction (identity by exhaustion) — no taint, the
-// score publishes.
-func scoreTaintReason(lifecycle *lifeEvidence, multiGroup bool) string {
-	if !multiGroup || (!lifecycle.legacyTainted && !lifecycle.ambiguousTainted) {
+// reasonScoreWithheldUnproven (#2842 CodeRabbit F1) is the withhold reason
+// when unqualified legacy evidence coincides with UNPROVEN identity
+// uniqueness: skipped WFE events or a truncated retrieval mean another
+// execution's identity may be unread, so the wildcard contribution cannot
+// be attributed by exhaustion.
+const reasonScoreWithheldUnproven = "the effectiveness score is withheld: part of the component evidence derives from a legacy event without recorded cluster/namespace provenance and this execution's identity cannot be uniquely confirmed (WFE identity evidence was skipped or the retrieval was truncated) — another execution's evidence cannot be excluded"
+
+// scoreTaintReason returns the effectiveness-score withhold reason (#2842):
+//   - multi-group chains with any unattributable contribution (fully
+//     unqualified legacy wildcard / multi-match ambiguity) withhold with
+//     their per-case reasons — unchanged from #2837's taint discipline.
+//   - single-group chains publish the score when identity is UNIQUELY
+//     KNOWN (no skipped WFE evidence, no truncation): the wildcard
+//     contribution attributes to the one execution by exhaustion.
+//   - single-group chains with unqualified legacy evidence AND unproven
+//     identity uniqueness (wfeIdentityUncertain: a skipped WFE event or a
+//     truncated retrieval) withhold too — the unread evidence may carry
+//     another execution of the same name (CodeRabbit #2842 F1).
+//
+// NOTE the deliberate gate divergence from applyProvenanceTaintMarker: the
+// provenance MARKER stays multiGroup-only (matching the verification
+// dimensions' attribution discipline, review R1 on D6), while the SCORE —
+// a derived single number over the whole evidence set — additionally
+// requires proven identity uniqueness. ambiguousTainted still requires
+// multiGroup by construction (an event matching >1 group implies groups).
+func scoreTaintReason(lifecycle *lifeEvidence, multiGroup, wfeIdentityUncertain bool) string {
+	if multiGroup {
+		if lifecycle.legacyTainted {
+			return reasonScoreWithheldLegacy
+		}
+		if lifecycle.ambiguousTainted {
+			return reasonScoreWithheldAmbiguous
+		}
 		return ""
 	}
-	if lifecycle.legacyTainted {
-		return reasonScoreWithheldLegacy
+	if lifecycle.legacyTainted && wfeIdentityUncertain {
+		return reasonScoreWithheldUnproven
 	}
-	return reasonScoreWithheldAmbiguous
+	return ""
 }
 
 // appendAbsentByDesign adds the always-absent dimensions with their honest

@@ -1267,16 +1267,22 @@ type ListExecutionHistoryParams struct {
 	// restricts the response to execution rows whose reconstructed
 	// execution_name equals this value. Without correlationId the
 	// candidate correlations are narrowed server-side to those whose
-	// audit events record this execution name and NO window filter is
-	// applied (a retained row older than the tier windows stays
-	// resolvable, matching the correlation-mode discipline); the whole
-	// correlation chain still feeds reconstruction so the named
-	// execution's verification dimensions are complete. Composable with
-	// correlationId (chain read stays correlation-exact; only the named
-	// execution's rows are served) and clusterId (fleet scope).
-	// Malformed values fail closed with 400 (SI-10). The value is the
-	// WorkflowExecution CRD metadata.name: a lowercase DNS-1123
-	// subdomain, at most 253 characters.
+	// audit events record this execution name — plus, for honesty of
+	// the miss classification, correlations carrying WFE identity
+	// evidence that could not be named (an absent/undecodable or
+	// empty-string execution_name): their unread identity may be the
+	// requested execution, so such evidence surfaces via
+	// window.identity_loss instead of letting the read claim a
+	// confirmed absence. NO window filter is applied (a retained row
+	// older than the tier windows stays resolvable, matching the
+	// correlation-mode discipline); the whole correlation chain still
+	// feeds reconstruction so the named execution's verification
+	// dimensions are complete. Composable with correlationId (chain
+	// read stays correlation-exact; only the named execution's rows
+	// are served) and clusterId (fleet scope). Malformed values fail
+	// closed with 400 (SI-10). The value is the WorkflowExecution CRD
+	// metadata.name: a lowercase DNS-1123 subdomain, at most 253
+	// characters.
 	ExecutionId OptString `json:",omitempty,omitzero"`
 	// Tier 1 lookback window (default 24h). Accepts Go duration strings.
 	Tier1Window OptString `json:",omitempty,omitzero"`

@@ -30,5 +30,23 @@ CREATE INDEX IF NOT EXISTS idx_audit_events_execution_name
   ON audit_events ((event_data->>'execution_name'), event_timestamp DESC)
   WHERE event_data->>'execution_name' IS NOT NULL;
 
+-- Complementary partial index for the keyed subquery's arm 2 (#2842
+-- CodeRabbit F3): correlations whose WFE identity evidence could not be
+-- named (execution_name NULL from a failed/absent decode, or the
+-- empty-string legacy shape) stay in the candidate set so their skips and
+-- unnamed rows are read and surfaced via window.identity_loss — a keyed
+-- miss can never claim confirmed absence over unread identity evidence.
+-- The predicate is LITERALLY IDENTICAL to the arm-2 query predicate so
+-- the planner's partial-index implication check is trivial; the btree key
+-- is not seekable through the LIKE (no text_pattern_ops) — the intent is
+-- a small-population partial scan (healthy producers always set the
+-- schema-required execution_name), not a seek. INCLUDE (correlation_id)
+-- lets the arm's SELECT correlation_id run index-only.
+CREATE INDEX IF NOT EXISTS idx_audit_events_wfe_unnamed
+  ON audit_events (event_type, event_timestamp DESC) INCLUDE (correlation_id)
+  WHERE event_type LIKE 'workflowexecution.%'
+    AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '');
+
 -- +goose Down
+DROP INDEX IF EXISTS idx_audit_events_wfe_unnamed;
 DROP INDEX IF EXISTS idx_audit_events_execution_name;

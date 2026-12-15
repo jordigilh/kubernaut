@@ -223,6 +223,12 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		}, observedAt)
 	}
 
+	// buildRowsChain is the full-control variant (skips AND the retrieval
+	// truncation flag — #2842 CodeRabbit F1 cases).
+	buildRowsChain := func(chain reconstruction.ExecutionChain) []ogenclient.ExecutionHistoryProjection {
+		return reconstruction.BuildExecutionHistoryRows("rr-test-123", chain, observedAt)
+	}
+
 	// fullChainEvents is the COMPLETE-lifecycle fixture (UT-001's chain): a
 	// chain that projects a COMPLETE row — every recordable dimension is
 	// carried. Shared with UT-DS-2833-009 so its skip marker is tested
@@ -2781,7 +2787,7 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(mf.Reason).To(Equal("no decodable effectiveness audit event read for this window/page"))
 	})
 
-	It("UT-RECON-2842-005 [BR-AUDIT-005, AU-3, review-2842-(b)]: legacy unqualified component evidence withholds the score on multi-group chains; a single-group chain attributes by exhaustion", func() {
+	It("UT-RECON-2842-005 [BR-AUDIT-005, AU-3, review-2842-(b)+CodeRabbit-F1]: unqualified component evidence withholds the score whenever identity uniqueness is unproven", func() {
 		// Two groups (fleet chain) + one fully-unqualified legacy EM
 		// component event (cluster_id AND namespace empty — real producer
 		// shape when ea.Spec.ClusterID == "" and no namespace): the wildcard
@@ -2829,13 +2835,40 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 			Expect(provenance).To(BeTrue(), "the taint rides the row alongside the existing provenance marker")
 		}
 
-		By("Single-group chain: the same unqualified event attributes to the one execution by exhaustion — score published")
+		By("Single-group chain with PROVEN identity: the unqualified event attributes to the one execution by exhaustion — score published")
 		single := append(append([]reconstruction.ExecutionChainEvent{}, mk("cluster-a")...), legacyHealth)
 		rows = buildRows(single, nil)
 		Expect(rows).To(HaveLen(1))
 		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue(),
-			"identity by construction: one group means the wildcard event can only be this execution's evidence")
+			"identity by exhaustion holds ONLY when every WFE event was read: one fully-read group means the wildcard event can only be this execution's evidence")
 		Expect(rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.9, 1e-9))
+
+		By("CodeRabbit F1 case (a): single-group chain + a SKIPPED WFE event — the unread identity defeats exhaustion, score withheld")
+		rows = buildRows(single, map[string]int{"workflowexecution.execution.started": 1})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"a skipped WFE event may carry another same-name execution's identity")
+		mf, ok := missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit F1 case (b): single-group chain + a TRUNCATED retrieval — older identity evidence may be unread, score withheld")
+		rows = buildRowsChain(reconstruction.ExecutionChain{Events: single, Truncated: true})
+		Expect(rows).To(HaveLen(1))
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse())
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
+
+		By("CodeRabbit F1 marker-row case: zero decodable WFE identity + legacy evidence + skipped WFE event — score withheld on the marker row too")
+		markerChain := []reconstruction.ExecutionChainEvent{legacyHealth}
+		rows = buildRows(markerChain, map[string]int{"workflowexecution.execution.started": 1})
+		Expect(rows).To(HaveLen(1), "no decodable WFE events: one honest marker row")
+		Expect(rows[0].Verification.Value.Effectiveness.IsSet()).To(BeFalse(),
+			"no execution identity at all + unread WFE evidence: the score has no attributable owner")
+		mf, ok = missingField(rows[0], "effectiveness")
+		Expect(ok).To(BeTrue())
+		Expect(mf.Reason).To(ContainSubstring("cannot be uniquely confirmed"))
 	})
 
 	It("UT-RECON-2842-006 [BR-AUDIT-005, CC7.2, AC-4]: fleet clusters sharing RR+WFE names each carry their own cluster-qualified score", func() {

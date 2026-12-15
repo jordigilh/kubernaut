@@ -47,6 +47,8 @@ limitations under the License.
 //	IT-DS-2842-030 a malformed executionId fails closed 400 problem+json before any query (#2842, SI-10)
 //	IT-DS-2842-040 each fleet cluster's row carries its OWN cluster-qualified effectiveness score (#2842, CC7.2/AC-4)
 //	IT-DS-2842-050 a keyed read pages across same-name rows with bounds-less cursors and window.applied=false (#2842, AU-11)
+//	IT-DS-2842-060 a lost-identity correlation stays in the keyed candidate set and fails the miss closed via identity_loss (#2842, CodeRabbit F3, AU-3)
+//	IT-DS-2842-070 bulk unnamed noise cannot starve a recent named target under the retrieval cap (#2842, CodeRabbit F3, AU-11)
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2): the
 // WFE selection.completed seed carries the WFE name (real producer shape,
@@ -1177,13 +1179,15 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			GinkgoHelper()
 			now := time.Now().UTC()
 
-			// Two lifecycles: the named execution lives in lc-1; lc-2 carries
-			// a differently-named execution seeded OUTSIDE any realistic
-			// tier-1/tier-2 window (older than 90d) to prove keyed mode is
-			// UNBOUNDED like correlation mode.
+			// Two lifecycles: the named target lands OUTSIDE any realistic
+			// tier-1/tier-2 window (older than the 2160h default) to prove
+			// keyed mode is UNBOUNDED like correlation mode — a regression
+			// that applied the window would drop the target and fail
+			// HaveLen(1); lc2 carries a different name INSIDE the window as
+			// the name-exclusion control (CodeRabbit #2842 F4).
 			lc1 := newLifecycle()
 			target := executionName(lc1, "-target")
-			seedFullChain(lc1, target, now.Add(-10*time.Minute))
+			seedFullChain(lc1, target, now.Add(-2200*time.Hour))
 			lc2 := newLifecycle()
 			seedFullChain(lc2, executionName(lc2, ""), now.Add(-2000*time.Hour))
 
@@ -1382,6 +1386,113 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(string(decoded)).NotTo(ContainSubstring(`"u":`), "no Until bound on a keyed-mode cursor")
 		})
 
+		It("IT-DS-2842-060 [BR-AUDIT-005, AU-3, CodeRabbit-2842-F3]: a lost-identity correlation stays in the keyed candidate set and fails the miss closed via identity_loss", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// A correlation whose ONLY WFE event decodes with an EMPTY
+			// execution_name (schema-required but not minLength-bound): the
+			// arm-2 subquery keeps it in the candidate set, the unnamed row
+			// is projected and filtered, and the miss discloses the
+			// unattributable identity — never a confirmed absence.
+			unnamed := newLifecycle()
+			insertExecutionEvent("workflowexecution.execution.started", "workflowexecution", unnamed.correlationID, "prod", "cluster-a",
+				map[string]interface{}{
+					"event_type":       "workflowexecution.execution.started",
+					"workflow_id":      "restart-deployment",
+					"workflow_version": "v1.0.0",
+					"target_resource":  "prod/Deployment/payment-api",
+					"phase":            "Running",
+					"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+					"execution_name":   "",
+					"created_at":       now.Add(-10 * time.Minute).Format(time.RFC3339),
+				}, now.Add(-10*time.Minute))
+
+			resp := authedGet("/api/v1/remediation-history/executions?executionId=wfe-2842-no-such-name")
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(BeEmpty(), "the unnamed row cannot match a keyed read")
+			Expect(body.Window.IdentityLoss).To(BeTrue(),
+				"the candidate population carries execution identity evidence that cannot be attributed — the miss must be UNPROVABLE, never a confirmed not_found (AU-3)")
+
+			By("The same correlation does not poison a found read: a named match elsewhere still serves")
+			named := newLifecycle()
+			seedFullChain(named, "wfe-2842-named-sibling", now.Add(-5*time.Minute))
+			found := authedGet("/api/v1/remediation-history/executions?executionId=wfe-2842-named-sibling")
+			defer found.Body.Close()
+			Expect(found.StatusCode).To(Equal(http.StatusOK))
+			var foundBody ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(found.Body).Decode(&foundBody)).To(Succeed())
+			Expect(foundBody.Rows).To(HaveLen(1))
+			Expect(foundBody.Rows[0].ExecutionName.Value).To(Equal("wfe-2842-named-sibling"))
+		})
+
+		It("IT-DS-2842-070 [BR-AUDIT-005, AU-11, CodeRabbit-2842-F3]: bulk unnamed noise cannot starve a recent named target under the retrieval cap", func() {
+			GinkgoHelper()
+			now := time.Now().UTC()
+
+			// A recent named target, plus ONE correlation carrying at least
+			// cap-many unnamed (decode-failing, execution_name-absent) WFE
+			// events older than the target: arm 2 admits the noise
+			// correlation, the 5000-event cap cuts it, and newest-first
+			// ordering still serves the target — with events_truncated=true
+			// so the page never claims completeness (AU-11).
+			target := newLifecycle()
+			targetName := executionName(target, "")
+			seedFullChain(target, targetName, now.Add(-5*time.Minute))
+
+			noise := newLifecycle()
+			payloadJSON, err := json.Marshal(map[string]interface{}{
+				// Real producer shape MINUS execution_name: the strict ogen
+				// decoder rejects the payload (execution_name is
+				// schema-required), so every row is a skip — the NULL-name
+				// arm-2 population.
+				"event_type":       "workflowexecution.execution.started",
+				"workflow_id":      "restart-deployment",
+				"workflow_version": "v1.0.0",
+				"target_resource":  "prod/Deployment/payment-api",
+				"phase":            "Running",
+				"container_image":  "ghcr.io/kubernaut/kubectl-actions:v1.28",
+			})
+			Expect(err).NotTo(HaveOccurred())
+
+			const noiseCount = 5000 // == executionHistoryEventsCap
+			ids := make([]string, noiseCount)
+			dates := make([]string, noiseCount)
+			stamps := make([]time.Time, noiseCount)
+			for i := 0; i < noiseCount; i++ {
+				ids[i] = uuid.New().String()
+				stamps[i] = now.Add(-6 * time.Minute).Add(-time.Duration(i) * time.Second)
+				dates[i] = stamps[i].Format("2006-01-02")
+			}
+			_, err = db.ExecContext(testCtx, `INSERT INTO audit_events (
+					event_id, event_date, event_timestamp, event_type, event_version,
+					event_category, event_action, event_outcome, correlation_id,
+					resource_type, resource_id, actor_id, actor_type,
+					retention_days, is_sensitive, event_data, namespace, cluster_id
+				)
+				SELECT s.id::uuid, s.d::date, s.ts, 'workflowexecution.execution.started', '1.0',
+					'workflowexecution', 'create', 'success', $1,
+					'test', 'test', 'system', 'service',
+					2555, false, $2::jsonb, $3, $4
+				FROM unnest($5::text[], $6::text[], $7::timestamptz[]) AS s(id, d, ts)`,
+				noise.correlationID, payloadJSON, noise.namespace, noise.clusterID, ids, dates, stamps)
+			Expect(err).NotTo(HaveOccurred())
+
+			resp := authedGet("/api/v1/remediation-history/executions?executionId=" + targetName)
+			defer resp.Body.Close()
+			Expect(resp.StatusCode).To(Equal(http.StatusOK))
+			var body ogenclient.ExecutionHistoryResponse
+			Expect(json.NewDecoder(resp.Body).Decode(&body)).To(Succeed())
+			Expect(body.Rows).To(HaveLen(1), "newest-first ordering keeps the recent named target readable above the older noise")
+			Expect(body.Rows[0].ExecutionName.Value).To(Equal(targetName))
+			Expect(body.Window.EventsTruncated).To(BeTrue(),
+				"the cap cut the noise mid-population — the page must never claim completeness (AU-11)")
+			Expect(body.Window.IdentityLoss).To(BeTrue(), "the unread noise carries unattributable identity evidence")
+		})
+
 		It("IT-DS-2842-030 [BR-AUDIT-005, SI-10]: a malformed executionId fails closed 400 problem+json before any query", func() {
 			GinkgoHelper()
 			// The OpenAPI validation middleware (SI-11: raw schema errors are
@@ -1393,10 +1504,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				"executionId=" + strings.Repeat("w", 254),
 			} {
 				resp := authedGet("/api/v1/remediation-history/executions?" + raw)
-				defer resp.Body.Close()
+				body, readErr := io.ReadAll(resp.Body)
+				Expect(readErr).NotTo(HaveOccurred(), "a failed body read must not masquerade as a passing validation check")
+				Expect(resp.Body.Close()).To(Succeed())
 				Expect(resp.StatusCode).To(Equal(http.StatusBadRequest))
 				Expect(resp.Header.Get("Content-Type")).To(ContainSubstring("application/problem+json"))
-				body, _ := io.ReadAll(resp.Body)
 				Expect(string(body)).To(ContainSubstring("validation"))
 			}
 		})
