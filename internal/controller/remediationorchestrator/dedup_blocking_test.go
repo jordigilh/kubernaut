@@ -72,7 +72,7 @@ var _ = Describe("Issue #614: RO-level DuplicateInProgress Outcome Inheritance",
 
 	Context("Core inheritance from original RemediationRequest", func() {
 
-		It("UT-RO-614-001: original RR Completed → duplicate inherits Completed with InheritedCompleted outcome", func() {
+		It("UT-RO-614-001: original RR Completed → duplicate inherits Completed with the CRD-committed Remediated outcome (#2849)", func() {
 			originalRR := newRemediationRequest("original-rr-001", defaultFixture, remediationv1.PhaseCompleted)
 			originalRR.Status.EnsureCompletionStatus().Outcome = remediationv1.OutcomeRemediated
 

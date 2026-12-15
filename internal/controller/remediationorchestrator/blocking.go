@@ -346,7 +346,7 @@ func (r *Reconciler) recheckResourceBusyBlock(ctx context.Context, rr *remediati
 // recheckDuplicateBlock handles Blocked RRs with BlockReason=DuplicateInProgress.
 // Uses apiReader to check if the original RR has reached a terminal phase.
 // Issue #614: Instead of clearing to Pending and re-running the pipeline, inherits
-// the original RR's outcome (Completed → InheritedCompleted, Failed/other → InheritedFailed).
+// the original RR's outcome (Completed → transitionToInheritedCompleted with CRD Outcome=Remediated, Failed/other → transitionToInheritedFailed).
 //
 // Reference: DD-RO-002-ADDENDUM (Blocked Phase Semantics), Issue #614
 func (r *Reconciler) recheckDuplicateBlock(ctx context.Context, rr *remediationv1.RemediationRequest) (ctrl.Result, error) {
