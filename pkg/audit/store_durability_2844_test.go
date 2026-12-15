@@ -374,8 +374,12 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction — unblock (LIFO) before Close so
-			// a failed mid-spec assertion can never park Close on the gate.
+			// immediately after construction. unblock runs BEFORE Close so a
+			// failed mid-spec assertion can never park Close on the gate. The
+			// Close result is deliberately ignored here: on the happy path the
+			// body's own Close already ran (idempotent no-op); on a failed-spec
+			// path the close is real but would only add noise to an
+			// already-failing spec — the body's assertions carry the contract.
 			DeferCleanup(func() {
 				gated.unblock()
 				_ = store.Close()
@@ -440,8 +444,12 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
-			// immediately after construction — unblock (LIFO) before Close so
-			// a failed mid-spec assertion can never park Close on the gate.
+			// immediately after construction. unblock runs BEFORE Close so a
+			// failed mid-spec assertion can never park Close on the gate. The
+			// Close result is deliberately ignored here: on the happy path the
+			// body's own Close already ran (idempotent no-op); on a failed-spec
+			// path the close is real but would only add noise to an
+			// already-failing spec — the body's assertions carry the contract.
 			DeferCleanup(func() {
 				gated.unblock()
 				_ = store.Close()
