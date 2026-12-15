@@ -49,8 +49,11 @@ limitations under the License.
 // the execution RESOURCE identity is empty at :351; the round-1 'no
 // execution identity' claim was wrong and is reverted), and RO crd_outcome
 // seeds use the real orchestrator.lifecycle.completed success payload shape
-// (pkg/remediationorchestrator/audit/manager.go) — verification_* events
-// never carry crd_outcome in production.
+// (pkg/remediationorchestrator/audit/manager.go). Post-#2843 the
+// verification_* events carry crd_outcome whenever the CRD records an
+// Outcome; the pre-fix chain shape these seeds model (AU-11 retention keeps
+// such events queryable for years) is why the mapper still tolerates its
+// absence on those paths.
 //
 // Infrastructure: real PostgreSQL from suite_test.go (db, logger) plus an
 // in-process DataStorage server over httptest (the production dispatch path:
