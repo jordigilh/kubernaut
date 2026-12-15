@@ -55,7 +55,12 @@ type AuditStore interface {
 	//
 	// This method blocks until:
 	// - All currently buffered events are written to DataStorage, OR
-	// - The provided context is cancelled
+	// - The provided context is cancelled, OR
+	// - The store is closed mid-flush (issue #2844 §4): the wait then
+	//   ignores ctx cancellation and terminates once the writer either
+	//   delivers the pending result or provably exits (writerDone), so a
+	//   served durable write is never reported as a failure; total wait is
+	//   bounded by Close()'s 30s shutdown timeout
 	//
 	// Use cases:
 	// - Integration tests: Ensure events are persisted before querying
@@ -872,7 +877,7 @@ func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventReque
 	s.quarantineMu.Unlock()
 
 	atomic.AddInt64(&s.quarantinedCount, int64(len(chunk)))
-	s.metrics.RecordQuarantined()
+	s.metrics.RecordQuarantined(len(chunk))
 
 	s.logger.Error(cause, "Audit batch quarantined after non-retryable DataStorage rejection; lane continues",
 		"batch_size", len(chunk),
@@ -1038,7 +1043,8 @@ func (s *BufferedAuditStore) handleWriteAttemptError(err error, attempt, batchSi
 	// GAP-10/GAP-11/#1056: Check if error is retryable
 	// 401/403 auth errors ARE retryable (token refresh will fix)
 	// 5xx and network errors ARE retryable
-	// Other 4xx errors (400, 422) are NOT retryable (invalid request data)
+	// Other 4xx errors (400, 409, 422) are NOT retryable (invalid request
+	// data; 409 = genuine event-id conflict per DD-AUDIT-010, see errors.go)
 	if !IsRetryable(err) {
 		// Issue #2844 AC2: surface the non-retryable rejection so the
 		// caller can isolate the poison events via bisection

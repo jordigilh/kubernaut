@@ -31,7 +31,7 @@ var (
 	auditEventsDropped = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "audit_events_dropped_total",
-			Help: "Total number of audit events rejected at admission (buffer full beyond the admission wait limit)",
+			Help: "Total number of audit events rejected at admission (buffer full beyond the admission wait limit, caller context cancelled while blocked, or store closed)",
 		},
 		[]string{"service"},
 	)
@@ -62,8 +62,15 @@ func (m MetricsLabels) RecordDropped() {
 	auditEventsDropped.WithLabelValues(m.Service).Inc()
 }
 
-// RecordQuarantined increments the quarantined events counter (issue #2844).
-func (m MetricsLabels) RecordQuarantined() {
-	auditEventsQuarantined.WithLabelValues(m.Service).Inc()
+// RecordQuarantined increments the quarantined events counter by n
+// (Issue #2844 AC2). The unit is EVENTS, matching quarantinedCount and the
+// Close() disclosure; quarantineChunk passes len(chunk) so a future
+// multi-event quarantine call cannot silently undercount the metric
+// (adversarial review round 2, finding 3).
+func (m MetricsLabels) RecordQuarantined(n int) {
+	if n <= 0 {
+		return
+	}
+	auditEventsQuarantined.WithLabelValues(m.Service).Add(float64(n))
 }
 

@@ -62,7 +62,10 @@ func (e *HTTPError) Error() string {
 // IsRetryable returns true for errors that may succeed on retry:
 // - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
 // - 5xx server errors: transient infrastructure failures
-// Other 4xx errors (400, 422) are NOT retryable — they indicate invalid request data.
+// Other 4xx errors (400, 409, 422) are NOT retryable — they indicate invalid
+// request data. 409 is a genuine event-id conflict (DD-AUDIT-010: the id is
+// already bound to different logical content); the conflicting events are
+// quarantined, never retried or counted as written (#2844).
 func (e *HTTPError) IsRetryable() bool {
 	if e.IsAuthError() {
 		return true

@@ -63,6 +63,12 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 		rejected = 0
 		accepted = 0
 		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Assertions in a non-Ginkgo goroutine must be wrapped so a
+			// fixture/wire mismatch fails the spec with the assertion message
+			// instead of surfacing as an opaque connection-reset retry loop
+			// (adversarial review round 2, finding 1).
+			defer GinkgoRecover()
+
 			Expect(r.Method).To(Equal(http.MethodPost))
 			Expect(r.URL.Path).To(Equal("/api/v1/audit/events/batch"))
 

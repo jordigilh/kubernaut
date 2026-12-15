@@ -248,6 +248,37 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(closeErr.Error()).To(ContainSubstring("3"))
 		})
 
+		// UT-AU-2844-023 (round-2 review finding 2): the in-memory quarantine is
+		// BOUNDED (quarantineCapacity=100) with oldest-evicted-on-overflow — a
+		// documented accepted-loss class that must have a proving spec
+		// (FedRAMP AU-9: even the loss's loss is observable). Past capacity,
+		// QuarantinedCount() keeps counting every rejected event while
+		// QuarantinedEvents() retains only the most recent capacity events.
+		It("UT-AU-2844-023: bounds quarantine retention at capacity while the counter keeps counting", func() {
+			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
+			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(500, 50, time.Second), "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			concrete := store.(*audit.BufferedAuditStore)
+
+			// Quarantine 1.2x the retention capacity.
+			for i := 0; i < 120; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "15s").Should(Equal(int64(120)),
+				"every rejected event is counted, even past retention capacity")
+			Eventually(func() int { return len(concrete.QuarantinedEvents()) }, "5s").Should(BeNumerically("<=", 100),
+				"retention is bounded by quarantineCapacity (oldest evicted on overflow)")
+			Expect(concrete.QuarantinedEvents()).To(HaveLen(100),
+				"the most recent capacity events are retained for forensics")
+
+			closeErr := store.Close()
+			Expect(closeErr).To(HaveOccurred())
+			Expect(closeErr.Error()).To(ContainSubstring("120 quarantined events"),
+				"Close discloses the FULL loss count, not just what retention still holds")
+		})
+
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.
