@@ -184,6 +184,39 @@ var _ = Describe("Manager RecordAssessmentCompleted write-verification (Issue #2
 			"no write for a rejected admission")
 	})
 
+	// UT-EM-2844-015 (CodeRabbit #2851, comment 4935323317; round-7 plan
+	// M-R2-2/M-R3-2): the terminal event carries a deterministic
+	// CONTENT-BOUND EventID — same assessment re-emitted → same id
+	// (DD-AUDIT-010 same-id/same-content; dedup-able at the deferred-413
+	// lane); a DIFFERENT assessment of the same RR → distinct id.
+	It("UT-EM-2844-015: assigns a deterministic content-bound EventID", func() {
+		ea := newCompletedEA()
+		Expect(mgr.RecordAssessmentCompleted(ctx, ea, "full")).To(Succeed())
+		first := dsClient.batches[0][0]
+		id1, ok := first.EventID.Get()
+		Expect(ok).To(BeTrue(), "the terminal event carries an explicit EventID")
+
+		// Re-emission of the SAME assessment: same id.
+		Expect(mgr.RecordAssessmentCompleted(ctx, ea, "full")).To(Succeed())
+		second := dsClient.batches[1][0]
+		id2, ok2 := second.EventID.Get()
+		Expect(ok2).To(BeTrue())
+		Expect(id2.String()).To(Equal(id1.String()),
+			"a re-emission of the same assessment hashes to the same id")
+
+		// A DIFFERENT assessment of the same RR (distinct CR name and
+		// completed_at): distinct id.
+		other := newCompletedEA()
+		other.Name = "ea-2844-other"
+		other.Status.CompletedAt = &metav1.Time{Time: metav1.Now().Add(time.Hour)}
+		Expect(mgr.RecordAssessmentCompleted(ctx, other, "full")).To(Succeed())
+		third := dsClient.batches[2][0]
+		id3, ok3 := third.EventID.Get()
+		Expect(ok3).To(BeTrue())
+		Expect(id3.String()).ToNot(Equal(id1.String()),
+			"a distinct assessment of the same RR hashes to a distinct id")
+	})
+
 	// UT-EM-2844-014 (round-6 review finding 1, BLOCKER pin): the terminal
 	// event must NEVER be falsely certified when DataStorage 4xx-rejects it —
 	// regardless of whether the store's tick flush or the helper's own flush

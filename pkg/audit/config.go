@@ -132,6 +132,13 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // shutdown — that failure mode is process-global infrastructure, out of
 // scope for this deadline.
 //
+// Deferred-413 sweep budget (CodeRabbit #2851, comment 4935323317; round-7
+// plan m-R3-6): the shutdown path runs ONE budget-capped deferred sweep
+// (deadline ≤ min(8s, remaining drain budget)) before the final batch
+// flush — the sweep, the flush retries, and the drain share the same 30s
+// absolute window; a tick-triggered sweep in flight when Close starts is
+// aborted promptly by the timeout path's ctxCancel.
+//
 // A blocked admission's drop accounting happens under its RLock, released
 // before Close's Lock is granted, so the disclosure sees it. New
 // admissions after Close's CAS fail fast at the closed check. The normal

@@ -211,6 +211,62 @@ var _ = Describe("classifyFlushError fail-closed branches (Issue #2844, round-9 
 	})
 })
 
+var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851, 4935323317)", func() {
+	// UT-AU-2844-048: the plain-error branch is PINNED to return a plain
+	// retryable error AS-IS when THIS event's registry outcome is DEFERRED
+	// — pending, never reclassified into either sentinel (round-7 plan
+	// point 4). Also pins the deferred-outcome resolution inside the
+	// retainedWriteFailureError branch (point 2) at the internal seam.
+	newDeferredEventStore := func() (*BufferedAuditStore, *ogenclient.AuditEventRequest) {
+		storeIface, err := NewBufferedStore(noopDSClient{}, Config{
+			BufferSize: 10, BatchSize: 2, FlushInterval: 60 * time.Second, MaxRetries: 1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := storeIface.(*BufferedAuditStore)
+		event := &ogenclient.AuditEventRequest{CorrelationID: "ut-048"}
+		store.beginVerification(event)
+		store.markVerificationDeferred([]*ogenclient.AuditEventRequest{event})
+		DeferCleanup(func() {
+			store.endVerification(event)
+			_ = store.Close()
+		})
+		return store, event
+	}
+
+	It("UT-AU-2844-048a: returns a plain retryable error as-is for a deferred outcome", func() {
+		store, event := newDeferredEventStore()
+		plain := fmt.Errorf("audit batch write failed after 1 attempts: %w", NewHTTPError(503, "outage"))
+
+		got := classifyFlushError(store, event, plain)
+		Expect(got).To(MatchError(plain),
+			"point 4 pin: a deferred outcome under a plain retryable error stays pending — the error is returned as-is")
+		Expect(errors.Is(got, ErrDeferredDuringFlush)).To(BeFalse(),
+			"never reclassified into the deferred sentinel")
+		Expect(errors.Is(got, ErrQuarantinedDuringFlush)).To(BeFalse(),
+			"never reclassified into the accepted-loss sentinel")
+	})
+
+	It("UT-AU-2844-048b: resolves the deferred outcome inside the retained-mixed branch", func() {
+		store, event := newDeferredEventStore()
+		cause := fmt.Errorf("audit batch write failed after 1 attempts: %w", NewHTTPError(503, "outage"))
+		mixed := &retainedWriteFailureError{cause: cause, quarantined: 1}
+
+		got := classifyFlushError(store, event, mixed)
+		Expect(errors.Is(got, ErrDeferredDuringFlush)).To(BeTrue(),
+			"point 2: a deferred event under a retained-mixed failure is reported recoverable-pending")
+		Expect(errors.Is(got, ErrQuarantinedDuringFlush)).To(BeFalse(),
+			"point 2: pending, never accepted loss")
+	})
+})
+
+// noopDSClient is a minimal DataStorageClient double for internal seam
+// specs that never reach the write path.
+type noopDSClient struct{}
+
+func (noopDSClient) StoreBatch(_ context.Context, _ []*ogenclient.AuditEventRequest) error {
+	return nil
+}
+
 // fakeFlushingStore is a minimal AuditStore double for classifyFlushError
 // seam tests: StoreAudit succeeds, Flush returns a preset error, and it is
 // deliberately NOT a *BufferedAuditStore.

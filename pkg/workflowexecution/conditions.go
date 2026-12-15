@@ -204,6 +204,13 @@ const (
 	// rejection. Terminal alarm state mirroring ReasonTransitionAuditUnrecoverable:
 	// the persistent condition reason plus a warning event survive as the
 	// alarm; reconcile and deletion proceed (round-6 review finding 2).
+	//
+	// CodeRabbit #2851 (comment 4935323317): a singleton 413 (payload too
+	// large for DataStorage's OPERATOR-CONFIGURABLE cap) does NOT reach this
+	// terminal state — the store routes it to the bounded deferred-413 retry
+	// lane (audit.ErrDeferredDuringFlush, recoverable-pending) and keeps
+	// retrying on its own cycle; this condition fires ONLY on the quarantine
+	// sentinel.
 	ReasonTransitionAuditQuarantined = "TransitionAuditQuarantined"
 )
 

@@ -18,10 +18,14 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
@@ -799,6 +803,49 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	assessed := payload.ComponentsAssessed
 
 	event := pkgaudit.NewAuditEventRequest()
+	// CodeRabbit #2851 (comment 4935323317; round-7 plan M-R2-2/M-R3-2):
+	// deterministic CONTENT-BOUND EventID (RO precedent,
+	// remediationorchestrator/audit/manager.go:402). Same assessment
+	// re-emitted → same id (DataStorage dedups via 409 per DD-AUDIT-010;
+	// the deferred-413 lane dedups requeue copies by EventID); two
+	// DIFFERENT assessments of the same RR (distinct CR UID, distinct
+	// completed_at, distinct payload) → distinct ids. UID, not Name:
+	// names are reusable across CR delete/recreate. The hash input is a
+	// map projection of the payload's content-bearing fields — the typed
+	// ogen payload itself does not marshal when optional discriminator
+	// fields (phase/previous_phase) are unset; json.Marshal sorts map
+	// keys, so the projection is deterministic.
+	signalName, _ := payload.SignalName.Get()
+	details, _ := payload.Details.Get()
+	completedAtPayload := ""
+	if ca, ok := payload.CompletedAt.Get(); ok {
+		completedAtPayload = ca.UTC().Format(time.RFC3339Nano)
+	}
+	hashInput := map[string]any{
+		"correlation_id":      ea.Spec.CorrelationID,
+		"components_assessed": payload.ComponentsAssessed,
+		"signal_name":         signalName,
+		"details":             details,
+		"completed_at":        completedAtPayload,
+		"reason":              reason,
+	}
+	payloadJSON, jsonErr := json.Marshal(hashInput)
+	if jsonErr != nil {
+		// Deterministic-id derivation failure is non-fatal: fall back to
+		// no explicit EventID (DataStorage assigns one) and log.
+		m.logger.Error(jsonErr, "Failed to marshal assessment payload for deterministic EventID",
+			"resource", ea.Name)
+	} else {
+		payloadHash := sha256.Sum256(payloadJSON)
+		completedAt := ""
+		if ea.Status.CompletedAt != nil {
+			completedAt = ea.Status.CompletedAt.Time.UTC().Format(time.RFC3339Nano)
+		}
+		pkgaudit.SetEventID(event, uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf(
+			"effectivenessmonitor/assessment-completed/%s/%s/%s/%s/%s",
+			ea.UID, completedAt, ea.Spec.CorrelationID, reason, hex.EncodeToString(payloadHash[:])),
+		)))
+	}
 	pkgaudit.SetEventType(event, string(emtypes.AuditAssessmentCompleted))
 	pkgaudit.SetEventCategory(event, CategoryEffectiveness)
 	pkgaudit.SetEventAction(event, ActionAssessed)

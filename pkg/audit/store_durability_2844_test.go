@@ -108,7 +108,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 
 				// Still blocked: writer is gated and the buffer is full.
-				Consistently(blocked, "200ms").ShouldNot(Receive())
+				Consistently(func() int { return len(blocked) }, "200ms").Should(Equal(0),
+					"the parked admission must not resolve while the store is open (non-consuming length guard)")
 
 				// Release the writer: the write completes, the buffer drains,
 				// and the blocked admission proceeds — no loss under load.
@@ -179,7 +180,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				concrete := store.(*audit.BufferedAuditStore)
 				Eventually(func() int64 { return concrete.AdmissionsWaiting() }, "5s").Should(Equal(int64(1)),
 					"the admission must provably be parked in the bounded wait before cancellation")
-				Consistently(blocked, "100ms").ShouldNot(Receive())
+				Consistently(func() int { return len(blocked) }, "100ms").Should(Equal(0),
+					"the parked admission must not resolve early (non-consuming length guard)")
 				cancel()
 
 				var admissionErr error
@@ -685,21 +687,25 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 						return // the body already received and checked the result
 					}
 					// Failed-spec path: the body launched Close only AFTER
-					// proving the fifth admission parked in the full-buffer
-					// wait. If the body died before the Close goroutine was
-					// scheduled, the admission may STILL be parked — await
-					// its resolution (shutdown abort or closed check; the
-					// buffer is still full while the writer stays gated,
-					// so a buffer send is impossible) BEFORE unblocking the
-					// writer (CodeRabbit #2851, 4935071162).
-					if !admissionChecked.Load() {
-						var admissionErr error
-						Eventually(blocked, "35s").Should(Receive(&admissionErr),
-							"the fifth admission must resolve via the launched close before the writer unblocks")
-						Expect(admissionErr).To(HaveOccurred(),
-							"the fifth admission must be rejected by the launched close")
-					}
-					gated.unblock()
+					// proving the fifth admission parked. Await its
+					// resolution inside a closure that DEFERS the writer
+					// release (CodeRabbit #2851, 4935323285: a failed wait
+					// or assertion must not skip the release — deferred
+					// calls run during Ginkgo's panic unwinding; the normal
+					// path keeps the writer gated until the admission
+					// resolves, and the buffer stays provably full while it
+					// does, so the resolution can only be the shutdown
+					// abort or the closed check, never a buffer send).
+					func() {
+						defer gated.unblock()
+						if !admissionChecked.Load() {
+							var admissionErr error
+							Eventually(blocked, "35s").Should(Receive(&admissionErr),
+								"the fifth admission must resolve via the launched close before the writer unblocks")
+							Expect(admissionErr).To(HaveOccurred(),
+								"the fifth admission must be rejected by the launched close")
+						}
+					}()
 					var closeErr error
 					Eventually(closeDone, "35s").Should(Receive(&closeErr),
 						"cleanup must await the body's already-started Close")
@@ -714,22 +720,26 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 					// unblocking the writer so the buffer is still full
 					// while shutdownCh propagates: any parked fifth
 					// admission aborts deterministically instead of racing
-					// a freed buffer slot.
+					// a freed buffer slot. The gate release is deferred
+					// (CodeRabbit #2851, 4935323285) so a failed wait or
+					// assertion cannot skip it.
 					closeRes := make(chan error, 1)
 					go func() { closeRes <- store.Close() }()
-					if fifthLaunched.Load() {
-						// SYNCHRONIZATION (4934935981): await the fifth
-						// admission's OWN resolution while the writer is
-						// still gated — it can only be the shutdown abort
-						// (buffer still full) or the closed check, never
-						// a buffer send. Only then unblock the writer.
-						var admissionErr error
-						Eventually(blocked, "35s").Should(Receive(&admissionErr),
-							"the fifth admission must resolve via the shutdown signal before the writer unblocks")
-						Expect(admissionErr).To(HaveOccurred(),
-							"the fifth admission must be rejected by the cleanup's close")
-					}
-					gated.unblock()
+					func() {
+						defer gated.unblock()
+						if fifthLaunched.Load() {
+							// SYNCHRONIZATION (4934935981): await the fifth
+							// admission's OWN resolution while the writer is
+							// still gated — it can only be the shutdown abort
+							// (buffer still full) or the closed check, never
+							// a buffer send.
+							var admissionErr error
+							Eventually(blocked, "35s").Should(Receive(&admissionErr),
+								"the fifth admission must resolve via the shutdown signal before the writer unblocks")
+							Expect(admissionErr).To(HaveOccurred(),
+								"the fifth admission must be rejected by the cleanup's close")
+						}
+					}()
 					var closeErr error
 					Eventually(closeRes, "35s").Should(Receive(&closeErr),
 						"the cleanup's first close must complete")
@@ -775,7 +785,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.AdmissionsWaiting() }, "5s").Should(Equal(int64(1)),
 				"the fifth admission must provably be parked in the bounded full-buffer wait")
-			Consistently(blocked, "200ms").ShouldNot(Receive())
+			Consistently(func() int { return len(blocked) }, "200ms").Should(Equal(0),
+				"the parked admission must not resolve while the store is open (non-consuming length guard)")
 
 			// Close() must unblock it via shutdownCh — not wait out the
 			// 30s AdmissionWaitLimit (which would deadlock the spec).
@@ -785,13 +796,14 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			var admissionErr error
 			Eventually(blocked, "3s").Should(Receive(&admissionErr),
 				"Close must abort the blocked admission promptly via the shutdown signal")
+			// CodeRabbit #2851 (4935323285): track receipt IMMEDIATELY —
+			// before the error assertions below — so a failed assertion
+			// leaves the cleanup's launched path knowing the channel was
+			// consumed (it must not await a second value).
+			admissionChecked.Store(true)
 			Expect(admissionErr).To(HaveOccurred())
 			Expect(admissionErr.Error()).To(ContainSubstring("shutdown"),
 				"the abort must be distinguishable from a wait-limit expiry")
-			// Mark the admission resolution as consumed-and-checked so the
-			// cleanup's launched path knows it need not await `blocked`
-			// (CodeRabbit #2851, 4935071162).
-			admissionChecked.Store(true)
 
 			// Release the gated writer so Close's drain can complete.
 			gated.releaseWriter()
@@ -815,7 +827,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		// through freely.
 		It("UT-AU-2844-039: a stalled logger on the admission-abort path does not delay Close's seal", func() {
 			gated := newGatedDSClient()
-			sink := &blockingAdmissionLogSink{gate: make(chan struct{})}
+			sink := &blockingAdmissionLogSink{gate: make(chan struct{}), parked: make(chan struct{})}
 
 			store, err := audit.NewBufferedStore(gated, audit.Config{
 				BufferSize:         2,
@@ -825,12 +837,70 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				AdmissionWaitLimit: 30 * time.Second, // only shutdown may abort it
 			}, "test-service", logr.New(sink))
 			Expect(err).ToNot(HaveOccurred())
-			// Cleanup LIFO: un-gate the parked logger goroutine FIRST (it
-			// must exit), then release the writer and close the store.
+			// CodeRabbit #2851 (comment 4935323297): the cleanup checks the
+			// FIRST Close() result on every path — launched (await
+			// closeDone when the body did not consume it) or never
+			// launched (the cleanup closes itself). The sink is released
+			// FIRST (M-R2-5): the fifth admission's abort log call parks
+			// in the sink BEFORE it can send to blocked, so awaiting
+			// blocked with the sink still gated would hang. The cleanup
+			// NEVER awaits or asserts sink.parked (M7: the never-launched
+			// path may resolve the admission via the closed-check branch,
+			// whose log message does not match the sink gate).
+			closeDone := make(chan error, 1)
+			closeLaunched := make(chan struct{})
+			closeChecked := &atomic.Bool{}
+			admissionChecked := &atomic.Bool{}
+			fifthLaunched := &atomic.Bool{}
+			var blocked chan error
 			DeferCleanup(func() {
 				sink.release()
-				gated.unblock()
-				_ = store.Close()
+				select {
+				case <-closeLaunched:
+					if closeChecked.Load() {
+						return // the body already received and checked the result
+					}
+					func() {
+						defer gated.unblock()
+						if !admissionChecked.Load() {
+							var admissionErr error
+							Eventually(blocked, "35s").Should(Receive(&admissionErr),
+								"the fifth admission must resolve via the launched close before the writer unblocks")
+							Expect(admissionErr).To(HaveOccurred(),
+								"the fifth admission must be rejected by the launched close")
+						}
+					}()
+					var closeErr error
+					Eventually(closeDone, "35s").Should(Receive(&closeErr),
+						"cleanup must await the body's already-started Close")
+					expectCloseDiscloses(closeErr, "dropped")
+				default:
+					// The body never launched Close — the cleanup performs
+					// the (first) close itself, shutting down BEFORE
+					// unblocking the writer so the buffer is still full
+					// while shutdownCh propagates.
+					closeRes := make(chan error, 1)
+					go func() { closeRes <- store.Close() }()
+					func() {
+						defer gated.unblock()
+						if fifthLaunched.Load() {
+							var admissionErr error
+							Eventually(blocked, "35s").Should(Receive(&admissionErr),
+								"the fifth admission must resolve via the shutdown signal before the writer unblocks")
+							Expect(admissionErr).To(HaveOccurred(),
+								"the fifth admission must be rejected by the cleanup's close")
+						}
+					}()
+					var closeErr error
+					Eventually(closeRes, "35s").Should(Receive(&closeErr),
+						"the cleanup's first close must complete")
+					if fifthLaunched.Load() {
+						expectCloseDiscloses(closeErr, "dropped")
+					} else {
+						Expect(closeErr).To(Succeed(),
+							"UT-039 with no fifth admission is a no-loss close")
+					}
+				}
 			})
 
 			// Fill: events 1-2 fill the batch (the batch-full flush parks in
@@ -842,7 +912,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				"the writer must be parked inside the gated write")
 
 			// The fifth admission blocks on the full buffer.
-			blocked := make(chan error, 1)
+			blocked = make(chan error, 1)
+			fifthLaunched.Store(true)
 			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
 			// PRODUCER-ENTRY PROOF (admissionsWaiting counter, CodeRabbit
 			// #2851 4932130384): the admission is parked in the bounded
@@ -854,7 +925,8 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 				return store.(*audit.BufferedAuditStore).AdmissionsWaiting()
 			}, "5s").Should(Equal(int64(1)),
 				"the admission must provably be parked in the full-buffer wait")
-			Consistently(blocked, "200ms").ShouldNot(Receive())
+			Consistently(func() int { return len(blocked) }, "200ms").Should(Equal(0),
+				"the parked admission must not resolve while the store is open (non-consuming length guard)")
 
 			// Close() must complete (seal + drain + disclosure) even though
 			// the aborted admission's log call is PARKED in the sink. The
@@ -863,7 +935,7 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			// the completion itself is the proof the log call is outside
 			// the read-lock (a parked log under the RLock would deadlock
 			// Close's seal on bufferMu.Lock and time this out).
-			closeDone := make(chan error, 1)
+			close(closeLaunched)
 			go func() { closeDone <- store.Close() }()
 
 			// SELECT-RACE GUARD: AdmissionsWaiting drops to 0 when the
@@ -880,21 +952,32 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			}, "5s").Should(Equal(int64(0)),
 				"the admission must take the shutdown-abort branch while the buffer is still full")
 
+			// CodeRabbit #2851 (comment 4935323309): PROVE the logger is
+			// actually stalled — sink.parked closes the moment the abort
+			// log call REACHES the gate. Without this signal the spec
+			// would pass vacuously if the log line were renamed/removed
+			// (the drop count and admission error would be unchanged).
+			Eventually(sink.isParked, "5s").Should(BeTrue(),
+				"the abort log call must provably reach the stalled sink before the writer is released")
+
 			gated.releaseWriter()
 
 			var closeErr error
 			Eventually(closeDone, "5s").Should(Receive(&closeErr),
 				"the seal and drain must complete despite the stalled logger")
+			closeChecked.Store(true)
 			Expect(closeErr).To(HaveOccurred(),
 				"Close must disclose the shutdown-aborted admission as a dropped event")
 			expectCloseDiscloses(closeErr, "dropped")
 
 			// NOW un-park the stalled logger: the aborted admission returns
-			// its shutdown error — after Close has already completed.
+			// its shutdown error — after Close has already completed (the
+			// sink stayed gated through Close's return, per 4935323309).
 			sink.release()
 			var admissionErr error
 			Eventually(blocked, "5s").Should(Receive(&admissionErr),
 				"the aborted admission resolves once the logger unstalls")
+			admissionChecked.Store(true)
 			Expect(admissionErr).To(MatchError(ContainSubstring("shutdown")))
 		})
 
@@ -1142,19 +1225,34 @@ func expectCloseDiscloses(err error, class string) {
 		"a shutdown timeout must not pass as the "+class+" loss disclosure")
 }
 
-// blockingAdmissionLogSink is a logr.LogSink whose Info call PARKS FOREVER
-// (until release) on the admission shutdown-abort log line — simulating a
-// stalled logger (CodeRabbit #2851, comment 4933844705). Everything else
-// passes through so the store's own Close logging is unaffected. UT-039
-// proves that log call runs OUTSIDE the buffer read-lock: if it were inside,
-// Close's seal would deadlock on bufferMu.Lock and the spec would time out.
+// blockingAdmissionLogSink is a logr.LogSink whose Info/Error call PARKS
+// FOREVER (until release) on the admission shutdown-abort log line —
+// simulating a stalled logger (CodeRabbit #2851, comment 4933844705).
+// Everything else passes through so the store's own Close logging is
+// unaffected. UT-039 proves that log call runs OUTSIDE the buffer
+// read-lock: if it were inside, Close's seal would deadlock on
+// bufferMu.Lock and the spec would time out.
+//
+// CodeRabbit #2851 (comment 4935323309): `parked` is closed (once) the
+// moment a log call REACHES the gate — the spec awaits it to PROVE the
+// abort log call actually happened (AdmissionsWaiting()==0 alone proves
+// the select returned, not that the sink stalled; a renamed/removed log
+// line would otherwise make UT-039 pass vacuously).
 type blockingAdmissionLogSink struct {
-	gate    chan struct{}
-	relOnce sync.Once
+	gate     chan struct{}
+	parked   chan struct{}
+	relOnce  sync.Once
+	parkOnce sync.Once
 }
 
 func (b *blockingAdmissionLogSink) release() {
 	b.relOnce.Do(func() { close(b.gate) })
+}
+
+// reachGate signals the parked channel once, then parks on the gate.
+func (b *blockingAdmissionLogSink) reachGate() {
+	b.parkOnce.Do(func() { close(b.parked) })
+	<-b.gate
 }
 
 func (b *blockingAdmissionLogSink) Init(logr.RuntimeInfo) {}
@@ -1163,13 +1261,25 @@ func (b *blockingAdmissionLogSink) Enabled(int) bool { return true }
 
 func (b *blockingAdmissionLogSink) Info(_ int, msg string, _ ...interface{}) {
 	if strings.Contains(msg, "aborted by store shutdown") {
-		<-b.gate
+		b.reachGate()
 	}
 }
 
 func (b *blockingAdmissionLogSink) Error(_ error, msg string, _ ...interface{}) {
 	if strings.Contains(msg, "aborted by store shutdown") {
-		<-b.gate
+		b.reachGate()
+	}
+}
+
+// isParked reports whether a log call has reached the gate (true once the
+// parked channel is closed — poll-friendly: Gomega's Receive matcher
+// treats a closed channel as a failure, so specs poll this instead).
+func (b *blockingAdmissionLogSink) isParked() bool {
+	select {
+	case <-b.parked:
+		return true
+	default:
+		return false
 	}
 }
 

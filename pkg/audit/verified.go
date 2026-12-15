@@ -102,12 +102,18 @@ func StoreAuditVerified(ctx context.Context, store AuditStore, event *ogenclient
 // StoreAuditVerified (CodeRabbit #2851, plan item C8): a flush that reported
 // SUCCESS must leave a positive durable-write outcome for THIS event —
 // a quarantined outcome (concurrent tick/foreign flush, round-6 finding 1)
-// fails with ErrQuarantinedDuringFlush, and a missing/in-flight outcome
-// fails closed (never blind-certify).
+// fails with ErrQuarantinedDuringFlush, a deferred outcome (CodeRabbit
+// #2851, comment 4935323317: a concurrent tick deferring THIS event between
+// Store and Flush leaves the lane drained and the flush nil) fails with
+// ErrDeferredDuringFlush (recoverable-pending, never blind-certified), and
+// a missing/in-flight outcome fails closed (never blind-certify).
 func (s *BufferedAuditStore) verifyOutcomeAfterFlush(event *ogenclient.AuditEventRequest) error {
 	outcome, tracked := s.verificationOutcomeOf(event)
 	if tracked && outcome == verificationQuarantined {
 		return fmt.Errorf("%w: event quarantined by a concurrent flush before verification", ErrQuarantinedDuringFlush)
+	}
+	if tracked && outcome == verificationDeferred {
+		return fmt.Errorf("%w: event deferred (payload too large) by a concurrent flush; recoverable-pending", ErrDeferredDuringFlush)
 	}
 	if !tracked || outcome != verificationWritten {
 		return fmt.Errorf("verify audit write: event outcome inconclusive after successful flush")
@@ -115,20 +121,70 @@ func (s *BufferedAuditStore) verifyOutcomeAfterFlush(event *ogenclient.AuditEven
 	return nil
 }
 
-// classifyFlushError turns a failed verification flush into this event's
-// verification verdict (issue #2844 round-6/round-7 classification):
+// classifyByRegistryOutcome classifies THIS event's registry outcome when a
+// flush error shape needs event-level resolution (CodeRabbit #2851 round-7
+// plan m-R4-7: ONE shared helper, three call sites with per-point fallbacks
+// — no hand-rolled outcome switches to drift apart).
 //
-//   - mixed outcome (retainedWriteFailureError): THIS event quarantined →
-//     accepted-loss sentinel error; otherwise → the write-failure cause
-//     with the sentinel STRIPPED, so callers retry a recoverable event
-//     instead of escalating it to terminal accepted-loss (round-7 BLOCKER);
-//   - pure sentinel disclosure: THIS event quarantined → sentinel error;
-//     otherwise → nil (foreign losses never fail this event's
-//     verification, round-6 finding 2). A sentinel from a store that is not
-//     *BufferedAuditStore fails closed — no membership check, no blind
-//     certification (round-7 finding 3);
-//   - any other flush failure is returned as-is (retryable/ctx).
+// quarantined → the accepted-loss sentinel error; deferred → the
+// recoverable-pending deferred sentinel error; written → nil (certify);
+// missing/in-flight → the per-point fallback.
+func (s *BufferedAuditStore) classifyByRegistryOutcome(event *ogenclient.AuditEventRequest, fallback error) error {
+	outcome, tracked := s.verificationOutcomeOf(event)
+	if tracked {
+		switch outcome {
+		case verificationQuarantined:
+			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
+				ErrQuarantinedDuringFlush)
+		case verificationDeferred:
+			return fmt.Errorf("%w: event deferred (payload too large); recoverable-pending", ErrDeferredDuringFlush)
+		case verificationWritten:
+			return nil
+		case verificationInFlight:
+			// Still in flight: fall through to the per-point fallback.
+		}
+	}
+	return fallback
+}
+
+// classifyFlushError turns a failed verification flush into this event's
+// verification verdict (issue #2844 round-6/round-7 classification;
+// CodeRabbit #2851 round-7 plan B-R2-1/B-R3-1/M-R4-1):
+//
+//   - DEFERRED-SENTINEL shape (point 1, checked first): classified by this
+//     event's registry via the shared helper — a deferred event fails with
+//     ErrDeferredDuringFlush (recoverable-pending); quarantined reaches the
+//     quarantine classification (M-R4-1); written certifies;
+//     missing/in-flight returns the error as-is (pending). A sentinel from
+//     a store that is not *BufferedAuditStore fails closed (m-R3-5);
+//   - mixed outcome (retainedWriteFailureError, point 2): THIS event's
+//     outcome via the helper — quarantined → accepted-loss sentinel;
+//     deferred → deferred sentinel; written → nil; otherwise → the
+//     write-failure cause with the sentinel STRIPPED, so callers retry a
+//     recoverable event instead of escalating it to terminal accepted-loss
+//     (round-7 BLOCKER);
+//   - pure sentinel disclosure (point 3): THIS event's outcome via the
+//     helper — quarantined → sentinel error; deferred → deferred sentinel
+//     (B-R3-1: a tick-deferred event under a FOREIGN quarantine disclosure
+//     must not be blind-certified); otherwise → nil (foreign losses never
+//     fail this event's verification, round-6 finding 2). A sentinel from a
+//     store that is not *BufferedAuditStore fails closed (round-7 finding
+//     3);
+//   - any other flush failure (point 4, PINNED): returned as-is
+//     (retryable/ctx) — a deferred outcome stays pending here, never
+//     reclassified into either sentinel.
 func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, err error) error {
+	// Point 1 (B-R2-1/B-R3-1/M-R4-1): the deferred-sentinel shape is
+	// classified FIRST — including the joined shape (errors.Join of both
+	// sentinels), where this event's own outcome decides which class wins.
+	if errors.Is(err, ErrDeferredDuringFlush) {
+		buffered, ok := store.(*BufferedAuditStore)
+		if !ok {
+			// Fail closed (m-R3-5): no registry to check — never certify.
+			return fmt.Errorf("verify audit write: %w", err)
+		}
+		return buffered.classifyByRegistryOutcome(event, err)
+	}
 	var retained *retainedWriteFailureError
 	if errors.As(err, &retained) {
 		buffered, isBuffered := store.(*BufferedAuditStore)
@@ -139,41 +195,29 @@ func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, e
 			// blind-certify or misclassify an own-quarantine as retryable.
 			return fmt.Errorf("verify audit write: %w", err)
 		}
-		if buffered.verificationOutcomeIsQuarantined(event) {
-			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
-				ErrQuarantinedDuringFlush)
-		}
-		// CodeRabbit #2851 (4929851044): honor a WRITTEN target outcome in
-		// the mixed branch too — bisection may have durably written THIS
-		// event before a foreign event's 503 retained the suffix; returning
-		// the foreign failure would leave the caller's transition-audit
-		// condition pending for an already-persisted event (mirror of the
-		// plain-error branch below).
-		if outcome, tracked := buffered.verificationOutcomeOf(event); tracked && outcome == verificationWritten {
-			return nil
-		}
-		return fmt.Errorf("verify audit write: %w", retained.cause)
+		// Point 2: the helper resolves quarantined/deferred/written; the
+		// fallback strips the sentinel and returns the write-failure cause.
+		return buffered.classifyByRegistryOutcome(event, fmt.Errorf("verify audit write: %w", retained.cause))
 	}
 	if errors.Is(err, ErrQuarantinedDuringFlush) {
 		buffered, ok := store.(*BufferedAuditStore)
 		if !ok {
 			return fmt.Errorf("verify audit write: %w", err)
 		}
-		if buffered.verificationOutcomeIsQuarantined(event) {
-			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
-				ErrQuarantinedDuringFlush)
-		}
-		// Only OTHER events were quarantined; everything else in that flush
-		// — including this event — is durably written: verified.
-		return nil
+		// Point 3 (B-R3-1): the helper checks the deferred outcome BEFORE
+		// the nil fallthrough — a tick-deferred event under a foreign
+		// quarantine disclosure is NOT certified. Missing/in-flight → nil
+		// (round-6 finding-2 semantics, pre-existing).
+		return buffered.classifyByRegistryOutcome(event, nil)
 	}
 	// CodeRabbit #2851 (4923531903): a plain retryable/ctx failure must not
 	// mask THIS event's already-decided outcome. Mirror-case decision: an
 	// outcome of "written" (durably written by a concurrent flush; this
 	// failure concerns other events) verifies — a futile re-emission of a
 	// deterministic-ID event risks a 409 quarantine of an already-persisted
-	// event. Quarantined → sentinel; missing/in-flight → the error as-is
-	// (retryable).
+	// event. Quarantined → sentinel; deferred or missing/in-flight → the
+	// error as-is (pending, point 4 PINNED — never reclassified into
+	// either sentinel).
 	if buffered, ok := store.(*BufferedAuditStore); ok {
 		if buffered.verificationOutcomeIsQuarantined(event) {
 			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
@@ -189,7 +233,8 @@ func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, e
 // verificationOutcome is the per-event write-verification state tracked by
 // the registry (CodeRabbit #2851): INFLIGHT from admission, WRITTEN on a
 // durable batch write, QUARANTINED on eviction into the forensic
-// quarantine.
+// quarantine, DEFERRED on a 413 move into the deferred retry lane
+// (comment 4935323317: recoverable-pending — NOT accepted loss).
 //
 // The registry is deliberately independent of the bounded forensic
 // quarantine: only events admitted via StoreAuditVerified are tracked, and
@@ -205,6 +250,7 @@ const (
 	verificationInFlight verificationOutcome = iota
 	verificationWritten
 	verificationQuarantined
+	verificationDeferred
 )
 
 // beginVerification registers an event as in-flight for StoreAuditVerified.
@@ -247,6 +293,16 @@ func (s *BufferedAuditStore) verificationOutcomeIsQuarantined(event *ogenclient.
 	return tracked && outcome == verificationQuarantined
 }
 
+// verificationOutcomeIsDeferred reports whether the event's tracked
+// outcome is a 413 deferral (CodeRabbit #2851, comment 4935323317:
+// recoverable-pending — the event sits in the bounded deferred retry lane).
+// Exported-facing tests exercise it via StoreAuditVerified; retained for
+// symmetry with verificationOutcomeIsQuarantined and future callers.
+func (s *BufferedAuditStore) verificationOutcomeIsDeferred(event *ogenclient.AuditEventRequest) bool { //nolint:unused // symmetric predicate; exercised via StoreAuditVerified
+	outcome, tracked := s.verificationOutcomeOf(event)
+	return tracked && outcome == verificationDeferred
+}
+
 // markVerificationWritten records a durable write for any tracked events in
 // the chunk (no-op when no verification is in flight).
 func (s *BufferedAuditStore) markVerificationWritten(events []*ogenclient.AuditEventRequest) {
@@ -274,6 +330,25 @@ func (s *BufferedAuditStore) markVerificationQuarantined(events []*ogenclient.Au
 	for _, e := range events {
 		if _, tracked := s.verification[e]; tracked {
 			s.verification[e] = verificationQuarantined
+		}
+	}
+}
+
+// markVerificationDeferred records the recoverable-pending outcome for any
+// tracked events in a 413-deferred chunk (CodeRabbit #2851, comment
+// 4935323317; no-op when no verification is in flight). A deferred event
+// is NOT quarantined and NOT written — StoreAuditVerified reports it via
+// ErrDeferredDuringFlush so callers treat it as pending, never terminal
+// accepted-loss.
+func (s *BufferedAuditStore) markVerificationDeferred(events []*ogenclient.AuditEventRequest) {
+	if atomic.LoadInt64(&s.verificationActive) == 0 {
+		return
+	}
+	s.verificationMu.Lock()
+	defer s.verificationMu.Unlock()
+	for _, e := range events {
+		if _, tracked := s.verification[e]; tracked {
+			s.verification[e] = verificationDeferred
 		}
 	}
 }

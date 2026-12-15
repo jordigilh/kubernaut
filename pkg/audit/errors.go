@@ -114,6 +114,30 @@ func (e *HTTPError) Is4xxError() bool {
 	return e.StatusCode >= 400 && e.StatusCode < 500
 }
 
+// IsPayloadTooLarge returns true for HTTP 413 (Payload Too Large).
+//
+// CodeRabbit #2851 (comment 4935323317): DataStorage derives its
+// request-body cap from the OPERATOR-CONFIGURABLE maxBodySize (clamped
+// 1–50 MiB). A 413 therefore means "too large for the CURRENT cap", not
+// "invalid" — a later cap raise would admit the event. At the BATCH
+// level 413 stays NON-retryable (retrying the whole batch would retain
+// it at the lane head — the exact head-of-line wedge the quarantine
+// design exists to prevent); bisection shrinks aggregate-size rejections
+// until only genuinely-oversized SINGLETONS remain, and those are routed
+// to the bounded deferred-413 retry lane (store.go: deferChunk413)
+// instead of the forensic quarantine, so a cap change can still recover
+// them without blocking later events.
+func (e *HTTPError) IsPayloadTooLarge() bool {
+	return e.StatusCode == http.StatusRequestEntityTooLarge
+}
+
+// IsPayloadTooLargeError reports whether err wraps an HTTPError with
+// status 413 (see (*HTTPError).IsPayloadTooLarge for the semantics).
+func IsPayloadTooLargeError(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.IsPayloadTooLarge()
+}
+
 // Is5xxError returns true for server errors (500-599)
 func (e *HTTPError) Is5xxError() bool {
 	return e.StatusCode >= 500 && e.StatusCode < 600

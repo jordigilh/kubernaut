@@ -46,6 +46,21 @@ var (
 		},
 		[]string{"service"},
 	)
+
+	// auditEventsDeferred413 tracks events moved to the bounded
+	// deferred-413 retry lane: singleton events exceeding DataStorage's
+	// OPERATOR-CONFIGURABLE request-body cap (CodeRabbit #2851, comment
+	// 4935323317). NOT a loss counter — deferred events stay
+	// recoverable-pending (a later cap raise admits them); the lane is
+	// observable via Deferred413Len() and Close()'s disclosure of the
+	// unwritten remainder.
+	auditEventsDeferred413 = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "audit_events_deferred_413_total",
+			Help: "Total number of audit events deferred after HTTP 413 (payload too large for the current DataStorage cap); recoverable-pending, retried on the writer cycle",
+		},
+		[]string{"service"},
+	)
 )
 
 // MetricsLabels contains the labels for audit metrics.
@@ -72,4 +87,14 @@ func (m MetricsLabels) RecordQuarantined(n int) {
 		return
 	}
 	auditEventsQuarantined.WithLabelValues(m.Service).Add(float64(n))
+}
+
+// RecordDeferred413 increments the deferred-413 events counter by n
+// (CodeRabbit #2851, comment 4935323317). Recoverable-pending — NOT a
+// loss counter (see auditEventsDeferred413).
+func (m MetricsLabels) RecordDeferred413(n int) {
+	if n <= 0 {
+		return
+	}
+	auditEventsDeferred413.WithLabelValues(m.Service).Add(float64(n))
 }

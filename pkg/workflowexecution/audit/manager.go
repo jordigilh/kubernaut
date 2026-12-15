@@ -188,6 +188,14 @@ func NewManager(store audit.AuditStore, logger logr.Logger) *Manager {
 // event in the shared lane cannot wedge every WFE audit condition. An error
 // wrapping audit.ErrQuarantinedDuringFlush means THIS event is accepted
 // loss — callers surface it terminally, they must not re-emit.
+//
+// CodeRabbit #2851 (comment 4935323317): a THIRD class exists alongside
+// accepted loss — audit.ErrDeferredDuringFlush (a singleton 413: the event
+// exceeds DataStorage's OPERATOR-CONFIGURABLE request-body cap). It is
+// recoverable-pending, NOT accepted loss: the store keeps retrying it on
+// its own cycle, and callers must NOT treat it via the quarantine
+// terminality path. The deferred-lane EventID dedup collapses re-emissions
+// of the same event, so requeue loops cannot fill the lane.
 func (m *Manager) storeMandatoryAudit(ctx context.Context, event *api.AuditEventRequest) error {
 	return audit.StoreAuditVerified(ctx, m.store, event)
 }
