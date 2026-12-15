@@ -366,6 +366,8 @@ Written by the logger on every line. These keys are reserved: a call site must n
 | `schema_version` | string | line schema version | `"1"` |
 | `logger` | string | `WithName` chain (present on named loggers) | `gateway.server` |
 
+`service` is written only when `Options.ServiceName` is set. A logger built with an empty name (e.g. `NewLogger(Options{})`) has no `service` key and fails the mandatory-field check, so every binary passes its `pkg/log` `Service*` constant.
+
 Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already writes it), or a key a logger already carries (e.g. `correlation_id` on a logger that has it).
 
 ### **Standard Fields**

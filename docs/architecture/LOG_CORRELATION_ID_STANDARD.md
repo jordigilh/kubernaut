@@ -575,11 +575,13 @@ func (s *GatewayService) handleSignalIngestion(w http.ResponseWriter, r *http.Re
 
 #### Loki Query (Trace request across services)
 
+Until every service is on the DD-METRICS-002 keys (#2820 PR 2a/2b), the controller-runtime services, audit stores, FleetMetadataCache and apifrontend still write `ts` and `msg`, so the cross-service queries read both spellings. The fallback can go once #2820 PR 2b is merged.
+
 ```logql
 {namespace="kubernaut-system"}
   |= "req-2025-10-06-abc123"
   | json
-  | line_format "{{.timestamp}} [{{.service}}] {{.message}}"
+  | line_format "{{ or .timestamp .ts }} [{{.service}}] {{ or .message .msg }}"
 ```
 
 #### Elasticsearch Query
@@ -846,7 +848,7 @@ for service in gateway-service remediation-orchestrator remediation-processor \
   echo "=== $service ==="
   kubectl logs -n kubernaut-system deployment/$service | \
     grep "req-2025-10-06-abc123" | \
-    jq -r '[.timestamp, .service, .message] | @tsv'
+    jq -r '[(.timestamp // .ts), .service, (.message // .msg)] | @tsv'  # ts/msg until #2820 PR 2a/2b
 done
 ```
 

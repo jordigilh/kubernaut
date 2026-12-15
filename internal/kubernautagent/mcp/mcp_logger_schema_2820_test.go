@@ -105,11 +105,11 @@ var _ = Describe("KA MCP SDK slog adapter writes the JSONL schema [Issue #2820]"
 		serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
 		serverSession, err := server.Server().Connect(ctx, serverTransport, nil)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { _ = serverSession.Close() })
+		DeferCleanup(func() { Expect(serverSession.Close()).To(Succeed()) })
 		client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "it-2820-client", Version: "0.0.1"}, nil)
 		clientSession, err := client.Connect(ctx, clientTransport, nil)
 		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { _ = clientSession.Close() })
+		DeferCleanup(func() { Expect(clientSession.Close()).To(Succeed()) })
 
 		// The SDK logs "client log level set" with its own "level" attribute
 		// (go-sdk v1.9.1 mcp/server.go setLevel), any client can send it.
