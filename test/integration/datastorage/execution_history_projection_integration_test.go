@@ -86,6 +86,9 @@ import (
 
 var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (#2833 Milestone B)",
 	Label("integration", "execution-history"), func() {
+		// clusterBFleetID is the second fleet cluster identity used by the
+		// fleet-shape specs (goconst: one constant for every occurrence).
+		const clusterBFleetID = "cluster-b"
 		var (
 			ts      *httptest.Server
 			srv     *server.Server
@@ -700,10 +703,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			seedFullChain(onClusterA, executionName(onClusterA, ""), now.Add(-10*time.Minute))
 
 			onClusterB := newLifecycle()
-			onClusterB.clusterID = "cluster-b"
+			onClusterB.clusterID = clusterBFleetID
 			seedFullChain(onClusterB, executionName(onClusterB, ""), now.Add(-10*time.Minute))
 
-			resp := authedGet("/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&clusterId=cluster-b")
+			resp := authedGet("/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&clusterId=" + clusterBFleetID)
 			defer resp.Body.Close()
 			Expect(resp.StatusCode).To(Equal(http.StatusOK))
 
@@ -720,7 +723,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}
 			}
 			Expect(ownedRows).To(HaveLen(1))
-			Expect(ownedRows[0].ClusterID.Value).To(Equal("cluster-b"))
+			Expect(ownedRows[0].ClusterID.Value).To(Equal(clusterBFleetID))
 		})
 
 		It("IT-DS-2833-050 [BR-AUDIT-005, AU-11]: opaque-cursor pagination pages rows without implying a total", func() {
@@ -1124,7 +1127,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			seedFullChain(lc, fleetExecName, now.Add(-10*time.Minute))
 
 			onClusterB := lc
-			onClusterB.clusterID = "cluster-b"
+			onClusterB.clusterID = clusterBFleetID
 			seedFullChain(onClusterB, fleetExecName, now.Add(-9*time.Minute))
 
 			By("Correlation mode: both cluster copies appear as two independent, error-free rows")
@@ -1151,10 +1154,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			}
 			Expect(byCluster).To(HaveLen(2))
 			Expect(byCluster).To(HaveKey("cluster-a"))
-			Expect(byCluster).To(HaveKey("cluster-b"))
+			Expect(byCluster).To(HaveKey(clusterBFleetID))
 
 			By("CR-D5: correlation mode applies the clusterId predicate — exact+cluster scopes to the one copy")
-			scoped := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID + "&clusterId=cluster-b")
+			scoped := authedGet("/api/v1/remediation-history/executions?correlationId=" + lc.correlationID + "&clusterId=" + clusterBFleetID)
 			defer scoped.Body.Close()
 			Expect(scoped.StatusCode).To(Equal(http.StatusOK))
 
@@ -1167,7 +1170,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}
 			}
 			Expect(scopedOwned).To(HaveLen(1), "the clusterId predicate filters the same-name cluster-a copy out")
-			Expect(scopedOwned[0].ClusterID.Value).To(Equal("cluster-b"))
+			Expect(scopedOwned[0].ClusterID.Value).To(Equal(clusterBFleetID))
 		})
 
 		It("IT-DS-2842-010 [BR-AUDIT-005, CC7.2, AU-11]: name-keyed mode resolves ONE execution's complete row across correlations — no window, no scan", func() {
@@ -1221,7 +1224,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			const fleetExecName = "wfe-2842-fleet-same-name"
 			seedFullChain(lc, fleetExecName, now.Add(-10*time.Minute))
 			onClusterB := lc
-			onClusterB.clusterID = "cluster-b"
+			onClusterB.clusterID = clusterBFleetID
 			seedFullChain(onClusterB, fleetExecName, now.Add(-9*time.Minute))
 
 			By("Keyed without cluster: both same-name copies are served")
@@ -1239,13 +1242,13 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			Expect(clusters).To(HaveLen(2), "the same name on two clusters resolves as two independent rows")
 
 			By("Keyed + clusterId: only the named cluster's copy is served")
-			scoped := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName + "&clusterId=cluster-b")
+			scoped := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName + "&clusterId=" + clusterBFleetID)
 			defer scoped.Body.Close()
 			Expect(scoped.StatusCode).To(Equal(http.StatusOK))
 			var scopedBody ogenclient.ExecutionHistoryResponse
 			Expect(json.NewDecoder(scoped.Body).Decode(&scopedBody)).To(Succeed())
 			Expect(scopedBody.Rows).To(HaveLen(1))
-			Expect(scopedBody.Rows[0].ClusterID.Value).To(Equal("cluster-b"))
+			Expect(scopedBody.Rows[0].ClusterID.Value).To(Equal(clusterBFleetID))
 			// #2842: the row-qualified score rides the wire with the row.
 			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.IsSet()).To(BeTrue())
 			Expect(scopedBody.Rows[0].Verification.Value.Effectiveness.Value.Score.Value).To(BeNumerically("~", 0.815, 1e-9))
@@ -1300,7 +1303,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					}, base.Add(time.Minute))
 			}
 			seedCluster("cluster-a", 0.9, now.Add(-10*time.Minute))
-			seedCluster("cluster-b", 0.1, now.Add(-9*time.Minute))
+			seedCluster(clusterBFleetID, 0.1, now.Add(-9*time.Minute))
 
 			resp := authedGet("/api/v1/remediation-history/executions?executionId=" + fleetExecName)
 			defer resp.Body.Close()
@@ -1318,7 +1321,7 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				scores[row.ClusterID.Value] = eff.Value.Score.Value
 			}
 			Expect(scores["cluster-a"]).To(BeNumerically("~", 0.9, 1e-9))
-			Expect(scores["cluster-b"]).To(BeNumerically("~", 0.1, 1e-9),
+			Expect(scores[clusterBFleetID]).To(BeNumerically("~", 0.1, 1e-9),
 				"the cluster-b row must reflect cluster-b's OWN evidence — a cluster-a score must never leak in")
 		})
 
