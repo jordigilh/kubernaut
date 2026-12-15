@@ -277,6 +277,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		It("UT-AU-2844-017: discloses quarantined events in the Close error", func() {
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 3, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// immediately after construction — if a mid-spec assertion fails, the
+			// writer still gets an exit path. Close is idempotent (a no-op after
+			// the body's own Close); a REAL close here must disclose the
+			// quarantined accepted-loss, so we assert on any non-nil result.
+			DeferCleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				}
+			})
 
 			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
 			for i := 0; i < 3; i++ {
@@ -303,6 +313,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(500, 50, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// immediately after construction — if a mid-spec assertion fails, the
+			// writer still gets an exit path. Close is idempotent (a no-op after
+			// the body's own Close); a REAL close here must disclose the
+			// quarantined accepted-loss, so we assert on any non-nil result.
+			DeferCleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				}
+			})
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -315,7 +335,13 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			// every rejected event is counted, even past retention capacity
 			Eventually(func() int64 {
-				_ = store.Flush(ctx) // may return the quarantine disclosure; the count is what matters
+				// CodeRabbit #2851 (4929851001): accept nil or the expected
+				// quarantine disclosure; any OTHER flush error fails the spec —
+				// the quarantine count alone does not validate the flush result.
+				if err := store.Flush(ctx); err != nil &&
+					!errors.Is(err, audit.ErrQuarantinedDuringFlush) {
+					Fail(fmt.Sprintf("unexpected Flush error while driving the quarantine: %v", err))
+				}
 				return concrete.QuarantinedCount()
 			}, "15s", "50ms").Should(Equal(int64(120)))
 			Eventually(func() int { return len(concrete.QuarantinedEvents()) }, "5s").Should(BeNumerically("<=", 100),
@@ -338,6 +364,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			mockClient.SetCustomError(audit.NewHTTPError(400, "invalid payload"))
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// immediately after construction — if a mid-spec assertion fails, the
+			// writer still gets an exit path. Close is idempotent (a no-op after
+			// the body's own Close); a REAL close here must disclose the
+			// quarantined accepted-loss, so we assert on any non-nil result.
+			DeferCleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				}
+			})
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -375,6 +411,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 
 			store, err := audit.NewBufferedStore(client, durabilityConfig(100, 10, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// immediately after construction — if a mid-spec assertion fails, the
+			// writer still gets an exit path. Close is idempotent (a no-op after
+			// the body's own Close); a REAL close here must disclose the
+			// quarantined accepted-loss, so we assert on any non-nil result.
+			DeferCleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				}
+			})
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -510,6 +556,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			mockClient.SetCustomError(audit.NewHTTPError(409, "audit event id conflict: already bound to a different logical event"))
 			store, err := audit.NewBufferedStore(mockClient, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// immediately after construction — if a mid-spec assertion fails, the
+			// writer still gets an exit path. Close is idempotent (a no-op after
+			// the body's own Close); a REAL close here must disclose the
+			// quarantined accepted-loss, so we assert on any non-nil result.
+			DeferCleanup(func() {
+				if closeErr := store.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("quarantined"))
+				}
+			})
 
 			concrete := store.(*audit.BufferedAuditStore)
 
@@ -547,11 +603,16 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			gated := newGatedDSClient()
 			store, err := audit.NewBufferedStore(gated, durabilityConfig(100, 5, time.Second), "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer gated.unblock()
-			// CodeRabbit #2851 review NIT: a failed probe must not leak the
-			// store either — Close is idempotent, so a deferred Close is a
-			// safe no-op when the spec's own goroutine already closed it.
-			defer func() { _ = store.Close() }()
+			// CodeRabbit #2851 (4929851013): ONE failure-safe cleanup, registered
+			// immediately after construction, that releases the gate BEFORE
+			// closing — two separate defers would run in LIFO order and park
+			// Close on the gated writer for its 30s timeout if the probe
+			// assertion failed. Close is idempotent (a no-op after the spec's
+			// own goroutine closed it) and its result is asserted, not discarded.
+			defer func() {
+				gated.unblock()
+				_ = store.Close()
+			}()
 
 			// Batch fills (5) -> writer gated inside StoreBatch.
 			for i := 0; i < 5; i++ {

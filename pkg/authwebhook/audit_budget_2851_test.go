@@ -18,6 +18,7 @@ package authwebhook
 
 import (
 	"context"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -58,6 +59,12 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 	// wait's budget instead of the audit seam restarting a fresh one. A
 	// buffer-full admission under the inherited remaining budget must abort
 	// within that remainder — never extend past the shared deadline.
+	//
+	// CodeRabbit #2851 (4929851084/4929851100): the writer is GATED (entry
+	// signal + release channel), not sleep-based — the buffer stays provably
+	// full through the admission assertion — and the child deadline is
+	// compared with the parent deadline DIRECTLY; Close's shutdown result is
+	// asserted (the fifth admission deliberately drops an event).
 	It("UT-AW-2851-035: a delayed lookup consumes the audit wait's budget (no clock restart)", func() {
 		// Handler entry: the shared budget (short here so the spec is fast —
 		// the mechanism under test is deadline inheritance, not the 8s value).
@@ -72,20 +79,22 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 		auditCtx, cancelAudit := admissionAuditCtx(entryCtx)
 		defer cancelAudit()
 
-		deadline, ok := auditCtx.Deadline()
-		Expect(ok).To(BeTrue(), "the audit context must carry the inherited deadline")
-		remaining := time.Until(deadline)
-		Expect(remaining).To(BeNumerically(">", 0))
-		Expect(remaining).To(BeNumerically("<", 400*time.Millisecond),
-			"the audit wait inherits the shared budget's remaining time — no clock restart after a slow lookup")
+		// DIRECT deadline comparison (CodeRabbit #2851 4929851084): the
+		// child deadline IS the parent's — inheritance, not a fresh clock.
+		childDeadline, childOK := auditCtx.Deadline()
+		parentDeadline, parentOK := entryCtx.Deadline()
+		Expect(childOK).To(BeTrue(), "the audit context must carry the inherited deadline")
+		Expect(parentOK).To(BeTrue())
+		Expect(childDeadline).To(Equal(parentDeadline),
+			"the audit context inherits the shared entry-level deadline exactly — no clock restart")
 
-		// Full buffer + wedged writer: the admission wait must abort within
+		// Full buffer + GATED writer: the admission wait must abort within
 		// the inherited remainder, far before the store's own 5s
 		// AdmissionWaitLimit (which a restarted clock would have allowed).
-		// BatchSize=2 so the writer parks in a 2s batch-full write after two
+		// BatchSize=2 so the writer parks in the batch-full write after two
 		// events; BufferSize=2 so two more events fill the channel and the
 		// budgeted fifth admission must block.
-		wedged := &slowDSClient2851{delay: 2 * time.Second}
+		gated := newGatedAW2851()
 		storeConfig := audit.Config{
 			BufferSize:         2,
 			BatchSize:          2,
@@ -95,15 +104,28 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 		}
 		Expect(storeConfig.Validate()).To(Succeed(),
 			"an invalid config would silently fall back to DefaultConfig and unwedge the test")
-		store, err := audit.NewBufferedStore(wedged, storeConfig, "authwebhook", logr.Discard())
+		store, err := audit.NewBufferedStore(gated, storeConfig, "authwebhook", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
-		defer func() { _ = store.Close() }()
+		// Failure-safe cleanup registered IMMEDIATELY after construction
+		// (CodeRabbit #2851 4929851023): release the gate BEFORE Close so a
+		// failed assertion can never park Close on the gated writer, and
+		// assert the shutdown disclosure — the fifth admission deliberately
+		// drops an event, so Close must report exactly that loss class.
+		defer func() {
+			gated.unblock()
+			closeErr := store.Close()
+			Expect(closeErr).To(HaveOccurred(),
+				"the deliberate admission drop must be disclosed at shutdown")
+			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+		}()
 
-		// Fill: two events fill the batch (the 2s flush parks the writer),
+		// Fill: two events fill the batch (the gated flush parks the writer),
 		// two more occupy the channel's two slots.
 		for i := 0; i < 4; i++ {
 			Expect(store.StoreAudit(context.Background(), validAWAuditEvent())).To(Succeed())
 		}
+		Eventually(gated.entered, "5s").Should(Receive(),
+			"the writer must provably be inside the gated write before the admission assertion")
 
 		start := time.Now()
 		err = store.StoreAudit(auditCtx, validAWAuditEvent())
@@ -115,18 +137,54 @@ var _ = Describe("admission audit budget pin (Issue #2844, CodeRabbit #2851)", f
 		Expect(elapsed).To(BeNumerically("<", 1*time.Second),
 			"aborts within the inherited ~300ms remainder, not the store's 5s admission wait limit")
 	})
+
+	// UT-AW-2851-036 (CodeRabbit #2851, 4929851122): a parent deadline LATER
+	// than the budget is CAPPED at the budget — the validator's standalone
+	// path (no entry-level budget, e.g. a 30s parent) can never let a
+	// buffer-full admission wait outlive the response margin.
+	It("UT-AW-2851-036: caps the audit wait at the budget when the parent deadline is later", func() {
+		parentCtx, cancelParent := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancelParent()
+
+		auditCtx, cancelAudit := admissionAuditCtx(parentCtx)
+		defer cancelAudit()
+
+		childDeadline, ok := auditCtx.Deadline()
+		Expect(ok).To(BeTrue())
+		budget := audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
+		Expect(time.Until(childDeadline)).To(BeNumerically("<=", budget),
+			"the audit wait is capped at the budget even with a later parent deadline")
+		Expect(time.Until(childDeadline)).To(BeNumerically(">", budget-2*time.Second),
+			"the cap is the full budget, not something shorter")
+	})
 })
 
-// slowDSClient2851 parks each StoreBatch for `delay` before succeeding —
-// weds the writer so a test can hold the buffer full.
-type slowDSClient2851 struct {
-	delay time.Duration
+// gatedAW2851 gates the background writer deterministically for the budget
+// specs: StoreBatch signals entry and blocks on the release channel (closed
+// by the spec's single failure-safe deferred cleanup) before succeeding.
+type gatedAW2851 struct {
+	entered chan struct{}
+	release chan struct{}
+	relOnce sync.Once
 }
 
-func (c *slowDSClient2851) StoreBatch(_ context.Context, _ []*api.AuditEventRequest) error {
-	time.Sleep(c.delay)
+func newGatedAW2851() *gatedAW2851 {
+	return &gatedAW2851{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+}
+
+func (g *gatedAW2851) StoreBatch(_ context.Context, _ []*api.AuditEventRequest) error {
+	select {
+	case g.entered <- struct{}{}:
+	default:
+	}
+	<-g.release
 	return nil
 }
+
+func (g *gatedAW2851) unblock() { g.relOnce.Do(func() { close(g.release) }) }
 
 // validAWAuditEvent builds a minimal valid audit event for the authwebhook
 // budget spec (admission envelope shape, see buildAuditEnvelope).

@@ -91,21 +91,34 @@ func admissionRequestBudget(ctx context.Context) (context.Context, context.Cance
 // admissionAuditCtx bounds the audit-store portion of an admission request
 // by the SHARED budget established at handler entry (admissionRequestBudget):
 //
-//   - a parent context that already carries a deadline (every admission
-//     Handle()) inherits its REMAINING time — the audit wait cannot restart
-//     the clock after a slow lookup (CodeRabbit #2851, comment 4924711594);
+//   - a parent context whose remaining time is SHORTER than the budget
+//     (every admission Handle()) inherits its REMAINING time — the audit
+//     wait cannot restart the clock after a slow lookup (CodeRabbit #2851,
+//     comment 4924711594);
 //   - a parent without a deadline (background emitters) gets the full
-//     budget applied here.
+//     budget applied here;
+//   - a parent whose deadline is LATER than the budget (e.g. the
+//     notification-request validator's standalone path carrying an
+//     unrelated 30s deadline) is still CAPPED at the budget — the audit
+//     wait can never outlive the response margin even when no
+//     entry-level budget was established (CodeRabbit #2851, 4929851122).
 //
 // BufferedAuditStore's bounded blocking admission honors this context, so a
 // buffer-full wait can never consume the margin the handler needs to
 // respond; the apiserver's own request-context cancellation remains the
 // hard backstop.
 func admissionAuditCtx(ctx context.Context) (context.Context, context.CancelFunc) {
-	if _, ok := ctx.Deadline(); ok {
-		// The handler already established the shared entry-level budget —
-		// inherit its remaining time instead of creating a fresh one.
-		return context.WithCancel(ctx)
+	budget := audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
+	if parentDeadline, ok := ctx.Deadline(); ok {
+		if time.Until(parentDeadline) <= budget {
+			// The handler already established the shared entry-level budget
+			// (or any earlier parent deadline) — inherit its remaining time
+			// instead of creating a fresh one.
+			return context.WithCancel(ctx)
+		}
+		// An unrelated LATER parent deadline: cap the audit wait at the
+		// budget; the earlier deadline (the cap) wins either way.
+		return context.WithTimeout(ctx, budget)
 	}
 	return admissionRequestBudget(ctx)
 }

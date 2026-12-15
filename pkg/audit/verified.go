@@ -128,6 +128,15 @@ func classifyFlushError(store AuditStore, event *ogenclient.AuditEventRequest, e
 			return fmt.Errorf("%w: event quarantined after non-retryable DataStorage rejection (accepted loss)",
 				ErrQuarantinedDuringFlush)
 		}
+		// CodeRabbit #2851 (4929851044): honor a WRITTEN target outcome in
+		// the mixed branch too — bisection may have durably written THIS
+		// event before a foreign event's 503 retained the suffix; returning
+		// the foreign failure would leave the caller's transition-audit
+		// condition pending for an already-persisted event (mirror of the
+		// plain-error branch below).
+		if outcome, tracked := buffered.verificationOutcomeOf(event); tracked && outcome == verificationWritten {
+			return nil
+		}
 		return fmt.Errorf("verify audit write: %w", retained.cause)
 	}
 	if errors.Is(err, ErrQuarantinedDuringFlush) {

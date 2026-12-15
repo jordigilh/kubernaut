@@ -919,13 +919,34 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 // FedRAMP AU-9).
 //
 // CodeRabbit #2851: errors.Is also matches the MIXED shape
-// (retainedWriteFailureError: a quarantine AND a retryable write failure in
-// one flush) — the sentinel alone establishes only that a quarantine
-// occurred, NOT that the other writes succeeded; the unwritten remainder is
-// retained and still needs a retry. Distinguish the shapes with
-// errors.As(&retainedWriteFailureError) (or use StoreAuditVerified, which
-// classifies by the event's own fate) before acting on the sentinel.
+// (a quarantine AND a retryable write failure in one flush) — the sentinel
+// alone establishes only that a quarantine occurred, NOT that the other
+// writes succeeded; the unwritten remainder is retained and still needs a
+// retry. Callers outside this package distinguish the shapes with the
+// PUBLIC predicate IsRetainedWriteFailure (the internal error type is not
+// exported), or use StoreAuditVerified, which classifies by the event's
+// own fate, before acting on the sentinel.
 var ErrQuarantinedDuringFlush = errors.New("events quarantined during flush")
+
+// IsRetainedWriteFailure reports whether a Flush error is a MIXED outcome:
+// a retryable write failure (the unwritten suffix stays retained in the
+// batch and still needs a retry) AND an ErrQuarantinedDuringFlush
+// disclosure, in one error (CodeRabbit #2851, 4929851032).
+//
+// errors.Is(err, ErrQuarantinedDuringFlush) matches BOTH the pure
+// accepted-loss disclosure and this mixed shape; this predicate is the
+// public way for callers outside pkg/audit to tell them apart (the
+// internal error type is not nameable outside the package):
+//
+//   - IsRetainedWriteFailure(err) == true  → retry the unwritten suffix;
+//     the quarantined events are accepted loss either way.
+//   - IsRetainedWriteFailure(err) == false (and errors.Is sentinel matched)
+//     → pure disclosure: every non-quarantined event of that flush is
+//     durably written; nothing needs a retry.
+func IsRetainedWriteFailure(err error) bool {
+	var retained *retainedWriteFailureError
+	return errors.As(err, &retained)
+}
 
 // retainedWriteFailureError marks a flush error carrying BOTH a retryable
 // write failure (the unwritten remainder stays retained in the batch) AND a

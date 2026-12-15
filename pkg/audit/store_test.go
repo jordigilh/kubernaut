@@ -417,6 +417,19 @@ var _ = Describe("BufferedAuditStore", func() {
 			}
 			smallStore, err := audit.NewBufferedStore(gated, smallBufferConfig, "test-service", logger)
 			Expect(err).ToNot(HaveOccurred())
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// IMMEDIATELY after construction — one callback releases the gate
+			// BEFORE closing (so a failed mid-spec assertion can never park
+			// Close on the gated writer). Close is idempotent: after the
+			// body's own Close it returns nil, so only a REAL close here
+			// (mid-spec failure) is asserted — and it must disclose the
+			// deliberate dropped-event loss.
+			defer func() {
+				gated.unblock()
+				if closeErr := smallStore.Close(); closeErr != nil {
+					Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+				}
+			}()
 
 			// Rapidly fill the small buffer (background worker is gated)
 			var bufferFullErr error
@@ -441,9 +454,8 @@ var _ = Describe("BufferedAuditStore", func() {
 			// the assertion above; only the bounded-blocking rejection says this.
 			Expect(bufferFullErr.Error()).To(ContainSubstring("admission wait limit"))
 
-			// Release the writer AFTER the assertions, then close: the spec
-			// deliberately drops one event at admission, so Close must
-			// disclose exactly that loss class.
+			// Normal path: release the writer AFTER the assertions, then close
+			// (the deferred cleanup re-runs both halves as no-ops).
 			gated.unblock()
 			closeErr := smallStore.Close()
 			Expect(closeErr).To(HaveOccurred())
