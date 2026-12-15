@@ -492,6 +492,60 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			})
 		})
 
+		// UT-AU-2844-036 (CodeRabbit #2851, comment 4923531892): Close() must
+		// signal admissions ALREADY blocked on a full buffer BEFORE taking the
+		// write lock, so the seal is never delayed by the admission wait. The
+		// blocked admission aborts promptly (well before its 30s
+		// AdmissionWaitLimit) and is counted as dropped so Close's loss
+		// disclosure observes it.
+		It("UT-AU-2844-036: Close unblocks a full-buffer admission promptly via the shutdown signal", func() {
+			// Wedge the writer so the buffer stays full: the batch-full
+			// flush parks in the 2s write and the channel (cap 2) fills
+			// behind it.
+			mockClient.SetWriteDelay(2 * time.Second)
+
+			store, err := audit.NewBufferedStore(mockClient, audit.Config{
+				BufferSize:         2,
+				BatchSize:          2,
+				FlushInterval:      60 * time.Second,
+				MaxRetries:         1,
+				AdmissionWaitLimit: 30 * time.Second, // far longer than the spec: only shutdown may abort it
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+
+			// Fill the batch (2 events -> writer parks in the 2s write) and
+			// the channel's two slots (2 more events).
+			for i := 0; i < 4; i++ {
+				Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			}
+
+			// The fifth admission blocks on the full buffer.
+			blocked := make(chan error, 1)
+			go func() { blocked <- store.StoreAudit(ctx, createTestEvent()) }()
+
+			// The admission is actually parked before Close proceeds.
+			Consistently(blocked, "200ms").ShouldNot(Receive())
+
+			// Close() must unblock it via shutdownCh — not wait out the
+			// 30s AdmissionWaitLimit (which would deadlock the spec).
+			closeDone := make(chan error, 1)
+			go func() { closeDone <- store.Close() }()
+
+			var admissionErr error
+			Eventually(blocked, "3s").Should(Receive(&admissionErr),
+				"Close must abort the blocked admission promptly via the shutdown signal")
+			Expect(admissionErr).To(HaveOccurred())
+			Expect(admissionErr.Error()).To(ContainSubstring("shutdown"),
+				"the abort must be distinguishable from a wait-limit expiry")
+
+			var closeErr error
+			Eventually(closeDone, "5s").Should(Receive(&closeErr),
+				"Close must complete after unblocking the admission")
+			Expect(closeErr).To(HaveOccurred(),
+				"Close must disclose the shutdown-aborted admission as a dropped event")
+			Expect(closeErr.Error()).To(ContainSubstring("dropped"))
+		})
+
 		// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
 		// the batch for a later retry — quarantine must only apply to
 		// non-retryable rejections.

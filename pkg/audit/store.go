@@ -143,6 +143,11 @@ type BufferedAuditStore struct {
 	// adversarial review finding 2): the writer either delivers the pending
 	// flush result before exiting, or this close proves it never will.
 	writerDone chan struct{}
+	// shutdownCh is closed by Close() BEFORE it takes bufferMu's write lock,
+	// waking admissions already blocked on a full buffer so Close's seal is
+	// never delayed by the admission wait (CodeRabbit #2851, comment
+	// 4923531892). Constructor-time init; closed exactly once.
+	shutdownCh chan struct{}
 	//nolint:containedctx // store-scoped lifecycle context for the background retry/flush
 	// loop, not a request-scoped context — reviewed and accepted in
 	// GO-ANTIPATTERN-AUDIT-2026-07-01 §6 (context.Context Stored in Struct Fields).
@@ -228,6 +233,9 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 		done:       make(chan struct{}),
 		closedCh:   make(chan struct{}),
 		writerDone: make(chan struct{}),
+		// CodeRabbit #2851 (4923531892): constructor-time init — a lazy init
+		// in Close would race a concurrent admitEvent reading the field.
+		shutdownCh: make(chan struct{}),
 		ctx:        storeCtx,
 		ctxCancel:  storeCancel,
 	}
@@ -369,6 +377,21 @@ func (s *BufferedAuditStore) admitEvent(ctx context.Context, event *ogenclient.A
 		)
 		return fmt.Errorf("audit buffer full: admission abandoned, caller context done: %w", ctx.Err())
 
+	case <-s.shutdownCh:
+		// CodeRabbit #2851 (comment 4923531892): Close() started while this
+		// admission was blocked on the full buffer. Abort promptly so the
+		// seal is never delayed; the increment happens under this
+		// goroutine's RLock (released before Close's Lock is granted), so
+		// Close's loss disclosure observes it.
+		atomic.AddInt64(&s.droppedCount, 1)
+		s.metrics.RecordDropped()
+		s.logger.Info("Audit buffer full; admission aborted by store shutdown",
+			"event_type", event.EventType,
+			"correlation_id", event.CorrelationID,
+			"dropped_count", atomic.LoadInt64(&s.droppedCount),
+		)
+		return fmt.Errorf("audit admission aborted by store shutdown (correlation_id=%s)", event.CorrelationID)
+
 	case <-timer.C:
 		atomic.AddInt64(&s.droppedCount, 1)
 		s.metrics.RecordDropped()
@@ -425,7 +448,7 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 		// otherwise fail observably — Close's shutdown drain owns the
 		// remaining events.
 		if err, ok := readyFlushResult(done); ok {
-			return s.reportFlushResult(err, " (store closed after completion)")
+			return s.reportFlushResult(err, flushResultAfterStoreClose)
 		}
 		return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 	}
@@ -444,13 +467,13 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Context) error {
 	select {
 	case err := <-done:
-		return s.reportFlushResult(err, "")
+		return s.reportFlushResult(err, flushResultDelivered)
 
 	case <-ctx.Done():
 		// Prefer an already-delivered result: a cancelled context must not
 		// win over a durable write that already completed.
 		if err, ok := readyFlushResult(done); ok {
-			return s.reportFlushResult(err, " (context cancelled after completion)")
+			return s.reportFlushResult(err, flushResultAfterContextCancel)
 		}
 		return fmt.Errorf("flush timeout: %w", ctx.Err())
 
@@ -461,11 +484,11 @@ func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Contex
 		// arbitrary grace window (CodeRabbit #2851: ctx stays live here).
 		select {
 		case err := <-done:
-			return s.reportFlushResult(err, " (store closed after completion)")
+			return s.reportFlushResult(err, flushResultAfterStoreClose)
 		case <-ctx.Done():
 			// Prefer an already-delivered result over cancellation, as above.
 			if err, ok := readyFlushResult(done); ok {
-				return s.reportFlushResult(err, " (context cancelled after completion)")
+				return s.reportFlushResult(err, flushResultAfterContextCancel)
 			}
 			return fmt.Errorf("flush timeout while store closing: %w", ctx.Err())
 		case <-s.writerDone:
@@ -474,7 +497,7 @@ func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Contex
 			// events were drained by handleShutdown, so Close's shutdown
 			// drain owns them now.
 			if err, ok := readyFlushResult(done); ok {
-				return s.reportFlushResult(err, " (store closed after completion)")
+				return s.reportFlushResult(err, flushResultAfterStoreClose)
 			}
 			return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
 		}
@@ -492,9 +515,50 @@ func readyFlushResult(done chan error) (error, bool) {
 	}
 }
 
-// reportFlushResult logs and wraps a delivered flush result. suffix annotates
+// flushResultContext annotates the flush-result log when the result arrived
+// despite cancellation or closure (CodeRabbit #2851, comment 4922874575:
+// CWE-117 — message strings are compile-time literals selected by a switch,
+// never built by concatenating with runtime values).
+type flushResultContext int
+
+const (
+	// flushResultDelivered is the plain path: the result arrived normally.
+	flushResultDelivered flushResultContext = iota
+	// flushResultAfterStoreClose: the result arrived after the store closed.
+	flushResultAfterStoreClose
+	// flushResultAfterContextCancel: the result arrived after ctx cancelled.
+	flushResultAfterContextCancel
+)
+
+// quarantineDisclosureMessage returns the literal Info-level log message for
+// an accepted-loss disclosure that arrived in the given context.
+func quarantineDisclosureMessage(c flushResultContext) string {
+	switch c {
+	case flushResultAfterStoreClose:
+		return "⚠️ Flush completed with quarantined events (store closed after completion)"
+	case flushResultAfterContextCancel:
+		return "⚠️ Flush completed with quarantined events (context cancelled after completion)"
+	default:
+		return "⚠️ Flush completed with quarantined events"
+	}
+}
+
+// flushCompletedMessage returns the literal V(2) success log message for a
+// flush that completed in the given context.
+func flushCompletedMessage(c flushResultContext) string {
+	switch c {
+	case flushResultAfterStoreClose:
+		return "✅ Explicit flush completed (store closed after completion)"
+	case flushResultAfterContextCancel:
+		return "✅ Explicit flush completed (context cancelled after completion)"
+	default:
+		return "✅ Explicit flush completed"
+	}
+}
+
+// reportFlushResult logs and wraps a delivered flush result. ctxKind annotates
 // the success log when the result arrived despite cancellation/closure.
-func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
+func (s *BufferedAuditStore) reportFlushResult(err error, ctxKind flushResultContext) error {
 	if err != nil {
 		var retained *retainedWriteFailureError
 		if errors.As(err, &retained) {
@@ -510,14 +574,14 @@ func (s *BufferedAuditStore) reportFlushResult(err error, suffix string) error {
 			// events of this flush are durably written (round-5 finding 2).
 			// Log accurately and return the disclosure as-is so callers can
 			// distinguish it from a retryable failure via errors.Is.
-			s.logger.Info("⚠️ Flush completed with quarantined events"+suffix,
+			s.logger.Info(quarantineDisclosureMessage(ctxKind),
 				"error", err)
 			return err
 		}
 		s.logger.Error(err, "❌ Flush failed")
 		return fmt.Errorf("flush failed: %w", err)
 	}
-	s.logger.V(2).Info("✅ Explicit flush completed" + suffix)
+	s.logger.V(2).Info(flushCompletedMessage(ctxKind))
 	return nil
 }
 
@@ -540,6 +604,15 @@ func (s *BufferedAuditStore) Close() error {
 	}
 
 	s.logger.Info("Closing audit store, flushing remaining events")
+
+	// CodeRabbit #2851 (comment 4923531892): signal shutdown to admissions
+	// ALREADY blocked on a full buffer BEFORE taking the write lock, so the
+	// seal below is never delayed by the admission wait (previously up to
+	// AdmissionWaitLimit). The blocked admissions observe shutdownCh in
+	// admitEvent, count as dropped (Close's disclosure sees the increment:
+	// it happens under their RLock, released before this Lock is granted),
+	// and return promptly. New admissions fail fast at the closed check.
+	close(s.shutdownCh)
 
 	// Close buffer FIRST (signals background writer to drain remaining events and stop).
 	// IMPORTANT: Do NOT cancel the store context yet -- the background writer's shutdown

@@ -634,13 +634,22 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 //     status write cannot delete the deletion-surviving alarm evidence
 //     (the K8s event outlives the object; the controller log also carries
 //     the quarantine).
-//   - The condition slot is per-transition and documented lossy across
-//     consecutive transitions (#2833 A3): a LATER successful transition
-//     overwrites a Quarantined condition with Succeeded. The durable alarm
-//     evidence for the lost transition is the warning K8s event, the
-//     controller log, audit_events_quarantined_total, and Close()'s
-//     disclosure — deliberately no new condition type (schema change) for
-//     an accepted-loss class that is already observable four other ways.
+//   - The per-transition ConditionTransitionAuditRecorded slot is documented
+//     lossy across consecutive transitions (#2833 A3): a LATER successful
+//     transition overwrites a Quarantined condition with Succeeded.
+//     (CodeRabbit #2851, comment 4923531822): the PERSISTENT on-object alarm
+//     is the separate ConditionTransitionAuditQuarantined condition set
+//     below — it survives later transitions because only this helper writes
+//     it and nothing clears it. Rationale for overturning the earlier
+//     "no new condition type" position: K8s warning events have ~1h TTL, so
+//     they are NOT durable evidence; the alarm condition lives as long as
+//     the object, is kubectl-inspectable, requires no schema change (generic
+//     metav1.Condition list), and persists via the SAME status write (no
+//     second write path).
+//   - The warning K8s event, controller log, audit_events_quarantined_total,
+//     and Close()'s disclosure remain the four SUPPLEMENTARY evidence
+//     channels (the event survives object deletion; the alarm condition
+//     survives condition-slot replacement — together they cover both).
 func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
 	ctx context.Context,
 	wfe *workflowexecutionv1.WorkflowExecution,
@@ -656,6 +665,11 @@ func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
 	}
 	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
 		metav1.ConditionFalse, weconditions.ReasonTransitionAuditQuarantined, previous)
+	// CodeRabbit #2851 (4923531822): the persistent alarm condition — same
+	// status write, separate condition type, survives later transitions.
+	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditQuarantined,
+		metav1.ConditionTrue, weconditions.ReasonTransitionAuditQuarantined,
+		fmt.Sprintf("phase transition %q -> %s audit event quarantined (accepted loss)", previous, wfe.Status.Phase))
 	if err := r.Status().Update(ctx, wfe); err != nil {
 		return fmt.Errorf("persist quarantined PhaseTransitionAuditRecorded condition: %w", err)
 	}
@@ -711,7 +725,10 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 	}
 	// Once terminally unrecoverable or terminally quarantined (issue #2844
 	// round-6 finding 2), do not warn or requeue again (round 2 finding #5):
-	// the persistent condition reason IS the alarm.
+	// the persistent condition reason IS the alarm. For quarantined
+	// transitions the separate ConditionTransitionAuditQuarantined alarm
+	// condition (CodeRabbit #2851, 4923531822) additionally persists across
+	// later transitions that replace this per-transition slot.
 	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable ||
 		cond.Reason == weconditions.ReasonTransitionAuditQuarantined {
 		return nil

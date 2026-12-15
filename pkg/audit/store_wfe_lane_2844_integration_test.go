@@ -57,11 +57,13 @@ import (
 // BR-AUDIT-005 / ADR-032 / SOC2 CC7.2 / FedRAMP AU-2/AU-3/AU-9.
 var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #2844 AC5, BR-AUDIT-005)", func() {
 	var (
-		ctx       context.Context
-		rejected  int64
-		accepted  int64
-		server    *httptest.Server
-		writeErrs chan error // CodeRabbit #2851: fixture write failures must fail the spec, not hide
+		ctx            context.Context
+		rejected       int64
+		accepted       int64
+		server         *httptest.Server
+		writeErrs      chan error // CodeRabbit #2851: fixture write failures must fail the spec, not hide
+		bodiesMu       sync.Mutex // CodeRabbit #2851 (4922874563): guards acceptedBodies
+		acceptedBodies []string   // captured request bodies for identity assertions
 	)
 
 	BeforeEach(func() {
@@ -69,6 +71,7 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 		rejected = 0
 		accepted = 0
 		writeErrs = make(chan error, 16)
+		acceptedBodies = nil
 
 		var outageEnds atomic.Value // time.Time; set on first request
 		var firstOnce sync.Once
@@ -103,6 +106,12 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 				return
 			}
 			atomic.AddInt64(&accepted, eventCount)
+			// CodeRabbit #2851 (4922874563): capture the accepted body (under
+			// the mutex — the store's retries can serve concurrent requests)
+			// so the spec can assert the event IDENTITY, not just the count.
+			bodiesMu.Lock()
+			acceptedBodies = append(acceptedBodies, string(body))
+			bodiesMu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			if _, writeErr := w.Write([]byte(`{"event_ids":[],"message":"Batch created successfully"}`)); writeErr != nil {
@@ -171,6 +180,19 @@ var _ = Describe("WFE cancel lane across a DataStorage outage window (Issue #284
 			"the outage window must actually have rejected writes")
 		Expect(concrete.QuarantinedCount()).To(Equal(int64(0)),
 			"a retryable 503 outage must never quarantine events")
+
+		// CodeRabbit #2851 (4922874563): verify the expected event IDENTITIES
+		// after recovery — the accepted batch must carry the cancel lane's
+		// phase.transitioned event type and the WFE's correlation ID.
+		bodiesMu.Lock()
+		captured := make([]string, len(acceptedBodies))
+		copy(captured, acceptedBodies)
+		bodiesMu.Unlock()
+		Expect(captured).To(HaveLen(1), "exactly one accepted batch")
+		Expect(captured[0]).To(ContainSubstring(`"event_type":"`+wfeaudit.EventTypePhaseTransitioned+`"`),
+			"the written event must be the cancel lane's phase.transitioned event (identity, not count)")
+		Expect(captured[0]).To(ContainSubstring(`"correlation_id":"rr-2844"`),
+			"the written event must carry the WFE's RemediationRequestRef correlation ID")
 
 		// CodeRabbit #2851: any fixture write failure surfaced by the handler
 		// fails the spec instead of masquerading as outage behavior.

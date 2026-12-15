@@ -105,6 +105,26 @@ const (
 	// without double-storing) until the condition turns true — unlike a silent
 	// drop, which the ADR-032 mandatory pattern forbids.
 	ConditionTransitionAuditRecorded = "PhaseTransitionAuditRecorded"
+
+	// ConditionTransitionAuditQuarantined is the PERSISTENT alarm condition
+	// for a mandatory workflowexecution.phase.transitioned audit event that
+	// DataStorage 4xx-rejected and was quarantined (explicit accepted loss,
+	// issue #2844 / CodeRabbit #2851 comment 4923531822).
+	//
+	// Unlike ConditionTransitionAuditRecorded (per-transition, overwritten by
+	// each later phase commit), this alarm SURVIVES later transitions: no code
+	// path sets it except markTransitionAuditQuarantined and nothing clears
+	// it, so `kubectl describe` shows the accepted loss for the object's
+	// remaining lifetime. It is deliberately a separate type in the generic
+	// metav1.Condition list — no CRD schema change — written by the SAME
+	// status update as the per-transition condition (one write, no second
+	// write path). K8s warning events have ~1h TTL; the alarm condition is
+	// the only on-object evidence that outlives both the condition slot and
+	// the event TTL.
+	//
+	// Reason: ReasonTransitionAuditQuarantined; message = the lost
+	// pre-transition phase (forensics).
+	ConditionTransitionAuditQuarantined = "PhaseTransitionAuditQuarantined"
 )
 
 // Condition reasons for ExecutionCreated

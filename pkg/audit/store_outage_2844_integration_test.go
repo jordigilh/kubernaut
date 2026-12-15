@@ -123,7 +123,7 @@ var _ = Describe("BufferedAuditStore DataStorage outage window (Issue #2844, BR-
 			// Retry budget (~1s+2s+4s backoff) far exceeds the 200ms outage
 			// window; the first retry (~1s) lands after recovery.
 			MaxRetries: 4,
-		}, "wfe-cancel-lane-test", logr.Discard())
+		}, "store-outage-test", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
 		defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
 

@@ -103,23 +103,21 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // an oversized bound would delay Close()'s channel-close (and graceful
 // shutdown) by the same amount (issue #2844 adversarial review finding 4).
 //
-// CodeRabbit #2851 adjudication (deferred with rationale): worst-case
-// graceful shutdown is Close()'s 30s timeout plus one admission bound
-// (≤30s), because a full-buffer admission parks on the read-lock until its
-// bound expires. This is bounded shutdown LATENCY, never audit loss, and
-// only manifests when the buffer is full at shutdown; the alternative —
-// a shutdown signal that aborts in-flight admissions mid-wait — would
-// convert backpressure into rejections precisely during the overload that
-// shutdown usually follows. Documented bound instead.
+// CodeRabbit #2851 adjudication (comment 4923531892, IMPLEMENTED): Close()
+// closes shutdownCh BEFORE taking bufferMu's write lock, so admissions
+// already blocked on a full buffer abort immediately (counted as dropped,
+// surfaced by Close's disclosure) and the seal is never delayed by the
+// admission wait. The whole drain is bounded by Close's 30s timeout from
+// Close entry — no separate absolute deadline needed. New admissions after
+// Close's CAS fail fast at the closed check. The normal admission wait is
+// unchanged while the store is open.
 //
-// DEPLOYMENT CONSTRAINT (plan review finding 8): the ≤60s worst case holds
+// DEPLOYMENT CONSTRAINT (plan review finding 8): the ≤30s drain bound holds
 // ONLY if the process actually runs to completion. Deployments MUST set
-// terminationGracePeriodSeconds ≥ 30s + MaxAdmissionWaitLimit (per-service
-// manifests; the Kubernetes default of 30s is SHORTER than the worst case).
+// terminationGracePeriodSeconds ≥ 30s (per-service manifests; the Kubernetes
+// default of 30s is exactly at the bound — some margin is advised).
 // Exceeding the grace period converts the latency bound into audit LOSS via
-// SIGKILL: retained unwritten events die with the process. Keeping
-// MaxAdmissionWaitLimit well below 30s (the default 5s gives a 35s worst
-// case) keeps the margin small.
+// SIGKILL: retained unwritten events die with the process.
 const MaxAdmissionWaitLimit = 30 * time.Second
 
 // DefaultConfig returns the recommended default configuration for all services.
