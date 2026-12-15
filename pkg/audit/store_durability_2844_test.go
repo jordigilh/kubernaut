@@ -19,6 +19,7 @@ package audit_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -452,6 +453,20 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(mockClient.TotalEventsWritten()).To(Equal(1))
 			_ = store.Close()
 		})
+
+		// UT-AU-2844-028 (round-9 finding 1): a sentinel-wrapped flush error
+		// from a store that is NOT *BufferedAuditStore must fail CLOSED — no
+		// quarantine membership check is possible, so never certify blindly.
+		// This pins both fail-closed branches of classifyFlushError against a
+		// future regression that inverts the guard to fail-open.
+		It("UT-AU-2844-028: fails closed for sentinel-wrapped flush errors from a non-buffered store", func() {
+			foreign := &sentinelFlushingFakeStore{}
+			err := audit.StoreAuditVerified(ctx, foreign, createTestEvent())
+			Expect(err).To(HaveOccurred(),
+				"a foreign store's sentinel disclosure must never be blind-certified")
+			Expect(errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+				"the sentinel stays reachable so callers can classify the loss")
+		})
 	})
 
 	// UT-AU-2844-005 (regression): retryable (5xx) failures still retain
@@ -572,6 +587,22 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 		})
 	})
 })
+
+// sentinelFlushingFakeStore is a minimal AuditStore double whose Flush always
+// returns a sentinel-wrapped error — standing in for a wrapping/decorating
+// store implementation that surfaces the sentinel without exposing a
+// membership-checkable quarantine (UT-AU-2844-028, round-9 finding 1).
+type sentinelFlushingFakeStore struct{}
+
+func (s *sentinelFlushingFakeStore) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
+	return nil
+}
+
+func (s *sentinelFlushingFakeStore) Flush(_ context.Context) error {
+	return fmt.Errorf("flush completed with 1 %w (accepted loss)", audit.ErrQuarantinedDuringFlush)
+}
+
+func (s *sentinelFlushingFakeStore) Close() error { return nil }
 
 // poisonAndOutageClient rejects any batch containing the poison correlation
 // ID with a non-retryable 400 (quarantine path) and every other batch with a
