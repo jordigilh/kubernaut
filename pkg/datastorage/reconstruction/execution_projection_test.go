@@ -69,6 +69,7 @@ limitations under the License.
 //	UT-DS-2833-044 a chain whose events carry no created_at marks it missing; a terminal-created chain does not [C7 oas_schemas_gen.go:27495]
 //	UT-DS-2833-045 EM-bearing chains name the missing FIELD in absence markers, never claim no EM event was recorded [C7 execution_projection.go:1923]
 //	UT-DS-2833-046 the recorded workflow action type carries verbatim, first-wins; absent stays unmarked [C7 apifrontend-v1.yaml:3332]
+//	UT-DS-2849-001 an inherited-completion chain reconstructs rr_application.crd_outcome as a valid CRD enum value equal to the last-known CRD outcome [#2849 AC-3]
 //
 // Fixture ground truth fidelity (AGENTS.md review rule, #2833 round 2):
 // selection.completed DOES carry execution identity (pkg/workflowexecution/
@@ -413,6 +414,57 @@ var _ = Describe("BR-AUDIT-005: audit-sourced execution-history projection mappe
 		Expect(mf.Reason).To(Equal("no orchestrator lifecycle event recorded"),
 			"with zero RO events the no-lifecycle reason is the TRUE one")
 		Expect(row.Completeness).To(Equal(ogenclient.ExecutionHistoryProjectionCompletenessPartial))
+	})
+
+	It("UT-DS-2849-001 [BR-AUDIT-005, #2833 AC-3, CC7.2, AU-3]: inherited-completion chain reconstructs rr_application.crd_outcome as a valid CRD enum value", func() {
+		const execName = "wfe-inherited-001"
+		events := []reconstruction.ExecutionChainEvent{
+			selectionCompleted(baseTimestamp, execName),
+			workflowCompleted(baseTimestamp.Add(time.Minute), execName),
+			// Post-#2849 producer shape: the inherited-completion variant of
+			// orchestrator.lifecycle.completed carries crd_outcome verbatim from
+			// the CRD — "Remediated", the value
+			// transitionToInheritedCompleted commits (terminal_transitions.go) —
+			// never the event-level "InheritedCompleted" transition name. The
+			// inherited-vs-direct distinction lives in the dedup-lineage
+			// evidence (DuplicateOf/DeduplicatedByWE, K8s event reason), not in
+			// crd_outcome. The reconstruction layer is lineage-blind — no
+			// lifecycle event field encodes dedup lineage — so the fixture
+			// intentionally carries only the producer's post-#2849 payload
+			// shape; what this test pins is that a completion event on the
+			// inherited path reconstructs a valid CRD enum value.
+			roEvent("orchestrator.lifecycle.completed", baseTimestamp.Add(2*time.Minute), func(p *ogenclient.RemediationOrchestratorAuditPayload) {
+				p.Outcome = ogenclient.NewOptRemediationOrchestratorAuditPayloadOutcome(
+					ogenclient.RemediationOrchestratorAuditPayloadOutcomeSuccess)
+				p.CrdOutcome = ogenclient.NewOptString("Remediated")
+				p.DurationMs = ogenclient.NewOptInt64(150000) // manager.go:551 always sets it
+			}),
+		}
+
+		rows := buildRows(events, nil)
+
+		Expect(rows).To(HaveLen(1))
+		row := rows[0]
+
+		By("rr_application.crd_outcome equals the last-known CRD outcome — vocabulary fidelity")
+		Expect(row.Verification.IsSet()).To(BeTrue(),
+			"an RO lifecycle event was recorded, so rr_application evidence must reconstruct")
+		crdOutcome := row.Verification.Value.RrApplication.Value.CrdOutcome.Value
+		Expect(crdOutcome).To(Equal("Remediated"),
+			"the reconstructed crd_outcome must equal the CRD-committed value, not a transition name (#2849 AC-3)")
+
+		By("the reconstructed value is a valid RR CRD outcome enum member")
+		validCRDOutcomes := []string{
+			"Remediated", "NoActionRequired", "ManualReviewRequired",
+			"VerificationTimedOut", "Inconclusive", "DryRun", // remediationrequest_types.go kubebuilder enum
+		}
+		Expect(validCRDOutcomes).To(ContainElement(crdOutcome),
+			"reconstructed crd_outcome must be a valid CRD enum value (#2849 AC-3)")
+
+		By("no missing_fields marker for crd_outcome — the event carried it")
+		_, ok := missingField(row, "crd_outcome")
+		Expect(ok).To(BeFalse(),
+			"crd_outcome carried by the inherited-completion lifecycle.completed must not be marked missing")
 	})
 
 	It("UT-DS-2833-003 [BR-AUDIT-005, CC7.2]: contradictory terminal events fail the row closed", func() {

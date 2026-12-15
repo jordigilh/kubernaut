@@ -341,7 +341,7 @@ var _ = Describe("BR-AUDIT-005: Audit Coverage Gap Closure (SOC2 CC8.1, FedRAMP 
 	// full Reconcile loop, mirroring apply_transition_test.go's dispatch-level tests.
 	// ========================================
 	Context("emitCompletionAudit", func() {
-		It("AE-COV-005: emits lifecycle.completed with crd_outcome=InheritedCompleted on inherited completion", func() {
+		It("AE-COV-005: emits lifecycle.completed with crd_outcome=Remediated (the CRD-committed value) on inherited completion (#2849, BR-AUDIT-005, #2833 AC-3, SOC2 CC7.2, FedRAMP AU-3)", func() {
 			scheme := setupScheme()
 			rrName := "rr-cov-inherit-001"
 			namespace := testNs
@@ -371,7 +371,15 @@ var _ = Describe("BR-AUDIT-005: Audit Coverage Gap Closure (SOC2 CC8.1, FedRAMP 
 			Expect(events).To(HaveLen(1),
 				"emitCompletionAudit must fire for inherited completion (BR-AUDIT-005 reconstruction)")
 			payload := events[0].EventData.RemediationOrchestratorAuditPayload
-			Expect(payload.CrdOutcome.Value).To(Equal("InheritedCompleted"))
+			// #2849: crd_* discipline (#1033/#1037) — crd_outcome must carry the
+			// value the CRD actually stores on this path (Remediated), never the
+			// event-level "InheritedCompleted" transition name. The inherited-vs-
+			// direct distinction stays in the dedup-lineage evidence (DuplicateOf/
+			// DeduplicatedByWE, K8s event reason InheritedCompleted).
+			Expect(payload.CrdOutcome.Value).To(Equal("Remediated"),
+				"crd_outcome must be a valid CRD enum value (#2849 AC-3 vocabulary fidelity)")
+			Expect(payload.CrdOutcome.Value).To(Equal(rr.Status.EnsureCompletionStatus().Outcome),
+				"crd_outcome must equal the last-known CRD outcome committed by the transition")
 			Expect(events[0].CorrelationID).To(Equal(rrName))
 			Expect(payload.DurationMs.IsSet()).To(BeTrue())
 		})

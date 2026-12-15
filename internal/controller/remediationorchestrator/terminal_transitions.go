@@ -54,6 +54,9 @@ const approvalRequestMissingReason = "approval request missing"
 // The outcome is "Remediated" (not a separate "InheritedCompleted") because the CRD enum
 // only allows Remediated|NoActionRequired|ManualReviewRequired|VerificationTimedOut, and
 // the dedup lineage is already preserved via DeduplicatedByWE/DuplicateOf fields + K8s events.
+// The completion audit event carries that CRD outcome verbatim in crd_outcome (#2849,
+// crd_* discipline #1033/#1037); the inherited distinction is visible in the event reason
+// and dedup-lineage evidence.
 // sourceRef identifies the original resource name; sourceKind is "WorkflowExecution" or "RemediationRequest".
 //
 //nolint:unparam // ctrl.Result is always the zero value here, but the signature is required by ApplyTransition's uniform dispatch (apply_transition.go: wrapTransitionResult wraps all sibling transitionTo* results identically) (Issue #1546 Tier 4)
@@ -92,7 +95,12 @@ func (r *Reconciler) transitionToInheritedCompleted(ctx context.Context, rr *rem
 		}
 
 		if rr.Status.StartTime != nil {
-			r.emitCompletionAudit(ctx, rr, "InheritedCompleted", time.Since(rr.Status.StartTime.Time).Milliseconds())
+			// #2849: crd_* discipline (#1033/#1037) — the audit event carries the
+			// CRD-committed outcome verbatim ("Remediated", set above), never the
+			// event-level "InheritedCompleted" transition name. The inherited-vs-
+			// direct distinction stays in the dedup-lineage evidence
+			// (DeduplicatedByWE/DuplicateOf) and the K8s event reason above.
+			r.emitCompletionAudit(ctx, rr, rr.Status.EnsureCompletionStatus().Outcome, time.Since(rr.Status.StartTime.Time).Milliseconds())
 		}
 
 		// F-3: Only create notifications for WFE-level inheritance — DuplicateInProgress
@@ -103,7 +111,7 @@ func (r *Reconciler) transitionToInheritedCompleted(ctx context.Context, rr *rem
 	}
 
 	logger.Info("RR inherited Completed",
-		"inheritedFrom", sourceRef, "sourceKind", sourceKind, "outcome", "InheritedCompleted")
+		"inheritedFrom", sourceRef, "sourceKind", sourceKind, "crdOutcome", rr.Status.EnsureCompletionStatus().Outcome)
 	return ctrl.Result{}, nil
 }
 
