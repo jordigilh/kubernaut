@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -57,6 +58,7 @@ type rereadStatusStore struct {
 	mismatchNamespaceAlways bool
 	blockReadsFrom          int
 	independentError        string
+	onBlockedReadEntry      func()
 }
 
 func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache.FencedReadRequest) (scopecache.FencedReadResult, error) {
@@ -71,6 +73,12 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 		// does now (RepairFailureError.cause), so internalBudgetExpired can
 		// classify it by causation.
 		s.resourceReads++
+		if s.onBlockedReadEntry != nil {
+			// Deterministic cancellation point (#2858): the hook fires once
+			// the read is blocked, so cancellation/deadline trips cannot
+			// land in a backoff or fixture-setup window.
+			s.onBlockedReadEntry()
+		}
 		<-ctx.Done()
 		if s.independentError != "" {
 			// A protocol error whose round trip completed independent of
@@ -145,6 +153,7 @@ type rotatingRegistrationGuard struct {
 	onCurrent    func()
 	cancelAtCall int
 	cancelCtx    func()
+	onGuardCall  func()
 }
 
 func (g *rotatingRegistrationGuard) Snapshot(string) (registry.RegistrationSnapshot, bool) {
@@ -153,6 +162,11 @@ func (g *rotatingRegistrationGuard) Snapshot(string) (registry.RegistrationSnaps
 
 func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, _ string, _ uint64, callback func(registry.ClusterInfo) error) error {
 	g.calls++
+	if g.onGuardCall != nil {
+		// Deterministic cancellation point (#2858): fires inside the guard
+		// call, before the retry loop admits another attempt.
+		g.onGuardCall()
+	}
 	if g.cancelAtCall > 0 && g.calls == g.cancelAtCall && g.cancelCtx != nil {
 		g.cancelCtx()
 	}
@@ -163,6 +177,46 @@ func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, 
 		g.onCurrent()
 	}
 	return callback(g.snapshot.Info)
+}
+
+// gatedDeadlineCtx is a test context whose deadline reports from creation
+// (so rereadFencedStatus clamps and the CALLER's deadline is the binding
+// one, budgetBound=false) while Done/Err fire only when the test trips
+// expire() — from the fake store's blocked-read-entry hook — removing the
+// wall-clock race between fixture setup, backoff, and deadline expiry
+// (#2858, CodeRabbit discussion_r4947289983).
+type gatedDeadlineCtx struct {
+	context.Context
+	deadline time.Time
+	once     sync.Once
+	done     chan struct{}
+	mu       sync.Mutex
+	err      error
+}
+
+func newGatedDeadlineCtx(parent context.Context) *gatedDeadlineCtx {
+	return &gatedDeadlineCtx{
+		Context:  parent,
+		deadline: time.Now().Add(500 * time.Millisecond),
+		done:     make(chan struct{}),
+	}
+}
+
+func (c *gatedDeadlineCtx) Deadline() (time.Time, bool) { return c.deadline, true }
+func (c *gatedDeadlineCtx) Done() <-chan struct{}       { return c.done }
+func (c *gatedDeadlineCtx) Err() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.err
+}
+
+func (c *gatedDeadlineCtx) expire() {
+	c.once.Do(func() {
+		c.mu.Lock()
+		c.err = context.DeadlineExceeded
+		c.mu.Unlock()
+		close(c.done)
+	})
 }
 
 // fencedReReadFixture wires a status-store client with the #2858 test fakes
@@ -374,12 +428,13 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 
 	It("UT-FMC-2858-009 [BR-SCOPE-001, AC-4]: context cancellation stops the re-read loop and surfaces the cancellation", func() {
 		ctx, cancel := context.WithCancel(context.Background())
-		// Cancel from inside the first attempt, but delayed: the attempt
-		// completes, the loop passes its top-of-loop ctx check, and the
-		// cancellation lands inside the backoff select's ctx.Done branch.
-		cancelTimer := time.AfterFunc(10*time.Millisecond, cancel)
-		defer cancelTimer.Stop()
-		guard := &rotatingRegistrationGuard{failFirst: 99}
+		defer cancel()
+		// Deterministic: cancellation fires inside the first guard call, so
+		// the loop's pre-admission check returns ctx.Err() with the last
+		// typed result before another attempt is admitted. The backoff
+		// select's ctx.Done branch is behaviorally identical (both return
+		// the retained result with ctx.Err() and no further attempts).
+		guard := &rotatingRegistrationGuard{failFirst: 99, onGuardCall: cancel}
 		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
@@ -390,7 +445,7 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("registration_changed"))
 		Expect(result.Retryable).To(BeTrue())
-		Expect(fixture.guard.calls).To(Equal(1), "cancellation during the backoff window must not start another attempt")
+		Expect(fixture.guard.calls).To(Equal(1), "cancellation must not start another attempt")
 	})
 
 	It("UT-FMC-2858-010 [BR-SCOPE-001, AC-4]: internal budget expiry mid-read preserves the last retryable outcome", func() {
@@ -462,17 +517,19 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 
 	It("UT-FMC-2858-012 [BR-SCOPE-001, AC-4, SI-10]: a caller deadline tighter than the budget fails closed without the internal-expiry mapping", func() {
 		// Discriminating probe for the reason-identity split: attempt 1
-		// proof-changes (guard rotation) and attempt 2's read stalls past
-		// the CALLER's 150ms deadline, which the retry deadline is clamped
-		// to when it starts at the first proof change. The expiry is
+		// proof-changes (guard rotation) and attempt 2's read stalls until
+		// the CALLER's deadline, which the retry deadline is clamped to
+		// when it starts at the first proof change. The expiry is
 		// caller-side by construction (budgetBound=false), so
 		// internalBudgetExpired must not fire and the attempt's own
 		// cache_error identity is preserved — without the budgetBound
-		// guard this would map to 010's registration_changed.
-		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
-		defer cancel()
+		// guard this would map to 010's registration_changed. The gated
+		// context trips the deadline from the blocked read's entry hook,
+		// so no wall-clock margin separates setup, backoff, and expiry.
+		ctx := newGatedDeadlineCtx(context.Background())
+		defer ctx.expire()
 		fixture := newFencedReReadFixture(
-			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2, onBlockedReadEntry: ctx.expire},
 			&rotatingRegistrationGuard{failFirst: 1},
 		)
 
@@ -491,12 +548,9 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 	It("UT-FMC-2858-014 [BR-SCOPE-001, AC-4]: in-flight caller cancellation surfaces ctx.Err() with the typed result", func() {
 		By("cancellation interrupting a retry read mid-flight")
 		ctx, cancel := context.WithCancel(context.Background())
-		// 110ms: past the 100ms backoff, so the cancellation lands while
-		// attempt 2's read is blocked, not during the backoff select.
-		cancelTimer := time.AfterFunc(110*time.Millisecond, cancel)
-		defer cancelTimer.Stop()
+		defer cancel()
 		retryFixture := newFencedReReadFixture(
-			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2, onBlockedReadEntry: cancel},
 			&rotatingRegistrationGuard{failFirst: 1},
 		)
 
@@ -513,10 +567,9 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 
 		By("cancellation interrupting the first attempt's read")
 		ctx2, cancel2 := context.WithCancel(context.Background())
-		cancelTimer2 := time.AfterFunc(10*time.Millisecond, cancel2)
-		defer cancelTimer2.Stop()
+		defer cancel2()
 		firstFixture := newFencedReReadFixture(
-			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 1},
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 1, onBlockedReadEntry: cancel2},
 			&rotatingRegistrationGuard{},
 		)
 

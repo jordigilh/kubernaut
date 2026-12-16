@@ -51,8 +51,12 @@ func NewValkeyStatusStore(client *redis.Client) (*ValkeyStatusStore, error) {
 
 // NewValkeyStatusStoreAt creates a status store with a standalone Valkey
 // client. TLS and authentication can be supplied through options.
+// ContextTimeoutEnabled is on (#2858): without it go-redis replaces the
+// caller's context deadline with context.Background() on socket reads, so
+// the fenced read's derived retry budget would not bound in-flight reads
+// and the default socket timeout (5s) would govern instead.
 func NewValkeyStatusStoreAt(addr string, opts ...func(*redis.Options)) (*ValkeyStatusStore, error) {
-	redisOpts := &redis.Options{Addr: addr}
+	redisOpts := &redis.Options{Addr: addr, ContextTimeoutEnabled: true}
 	for _, opt := range opts {
 		opt(redisOpts)
 	}
@@ -77,6 +81,15 @@ func (s *ValkeyStatusStore) LoadScript(ctx context.Context) error {
 }
 
 // Close closes the Valkey connection owned by the status store.
+// Options returns a copy of the underlying Valkey client options (#2858:
+// tests pin the context-timeout wiring the fenced-read budget depends on).
+func (s *ValkeyStatusStore) Options() *redis.Options {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	return s.client.Options()
+}
+
 func (s *ValkeyStatusStore) Close() error {
 	if s == nil || s.client == nil {
 		return nil

@@ -33,6 +33,20 @@ import (
 )
 
 var _ = Describe("Valkey repair lifecycle (BR-SCOPE-001, BR-SECURITY-016)", func() {
+	It("UT-FMC-2858-015 [BR-SCOPE-001, AC-4]: the status-store client honors context deadlines on socket reads", func() {
+		// #2858: without ContextTimeoutEnabled, go-redis replaces the
+		// caller's context deadline with context.Background() and the
+		// default socket timeout governs — the fenced read's derived retry
+		// budget would not bound in-flight reads.
+		server, err := miniredis.Run()
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(server.Close)
+		store, err := scopecache.NewValkeyStatusStoreAt(server.Addr())
+		Expect(err).ToNot(HaveOccurred())
+		DeferCleanup(store.Close)
+		Expect(store.Options().ContextTimeoutEnabled).To(BeTrue(), "the derived retry budget must bound in-flight socket reads")
+	})
+
 	DescribeTable("lost begin replies are never replayed (BR-SCOPE-001)", func(injected, flush bool) {
 		server, err := miniredis.Run()
 		Expect(err).ToNot(HaveOccurred())
@@ -42,7 +56,9 @@ var _ = Describe("Valkey repair lifecycle (BR-SCOPE-001, BR-SECURITY-016)", func
 		DeferCleanup(proxy.Close)
 		var store *scopecache.ValkeyStatusStore
 		if injected {
-			store, err = scopecache.NewValkeyStatusStore(redis.NewClient(&redis.Options{Addr: proxy.Addr()}))
+			// ContextTimeoutEnabled mirrors the NewValkeyStatusStoreAt default
+			// so the injected-client lane exercises the same wire behavior.
+			store, err = scopecache.NewValkeyStatusStore(redis.NewClient(&redis.Options{Addr: proxy.Addr(), ContextTimeoutEnabled: true}))
 		} else {
 			store, err = scopecache.NewValkeyStatusStoreAt(proxy.Addr())
 		}
