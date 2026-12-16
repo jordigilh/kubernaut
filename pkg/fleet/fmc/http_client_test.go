@@ -49,6 +49,32 @@ func (f *flakyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 	return f.delegate.RoundTrip(req)
 }
 
+// blockingRoundTripper stalls attempt 1 for the given duration (simulating a
+// slow FMC response that consumes most of the shared client ceiling), then
+// delegates. The stalled request is aborted by the client's context deadline
+// mid-read, exactly the delayed/retried-request scenario of #2858.
+type blockingRoundTripper struct {
+	blockFor    time.Duration
+	aborted     atomic.Bool
+	delegate    http.RoundTripper
+	requests    atomic.Int32
+	firstCtxErr atomic.Value
+}
+
+func (b *blockingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	b.requests.Add(1)
+	if b.requests.Load() == 1 {
+		select {
+		case <-req.Context().Done():
+			b.aborted.Store(true)
+			b.firstCtxErr.Store(req.Context().Err())
+			return nil, req.Context().Err()
+		case <-time.After(b.blockFor):
+		}
+	}
+	return b.delegate.RoundTrip(req)
+}
+
 var _ = Describe("FMC HTTP Client (BR-INTEGRATION-065, ADR-068)", func() {
 	var (
 		server *httptest.Server
@@ -93,18 +119,52 @@ var _ = Describe("FMC HTTP Client (BR-INTEGRATION-065, ADR-068)", func() {
 		Expect(managed.State).To(Equal(scope.ScopeVerifiedUnmanaged))
 	})
 
-	DescribeTable("UT-FMC-HC-003..005 [SC-7]: surfaces backend errors from the canonical scope check",
-		func(setupServer func() string) {
-			client = fmc.NewHTTPClient(setupServer())
+	It("UT-FMC-2858-017 [BR-SCOPE-001, AC-4]: a retried request never gets fresh time beyond the original client deadline", func() {
+		// CodeRabbit scenario (discussion_r4942997738): the 2s ceiling is
+		// shared across the client's attempts; a later attempt can have
+		// less time remaining than the server budget allows. Attempt 1
+		// stalls past the remaining ceiling, so the shared client context
+		// aborts it mid-read — the retried request is bounded by the
+		// ORIGINAL deadline, never a fresh window, and Check fails safe
+		// within the ceiling.
+		blocking := &blockingRoundTripper{
+			blockFor: fmc.ScopeCheckRetryCeilingForTest + 2*time.Second,
+			delegate: http.DefaultTransport,
+		}
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"state":"verified_managed","provenance":"resource-label"}`))
+		}))
+		client = fmc.NewHTTPClient(server.URL, fmc.WithHTTPClient(&http.Client{
+			Transport: blocking,
+		}))
 
-			managed, err := client.Check(context.Background(), scope.ResourceIdentity{
-				ClusterID: "prod-east", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "nginx",
-			})
+		start := time.Now()
+		result, err := client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: "prod-east", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "nginx",
+		})
+		elapsed := time.Since(start)
 
-			Expect(err).To(HaveOccurred(),
-				"canonical scope checks must preserve backend failures")
-			Expect(managed.State).To(Equal(scope.ScopeUnavailable))
-		},
+		Expect(err).To(HaveOccurred(), "the stalled attempt must surface as a failed check, not a completed decision")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable), "fail-safe: the caller never waits beyond its own ceiling")
+		Expect(elapsed).To(BeNumerically("<", fmc.ScopeCheckRetryCeilingForTest+500*time.Millisecond),
+			"the shared ceiling bounds the total wait across all attempts")
+		Expect(blocking.aborted.Load()).To(BeTrue(), "attempt 1 is aborted by the client's shared deadline mid-read")
+		Expect(blocking.firstCtxErr.Load()).To(Equal(context.DeadlineExceeded),
+			"the original client deadline is what bounded the retried request")
+	})
+
+	DescribeTable("UT-FMC-HC-003..005 [SC-7]: surfaces backend errors from the canonical scope check", func(setupServer func() string) {
+		client = fmc.NewHTTPClient(setupServer())
+
+		managed, err := client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: "prod-east", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "nginx",
+		})
+
+		Expect(err).To(HaveOccurred(),
+			"canonical scope checks must preserve backend failures")
+		Expect(managed.State).To(Equal(scope.ScopeUnavailable))
+	},
 		Entry("connection refused", func() string {
 			return "http://127.0.0.1:1"
 		}),
