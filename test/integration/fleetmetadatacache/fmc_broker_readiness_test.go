@@ -598,7 +598,7 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		release()
 		var outcome checkOutcome
 		Eventually(done, 10*time.Second).Should(Receive(&outcome))
-		Expect(outcome.err).ToNot(HaveOccurred(), "if this reports a deadline error, the mid-hold rotation (CR bump + WATCH barrier + SyncCluster) exceeded the checker's 1s fenced-read budget (fencedReadRetryBudget)")
+		Expect(outcome.err).ToNot(HaveOccurred(), "if this reports a deadline error, the post-rotation re-read cycle exceeded the 1s fenced-read budget (fencedReadRetryBudget, which starts at the first proof change and does not cover the held reply)")
 		Expect(outcome.result.State).To(Equal(scope.ScopeVerifiedManaged))
 		Expect(outcome.result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
 		Expect(outcome.result.Validate()).To(Succeed())

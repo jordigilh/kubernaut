@@ -66,9 +66,14 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 	if s.blockReadsFrom > 0 && s.resourceReads+1 >= s.blockReadsFrom {
 		// #2858 budget probe: the in-flight read stalls until its context
 		// deadline fires, modeling a read slower than the retry budget.
+		// The returned error mirrors the real store's flattening
+		// (repairFailureError): only the message survives, severing
+		// errors.Is(context.DeadlineExceeded), so the client must detect
+		// budget expiry structurally from the attempt context.
 		s.resourceReads++
 		<-ctx.Done()
-		return scopecache.FencedReadResult{}, ctx.Err()
+		//nolint:errorlint // intentional: mirrors repairFailureError's message-only flattening
+		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified transport failed: %s", ctx.Err())
 	}
 	if request.Identity.Kind == "Namespace" {
 		s.namespaceReads++
@@ -368,7 +373,9 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		// Cancel from inside the first attempt, but delayed: the attempt
 		// completes, the loop passes its top-of-loop ctx check, and the
 		// cancellation lands inside the backoff select's ctx.Done branch.
-		guard := &rotatingRegistrationGuard{failFirst: 99, cancelAtCall: 1, cancelCtx: func() { time.AfterFunc(10*time.Millisecond, cancel) }}
+		cancelTimer := time.AfterFunc(10*time.Millisecond, cancel)
+		defer cancelTimer.Stop()
+		guard := &rotatingRegistrationGuard{failFirst: 99}
 		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
@@ -387,7 +394,8 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		// caller's context stays alive: the budget is enforced on in-flight
 		// reads and the first attempt's retryable registration_changed
 		// outcome stands — a budget expiration is instability, not a
-		// cache_error defect.
+		// cache_error defect. The store flattens the deadline error like
+		// the real store does, so only structural detection can fire.
 		fixture := newFencedReReadFixture(
 			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
 			&rotatingRegistrationGuard{failFirst: 1},
@@ -428,11 +436,12 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 	It("UT-FMC-2858-012 [BR-SCOPE-001, AC-4, SI-10]: a caller deadline tighter than the budget fails closed without the internal-expiry mapping", func() {
 		// Discriminating probe for the reason-identity split: attempt 1
 		// proof-changes (guard rotation) and attempt 2's read stalls past
-		// the CALLER's 150ms deadline, which the per-check deadline was
-		// clamped to. The expiry is caller-side by construction
-		// (budgetBound=false), so internalBudgetExpired must not fire and
-		// the attempt's own cache_error identity is preserved — without the
-		// budgetBound guard this would map to 010's registration_changed.
+		// the CALLER's 150ms deadline, which the retry deadline is clamped
+		// to when it starts at the first proof change. The expiry is
+		// caller-side by construction (budgetBound=false), so
+		// internalBudgetExpired must not fire and the attempt's own
+		// cache_error identity is preserved — without the budgetBound
+		// guard this would map to 010's registration_changed.
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
 		fixture := newFencedReReadFixture(
@@ -444,7 +453,8 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
 		})
 
-		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+		Expect(err).To(MatchError(ContainSubstring("read_verified transport failed: context deadline exceeded")), "the real store flattens the deadline error to message text")
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeFalse(), "pinning the flattening the structural detection must see through")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity, not the internal-budget mapping")
 		Expect(result.Retryable).To(BeTrue())

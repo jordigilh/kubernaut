@@ -173,38 +173,48 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 		if err != nil {
 			return
 		}
-		p.mu.Lock()
-		drop := verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-")
-		if drop {
-			p.armed = ""
-		}
-		var holdRelease chan struct{}
-		if !drop && verb != "" && p.holdVerb == verb && !strings.HasPrefix(reply, "-") {
-			holdRelease = make(chan struct{})
-			p.holdRel = holdRelease
-			p.holdVerb = ""
-			if p.holdCap != nil {
-				close(p.holdCap)
-				p.holdCap = nil
-			}
-		}
-		p.mu.Unlock()
-		if drop {
-			return
-		}
-		if holdRelease != nil {
-			select {
-			case <-holdRelease:
-			case <-ctx.Done():
-				return
-			case <-p.closedCh:
-				return
-			}
-		}
-		if _, err := io.WriteString(client, reply); err != nil {
+		if !p.deliver(ctx, client, verb, reply) {
 			return
 		}
 	}
+}
+
+// deliver applies the armed drop and hold policies to a received reply and
+// writes it to the client. It returns false when the connection must be
+// closed (armed drop, context done, closed proxy, or write failure).
+func (p *Proxy) deliver(ctx context.Context, client net.Conn, verb, reply string) bool {
+	p.mu.Lock()
+	drop := verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-")
+	if drop {
+		p.armed = ""
+	}
+	var holdRelease chan struct{}
+	if !drop && verb != "" && p.holdVerb == verb && !strings.HasPrefix(reply, "-") {
+		holdRelease = make(chan struct{})
+		p.holdRel = holdRelease
+		p.holdVerb = ""
+		if p.holdCap != nil {
+			close(p.holdCap)
+			p.holdCap = nil
+		}
+	}
+	p.mu.Unlock()
+	if drop {
+		return false
+	}
+	if holdRelease != nil {
+		select {
+		case <-holdRelease:
+		case <-ctx.Done():
+			return false
+		case <-p.closedCh:
+			return false
+		}
+	}
+	if _, err := io.WriteString(client, reply); err != nil {
+		return false
+	}
+	return true
 }
 
 func scriptVerb(request string) string {

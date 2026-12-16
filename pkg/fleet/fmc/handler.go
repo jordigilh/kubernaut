@@ -187,12 +187,11 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		// mid-check (inside the registration guard) is re-read against the
 		// fresh partition state, bounded by the fenced-read attempt cap.
 		// When the rotation persists through the cap, the outcome is the
-		// retryable registration_changed result (formerly
-		// partition_unavailable with a nil error). A single rotation whose
-		// re-read finds the partition gone still surfaces
-		// partition_unavailable with a nil error on the completed-result
-		// path; site-1 unavailability before any read keeps
-		// partition_unavailable.
+		// retryable registration_changed result (an instability signal,
+		// not an operational state). A single rotation whose re-read finds
+		// the partition gone still surfaces partition_unavailable with a
+		// nil error on the completed-result path; site-1 unavailability
+		// before any read keeps partition_unavailable.
 		fallback := scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}
 		if result.State == scope.ScopeUnavailable && result.Reason != "" {
 			fallback.Reason = result.Reason

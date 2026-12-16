@@ -332,7 +332,9 @@ var _ = Describe("Status-store scope cache client (BR-SCOPE-001)", func() {
 		// (ErrFencedProofRotated); the single re-read attempt re-derives at
 		// site 1, where the invalidated partition is terminally unavailable
 		// with a nil error — still an expected operational state, never
-		// managed=false, and never retried past the attempt cap.
+		// managed=false, and never retried past the attempt cap. The
+		// terminal observables are deliberately identical to the pre-#2858
+		// behavior; retry-path recovery is covered by UT-FMC-2858-003/006.
 		readiness = cleanReadiness(partition, info, 1, fence, 1)
 		guard = &staticRegistrationGuard{
 			snapshot:  registry.RegistrationSnapshot{Info: info, Revision: 1},
