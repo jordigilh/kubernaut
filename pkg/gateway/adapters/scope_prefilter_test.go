@@ -107,8 +107,8 @@ func buildAlert(alertname, pod, namespace string) map[string]any {
 // buildBatchPayload marshals an AlertManager webhook with the given alerts.
 func buildBatchPayload(alerts ...map[string]any) []byte {
 	payload := map[string]any{
-		"status":      "firing",
-		"alerts":      alerts,
+		"status":       "firing",
+		"alerts":       alerts,
 		"commonLabels": map[string]string{},
 	}
 	data, err := json.Marshal(payload)

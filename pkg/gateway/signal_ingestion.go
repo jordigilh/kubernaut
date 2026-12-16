@@ -134,19 +134,22 @@ func (s *Server) createAdapterHandler(adapter adapters.SignalAdapter) http.Handl
 			return
 		}
 
-		// Read, parse, and validate signal
-		signal, err := s.readParseValidateSignal(ctx, w, r, adapter, logger)
-		if err != nil {
-			return // Error response already sent
-		}
-
-		// BR-GATEWAY-102: Enforce per-handler timeout on K8s API operations.
-		// Must be < WriteTimeout to allow writing 504 JSON before the server kills the connection.
+		// BR-GATEWAY-102 + #2863 (CodeRabbit r4952370953): enforce the
+		// per-handler timeout across the WHOLE delivery — parse-time work
+		// (owner resolution, and any adapter-side K8s operations) shares one
+		// budget with processing. Deadline expiry during parsing is a 504,
+		// not a 400 validation error.
 		k8sTimeout := s.config.Server.K8sRequestTimeout
 		if k8sTimeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
 			defer cancel()
+		}
+
+		// Read, parse, and validate signal
+		signal, err := s.readParseValidateSignal(ctx, w, r, adapter, logger)
+		if err != nil {
+			return // Error response already sent
 		}
 
 		// Process signal through pipeline
@@ -222,6 +225,18 @@ func (s *Server) handleBatchRequest(
 		}
 		logger.Info("Batch parse failed", "adapter", adapter.Name(), "error", err)
 		s.writeJSONError(w, r, "Failed to parse batch payload", http.StatusBadRequest)
+		return
+	}
+
+	// CodeRabbit r4952370953: ParseBatch can return PARTIAL results (signals
+	// parsed before the deadline + nil error) when a later alert's precheck
+	// stalls past the budget. A delivery that hit the deadline must surface as
+	// a retryable 504, never as a partial 207 AlertManager would treat as
+	// delivered.
+	if ctx.Err() == context.DeadlineExceeded {
+		logger.Error(ctx.Err(), "K8s request timeout exceeded during batch parse (partial results discarded)",
+			"adapter", adapter.Name(), "timeout", k8sTimeout, "parsed_signals", len(signals))
+		s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
 		return
 	}
 
@@ -411,6 +426,14 @@ func (s *Server) readParseValidateSignal(
 	// Parse signal using adapter
 	signal, err := adapter.Parse(ctx, body)
 	if err != nil {
+		// #2863 (CodeRabbit r4952370953): a deadline expiry during parse-time
+		// K8s work is a retryable timeout, not a malformed payload.
+		if ctx.Err() == context.DeadlineExceeded {
+			logger.Error(err, "K8s request timeout exceeded during parse",
+				"adapter", adapter.Name())
+			s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
+			return nil, err
+		}
 		logger.Info("Failed to parse signal",
 			"adapter", adapter.Name(),
 			"error", err)

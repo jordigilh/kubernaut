@@ -36,8 +36,8 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/gateway/config"
 	"github.com/jordigilh/kubernaut/pkg/gateway/metrics"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
-	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/prometheus/client_golang/prometheus"
 	"os"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -166,7 +166,8 @@ func (s *laneFailingOwnerResolver) ResolveTopLevelOwnerIdentity(_ context.Contex
 var _ types.OwnerResolver = (*laneFailingOwnerResolver)(nil)
 
 var _ = Describe("IT-GW-2863-002 [#1036/#2863]: mixed AlertManager batch through the HTTP handler", func() {
-	It("rejects the unmanaged platform alert cheaply and still creates the RR for the managed fixture alert", func() {		ctx := context.Background()
+	It("rejects the unmanaged platform alert cheaply and still creates the RR for the managed fixture alert", func() {
+		ctx := context.Background()
 		k8sClient := newTestK8sClient("test-scope-precheck-http")
 		metricsInstance := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
 
@@ -340,4 +341,84 @@ var _ = Describe("IT-GW-2863-003 [#2863/CodeRabbit F4]: the scope prefilter shar
 		Expect(rec.Code).To(Equal(http.StatusGatewayTimeout),
 			"a precheck that exceeds the K8sRequestTimeout during batch parse must surface as 504, not a 400 parse error")
 	})
+
+	// CodeRabbit r4952370953: the earlier alert must parse successfully and
+	// the later precheck stall must still yield 504 — never a partial 207.
+	It("returns 504 when the FIRST alert parses and a LATER precheck stalls past the budget", func() {
+		k8sClient := newTestK8sClient("test-scope-precheck-timeout-partial")
+		metricsInstance := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
+
+		// Fast unmanaged verdict for the platform pod, stall for the fixture pod.
+		stallAfterFirst := &stallOnSecondScopeChecker{}
+		gwServer, err := newTestGatewayServerWithK8sTimeout(k8sClient, metricsInstance, stallAfterFirst, 100*time.Millisecond)
+		Expect(err).ToNot(HaveOccurred())
+
+		resolver := &laneFailingOwnerResolver{}
+		adapter := adapters.NewPrometheusAdapter(resolver, adapters.NewTestAPIResourceRegistry(), logr.Discard())
+		adapter.SetScopePrefilter(stallAfterFirst)
+		Expect(gwServer.RegisterAdapter(adapter)).To(Succeed())
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		payload := fmt.Sprintf(`{
+			"status": "firing",
+			"commonLabels": {},
+			"alerts": [
+				{
+					"status": "firing",
+					"labels": {
+						"alertname": "KubePodCrashLooping",
+						"severity": "critical",
+						"namespace": "kubernaut-system",
+						"pod": "kubernaut-agent-abc"
+					},
+					"startsAt": "%s"
+				},
+				{
+					"status": "firing",
+					"labels": {
+						"alertname": "HighMemoryUsage",
+						"severity": "warning",
+						"namespace": "console-e2e-ns",
+						"pod": "console-e2e-worker"
+					},
+					"startsAt": "%s"
+				}
+			]
+		}`, now, now)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/signals/prometheus", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwServer.Handler().ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusGatewayTimeout),
+			"a delivery whose budget expired mid-parse must be a retryable 504 even when earlier alerts already parsed — a partial 207 would be acknowledged by AlertManager as delivered")
+		var rrList remediationv1alpha1.RemediationRequestList
+		Expect(k8sClient.List(context.Background(), &rrList)).To(Succeed())
+		Expect(rrList.Items).To(BeEmpty(),
+			"no RR may be created from a delivery that hit its deadline")
+	})
 })
+
+// stallOnSecondScopeChecker answers the platform pod instantly (unmanaged)
+// and stalls every subsequent Check past the K8sRequestTimeout budget
+// (CodeRabbit r4952370953: "earlier alerts parse before a later prefilter
+// stalls").
+type stallOnSecondScopeChecker struct {
+	stalled bool
+}
+
+func (s *stallOnSecondScopeChecker) Check(ctx context.Context, resource scope.ResourceIdentity) (scope.ScopeResult, error) {
+	if !s.stalled && resource.Name == "kubernaut-agent-abc" {
+		s.stalled = true
+		return scope.ScopeResult{State: scope.ScopeVerifiedUnmanaged, Provenance: scope.ScopeSourceNone}, nil
+	}
+	select {
+	case <-time.After(5 * time.Second):
+		return scope.ScopeResult{State: scope.ScopeVerifiedManaged, Provenance: scope.ScopeSourceResourceLabel}, nil
+	case <-ctx.Done():
+		return scope.ScopeResult{}, ctx.Err()
+	}
+}
+
+var _ scope.ScopeChecker = (*stallOnSecondScopeChecker)(nil)
