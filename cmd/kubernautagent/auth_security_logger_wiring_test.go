@@ -24,15 +24,14 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	kaconfig "github.com/jordigilh/kubernaut/internal/kubernautagent/config"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 // Issue #2694 (BR-SECURITY-016, FedRAMP AU-2): KubernautAgent's
@@ -40,8 +39,8 @@ import (
 // records onto the dedicated unsampled, non-level-gated logger derived from
 // the host logger.
 //
-// The host logger is a real zap core at INFO level writing to an in-memory
-// buffer. The level matters for discrimination: if the wiring were missing,
+// The host logger is a production pkg/log logger at INFO level writing to an
+// in-memory buffer. The level matters for discrimination: if the wiring were missing,
 // emitSecurityEvent's fallback would write the Info security_event record
 // into this host buffer and the spec would fail. With the wiring in place
 // the record goes to the dedicated logger instead. The K8s API host is
@@ -54,8 +53,13 @@ import (
 var _ = Describe("KA auth security_event dedicated logger wiring [Issue #2694]", func() {
 	It("IT-KA-2694-001 [BR-SECURITY-016, AU-2]: newAuthMiddleware routes security events off the host logger", func() {
 		hostBuf := &syncBufferKA{}
-		hostLogger := zapr.NewLogger(zap.New(zapcore.NewCore(
-			zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), hostBuf, zapcore.InfoLevel)))
+		// Issue #2820: the host is a production pkg/log logger (shared encoder
+		// config) writing to the buffer, so a misrouted record would show up
+		// under the schema's "message" key.
+		hostLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
+			ServiceName: kubelog.ServiceKubernautAgent,
+			Output:      hostBuf,
+		}, zap.NewAtomicLevelAt(zap.InfoLevel))
 
 		// clientset construction does not dial; the unauthenticated request
 		// below is rejected before any Kubernetes API call.
@@ -79,7 +83,7 @@ var _ = Describe("KA auth security_event dedicated logger wiring [Issue #2694]",
 			}
 			var entry map[string]any
 			Expect(json.Unmarshal([]byte(line), &entry)).To(Succeed())
-			if entry["msg"] == "security_event" {
+			if entry["message"] == "security_event" {
 				securityEvents++
 			}
 		}

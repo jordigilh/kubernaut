@@ -786,7 +786,7 @@ func (t *InvestigateTool) resolveDiscoverySignal(ctx context.Context, rrID strin
 	resolved, resolveErr := t.signalResolver.ResolveSignalContext(ctx, rrID)
 	if resolveErr != nil {
 		t.logger.Error(resolveErr, "signal context resolution failed",
-			"rr_id", rrID, "error", resolveErr)
+			"rr_id", rrID)
 		return signal, fmt.Errorf("resolve signal context: %w", resolveErr)
 	} else if resolved != nil {
 		signal = *resolved

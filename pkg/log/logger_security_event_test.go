@@ -43,9 +43,10 @@ func TestLogSecurityEvent(t *testing.T) {
 	RunSpecs(t, "Log Security Event Suite")
 }
 
-// countMessages counts complete JSON lines in path whose "msg" field equals
-// msg, so incidental non-JSON output (e.g. zap internal errors) never
-// inflates the delivery count.
+// countMessages counts complete JSON lines in path whose "message" field
+// (DD-METRICS-002 schema key, Issue #2820) equals msg, so incidental
+// non-JSON output (e.g. zap internal errors) never inflates the delivery
+// count.
 func countMessages(path, msg string) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -53,7 +54,7 @@ func countMessages(path, msg string) (int, error) {
 	}
 	defer func() { _ = f.Close() }()
 
-	want := fmt.Sprintf(`"msg":%q`, msg)
+	want := fmt.Sprintf(`"%s":%q`, KeyMessage, msg)
 	count := 0
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
@@ -126,9 +127,13 @@ var _ = Describe("NewSecurityEventLogger (Issue #2694, BR-SECURITY-016, FedRAMP 
 		// Control: the identical burst through a sampled production-style
 		// logger is dropped by zap's sampler. The count is asserted as
 		// strictly less than the burst rather than an exact number because
-		// the sampler's one-second window can reset on a slow runner.
+		// the sampler's one-second window can reset on a slow runner. The
+		// control is built from the shared config (sampling on) so it writes
+		// the same "message" key countMessages reads; a control still writing
+		// "msg" would count 0 and pass vacuously (Issue #2820).
 		ctrlFile := filepath.Join(GinkgoT().TempDir(), "control.jsonl")
-		ctrlCfg := zap.NewProductionConfig()
+		ctrlCfg := baseZapConfig(Options{}, zap.NewAtomicLevelAt(zap.InfoLevel))
+		Expect(ctrlCfg.Sampling).NotTo(BeNil(), "the control must keep the production sampler")
 		ctrlCfg.OutputPaths = []string{ctrlFile}
 		ctrlCfg.ErrorOutputPaths = []string{ctrlFile}
 		ctrl, err := ctrlCfg.Build()
@@ -139,6 +144,7 @@ var _ = Describe("NewSecurityEventLogger (Issue #2694, BR-SECURITY-016, FedRAMP 
 		Expect(ctrl.Sync()).To(Succeed())
 		ctrlCount, err := countMessages(ctrlFile, "security_event")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(ctrlCount).To(BeNumerically(">", 0), "the control's lines must be counted at all")
 		Expect(ctrlCount).To(BeNumerically("<", burst),
 			"control proves the sampler is real: a sampled logger drops part of the burst")
 	})

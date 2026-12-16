@@ -128,7 +128,7 @@ func newAuthMiddleware(authenticator auth.Authenticator, authorizer auth.Authori
 		// records bypass the host logger's zap sampling and level gate.
 		// For non-zap hosts (wiring-test capture sinks) this returns the
 		// host logger unchanged, so those tests keep capturing events.
-		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: "gateway"}),
+		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: kubelog.ServiceGateway}),
 	}, logger)
 }
 

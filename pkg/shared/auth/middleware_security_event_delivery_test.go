@@ -243,7 +243,7 @@ var _ = Describe("Auth middleware dedicated security-event logger [Issue #2694]"
 		fields := events[0].fields
 		for _, key := range []string{
 			"event_id", "event_type", "event_action", "event_outcome", "reason",
-			"correlation_id", "actor_type", "actor_id", "user", "status_code",
+			"request_id", "actor_type", "actor_id", "user", "status_code",
 			"method", "path", "remote_addr", "resource", "resource_name", "verb",
 			"error_details",
 		} {

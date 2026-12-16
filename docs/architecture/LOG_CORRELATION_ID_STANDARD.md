@@ -1,7 +1,7 @@
 # Log Correlation ID Standard - Kubernaut V1
 
-**Version**: 1.0
-**Last Updated**: October 6, 2025
+**Version**: 1.1
+**Last Updated**: December 15, 2026
 **Status**: ✅ Authoritative Standard
 **Scope**: All 11 Kubernaut Services
 
@@ -460,13 +460,16 @@ func (r *AIAnalysisReconciler) Reconcile(
 
 ### Standard Log Format
 
+v1.1 ([DD-METRICS-002](decisions/DD-METRICS-002-jsonl-sql-log-search.md) v1.7, Issue #2820): the message key is `message` (was `msg`), `timestamp` is UTC RFC 3339 with a fixed 9-digit fraction, `service` is the binary's `cmd/` directory name, and every line carries `schema_version`. pkg/log writes these keys for Gateway, DataStorage, Notification's service lines and Kubernaut Agent today; the controller-runtime services, the audit-store loggers, FleetMetadataCache and apifrontend move to them in later #2820 PRs. The `correlation_id` value semantics below (and in the rest of this document) are amended separately in #2820 PR 3a.
+
 ```json
 {
-  "timestamp": "2025-10-06T14:30:45.123Z",
+  "timestamp": "2025-10-06T14:30:45.123000000Z",
   "level": "info",
-  "service": "gateway-service",
+  "service": "gateway",
   "correlation_id": "req-2025-10-06-abc123",
-  "msg": "Signal ingested successfully",
+  "message": "Signal ingested successfully",
+  "schema_version": "1",
   "signal_type": "prometheus",
   "namespace": "production",
   "fingerprint": "sha256:def456..."
@@ -572,11 +575,13 @@ func (s *GatewayService) handleSignalIngestion(w http.ResponseWriter, r *http.Re
 
 #### Loki Query (Trace request across services)
 
+Until every service is on the DD-METRICS-002 keys (#2820 PR 2a/2b), the controller-runtime services, audit stores, FleetMetadataCache and apifrontend still write `ts` and `msg`, so the cross-service queries read both spellings. The fallback can go once #2820 PR 2b is merged.
+
 ```logql
 {namespace="kubernaut-system"}
   |= "req-2025-10-06-abc123"
   | json
-  | line_format "{{.timestamp}} [{{.service}}] {{.msg}}"
+  | line_format "{{ or .timestamp .ts }} [{{.service}}] {{ or .message .msg }}"
 ```
 
 #### Elasticsearch Query
@@ -843,7 +848,7 @@ for service in gateway-service remediation-orchestrator remediation-processor \
   echo "=== $service ==="
   kubectl logs -n kubernaut-system deployment/$service | \
     grep "req-2025-10-06-abc123" | \
-    jq -r '[.timestamp, .service, .msg] | @tsv'
+    jq -r '[(.timestamp // .ts), .service, (.message // .msg)] | @tsv'  # ts/msg until #2820 PR 2a/2b
 done
 ```
 
@@ -898,7 +903,7 @@ kubectl logs -n kubernaut-system deployment/ai-analysis | \
 # Extract timestamps for each service
 kubectl logs -n kubernaut-system -l app=gateway-service | \
   grep "req-2025-10-06-abc123" | \
-  jq -r '[.timestamp, .service, .msg] | @tsv' | \
+  jq -r '[.timestamp, .service, .message] | @tsv' | \
   sort
 
 # Calculate time between services
@@ -992,6 +997,11 @@ Remediation Orchestrator
 ---
 
 **Document Status**: ✅ Complete
-**Last Updated**: October 6, 2025
+**Last Updated**: December 15, 2026
 **Maintainer**: Kubernaut Architecture Team
-**Version**: 1.0
+**Version**: 1.1
+
+| Version | Date | Changes |
+|---------|------|---------|
+| 1.1 | 2026-12-15 | Issue #2820 PR 1 ([DD-METRICS-002](decisions/DD-METRICS-002-jsonl-sql-log-search.md) v1.7): Standard Log Format uses `message` instead of `msg`, the fixed-width UTC `timestamp`, the canonical `service` name and `schema_version`; LogQL and jq examples read `.message`. Value semantics of `correlation_id` unchanged here (#2820 PR 3a) |
+| 1.0 | 2025-10-06 | Initial standard |

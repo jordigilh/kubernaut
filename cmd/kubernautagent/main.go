@@ -20,6 +20,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -284,9 +285,9 @@ func main() {
 	configPath, llmRuntimePath, addr := parseCLIFlags()
 
 	// Bootstrap logger at INFO for startup; replaced after config is loaded (#875).
-	bootstrapLogger := kubelog.NewLogger(kubelog.Options{Level: 0, ServiceName: "kubernaut-agent"})
+	bootstrapLogger := kubelog.NewLogger(kubelog.Options{Level: 0, ServiceName: kubelog.ServiceKubernautAgent})
 
-	cfg, llmRuntime, logger, atomicLevel := loadStartupConfig(configPath, llmRuntimePath, bootstrapLogger)
+	cfg, llmRuntime, logger, atomicLevel := loadStartupConfig(configPath, llmRuntimePath, bootstrapLogger, nil)
 
 	// Issue #2276: inject ambient CA trust before ANY outbound TLS call in
 	// this process (including telemetry.Bootstrap's OTel exporter just
@@ -446,8 +447,10 @@ func runShutdownSequence(p shutdownParams) {
 // LLM runtime config from disk, resolves LLM API key/OAuth2 credentials, and
 // builds the atomic-level-aware logger used for the remainder of the process
 // lifetime. Terminates the process (os.Exit(1)) on unrecoverable failures,
-// matching the original inline main() behavior.
-func loadStartupConfig(configPath, llmRuntimePath string, bootstrapLogger logr.Logger) (*kaconfig.Config, *kaconfig.LLMRuntimeConfig, logr.Logger, zap.AtomicLevel) {
+// matching the original inline main() behavior. logOutput receives the
+// configured logger's lines; main passes nil (stderr), tests pass a buffer
+// to assert what the production logger writes (Issue #2820).
+func loadStartupConfig(configPath, llmRuntimePath string, bootstrapLogger logr.Logger, logOutput io.Writer) (*kaconfig.Config, *kaconfig.LLMRuntimeConfig, logr.Logger, zap.AtomicLevel) {
 	cfgData, err := os.ReadFile(configPath)
 	if err != nil {
 		bootstrapLogger.Error(err, "failed to read config", "path", configPath)
@@ -461,12 +464,13 @@ func loadStartupConfig(configPath, llmRuntimePath string, bootstrapLogger logr.L
 
 	atomicLevel := cfg.Runtime.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "kubernaut-agent",
+		ServiceName: kubelog.ServiceKubernautAgent,
 		Development: cfg.Runtime.Logging.IsConsoleFormat(),
+		Output:      logOutput,
 	}, atomicLevel)
 
 	logger.Info("logging configured",
-		"level", cfg.Runtime.Logging.Level,
+		"log_level", cfg.Runtime.Logging.Level,
 		"format", cfg.Runtime.Logging.Format,
 	)
 

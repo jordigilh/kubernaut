@@ -56,6 +56,7 @@ package log
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/go-logr/logr"
@@ -81,8 +82,9 @@ type Options struct {
 	// In production, use 0. In development, use 1 or 2.
 	Level int
 
-	// ServiceName is added to all log entries for identification.
-	// Example: "gateway", "data-storage", "notification-controller"
+	// ServiceName is written as the `service` field of every log entry
+	// (DD-METRICS-002). Pass the binary's canonical constant, e.g.
+	// ServiceGateway; see CanonicalServiceNames.
 	ServiceName string
 
 	// DisableCaller disables caller information in log entries.
@@ -92,6 +94,13 @@ type Options struct {
 	// DisableStacktrace disables stack traces for error-level logs.
 	// Default: false (stack traces enabled for errors)
 	DisableStacktrace bool
+
+	// Output, when set, receives the encoded log lines instead of stderr.
+	// Production code leaves it nil (stderr, as before); tests set it to
+	// capture what the production encoder writes (Issue #2820). Honoured by
+	// NewLogger and NewLoggerWithAtomicLevel; NewSecurityEventLogger always
+	// writes to stderr and ignores it.
+	Output io.Writer
 }
 
 // DefaultOptions returns production-ready default options.
@@ -136,7 +145,7 @@ func DevelopmentOptions() Options {
 //	logger := log.NewLogger(log.Options{
 //	    Development: false,
 //	    Level:       0,
-//	    ServiceName: "data-storage",
+//	    ServiceName: log.ServiceDataStorage,
 //	})
 //	defer log.Sync(logger)
 func NewLogger(opts Options) logr.Logger {
@@ -159,7 +168,7 @@ func NewLogger(opts Options) logr.Logger {
 // Example:
 //
 //	atomicLevel := cfg.Logging.NewAtomicLevel()
-//	logger := log.NewLoggerWithAtomicLevel(log.Options{ServiceName: "gateway"}, atomicLevel)
+//	logger := log.NewLoggerWithAtomicLevel(log.Options{ServiceName: log.ServiceGateway}, atomicLevel)
 //	defer log.Sync(logger)
 //	// Later, on hot-reload:
 //	atomicLevel.SetLevel(zapcore.DebugLevel)
@@ -265,17 +274,23 @@ func newZapLogger(opts Options) *zap.Logger {
 // supplied AtomicLevel. Shared by NewLogger, NewLoggerWithAtomicLevel and the
 // security-event logger construction.
 func newZapLoggerWithLevel(opts Options, level zap.AtomicLevel) *zap.Logger {
-	return buildZapLogger(baseZapConfig(opts, level))
+	config := baseZapConfig(opts, level)
+	// Registered here, where the output paths are final: the security-event
+	// logger sets its own paths and never registers opts.Output.
+	if opts.Output != nil {
+		config.OutputPaths = []string{writerOutputPath(opts.Output)}
+	}
+	return buildZapLogger(config)
 }
 
 // baseZapConfig returns the zap configuration assembled from the given
 // options, shared by NewLogger, NewLoggerWithAtomicLevel and the
-// security-event logger construction so they share one assembly path. The
-// security-event logger is built from caller-supplied Options (not the
-// host's), so a service running Development-mode console logging still gets
-// JSON security_event records with ISO8601 timestamps -- a deliberate,
-// audit-friendly difference (FMC's zap.NewProduction host in particular
-// uses epoch timestamps on its own lines).
+// security-event logger construction so they share one assembly path and
+// one line schema (DD-METRICS-002). The security-event logger is built from
+// caller-supplied Options (not the host's), so a service running
+// Development-mode console logging still gets JSON security_event records --
+// a deliberate, audit-friendly difference (FMC's zap.NewProduction host in
+// particular uses epoch timestamps on its own lines until #2820 PR 2b).
 func baseZapConfig(opts Options, level zap.AtomicLevel) zap.Config {
 	var config zap.Config
 
@@ -290,9 +305,16 @@ func baseZapConfig(opts Options, level zap.AtomicLevel) zap.Config {
 	config.DisableCaller = opts.DisableCaller
 	config.DisableStacktrace = opts.DisableStacktrace
 
-	// DD-005: Standard timestamp format
-	config.EncoderConfig.TimeKey = "ts"
-	config.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
+	// DD-METRICS-002 v1.7 (Issue #2820): flat JSONL schema keys, one
+	// fixed-width UTC timestamp, and the per-binary service constant plus
+	// schema_version stamped on every line. NameKey stays "logger" (zap's
+	// default) so WithName chains never leak into `service`.
+	config.EncoderConfig.TimeKey = KeyTimestamp
+	config.EncoderConfig.MessageKey = KeyMessage
+	config.EncoderConfig.LevelKey = KeyLevel
+	config.EncoderConfig.NameKey = KeyLogger
+	config.EncoderConfig.EncodeTime = encodeTimestamp
+	config.InitialFields = schemaFields(opts.ServiceName)
 
 	return config
 }
@@ -332,7 +354,7 @@ func buildZapLogger(config zap.Config) *zap.Logger {
 //
 // Example:
 //
-//	securityLogger := log.NewSecurityEventLogger(logger, log.Options{ServiceName: "gateway"})
+//	securityLogger := log.NewSecurityEventLogger(logger, log.Options{ServiceName: log.ServiceGateway})
 //	mw := auth.NewMiddleware(authenticator, authorizer, auth.MiddlewareConfig{
 //	    // ...
 //	    SecurityEventLogger: securityLogger,
