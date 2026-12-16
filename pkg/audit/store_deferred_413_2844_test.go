@@ -151,15 +151,27 @@ func capBelowEveryEvent(events ...*ogenclient.AuditEventRequest) int64 {
 // 413 defers during THIS flush, so the result must carry the deferred
 // sentinel — never silently nil, never an unrelated error.
 func expectDeferFlush(err error) {
-	// A nil is legitimate ONLY as the batch-full preemption: with
-	// BatchSize=1 the writer's batch-full flush processes (and defers)
-	// the singleton BEFORE the explicit flush, whose batch is then empty
-	// and returns nil (CodeRabbit #2851, 4938047141: "accept only nil or
-	// the expected disclosure and fail on unrelated errors"). Any other
-	// error shape fails.
+	// TOLERANT variant — ONLY for specs where a batch-full write can
+	// process the event BEFORE the explicit flush (BatchSize=1 specs):
+	// the pre-empting batch-full flush defers the singleton, the explicit
+	// flush then drains an empty batch and legitimately returns nil
+	// (CodeRabbit #2851, 4938047141: "accept only nil or the expected
+	// disclosure and fail on unrelated errors"). Non-preemptible specs
+	// MUST use requireDeferFlush (CodeRabbit #2851, 4939493560).
 	if err == nil {
 		return
 	}
+	ExpectWithOffset(1, errors.Is(err, audit.ErrDeferredDuringFlush)).To(BeTrue(),
+		"a defer-phase flush must disclose the deferral; got: %v", err)
+}
+
+// requireDeferFlush STRICTLY requires the deferred disclosure — nil fails
+// (batch-full preemption is impossible at the calling site: fewer events
+// stored than BatchSize, so the explicit flush provably owns the write),
+// and any unrelated error shape fails (CodeRabbit #2851, 4939493560).
+func requireDeferFlush(err error) {
+	ExpectWithOffset(1, err).To(HaveOccurred(),
+		"a defer-phase flush must disclose the deferral — nil would falsely certify the event")
 	ExpectWithOffset(1, errors.Is(err, audit.ErrDeferredDuringFlush)).To(BeTrue(),
 		"a defer-phase flush must disclose the deferral; got: %v", err)
 }
@@ -168,11 +180,22 @@ func expectDeferFlush(err error) {
 // terminally quarantined (both queues full, or a content conflict)
 // discloses the quarantine (round-8 plan T3).
 func expectQuarantineFlush(err error) {
-	// nil = batch-full preemption (see expectDeferFlush); any other error
-	// shape must disclose the accepted loss.
+	// TOLERANT variant — ONLY for batch-full-preemptible specs (see
+	// expectDeferFlush). Non-preemptible specs MUST use
+	// requireQuarantineFlush (CodeRabbit #2851, 4939493560).
 	if err == nil {
 		return
 	}
+	ExpectWithOffset(1, errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+		"a quarantine-phase flush must disclose the accepted loss; got: %v", err)
+}
+
+// requireQuarantineFlush STRICTLY requires the quarantine disclosure —
+// nil fails (no batch-full preemption possible at the calling site), and
+// any unrelated error shape fails (CodeRabbit #2851, 4939493560).
+func requireQuarantineFlush(err error) {
+	ExpectWithOffset(1, err).To(HaveOccurred(),
+		"a quarantine-phase flush must disclose the accepted loss — nil would falsely certify the event")
 	ExpectWithOffset(1, errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
 		"a quarantine-phase flush must disclose the accepted loss; got: %v", err)
 }
@@ -715,7 +738,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("043"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // defer the big singleton
+			requireDeferFlush(store.Flush(ctx)) // defer the big singleton (no preemption: 2 events < BatchSize 10)
 
 			closeErr := store.Close()
 			Expect(closeErr).To(HaveOccurred(),
@@ -791,7 +814,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("045-400"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // defer
+			requireDeferFlush(store.Flush(ctx)) // defer (no preemption: 2 events < BatchSize 10)
 
 			// Round-8 plan T4 (CodeRabbit #2851, 4938047148): install the 400
 			// rejection FIRST — while the size check still blocks the event,
@@ -855,7 +878,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("047"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // defer
+			requireDeferFlush(store.Flush(ctx)) // defer (no preemption: 2 events < BatchSize 50)
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(1)))
 
@@ -920,7 +943,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			first := oversizedEvent("051")
 			first.EventID.SetTo(deterministicTestUUID())
 			Expect(store.StoreAudit(ctx, first)).To(Succeed())
-			expectDeferFlush(store.Flush(ctx))
+			requireDeferFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(1)))
 
 			second := oversizedEvent("051")
@@ -936,7 +959,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// Unset EventID (createTestEvent leaves it unset): never dedups.
 			third := oversizedEvent("051-noid")
 			Expect(store.StoreAudit(ctx, third)).To(Succeed())
-			expectDeferFlush(store.Flush(ctx))
+			requireDeferFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(2)),
 				"events without an EventID never dedup")
 
@@ -951,7 +974,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			fourth := oversizedEvent("051-differing")
 			fourth.EventID = first.EventID
 			Expect(store.StoreAudit(ctx, fourth)).To(Succeed())
-			expectQuarantineFlush(store.Flush(ctx))
+			requireQuarantineFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
 				"a differing-content payload under a live EventID terminates as an explicit conflict quarantine")
 			Consistently(func() int64 { return concrete.Deferred413Len() }, "300ms").Should(Equal(int64(2)),
@@ -966,7 +989,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			fifth.EventID = first.EventID
 			fifth.EventAction = "assessment.unverified-conflict"
 			Expect(store.StoreAudit(ctx, fifth)).To(Succeed())
-			expectQuarantineFlush(store.Flush(ctx))
+			requireQuarantineFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(2)),
 				"a payload differing only in an unhashed field is still a content conflict")
 		})
@@ -991,7 +1014,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, bigHead)).To(Succeed())
 			Expect(store.StoreAudit(ctx, smallTail)).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // both defer
+			requireDeferFlush(store.Flush(ctx)) // both defer (no preemption: 2 events < BatchSize 10)
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(2)))
 
@@ -1264,7 +1287,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, big)).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // the big singleton defers
+			requireDeferFlush(store.Flush(ctx)) // the big singleton defers (no preemption: 2 events < BatchSize 10)
 
 			// The operator raises the cap; the deferred worker's next attempt
 			// needs 3s of DataStorage latency — longer than the OLD 2s
@@ -1301,7 +1324,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			concrete := store.(*audit.BufferedAuditStore)
 			Expect(store.StoreAudit(ctx, big)).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // big defers; small writes (delegate 1)
+			requireDeferFlush(store.Flush(ctx)) // big defers; small writes (delegate 1; no preemption: 2 events < BatchSize 10)
 
 			// Arm the gate and kick a sweep: the worker parks on the big
 			// event's retry attempt.
