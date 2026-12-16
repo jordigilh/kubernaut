@@ -53,25 +53,21 @@ import (
 	"github.com/jordigilh/kubernaut/test/testutil/redisfault"
 )
 
-// rotationInjectingGuard decorates the real registry guard for #2858: the
-// first failFirst WithCurrent calls fail with the ErrRegistrationChanged
-// sentinel (the "fleet registry session retired" rotation signal); the rest
-// delegate to the real registry.
-type rotationInjectingGuard struct {
-	inner     registry.CurrentRegistrationGuard
-	failFirst int
-	calls     int
+// countingRegistrationGuard is a pass-through observer over the real
+// registry guard (#2858): it delegates every call unchanged and only counts
+// WithCurrent invocations. It bypasses no business logic (no-mocks policy,
+// docs/testing/INTEGRATION_E2E_NO_MOCKS_POLICY.md).
+type countingRegistrationGuard struct {
+	inner registry.CurrentRegistrationGuard
+	calls int
 }
 
-func (g *rotationInjectingGuard) Snapshot(clusterID string) (registry.RegistrationSnapshot, bool) {
+func (g *countingRegistrationGuard) Snapshot(clusterID string) (registry.RegistrationSnapshot, bool) {
 	return g.inner.Snapshot(clusterID)
 }
 
-func (g *rotationInjectingGuard) WithCurrent(ctx context.Context, clusterID, registrationUID string, expectedRevision uint64, callback func(registry.ClusterInfo) error) error {
+func (g *countingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, registrationUID string, expectedRevision uint64, callback func(registry.ClusterInfo) error) error {
 	g.calls++
-	if g.calls <= g.failFirst {
-		return fmt.Errorf("%w: cluster %q registration changed", registry.ErrRegistrationChanged, clusterID)
-	}
 	return g.inner.WithCurrent(ctx, clusterID, registrationUID, expectedRevision, callback)
 }
 
@@ -546,7 +542,7 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		// #2858: the persistently stale record exercises the bounded re-read
 		// loop end to end; the attempt cap still fails closed with the
 		// retryable registration_changed result.
-		counting := &rotationInjectingGuard{inner: clusterReg}
+		counting := &countingRegistrationGuard{inner: clusterReg}
 		localChecker, err := scopecache.NewClientWithStatusStore(store, counting, readiness)
 		Expect(err).ToNot(HaveOccurred())
 		result, err := localChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
@@ -558,22 +554,54 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		Expect(counting.calls).To(Equal(3), "persistent instability is bounded by the fenced-read attempt cap")
 	})
 
-	It("IT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a mid-check registration rotation is absorbed by the bounded fenced re-read", func() {
+	It("IT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a real registration transition between the fenced read and its guard is absorbed by the bounded re-read", func() {
 		available.Store(true)
 		info, found := clusterReg.Get(cluster)
 		Expect(found).To(BeTrue())
 		Expect(syncer.SyncCluster(ctx, info)).To(Succeed())
-		guard := &rotationInjectingGuard{inner: clusterReg, failFirst: 1}
-		rotatingChecker, err := scopecache.NewClientWithStatusStore(store, guard, readiness)
-		Expect(err).ToNot(HaveOccurred())
+		oldRevision := func() uint64 { snap, _ := clusterReg.Snapshot(cluster); return snap.Revision }()
+		Expect(proxy.Calls("read_verified")).To(Equal(0), "the syncer never issues fenced reads; attempt counting below is the checker's alone")
 
-		result, err := rotatingChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+		// Hold attempt 1's fenced-read reply at the real Valkey wire: the
+		// read has executed against the committed proof, but the checker
+		// has not seen the reply yet — the #2858 read->guard window, opened
+		// through the external dependency boundary only (no-mocks policy).
+		release, captured := proxy.HoldReply("read_verified")
+		type checkOutcome struct {
+			result scope.ScopeResult
+			err    error
+		}
+		done := make(chan checkOutcome, 1)
+		go func() {
+			result, err := checker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+			done <- checkOutcome{result: result, err: err}
+		}()
+		Eventually(captured, 5*time.Second).Should(Receive(), "attempt 1's fenced read must execute before the rotation")
 
-		Expect(err).ToNot(HaveOccurred())
-		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
-		Expect(result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
-		Expect(result.Validate()).To(Succeed())
-		Expect(guard.calls).To(Equal(2), "the first guarded recheck fails with the rotation sentinel and the re-read succeeds against the fresh state")
+		// Real registration transition: bump the Backend's proof metadata;
+		// the owned WATCH bumps the registration revision...
+		own, err := dynClient.Resource(registry.BackendGVR).Namespace(namespace).Get(ctx, cluster, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		labels := own.GetLabels()
+		labels["review-version"] = "2858-rotation"
+		own.SetLabels(labels)
+		_, err = dynClient.Resource(registry.BackendGVR).Namespace(namespace).Update(ctx, own, metav1.UpdateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() uint64 { snap, _ := clusterReg.Snapshot(cluster); return snap.Revision }, 5*time.Second, 10*time.Millisecond).ShouldNot(Equal(oldRevision))
+		// ...and re-commit the partition under the new registration proof so
+		// the re-read derives a fresh clean partition.
+		info, found = clusterReg.Get(cluster)
+		Expect(found).To(BeTrue())
+		Expect(syncer.SyncCluster(ctx, info)).To(Succeed())
+
+		release()
+		var outcome checkOutcome
+		Eventually(done, 10*time.Second).Should(Receive(&outcome))
+		Expect(outcome.err).ToNot(HaveOccurred())
+		Expect(outcome.result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(outcome.result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
+		Expect(outcome.result.Validate()).To(Succeed())
+		Expect(proxy.Calls("read_verified")).To(Equal(2), "attempt 1's held reply was delivered and the re-read ran against the fresh proof")
 	})
 
 	It("IT-FMC-STAGED-001 [BR-SCOPE-001, #2660 m2]: a stranded staging expires on the real server and the next cycle reclaims it", func() {

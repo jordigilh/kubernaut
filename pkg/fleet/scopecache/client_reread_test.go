@@ -55,12 +55,20 @@ type rereadStatusStore struct {
 	mismatchResourceAlways  bool
 	mismatchFirstNamespace  bool
 	mismatchNamespaceAlways bool
+	blockReadsFrom          int
 }
 
-func (s *rereadStatusStore) ReadVerified(_ context.Context, request scopecache.FencedReadRequest) (scopecache.FencedReadResult, error) {
+func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache.FencedReadRequest) (scopecache.FencedReadResult, error) {
 	if s.readErr != nil {
 		s.resourceReads++
 		return scopecache.FencedReadResult{}, s.readErr
+	}
+	if s.blockReadsFrom > 0 && s.resourceReads+1 >= s.blockReadsFrom {
+		// #2858 budget probe: the in-flight read stalls until its context
+		// deadline fires, modeling a read slower than the retry budget.
+		s.resourceReads++
+		<-ctx.Done()
+		return scopecache.FencedReadResult{}, ctx.Err()
 	}
 	if request.Identity.Kind == "Namespace" {
 		s.namespaceReads++
@@ -120,13 +128,14 @@ func staleRecord(request scopecache.FencedReadRequest, label scope.LabelState) s
 // rotatingRegistrationGuard simulates registry rotation (#2858): the first
 // failFirst WithCurrent calls fail with the ErrRegistrationChanged sentinel;
 // onCurrent runs before every delegated callback (the rotation hook);
-// cancelCtx fires on the first call (cancellation UT).
+// cancelAtCall invokes cancelCtx during that call (cancellation UTs).
 type rotatingRegistrationGuard struct {
-	snapshot  registry.RegistrationSnapshot
-	failFirst int
-	calls     int
-	onCurrent func()
-	cancelCtx func()
+	snapshot     registry.RegistrationSnapshot
+	failFirst    int
+	calls        int
+	onCurrent    func()
+	cancelAtCall int
+	cancelCtx    func()
 }
 
 func (g *rotatingRegistrationGuard) Snapshot(string) (registry.RegistrationSnapshot, bool) {
@@ -135,7 +144,7 @@ func (g *rotatingRegistrationGuard) Snapshot(string) (registry.RegistrationSnaps
 
 func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, _ string, _ uint64, callback func(registry.ClusterInfo) error) error {
 	g.calls++
-	if g.cancelCtx != nil && g.calls == 1 {
+	if g.cancelAtCall > 0 && g.calls == g.cancelAtCall && g.cancelCtx != nil {
 		g.cancelCtx()
 	}
 	if g.calls <= g.failFirst {
@@ -359,7 +368,7 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		// Cancel from inside the first attempt, but delayed: the attempt
 		// completes, the loop passes its top-of-loop ctx check, and the
 		// cancellation lands inside the backoff select's ctx.Done branch.
-		guard := &rotatingRegistrationGuard{failFirst: 99, cancelCtx: func() { time.AfterFunc(10*time.Millisecond, cancel) }}
+		guard := &rotatingRegistrationGuard{failFirst: 99, cancelAtCall: 1, cancelCtx: func() { time.AfterFunc(10*time.Millisecond, cancel) }}
 		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
@@ -371,5 +380,73 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.Reason).To(Equal("registration_changed"))
 		Expect(result.Retryable).To(BeTrue())
 		Expect(fixture.guard.calls).To(Equal(1), "cancellation during the backoff window must not start another attempt")
+	})
+
+	It("UT-FMC-2858-010 [BR-SCOPE-001, AC-4]: internal budget expiry mid-read preserves the last retryable outcome", func() {
+		// The second read stalls past the internal 1s retry budget while the
+		// caller's context stays alive: the budget is enforced on in-flight
+		// reads and the first attempt's retryable registration_changed
+		// outcome stands — a budget expiration is instability, not a
+		// cache_error defect.
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
+			&rotatingRegistrationGuard{failFirst: 1},
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, registry.ErrRegistrationChanged)).To(BeTrue(), "the previous retryable error is preserved, not the deadline error")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"), "internal budget expiry must not surface as cache_error")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.guard.calls).To(Equal(1), "the stalled second read never reaches the guard")
+		Expect(fixture.store.resourceReads).To(Equal(2), "the stalled second read was abandoned at the budget deadline")
+	})
+
+	It("UT-FMC-2858-011 [BR-SCOPE-001, AC-4]: caller cancellation during the final attempt surfaces ctx.Err()", func() {
+		// Cancellation lands during the third (cap-final) guard call after
+		// the guard's own context check, so the guard still returns the
+		// proof-change error; the loop's post-settlement check must surface
+		// the cancellation instead.
+		ctx, cancel := context.WithCancel(context.Background())
+		guard := &rotatingRegistrationGuard{failFirst: 99, cancelAtCall: 3, cancelCtx: cancel}
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
+
+		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"), "the last typed result is preserved alongside the cancellation error")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.guard.calls).To(Equal(3))
+	})
+
+	It("UT-FMC-2858-012 [BR-SCOPE-001, AC-4, SI-10]: a caller deadline tighter than the budget fails closed without the internal-expiry mapping", func() {
+		// Boundary clamp: the per-check deadline is clamped to the caller's
+		// 150ms deadline, so the first read's stall expires the CALLER's
+		// context. internalBudgetExpired must not fire (parent expired), and
+		// the attempt's own cache_error identity is preserved — pinning the
+		// reason-identity split against the internal-budget path (010).
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 1},
+			&rotatingRegistrationGuard{},
+		)
+
+		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(1))
+		Expect(fixture.guard.calls).To(Equal(0))
 	})
 })

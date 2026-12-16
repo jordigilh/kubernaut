@@ -33,13 +33,18 @@ import (
 
 // Proxy forwards RESP requests to a real or controlled Redis server. It can
 // discard one successful EVALSHA response *after* receiving the entire reply,
-// proving execution before disconnect, while continuing to accept reconnects.
+// proving execution before disconnect, while continuing to accept reconnects,
+// and it can hold one successful reply's delivery (#2858), pausing the
+// client at the wire boundary until released.
 type Proxy struct {
 	listener net.Listener
 	backend  string
 	mu       sync.Mutex
 	armed    string
 	calls    map[string]int
+	holdVerb string
+	holdCap  chan struct{}
+	holdRel  chan struct{}
 	conns    map[net.Conn]struct{}
 	closed   bool
 	wg       sync.WaitGroup
@@ -63,6 +68,29 @@ func (p *Proxy) Arm(verb string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.armed = verb
+}
+
+// HoldReply arms a one-shot reply hold: the next successful reply for the
+// verb is received from the backend but its delivery to the client is
+// paused until the returned release function runs. The captured channel is
+// closed once the reply is in hand, so a test can synchronize work in the
+// window between server-side execution and client-side visibility (#2858:
+// a real registration transition between a fenced read and its guard).
+func (p *Proxy) HoldReply(verb string) (release func(), captured <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	capturedCh := make(chan struct{})
+	p.holdVerb = verb
+	p.holdCap = capturedCh
+	release = func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.holdRel != nil {
+			close(p.holdRel)
+			p.holdRel = nil
+		}
+	}
+	return release, capturedCh
 }
 
 func (p *Proxy) Calls(verb string) int {
@@ -141,9 +169,26 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 		if drop {
 			p.armed = ""
 		}
+		var holdRelease chan struct{}
+		if !drop && verb != "" && p.holdVerb == verb && !strings.HasPrefix(reply, "-") {
+			holdRelease = make(chan struct{})
+			p.holdRel = holdRelease
+			p.holdVerb = ""
+			if p.holdCap != nil {
+				close(p.holdCap)
+				p.holdCap = nil
+			}
+		}
 		p.mu.Unlock()
 		if drop {
 			return
+		}
+		if holdRelease != nil {
+			select {
+			case <-holdRelease:
+			case <-ctx.Done():
+				return
+			}
 		}
 		if _, err := io.WriteString(client, reply); err != nil {
 			return

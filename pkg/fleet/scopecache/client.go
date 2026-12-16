@@ -38,7 +38,9 @@ type RecordState string
 // re-read against the fresh partition state instead of erroring. The budget
 // is deliberately short so one re-read cycle fits inside a single upstream
 // FMC scope-check request (the HTTP client wraps the round trip in a 2s
-// ceiling, pkg/fleet/fmc/http_client.go). Persistent instability still fails
+// ceiling, pkg/fleet/fmc/http_client.go), and it is enforced on in-flight
+// reads via a per-check deadline context, not just on retry admission.
+// Persistent instability still fails
 // closed with the retryable registration_changed result (FedRAMP AC-4);
 // protocol defects (partition_invalid, cache_error) are never retried
 // (SI-10, #2592's never-retry-a-defect mandate). Worst case under
@@ -186,19 +188,25 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 	// against the fresh partition state (re-snapshot the registration,
 	// re-derive the partition proof, re-run the fenced read) instead of
 	// erroring, bounded by fencedReadMaxAttempts and fencedReadRetryBudget
-	// (clamped to any incoming context deadline). Attempt-cap or deadline
-	// exhaustion returns the last attempt's typed result and error, so
-	// persistent instability still fails closed with the retryable
-	// registration_changed result; context cancellation surfaces ctx.Err()
-	// with the last typed result.
+	// (clamped to any incoming context deadline). The budget is enforced on
+	// in-flight reads too: attempts run under a per-check deadline context,
+	// and when that internal deadline expires mid-attempt the previous
+	// retryable outcome stands (a budget expiration is instability, not a
+	// cache defect). Attempt-cap or deadline exhaustion returns the last
+	// retained attempt's typed result and error, so persistent instability
+	// still fails closed with the retryable registration_changed result;
+	// caller cancellation of a proof-changed check surfaces ctx.Err() with
+	// the last typed result.
 	deadline := time.Now().Add(fencedReadRetryBudget)
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		deadline = ctxDeadline
 	}
-	result, err := c.attemptFencedRead(ctx, resource, group, version)
+	attemptCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	result, err := c.attemptFencedRead(attemptCtx, resource, group, version)
 	for attempt := 1; fencedProofChanged(err) && attempt < fencedReadMaxAttempts; attempt++ {
-		if ctx.Err() != nil {
-			return result, ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
 		}
 		if !time.Now().Add(fencedReadRetryBackoff).Before(deadline) {
 			break
@@ -210,9 +218,31 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 			return result, ctx.Err()
 		case <-timer.C:
 		}
-		result, err = c.attemptFencedRead(ctx, resource, group, version)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)
+		if internalBudgetExpired(nextErr, ctx) {
+			// The in-flight read blew the internal deadline; the previous
+			// retryable outcome is the honest fail-closed result for
+			// persistent instability, not a cache_error.
+			break
+		}
+		result, err = nextResult, nextErr
+	}
+	if fencedProofChanged(err) {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return result, ctxErr
+		}
 	}
 	return result, err
+}
+
+// internalBudgetExpired reports that the per-check retry deadline fired
+// while an attempt was in flight: the attempt's error carries the deadline
+// cancellation, but the caller's own context is still live (#2858).
+func internalBudgetExpired(err error, parent context.Context) bool {
+	return parent.Err() == nil && errors.Is(err, context.DeadlineExceeded)
 }
 
 // fencedProofChanged classifies the transient proof-change signals a bounded
