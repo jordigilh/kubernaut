@@ -1,0 +1,369 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package scopecache_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
+	"github.com/jordigilh/kubernaut/pkg/fleet/scopecache"
+	"github.com/jordigilh/kubernaut/pkg/shared/scope"
+)
+
+// Issue #2858: a proof change during a fenced read (registry watch rotation,
+// readiness lag, or a stale record) is re-read against the fresh partition
+// state instead of erroring, bounded by a small attempt cap and a short
+// wall-clock deadline. Protocol defects (partition_invalid, cache_error) are
+// never retried; persistent instability still fails closed with the
+// retryable registration_changed result. Controls: FedRAMP AC-4 (scope
+// decisions stay fail-closed), SOC2 CC7.2 (rotation storms no longer drown
+// genuine anomaly signals), SI-10 (defects are not retried, #2592).
+
+// rereadStatusStore serves echo records whose provenance matches the read
+// request (like labelStatusStore), with hooks to inject the #2858 failure
+// modes: a stale record on the first (or every) resource or namespace read,
+// and a hard read error (cache_error).
+type rereadStatusStore struct {
+	noOpStatusStore
+	label          scope.LabelState
+	namespaceLabel scope.LabelState
+
+	resourceReads           int
+	namespaceReads          int
+	readErr                 error
+	mismatchFirstResource   bool
+	mismatchResourceAlways  bool
+	mismatchFirstNamespace  bool
+	mismatchNamespaceAlways bool
+}
+
+func (s *rereadStatusStore) ReadVerified(_ context.Context, request scopecache.FencedReadRequest) (scopecache.FencedReadResult, error) {
+	if s.readErr != nil {
+		s.resourceReads++
+		return scopecache.FencedReadResult{}, s.readErr
+	}
+	if request.Identity.Kind == "Namespace" {
+		s.namespaceReads++
+		label := s.namespaceLabel
+		switch {
+		case s.mismatchNamespaceAlways:
+			return staleRecord(request, label), nil
+		case s.mismatchFirstNamespace && s.namespaceReads == 1:
+			return staleRecord(request, label), nil
+		}
+		return echoRecord(request, label), nil
+	}
+	s.resourceReads++
+	switch {
+	case s.mismatchResourceAlways:
+		return staleRecord(request, s.label), nil
+	case s.mismatchFirstResource && s.resourceReads == 1:
+		return staleRecord(request, s.label), nil
+	}
+	return echoRecord(request, s.label), nil
+}
+
+// echoRecord mirrors labelStatusStore: a verified record whose provenance
+// matches the request, so the client's proof check passes.
+func echoRecord(request scopecache.FencedReadRequest, label scope.LabelState) scopecache.FencedReadResult {
+	ttl := scopecache.TTLPTTLValidation{Valid: true}
+	return scopecache.FencedReadResult{
+		State:                  scopecache.ReadVerified,
+		ProvenRegistryRevision: request.ExpectedRegistryRevision,
+		ProvenGeneration:       request.Generation,
+		ProvenWriterFence:      request.WriterFence,
+		Record: scopecache.ResourceRecord{
+			Identity:   request.Identity,
+			LabelState: label,
+			Generation: request.Generation,
+		},
+		RecordValid: true,
+		IndexValid:  true,
+		StatusValid: true,
+		RecordTTL:   ttl,
+		IndexTTL:    ttl,
+		StatusTTL:   ttl,
+	}
+}
+
+// staleRecord carries a provenance from a rotated partition, so the guarded
+// recheck detects the proof change (#2858's storm mechanism).
+func staleRecord(request scopecache.FencedReadRequest, label scope.LabelState) scopecache.FencedReadResult {
+	record := echoRecord(request, label)
+	record.ProvenGeneration = request.Generation + 1
+	return record
+}
+
+// rotatingRegistrationGuard simulates registry rotation (#2858): the first
+// failFirst WithCurrent calls fail with the ErrRegistrationChanged sentinel;
+// onCurrent runs before every delegated callback (the rotation hook);
+// cancelCtx fires on the first call (cancellation UT).
+type rotatingRegistrationGuard struct {
+	snapshot  registry.RegistrationSnapshot
+	failFirst int
+	calls     int
+	onCurrent func()
+	cancelCtx func()
+}
+
+func (g *rotatingRegistrationGuard) Snapshot(string) (registry.RegistrationSnapshot, bool) {
+	return g.snapshot, true
+}
+
+func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, _ string, _ uint64, callback func(registry.ClusterInfo) error) error {
+	g.calls++
+	if g.cancelCtx != nil && g.calls == 1 {
+		g.cancelCtx()
+	}
+	if g.calls <= g.failFirst {
+		return fmt.Errorf("%w: cluster %q registration changed", registry.ErrRegistrationChanged, clusterID)
+	}
+	if g.onCurrent != nil {
+		g.onCurrent()
+	}
+	return callback(g.snapshot.Info)
+}
+
+// fencedReReadFixture wires a status-store client with the #2858 test fakes
+// on a clean partition proof (cleanReadiness).
+type fencedReReadFixture struct {
+	client    *scopecache.Client
+	guard     *rotatingRegistrationGuard
+	store     *rereadStatusStore
+	readiness *scopecache.FMCReadinessSnapshot
+	info      registry.ClusterInfo
+	partition scopecache.PartitionStateKey
+	fence     scopecache.WriterFence
+}
+
+func newFencedReReadFixture(store *rereadStatusStore, guard *rotatingRegistrationGuard) *fencedReReadFixture {
+	info := registry.ClusterInfo{ID: "cluster-a", RegistrationUID: "registration-a", ToolPrefix: "cluster-a__"}
+	partition := scopecache.PartitionStateKey{ClusterID: info.ID, RegistrationUID: info.RegistrationUID}
+	fence := scopecache.WriterFence{HolderPodUID: "pod-a", HolderSessionUID: "session-a", LeaseEpoch: 1, Fence: 1}
+	readiness := cleanReadiness(partition, info, 1, fence, 1)
+	guard.snapshot = registry.RegistrationSnapshot{Info: info, Revision: 1}
+	client, err := scopecache.NewClientWithStatusStore(store, guard, readiness)
+	ExpectWithOffset(1, err).ToNot(HaveOccurred())
+	return &fencedReReadFixture{
+		client: client, guard: guard, store: store, readiness: readiness,
+		info: info, partition: partition, fence: fence,
+	}
+}
+
+// rotatePartitionGeneration republishes the clean partition under a new
+// generation while the guarded recheck runs, the readiness manifestation of
+// a mid-check rotation.
+func (f *fencedReReadFixture) rotatePartitionGeneration(generation uint64) {
+	ExpectWithOffset(1, f.readiness.PublishPartitionClean(f.partition, scopecache.PartitionReadiness{
+		Key:                  f.partition,
+		RegistrationUID:      f.info.RegistrationUID,
+		RegistrationRevision: 1,
+		LeaseEpoch:           f.fence.LeaseEpoch,
+		LeaseSessionUID:      f.fence.HolderSessionUID,
+		WriterFence:          f.fence,
+		LeaseHeartbeatAt:     time.Now().UTC(),
+		LeaseHeartbeatValid:  true,
+		Generation:           generation,
+		State:                scopecache.PartitionClean,
+		CleanCommit:          true,
+		RecordValid:          true,
+		IndexValid:           true,
+		StatusValid:          true,
+		RecordTTLValid:       true,
+		IndexTTLValid:        true,
+		StatusTTLValid:       true,
+	})).To(Succeed())
+}
+
+var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #2858)", func() {
+	It("UT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a registration rotation between the fenced read and its guard is absorbed by a fresh re-read", func() {
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, &rotatingRegistrationGuard{failFirst: 1})
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
+		Expect(result.Validate()).To(Succeed())
+		Expect(fixture.guard.calls).To(Equal(2), "the first guarded recheck fails and the re-read re-checks against the fresh state")
+		Expect(fixture.store.resourceReads).To(Equal(2))
+	})
+
+	It("UT-FMC-2858-002 [BR-SCOPE-001, AC-4]: persistent registration rotation fails closed after the bounded attempt cap", func() {
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, &rotatingRegistrationGuard{failFirst: 99})
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, registry.ErrRegistrationChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue(), "persistent instability stays fail-closed and retryable")
+		Expect(fixture.guard.calls).To(Equal(3), "bounded by the fenced-read attempt cap")
+		Expect(fixture.store.resourceReads).To(Equal(3))
+	})
+
+	It("UT-FMC-2858-003 [BR-SCOPE-001, AC-4, CC7.2]: a partition generation rotating during the guarded recheck is absorbed by a fresh re-read", func() {
+		rotated := false
+		var fixture *fencedReReadFixture
+		guard := &rotatingRegistrationGuard{}
+		guard.onCurrent = func() {
+			if !rotated {
+				rotated = true
+				fixture.rotatePartitionGeneration(2)
+			}
+		}
+		fixture = newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
+		Expect(fixture.guard.calls).To(Equal(2), "the stale-fence recheck fails and the re-read derives the fresh generation proof")
+	})
+
+	It("UT-FMC-2858-004 [BR-SCOPE-001, AC-4]: a record with stale provenance is re-read and then verifies", func() {
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue, mismatchFirstResource: true}, &rotatingRegistrationGuard{})
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(fixture.store.resourceReads).To(Equal(2))
+	})
+
+	It("UT-FMC-2858-005 [BR-SCOPE-001, AC-4]: a persistently stale record fails closed after the bounded attempt cap", func() {
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue, mismatchResourceAlways: true}, &rotatingRegistrationGuard{})
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(3))
+	})
+
+	It("UT-FMC-2858-006 [BR-SCOPE-001, AC-4, CC7.2]: a persistently rotating partition fails closed after the bounded attempt cap", func() {
+		var fixture *fencedReReadFixture
+		generation := uint64(1)
+		guard := &rotatingRegistrationGuard{}
+		guard.onCurrent = func() {
+			generation++
+			fixture.rotatePartitionGeneration(generation)
+		}
+		fixture = newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofRotated)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.guard.calls).To(Equal(3))
+	})
+
+	It("UT-FMC-2858-007 [BR-SCOPE-001, SI-10]: protocol defects are never re-read", func() {
+		By("cache_error: a status-store read failure is terminal")
+		fixture := newFencedReReadFixture(&rereadStatusStore{readErr: errors.New("valkey connection reset")}, &rotatingRegistrationGuard{})
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"))
+		Expect(fixture.store.resourceReads).To(Equal(1), "a cache error must not be retried")
+		Expect(fixture.guard.calls).To(Equal(0))
+
+		By("partition_invalid: an invalid readiness proof is terminal")
+		invalid := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, &rotatingRegistrationGuard{})
+		invalid.guard.snapshot = registry.RegistrationSnapshot{Info: invalid.info, Revision: 0}
+		result, err = invalid.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: invalid.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("partition_invalid"))
+		Expect(invalid.store.resourceReads).To(Equal(0), "an invalid proof fails before any read and must not be retried")
+		Expect(invalid.guard.calls).To(Equal(0))
+	})
+
+	It("UT-FMC-2858-008 [BR-SCOPE-001, AC-4]: a namespace proof change is re-read; persistent mismatch fails closed as registration_changed", func() {
+		By("persistent namespace mismatch fails closed with the retryable registration_changed result")
+		persistent := newFencedReReadFixture(&rereadStatusStore{
+			label: scope.LabelStateAbsent, namespaceLabel: scope.LabelStateTrue, mismatchNamespaceAlways: true,
+		}, &rotatingRegistrationGuard{})
+		result, err := persistent.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: persistent.info.ID, Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "web",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrNamespaceFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(persistent.store.namespaceReads).To(Equal(3))
+
+		By("a transient namespace mismatch is absorbed by the re-read")
+		transient := newFencedReReadFixture(&rereadStatusStore{
+			label: scope.LabelStateAbsent, namespaceLabel: scope.LabelStateTrue, mismatchFirstNamespace: true,
+		}, &rotatingRegistrationGuard{})
+		result, err = transient.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: transient.info.ID, Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "web",
+		})
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(result.Provenance).To(Equal(scope.ScopeSourceNamespaceLabel))
+		Expect(transient.store.namespaceReads).To(Equal(2))
+	})
+
+	It("UT-FMC-2858-009 [BR-SCOPE-001, AC-4]: context cancellation stops the re-read loop and surfaces the cancellation", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		guard := &rotatingRegistrationGuard{failFirst: 99, cancelCtx: cancel}
+		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
+
+		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, context.Canceled)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.guard.calls).To(Equal(1), "cancellation during the backoff window must not start another attempt")
+	})
+})

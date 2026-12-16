@@ -53,6 +53,28 @@ import (
 	"github.com/jordigilh/kubernaut/test/testutil/redisfault"
 )
 
+// rotationInjectingGuard decorates the real registry guard for #2858: the
+// first failFirst WithCurrent calls fail with the ErrRegistrationChanged
+// sentinel (the "fleet registry session retired" rotation signal); the rest
+// delegate to the real registry.
+type rotationInjectingGuard struct {
+	inner     registry.CurrentRegistrationGuard
+	failFirst int
+	calls     int
+}
+
+func (g *rotationInjectingGuard) Snapshot(clusterID string) (registry.RegistrationSnapshot, bool) {
+	return g.inner.Snapshot(clusterID)
+}
+
+func (g *rotationInjectingGuard) WithCurrent(ctx context.Context, clusterID, registrationUID string, expectedRevision uint64, callback func(registry.ClusterInfo) error) error {
+	g.calls++
+	if g.calls <= g.failFirst {
+		return fmt.Errorf("%w: cluster %q registration changed", registry.ErrRegistrationChanged, clusterID)
+	}
+	return g.inner.WithCurrent(ctx, clusterID, registrationUID, expectedRevision, callback)
+}
+
 // Connection/reader construction is NOT partition cleanliness. These tests use
 // actual envtest registry, resilient session provider, MCP observation parser,
 // coordinator, Valkey Lua store, readiness and Client.Check business components.
@@ -154,7 +176,7 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 			}
 			return &mcp.CallToolResult{StructuredContent: map[string]interface{}{"items": []map[string]interface{}{{
 				"apiVersion": "v1", "kind": "Pod",
-				"metadata":   map[string]interface{}{"name": "observed", "namespace": "default", "labels": map[string]interface{}{"kubernaut.ai/managed": managedValue}},
+				"metadata": map[string]interface{}{"name": "observed", "namespace": "default", "labels": map[string]interface{}{"kubernaut.ai/managed": managedValue}},
 			}}}}, nil
 		}))
 		DeferCleanup(gw.Close)
@@ -521,10 +543,37 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		Expect(partition.EmptyPartitionVerified).To(BeTrue())
 		Expect(partition.RecordTTLValid).To(BeFalse())
 		Expect(partition.IndexTTLValid).To(BeFalse())
-		result, err := checker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
-		Expect(err).To(MatchError("scopecache: fenced-read proof changed"))
+		// #2858: the persistently stale record exercises the bounded re-read
+		// loop end to end; the attempt cap still fails closed with the
+		// retryable registration_changed result.
+		counting := &rotationInjectingGuard{inner: clusterReg}
+		localChecker, err := scopecache.NewClientWithStatusStore(store, counting, readiness)
+		Expect(err).ToNot(HaveOccurred())
+		result, err := localChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
-		Expect(result.Provenance).To(Equal(scope.ScopeSourceUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(counting.calls).To(Equal(3), "persistent instability is bounded by the fenced-read attempt cap")
+	})
+
+	It("IT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a mid-check registration rotation is absorbed by the bounded fenced re-read", func() {
+		available.Store(true)
+		info, found := clusterReg.Get(cluster)
+		Expect(found).To(BeTrue())
+		Expect(syncer.SyncCluster(ctx, info)).To(Succeed())
+		guard := &rotationInjectingGuard{inner: clusterReg, failFirst: 1}
+		rotatingChecker, err := scopecache.NewClientWithStatusStore(store, guard, readiness)
+		Expect(err).ToNot(HaveOccurred())
+
+		result, err := rotatingChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
+		Expect(result.Validate()).To(Succeed())
+		Expect(guard.calls).To(Equal(2), "the first guarded recheck fails with the rotation sentinel and the re-read succeeds against the fresh state")
 	})
 
 	It("IT-FMC-STAGED-001 [BR-SCOPE-001, #2660 m2]: a stranded staging expires on the real server and the next cycle reclaims it", func() {

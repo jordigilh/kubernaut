@@ -23,6 +23,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
@@ -31,6 +32,41 @@ import (
 // RecordState describes whether a cache entry is a verified observation or
 // merely missing/uncertain. A missing entry is not verified unmanaged.
 type RecordState string
+
+// #2858: bounded re-read policy for fenced reads. A proof change during a
+// fenced read (registry watch rotation, readiness lag, a stale record) is
+// re-read against the fresh partition state instead of erroring. The budget
+// is deliberately short so one re-read cycle fits inside a single upstream
+// FMC scope-check request (the HTTP client wraps the round trip in a 2s
+// ceiling, pkg/fleet/fmc/http_client.go). Persistent instability still fails
+// closed with the retryable registration_changed result (FedRAMP AC-4);
+// protocol defects (partition_invalid, cache_error) are never retried
+// (SI-10, #2592's never-retry-a-defect mandate). Worst case under
+// persistent instability, this multiplies with the upper bounded retries
+// (FMC HTTP client 3 attempts, AF checkRRScopeWithRetry 3x750ms) to at most
+// 27 fenced reads before failing closed — acceptable because transient
+// rotations no longer surface upstream at all; the multiplication only
+// occurs while the decision is already failing closed.
+const (
+	fencedReadMaxAttempts  = 3
+	fencedReadRetryBackoff = 100 * time.Millisecond
+	fencedReadRetryBudget  = time.Second
+)
+
+// ErrFencedProofChanged reports that a fenced read's record provenance no
+// longer matches the partition proof (#2858: retryable within the bounded
+// re-read loop; message kept identical for must-gather/log continuity).
+var ErrFencedProofChanged = errors.New("scopecache: fenced-read proof changed")
+
+// ErrNamespaceFencedProofChanged is the namespace-inheritance variant of
+// ErrFencedProofChanged (#2858).
+var ErrNamespaceFencedProofChanged = errors.New("scopecache: namespace fenced-read proof changed")
+
+// ErrFencedProofRotated reports that the partition state shifted while the
+// guarded recheck ran (e.g. registry watch rotation published a new fence or
+// generation), so the read must be retried against the fresh partition
+// state (#2858). It wraps the underlying ReadinessError.
+var ErrFencedProofRotated = errors.New("scopecache: fenced-read partition rotated during guard")
 
 const (
 	RecordVerifiedPresent RecordState = "verified_present"
@@ -144,6 +180,56 @@ func (c *Client) Check(ctx context.Context, resource scope.ResourceIdentity) (sc
 }
 
 func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceIdentity, group, version string) (scope.ScopeResult, error) {
+	// #2858: one fenced read is usually enough. A proof change is re-read
+	// against the fresh partition state (re-snapshot the registration,
+	// re-derive the partition proof, re-run the fenced read) instead of
+	// erroring, bounded by fencedReadMaxAttempts and fencedReadRetryBudget
+	// (clamped to any incoming context deadline). Attempt-cap or deadline
+	// exhaustion returns the last attempt's typed result and error, so
+	// persistent instability still fails closed with the retryable
+	// registration_changed result; context cancellation surfaces ctx.Err()
+	// with the last typed result.
+	deadline := time.Now().Add(fencedReadRetryBudget)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	result, err := c.attemptFencedRead(ctx, resource, group, version)
+	for attempt := 1; fencedProofChanged(err) && attempt < fencedReadMaxAttempts; attempt++ {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if !time.Now().Add(fencedReadRetryBackoff).Before(deadline) {
+			break
+		}
+		timer := time.NewTimer(fencedReadRetryBackoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return result, ctx.Err()
+		case <-timer.C:
+		}
+		result, err = c.attemptFencedRead(ctx, resource, group, version)
+	}
+	return result, err
+}
+
+// fencedProofChanged classifies the transient proof-change signals a bounded
+// re-read can absorb (#2858): the registry guard's registration rotation and
+// the three proof-mismatch/rotation manifestations inside the guarded
+// recheck. Everything else — protocol defects (partition_invalid,
+// cache_error), an unavailable partition, completed domain outcomes — is
+// terminal for this check.
+func fencedProofChanged(err error) bool {
+	return errors.Is(err, registry.ErrRegistrationChanged) ||
+		errors.Is(err, ErrFencedProofChanged) ||
+		errors.Is(err, ErrNamespaceFencedProofChanged) ||
+		errors.Is(err, ErrFencedProofRotated)
+}
+
+// attemptFencedRead runs one complete fenced-read attempt: snapshot the
+// registration, derive the partition proof, read the record, and re-check
+// the proof inside the registration guard.
+func (c *Client) attemptFencedRead(ctx context.Context, resource scope.ResourceIdentity, group, version string) (scope.ScopeResult, error) {
 	if c.registration == nil || c.readiness == nil || c.statusStore == nil {
 		return unavailableResult("registration_unavailable"), fmt.Errorf("scopecache: fenced-read dependencies are incomplete")
 	}
@@ -214,13 +300,23 @@ func (c *Client) recheckFencedRead(
 	currentProof, proofErr := c.readiness.PartitionReady(partition, snapshot.Info.RegistrationUID, snapshot.Revision,
 		proof.WriterFence, proof.Generation)
 	if proofErr != nil {
-		// Defensive: site 1 validated the identity before this callback, so
-		// an invalid proof here can only mean the readiness snapshot was
-		// corrupted between the two reads. Same discrimination as site 1.
-		return readinessScopeFailure(proofErr)
+		var readinessErr ReadinessError
+		if errors.As(proofErr, &readinessErr) && readinessErr.Code == ReadinessInvalid {
+			// Defensive: site 1 validated the identity before this callback, so
+			// an invalid proof here can only mean the readiness snapshot was
+			// corrupted between the two reads. A protocol defect is terminal
+			// (never retried, #2592).
+			return readinessScopeFailure(proofErr)
+		}
+		// #2858: the partition state shifted while the guarded recheck ran
+		// (rotation published a new fence/generation or dropped the clean
+		// state). Re-read against the fresh partition state instead of
+		// erroring; the guard-error mapping below fails closed with the
+		// retryable registration_changed result on persistent rotation.
+		return unavailableResult("registration_changed"), fmt.Errorf("%w: %w", ErrFencedProofRotated, proofErr)
 	}
 	if !readMatchesProof(record, currentProof) {
-		return unavailableResult("registration_changed"), fmt.Errorf("scopecache: fenced-read proof changed")
+		return unavailableResult("registration_changed"), ErrFencedProofChanged
 	}
 	return c.mapFencedRecord(ctx, request, record, currentProof)
 }
@@ -268,7 +364,7 @@ func (c *Client) mapFencedRecord(ctx context.Context, request FencedReadRequest,
 			return unavailableResult("namespace_cache_miss"), nil
 		}
 		if !readMatchesProof(namespaceRecord, proof) {
-			return unavailableResult("namespace_proof_mismatch"), fmt.Errorf("scopecache: namespace fenced-read proof changed")
+			return unavailableResult("namespace_proof_mismatch"), ErrNamespaceFencedProofChanged
 		}
 		switch namespaceRecord.Record.LabelState {
 		case scope.LabelStateTrue:
