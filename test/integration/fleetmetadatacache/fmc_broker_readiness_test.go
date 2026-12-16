@@ -577,7 +577,7 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 			result, err := checker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
 			done <- checkOutcome{result: result, err: err}
 		}()
-		Eventually(captured, 5*time.Second).Should(Receive(), "attempt 1's fenced read must execute before the rotation")
+		Eventually(captured, 5*time.Second).Should(BeClosed(), "attempt 1's fenced read must execute before the rotation")
 
 		// Real registration transition: bump the Backend's proof metadata;
 		// the owned WATCH bumps the registration revision...
