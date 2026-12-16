@@ -54,7 +54,7 @@ The prior approach delegated this validation to an `ose-oauth-proxy` sidecar, wh
 3. A request with a valid, currently-bound ServiceAccount token is authenticated, and the resulting username is available to downstream authorization and audit logging via the request context.
 4. A client-supplied `X-Auth-Request-User` header is always overwritten by the server-verified identity (or absent, on auth failure) — never passed through unmodified.
 5. A `TokenReview` API call failure (API server unreachable) receives `500 Internal Server Error`, distinguishing an authentication-service outage from an invalid credential.
-6. The same `Middleware`/`K8sAuthenticator` code path is exercised in Integration tests (via `MockAuthenticator`, envtest) and E2E tests (via `K8sAuthenticator`, real Kind cluster `TokenReview` calls) — proving the authentication logic itself, not just a mock, is validated end-to-end at least once per service.
+6. The same `Middleware`/`K8sAuthenticator` code path is exercised in Integration tests (via `K8sAuthenticator` against an envtest kube-apiserver — real TokenReview; issue #2854 retired the datastorage suite's mock authenticator) and E2E tests (via `K8sAuthenticator`, real Kind cluster `TokenReview` calls) — proving the authentication logic itself, not just a mock, is validated end-to-end at least once per service.
 7. No runtime flag exists to disable authentication enforcement in production code.
 
 ---

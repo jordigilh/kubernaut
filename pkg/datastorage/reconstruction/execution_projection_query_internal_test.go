@@ -34,6 +34,7 @@ import (
 	"time"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/shared/assets"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -206,6 +207,105 @@ var _ = Describe("BR-AUDIT-005: execution-history projection query internal seam
 			evtEMAssessmentCompleted, timestamp, sql.NullString{}, sql.NullString{}, completed)
 		Expect(decodeErr).NotTo(HaveOccurred())
 		Expect(decoded).To(BeTrue())
+	})
+
+	It("UT-DS-2842-001 [BR-AUDIT-005, CC7.2]: executionId keyed mode narrows candidate correlations via the execution-name subquery and applies no window", func() {
+		// Issue #2842 (DS-lane follow-up from #2837): the AF detail
+		// resolution needs a name-keyed unbounded query. The subquery keeps
+		// the WHOLE correlation chain in scope (RO/EM verification evidence
+		// carries no execution_name) so the named execution's row still
+		// reconstructs completely; the handler filters the projected rows
+		// by execution_name.
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+
+		By("executionId alone: the UNION subquery binds $2 (name) + $3 (WFE-family types) on arm 1 and keeps unnamed-WFE correlations via arm 2; no window predicate applies")
+		keyed := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"}))
+		Expect(keyed).To(ContainSubstring("AND correlation_id IN ( SELECT correlation_id FROM audit_events WHERE event_type = ANY($3::text[]) AND event_data->>'execution_name' = $2 UNION SELECT correlation_id FROM audit_events WHERE event_type IN (" + sqlNameBearingTypeList() + ") AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = ''"),
+			"arm 1 narrows by name; arm 2 (CodeRabbit F3+N2) keeps lost-identity correlations readable, restricted to the six name-bearing types (block.cleared stays out)")
+		Expect(keyed).NotTo(ContainSubstring("LIKE 'workflowexecution.%'"),
+			"a bare prefix would admit the healthy block.cleared event type (CodeRabbit N2)")
+		Expect(keyed).NotTo(ContainSubstring("event_timestamp >="), "keyed mode is unbounded like correlation mode")
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001"})
+		Expect(args).To(HaveLen(3), "$1 event types, $2 execution name, $3 WFE-family types")
+		Expect(args[1]).To(Equal("wfe-alpha-001"))
+		Expect(args[2]).To(Equal([]string{
+			"workflowexecution.selection.completed",
+			"workflowexecution.execution.started",
+			"workflowexecution.workflow.started",
+			"workflowexecution.phase.transitioned",
+			"workflowexecution.workflow.completed",
+			"workflowexecution.workflow.failed",
+		}), "the subquery scans only the name-bearing WFE family — its candidate set cannot diverge from the mapper's identity set")
+
+		By("Regression guard: windowed LIST mode is unchanged when no identity key is given")
+		windowed := compact(executionHistorySQL(ExecutionHistoryQuery{ClusterID: "cluster-b"}))
+		Expect(windowed).NotTo(ContainSubstring("correlation_id IN ("))
+		Expect(windowed).To(ContainSubstring("event_timestamp >= $2 AND event_timestamp < $3"))
+	})
+
+	It("UT-DS-2842-002 [BR-AUDIT-005, AC-4]: keyed mode composes the clusterId fleet scope on both the subquery and the outer predicate with one bind", func() {
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+		scoped := compact(executionHistorySQL(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"}))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type = ANY($4::text[]) AND event_data->>'execution_name' = $2 AND cluster_id = $3"))
+		Expect(scoped).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE event_type IN (" + sqlNameBearingTypeList() + ") AND (event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '') AND cluster_id = $3"))
+		Expect(scoped).To(ContainSubstring("WHERE event_type = ANY($1::text[]) AND correlation_id IN"))
+		// $3 is referenced once per UNION arm plus once on the outer query.
+		Expect(strings.Count(scoped, "cluster_id = $3")).To(Equal(3), "both UNION arms and the outer predicate reuse one $3 bind")
+		// $3 is REUSED (subquery + outer); $4 is the WFE-family filter.
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{ExecutionID: "wfe-alpha-001", ClusterID: "cluster-b"})
+		Expect(args).To(HaveLen(4))
+		Expect(args[1]).To(Equal("wfe-alpha-001"))
+		Expect(args[2]).To(Equal("cluster-b"))
+	})
+
+	It("UT-DS-2842-007 [BR-AUDIT-005, review-guard]: the arm-2 partial-index predicate in the embedded migration 021 matches the generated SQL type list verbatim", func() {
+		// The planner proves idx_audit_events_wfe_unnamed usable for the
+		// keyed subquery's arm 2 ONLY because the two predicates are
+		// literally identical. The identity is enforced by nothing else — a
+		// diverging edit on either side would silently degrade the arm to a
+		// non-indexed scan. Guard it (implementation-review observation,
+		// #2850 CodeRabbit round 2).
+		migration, err := assets.MigrationsFS.ReadFile("migrations/021_audit_events_execution_name_index.sql")
+		Expect(err).NotTo(HaveOccurred())
+		text := string(migration)
+		Expect(text).To(ContainSubstring("event_type IN (" + sqlNameBearingTypeList() + ")"),
+			"the index predicate's IN list must be byte-identical to the generated arm-2 SQL list")
+		Expect(text).To(ContainSubstring("(event_data->>'execution_name' IS NULL OR event_data->>'execution_name' = '')"),
+			"the unnamed-name predicate must match the arm-2 SQL verbatim")
+		Expect(text).NotTo(ContainSubstring("LIKE 'workflowexecution.%'"),
+			"the N2 fix removed the bare prefix from the index predicate")
+	})
+
+	It("UT-DS-2842-008 [BR-AUDIT-005, CodeRabbit-r4]: the window-excluded identity probe mirrors the main query's cluster predicate and bind layout", func() {
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+
+		By("Unscoped windowed probe: both bounds, WFE-family types, no cluster predicate")
+		probe := compact(windowExcludedIdentitySQL(false))
+		Expect(probe).To(ContainSubstring("SELECT correlation_id FROM audit_events WHERE correlation_id = ANY($1::text[]) AND event_type = ANY($2::text[]) AND (event_timestamp < $3 OR event_timestamp >= $4) GROUP BY correlation_id"))
+		Expect(probe).NotTo(ContainSubstring("cluster_id"))
+
+		By("Cluster-scoped probe: the SAME cluster predicate the main query applies")
+		scoped := compact(windowExcludedIdentitySQL(true))
+		Expect(scoped).To(ContainSubstring("AND cluster_id = $5"))
+	})
+
+	It("UT-DS-2842-009 [BR-AUDIT-005, CodeRabbit-r4]: identity modes never run the probe — the PRODUCTION mode predicate, not a copy", func() {
+		// Pins windowedMode (the same function applyWindowIdentityProbe
+		// gates on) so a future refactor cannot silently probe unbounded
+		// reads.
+		Expect(windowedMode(ExecutionHistoryQuery{CorrelationID: "rr-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{ExecutionID: "wfe-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{CorrelationID: "rr-a", ExecutionID: "wfe-a"})).To(BeFalse())
+		Expect(windowedMode(ExecutionHistoryQuery{Since: time.Now(), Until: time.Now().Add(time.Hour)})).To(BeTrue())
+	})
+
+	It("UT-DS-2842-003 [BR-AUDIT-005, CC7.2]: executionId with correlationId keeps the exact-identity chain read; the name filter stays row-level", func() {
+		combined := executionHistorySQL(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ExecutionID: "wfe-alpha-001"})
+		Expect(combined).To(ContainSubstring("AND correlation_id = $2"))
+		Expect(combined).NotTo(ContainSubstring("correlation_id IN ("), "one correlation needs no subquery — the chain is already bounded")
+		args := executionHistorySQLArgs(ExecutionHistoryQuery{CorrelationID: "rr-alpha", ExecutionID: "wfe-alpha-001"})
+		Expect(args).To(HaveLen(2))
+		Expect(args[1]).To(Equal("rr-alpha"))
 	})
 
 	It("UT-DS-2833-020 [BR-AUDIT-005, CR-D5]: correlation mode applies the clusterId predicate with aligned binds", func() {

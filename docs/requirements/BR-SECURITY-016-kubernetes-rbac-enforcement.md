@@ -56,7 +56,7 @@ An earlier approach relied on an `ose-oauth-proxy` sidecar to perform authorizat
 2. A request where the SAR API call itself fails (API server unreachable) receives `500 Internal Server Error`, not a silent allow (fail-closed for authorization-service errors) or a silent deny masquerading as `403`.
 3. A request with both a valid identity and an RBAC grant is allowed through to the handler.
 4. Every `403` and `500` authorization outcome produces a structured `security_event` log entry carrying user, resource, verb, path, and status code (FedRAMP AU-2/AU-3).
-5. The same `Middleware`/`K8sAuthorizer` code path is exercised in Integration tests (via `MockAuthorizer`, envtest) and E2E tests (via `K8sAuthorizer`, real Kind cluster SAR calls) — proving the authorization logic itself, not just a mock, is validated end-to-end at least once per service.
+5. The same `Middleware`/`K8sAuthorizer` code path is exercised in Integration tests (via `K8sAuthorizer` against an envtest kube-apiserver — real SAR; issue #2854 retired the datastorage suite's mock authorizer) and E2E tests (via `K8sAuthorizer`, real Kind cluster SAR calls) — proving the authorization logic itself, not just a mock, is validated end-to-end at least once per service.
 6. No runtime flag exists to disable authorization enforcement in production code.
 
 ---
