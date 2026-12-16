@@ -109,7 +109,13 @@ func listDependentWorkflowNamesWithRetry(ctx context.Context, k8sClient client.C
 		}
 		select {
 		case <-ctx.Done():
-			return names, err
+			// CodeRabbit #2851 (4929851063): an INCOMPLETE dependency check
+			// must not look like a completed empty one — returning the stale
+			// empty result with a nil error let handleDelete allow the
+			// DELETE when the admission budget expired mid-retry. Return the
+			// context error so the caller denies; a completed check with no
+			// dependents still allows deletion (names > 0 breaks above).
+			return names, ctx.Err()
 		case <-time.After(backoff):
 		}
 		names, err = list()

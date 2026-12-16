@@ -161,8 +161,8 @@ func NewMetricsWithRegistry(registry prometheus.Registerer) *Metrics {
 		),
 		ExecutionDuration: prometheus.NewHistogramVec(
 			prometheus.HistogramOpts{
-				Name: MetricNameExecutionDuration,
-				Help: "Workflow execution duration in seconds (DD-005: service_component_metric pattern)",
+				Name:    MetricNameExecutionDuration,
+				Help:    "Workflow execution duration in seconds (DD-005: service_component_metric pattern)",
 				Buckets: prometheus.ExponentialBuckets(5, 2, 7),
 			},
 			[]string{"outcome"},

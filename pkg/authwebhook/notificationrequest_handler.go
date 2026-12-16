@@ -58,6 +58,10 @@ func NewNotificationRequestDeleteHandler(auditStore audit.AuditStore) *Notificat
 // Handle processes the admission request for NotificationRequest DELETE
 // Implements admission.Handler interface from controller-runtime
 func (h *NotificationRequestDeleteHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
 
 	// Only handle DELETE operations
 	if req.Operation != admissionv1.Delete {
@@ -111,7 +115,7 @@ func (h *NotificationRequestDeleteHandler) Handle(ctx context.Context, req admis
 
 	// ADR-032 §2: Deny destructive operations when audit trail cannot be recorded.
 	// FedRAMP AC-6 requires attribution for all destructive actions.
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		return admission.Denied(fmt.Sprintf("DELETE denied: audit store unavailable (%v)", err))
 	}
 

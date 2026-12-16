@@ -57,6 +57,11 @@ func NewWorkflowExecutionAuthHandler(auditStore audit.AuditStore) *WorkflowExecu
 // Handle processes the admission request for WorkflowExecution
 // Implements admission.Handler interface from controller-runtime
 func (h *WorkflowExecutionAuthHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	wfe := &workflowexecutionv1.WorkflowExecution{}
 
 	// Decode the WorkflowExecution object from the request
@@ -117,7 +122,7 @@ func (h *WorkflowExecutionAuthHandler) Handle(ctx context.Context, req admission
 
 	// Store audit event asynchronously (buffered write)
 	// Audit failures are non-blocking but logged for observability
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger := ctrl.Log.WithName("wfe-webhook")
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,

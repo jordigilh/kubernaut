@@ -214,8 +214,8 @@ var _ = Describe("Config.Validate - Unit Tests", Label("config", "validation"), 
 					Namespace:      "",               // Invalid!
 					CooldownPeriod: -1 * time.Minute, // Invalid!
 				},
-			// Issue #99: BackoffConfig removed (DD-RO-002 Phase 3)
-			DataStorage: sharedconfig.DataStorageConfig{
+				// Issue #99: BackoffConfig removed (DD-RO-002 Phase 3)
+				DataStorage: sharedconfig.DataStorageConfig{
 					URL:     "", // Invalid!
 					Timeout: 0,  // Invalid!
 				},

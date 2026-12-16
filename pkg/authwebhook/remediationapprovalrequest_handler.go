@@ -116,6 +116,11 @@ func (h *RemediationApprovalRequestAuthHandler) isROServiceAccount(username stri
 // Handle processes the admission request for RemediationApprovalRequest
 // Implements admission.Handler interface from controller-runtime
 func (h *RemediationApprovalRequestAuthHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	// Pattern: Kubernaut Logging Standard (LOGGING_STANDARD.md)
 	// CRD controllers use ctrl.Log for structured logging
 	logger := ctrl.Log.WithName("rar-webhook")
@@ -536,7 +541,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitApprovalAuditEvent(ctx conte
 	// - namespace: rar.Namespace (via audit.SetNamespace)
 	// - event_action: "approval_decided" (via audit.SetEventAction)
 
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,
 			"eventAction", auditEvent.EventAction)
@@ -588,7 +593,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitSystemCancellationAudit(
 	audit.SetNamespace(auditEvent, rar.Namespace)
 	audit.SetClusterID(auditEvent, rar.Spec.ClusterID)
 	auditEvent.EventData = WrapRARApprovalPayloadWithDiscriminator(payload)
-	if err := h.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
 		logger.Error(err, "System RAR cancellation audit storage failed", "eventType", auditEvent.EventType)
 	}
 }
@@ -629,7 +634,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitDeniedApprovalAuditEvent(ctx
 		return
 	}
 	event.EventData = WrapRARApprovalPayloadWithDiscriminator(payload)
-	if err := h.auditStore.StoreAudit(ctx, event); err != nil {
+	if err := storeAuditBudgeted(ctx, h.auditStore, event); err != nil {
 		logger.Error(err, "Denied approval audit enqueue failed", "reason", reason)
 	}
 }

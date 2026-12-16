@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	k8sretry "k8s.io/client-go/util/retry"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sretry "k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
@@ -96,7 +96,7 @@ func (m *Manager) UpdatePhase(
 
 		// 2. Update phase field
 		wfe.Status.Phase = newPhase
-	wfe.Status.ObservedGeneration = wfe.Generation // DD-CONTROLLER-001
+		wfe.Status.ObservedGeneration = wfe.Generation // DD-CONTROLLER-001
 
 		// 3. Set completion time for terminal phases
 		if isTerminalPhase(newPhase) {
@@ -118,4 +118,3 @@ func isTerminalPhase(phase string) bool {
 	return phase == workflowexecutionv1alpha1.PhaseCompleted ||
 		phase == workflowexecutionv1alpha1.PhaseFailed
 }
-
