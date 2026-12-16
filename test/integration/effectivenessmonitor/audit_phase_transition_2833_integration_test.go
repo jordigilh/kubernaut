@@ -88,12 +88,48 @@ var _ = Describe("EA phase-transition audit IT (Issue #2833, BR-AUDIT-005, CC7.2
 		By("Validating verbatim CRD vocabulary and recorded completion time")
 		Expect(string(terminalPayload.Phase.Value)).To(Equal("Completed"),
 			"crd_* discipline: the reconstructed phase must equal the last-known CRD value verbatim (#1037)")
-		Expect(terminalPayload.PreviousPhase.IsSet()).To(BeTrue(),
-			"the transition pair must carry the pre-transition phase for trajectory reconstruction")
-		Expect(terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Assessing") ||
-			terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Stabilizing") ||
-			terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Pending")).To(BeTrue(),
-			"the terminal transition must arrive from a live pre-terminal phase")
+
+		// Issue #2844 CI diagnosis: which of the two DOCUMENTED transition
+		// shapes occurred depends on controller-start timing relative to the
+		// component checks' eligibility (creation + StabilizationWindow):
+		//
+		//   - multi-reconcile completion (the production norm): the EA
+		//     durably recorded a live phase (Assessing/Stabilizing/Pending)
+		//     before the terminal commit — previous_phase MUST be one of them;
+		//   - single-reconcile completion (all components eligible in the
+		//     EA's FIRST reconcile — fast CI runners): one atomic status
+		//     commit carries the whole transition (pendingTransition), the
+		//     pre-terminal phase was never durably recorded, and the
+		//     controller contract (internal/controller/effectivenessmonitor/
+		//     events.go round-1 finding #4, UT-pinned in
+		//     reconcile_status_2833_test.go) deliberately emits previous_phase
+		//     UNSET — absent, never fabricated.
+		if terminalPayload.PreviousPhase.IsSet() {
+			Expect(terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Assessing") ||
+				terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Stabilizing") ||
+				terminalPayload.PreviousPhase.Value == ogenclient.EffectivenessAssessmentAuditPayloadPreviousPhase("Pending")).To(BeTrue(),
+				"the terminal transition must arrive from a live pre-terminal phase")
+		} else {
+			// Consistency check for the single-reconcile shape: if no
+			// pre-terminal phase was durably recorded, no INTERMEDIATE
+			// phase.transitioned event may exist either — the terminal event
+			// is the only one. An unset previous_phase WITH intermediate
+			// events present would be a real reconstruction defect.
+			resp, err := dsClients.OpenAPIClient.QueryAuditEvents(ctx, ogenclient.QueryAuditEventsParams{
+				CorrelationID: ogenclient.NewOptString(correlationID),
+				Limit:         ogenclient.NewOptInt(100),
+			})
+			Expect(err).ToNot(HaveOccurred())
+			transitions := 0
+			for i := range resp.Data {
+				if resp.Data[i].EventType == "effectiveness.phase.transitioned" {
+					transitions++
+				}
+			}
+			Expect(transitions).To(Equal(1),
+				"single-reconcile completion: the terminal transition is the only phase.transitioned event")
+		}
+
 		Expect(fetchedEA.Status.CompletedAt).NotTo(BeNil())
 		Expect(terminalPayload.CompletedAt.IsSet()).To(BeTrue(),
 			"AU-3: the recorded CR completion time must travel on the terminal transition event")

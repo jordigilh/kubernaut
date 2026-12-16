@@ -19,6 +19,7 @@ package audit
 import (
 	"errors"
 	"fmt"
+	"net/http"
 )
 
 // ========================================
@@ -60,11 +61,33 @@ func (e *HTTPError) Error() string {
 }
 
 // IsRetryable returns true for errors that may succeed on retry:
-// - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
-// - 5xx server errors: transient infrastructure failures
-// Other 4xx errors (400, 422) are NOT retryable — they indicate invalid request data.
+//   - 401/403 auth errors: transient when using file-based SA token rotation (#1056)
+//   - 429 Too Many Requests: transient backpressure (CodeRabbit #2851) — retried
+//     with the store's exponential backoff; the batch is retained if retries fail
+//   - 404 Not Found: ROUTE-LEVEL, not event-level (CodeRabbit #2851,
+//     comment 4932130471) — the batch endpoint is temporarily unavailable
+//     (service discovery lag, route not yet registered, pod restarting);
+//     like 5xx, a later retry can succeed once the route exists. Any 404
+//     that decodes to a typed/problem response lands here; one that fails
+//     to decode (e.g. a misconfigured gateway's HTML 404) still retries
+//     via IsRetryable's fail-safe default for unknown errors. Quarantining
+//     valid events on a route-level 404 would irrevocably lose them.
+//   - 5xx server errors: transient infrastructure failures
+//
+// Other 4xx errors (400, 409, 422) are NOT retryable — they indicate invalid
+// request data. 409 is a genuine event-id conflict (DD-AUDIT-010: the id is
+// already bound to different logical content); the conflicting events are
+// quarantined, never retried or counted as written (#2844).
 func (e *HTTPError) IsRetryable() bool {
 	if e.IsAuthError() {
+		return true
+	}
+	if e.StatusCode == http.StatusTooManyRequests {
+		return true
+	}
+	if e.StatusCode == http.StatusNotFound {
+		// Route-level failure (CodeRabbit #2851, 4932130471): retry like 5xx
+		// so the batch is retained for a later flush instead of quarantined.
 		return true
 	}
 	return e.StatusCode >= 500 && e.StatusCode < 600
@@ -75,10 +98,13 @@ func (e *HTTPError) IsRetryable() bool {
 // are transient when services use file-based SA token rotation (#1056).
 //
 // Note on 401 vs 403 retry semantics:
-// - 401: AuthTransport invalidates the token cache → next retry re-reads from disk → self-heals.
-// - 403: AuthTransport does NOT invalidate the cache (refresh won't fix a permissions issue).
-//   Retries for 403 rely on RBAC propagation delays resolving between attempts. If the 403
-//   persists, the batch is dropped after MaxRetries like any other exhausted-retries path.
+//   - 401: AuthTransport invalidates the token cache → next retry re-reads from disk → self-heals.
+//   - 403: AuthTransport does NOT invalidate the cache (refresh won't fix a permissions issue).
+//     Retries for 403 rely on RBAC propagation delays resolving between attempts. If the 403
+//     persists, the batch is RETAINED in memory after MaxRetries like any other
+//     exhausted-retries path (issue #2844: never silently dropped) and is disclosed via
+//     failed_batch_count and the Close() error — distinguish an ongoing permissions problem
+//     from audit loss by those signals.
 func (e *HTTPError) IsAuthError() bool {
 	return e.StatusCode == 401 || e.StatusCode == 403
 }
@@ -86,6 +112,30 @@ func (e *HTTPError) IsAuthError() bool {
 // Is4xxError returns true for client errors (400-499)
 func (e *HTTPError) Is4xxError() bool {
 	return e.StatusCode >= 400 && e.StatusCode < 500
+}
+
+// IsPayloadTooLarge returns true for HTTP 413 (Payload Too Large).
+//
+// CodeRabbit #2851 (comment 4935323317): DataStorage derives its
+// request-body cap from the OPERATOR-CONFIGURABLE maxBodySize (clamped
+// 1–50 MiB). A 413 therefore means "too large for the CURRENT cap", not
+// "invalid" — a later cap raise would admit the event. At the BATCH
+// level 413 stays NON-retryable (retrying the whole batch would retain
+// it at the lane head — the exact head-of-line wedge the quarantine
+// design exists to prevent); bisection shrinks aggregate-size rejections
+// until only genuinely-oversized SINGLETONS remain, and those are routed
+// to the bounded deferred-413 retry lane (store.go: deferChunk413)
+// instead of the forensic quarantine, so a cap change can still recover
+// them without blocking later events.
+func (e *HTTPError) IsPayloadTooLarge() bool {
+	return e.StatusCode == http.StatusRequestEntityTooLarge
+}
+
+// IsPayloadTooLargeError reports whether err wraps an HTTPError with
+// status 413 (see (*HTTPError).IsPayloadTooLarge for the semantics).
+func IsPayloadTooLargeError(err error) bool {
+	var httpErr *HTTPError
+	return errors.As(err, &httpErr) && httpErr.IsPayloadTooLarge()
 }
 
 // Is5xxError returns true for server errors (500-599)

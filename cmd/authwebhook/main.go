@@ -170,6 +170,36 @@ func wireAuthWebhookAuditStore(ctx context.Context, cfg *awconfig.Config) audit.
 		MaxRetries:    cfg.DataStorage.Buffer.MaxRetries,
 	}
 
+	// Issue #2844 (adversarial review finding 4): the admission backpressure
+	// bound must never outlive the apiserver's admission-webhook deadline
+	// (config/webhook/manifests.yaml, timeoutSeconds: 10) that wraps every
+	// StoreAudit call in the admission handlers. The default (5s) holds with
+	// 2x headroom; fail fast at construction if a future configurable knob
+	// breaks that, instead of silently converting buffer-full admissions
+	// into webhook timeouts (#2769 wedge precedent).
+	//
+	// CodeRabbit #2851 (4922874532): the audit-store portion of an admission
+	// request is additionally bounded by admissionAuditCtx (pkg/authwebhook/
+	// audit_helpers.go) = AdmissionWebhookDeadline - responseMargin, applied
+	// at the storeAuditBestEffort choke point and every direct admission-path
+	// StoreAudit site — so handler work that precedes the audit emit plus the
+	// response write can never be starved by a buffer-full admission wait,
+	// and the wait itself is doubly bounded (budget AND the apiserver's
+	// request-ctx cancellation at the deadline). With the default 5s
+	// AdmissionWaitLimit the 8s budget is defense-in-depth, not a behavior
+	// change; this guard is defense-in-depth against a misconfigured bound.
+	effectiveAdmissionWait := auditConfig.AdmissionWaitLimit
+	if effectiveAdmissionWait <= 0 {
+		effectiveAdmissionWait = audit.DefaultAdmissionWaitLimit
+	}
+	if effectiveAdmissionWait >= audit.AdmissionWebhookDeadline {
+		setupLog.Error(nil, "audit admission wait limit would exceed the admission webhook deadline",
+			"admission_wait_limit", effectiveAdmissionWait,
+			"webhook_deadline", audit.AdmissionWebhookDeadline,
+		)
+		os.Exit(1)
+	}
+
 	auditStore, err := audit.NewBufferedStore( //nolint:contextcheck // background audit writer goroutine is fire-and-forget by design; not tied to any single request
 		dsClient,
 		auditConfig,

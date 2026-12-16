@@ -28,29 +28,29 @@ import (
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	batchv1 "k8s.io/api/batch/v1"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	"k8s.io/apimachinery/pkg/api/meta"
 
-	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
-	"github.com/jordigilh/kubernaut/pkg/shared/contenthash"
+	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	"github.com/jordigilh/kubernaut/pkg/shared/contenthash"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
-	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
+	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
+	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 	westatus "github.com/jordigilh/kubernaut/pkg/workflowexecution/status"
-	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/jordigilh/kubernaut/pkg/audit"
@@ -126,7 +126,7 @@ var _ = Describe("Missing-backend confirmation contract (#2796)", func() {
 				},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: name + "-job"},
 			},
 		}
@@ -347,7 +347,7 @@ var _ = Describe("Missing-backend confirmation contract, review round 2 (#2796)"
 				},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: refName},
 			},
 		}
@@ -491,7 +491,7 @@ var _ = Describe("Full pending-reconcile cache-lag sequence (#2796)", func() {
 				Parameters: sharedtypes.TypedParameterMap{},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: "cache-lag-pr"},
 			},
 		}
@@ -610,7 +610,7 @@ var _ = Describe("Confirmation reset across reconciles and Job create-collision 
 				},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-017h-failed-clear-pr"},
 				// A first observation left behind by a FAILED clear: True,
 				// aged well past the delay.
@@ -816,7 +816,7 @@ var _ = Describe("Failed condition clear across reconciles (#2796)", func() {
 				},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-017j-failed-clear-pr"},
 				Conditions: []metav1.Condition{{
 					Type:               weconditions.ConditionBackendNotFoundObserved,

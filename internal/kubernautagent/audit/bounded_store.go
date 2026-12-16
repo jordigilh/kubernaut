@@ -35,19 +35,19 @@ const DefaultAuditWriteBound = 5 * time.Second
 //
 // Role in #2769: defense-in-depth, not the primary wedge fix. The production
 // audit path (StoreBestEffort -> BufferedDSAuditStore -> pkg/audit
-// BufferedAuditStore) is a non-blocking channel enqueue with drop-on-full,
-// so it cannot itself park a request goroutine. However, that guarantee
-// lives in an implementation detail two layers away from every caller, is
-// documented only in emitter.go's StoreBestEffort comment, and the KA-side
-// BufferedDSAuditStore wrapper passes through to whatever inner store it is
-// constructed with — any future wiring change (a synchronous inner, a
-// Close-contention path, a validation upgrade that does I/O) would
-// silently reintroduce an unbounded write on request goroutines, some of
-// which hold the per-RR interactive session mutex. This wrapper makes the
-// bound structural: a write that outlives the deadline degrades to a
-// returned error the caller logs — never a blocked remediation flow
-// (ADR-038, GA fail-open-safety dimension 12, FedRAMP AU-9). The caller's
-// own context cancellation is honored first.
+// BufferedAuditStore) enqueues into a bounded-blocking admission: since
+// issue #2844 a full buffer blocks up to the store's AdmissionWaitLimit
+// (default 5s) before degrading to a logged rejection, so an overloaded
+// audit lane CAN briefly park a request goroutine. That guarantee lives in
+// an implementation detail two layers away from every caller, and any
+// future wiring change (a larger AdmissionWaitLimit, a synchronous inner,
+// a validation upgrade that does I/O) would silently widen the bound. This
+// wrapper makes the bound structural: a write that outlives the deadline
+// degrades to a returned error the caller logs — never a blocked
+// remediation flow (ADR-038, GA fail-open-safety dimension 12, FedRAMP
+// AU-9), including for KA request goroutines that hold the per-RR
+// interactive session mutex. The caller's own context cancellation is
+// honored first.
 type BoundedDSAuditStore struct {
 	inner AuditStore
 	bound time.Duration

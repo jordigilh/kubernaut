@@ -66,6 +66,11 @@ func NewActionTypeHandler(
 // Handle processes admission requests for ActionType CRD.
 // Intercepts CREATE, UPDATE, and DELETE per BR-WORKFLOW-007.
 func (h *ActionTypeHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	switch req.Operation {
 	case admissionv1.Create:
 		return h.handleCreate(ctx, req)
