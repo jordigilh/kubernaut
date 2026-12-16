@@ -43,10 +43,12 @@ type RecordState string
 // protocol defects (partition_invalid, cache_error) are never retried
 // (SI-10, #2592's never-retry-a-defect mandate). Worst case under
 // persistent instability, this multiplies with the upper bounded retries
-// (FMC HTTP client 3 attempts, AF checkRRScopeWithRetry 3x750ms) to at most
-// 27 fenced reads before failing closed — acceptable because transient
-// rotations no longer surface upstream at all; the multiplication only
-// occurs while the decision is already failing closed.
+// (FMC HTTP client 3 attempts, AF checkRRScopeWithRetry 3x750ms) to at
+// most 27 fenced reads before failing closed — bounded further by the
+// shared 2s HTTP ceiling, and the AF leg multiplies only on nil-error
+// retryable results. Acceptable because transient rotations no longer
+// surface upstream at all; the multiplication only occurs while the
+// decision is already failing closed.
 const (
 	fencedReadMaxAttempts  = 3
 	fencedReadRetryBackoff = 100 * time.Millisecond

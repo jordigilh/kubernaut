@@ -107,10 +107,13 @@ func echoRecord(request scopecache.FencedReadRequest, label scope.LabelState) sc
 }
 
 // staleRecord carries a provenance from a rotated partition, so the guarded
-// recheck detects the proof change (#2858's storm mechanism).
+// recheck detects the proof change (#2858's storm mechanism). Both the
+// proven generation and the record generation shift together, mirroring the
+// real store, which populates both from the same Lua generation field.
 func staleRecord(request scopecache.FencedReadRequest, label scope.LabelState) scopecache.FencedReadResult {
 	record := echoRecord(request, label)
 	record.ProvenGeneration = request.Generation + 1
+	record.Record.Generation = request.Generation + 1
 	return record
 }
 

@@ -182,6 +182,14 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		// registration_unavailable, partition_unavailable) from the result
 		// it returned alongside the error — the scopecache client returns
 		// both — instead of discarding it into an empty unavailable.
+		//
+		// #2858 reason taxonomy note: a partition that becomes unavailable
+		// mid-check (inside the registration guard) is re-read once against
+		// the fresh partition state; when that re-read also fails, the
+		// outcome folds into the retryable registration_changed reason
+		// (formerly partition_unavailable with a nil error). Site-1
+		// unavailability (the partition is not ready before any read) keeps
+		// the partition_unavailable reason.
 		fallback := scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}
 		if result.State == scope.ScopeUnavailable && result.Reason != "" {
 			fallback.Reason = result.Reason
