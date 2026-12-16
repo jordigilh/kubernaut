@@ -1,96 +1,37 @@
 # Trivy vulnerability exceptions for the must-gather image
 #
 # BR-SECURITY-2493 / DD-PLATFORM-003: explicit user-approved risk acceptance
-# on 2026-10-11, expiring 2027-04-11 (six calendar months). Owner: Kubernaut
-# Platform Team. Tracked in Issue #1662; delivered with PR #2493.
+# framework. Owner: Kubernaut Platform Team. Tracked in Issue #1662.
 # This is risk acceptance, not vulnerability remediation.
 #
-# The installed kubectl remains v1.36.2 (Go 1.26.4, x/net v0.49.0,
-# x/text v0.33.0). Trivy v0.72.0 / DB 2026-10-11 reported 19 HIGH package
-# findings / 16 unique CVEs in this binary. Renew the 13 expired entries
-# and add only the three newly observed IDs (78667, 78669, 97031).
-#
-# Checksum-verified published kubectl v1.36.5 and v1.37.1 fix 13 of these
-# CVEs but still report the three new HIGH IDs. Retaining the current binary
-# and accepting even the already-addressed upstream findings is deliberate;
-# do not claim that fixes are unavailable or that this image is CVE-free.
-# An isolated patched source-build spike was clean, but that new production
-# build strategy was not selected. No kubectl version/build change is made.
+# PR #2860 (2026-12-16) bumped kubectl v1.36.2 -> v1.36.8 (go1.26.11,
+# x/net v0.62.0, x/text v0.43.0), which resolves every previously
+# risk-accepted finding below; all prior entries (2026-10/11 batch,
+# exp 2027-04/05) were removed early per this file's remove-early rule.
+# No released kubectl embeds x/net >= v0.64.0 or Go >= 1.26.12 yet
+# (v1.36.8 = latest 1.36 patch; v1.37.4 = newest overall, same versions).
 #
 # CI/release route this file only to the must-gather image, never application
 # service images or govulncheck. Trivy severities, exit codes, and discovery
 # remain unchanged; unlisted CVEs still fail the image gate.
 #
-# Release run 39064021455 (2026-10-17) separately reported CVE-2026-56851 in
-# kubectl's bundled golang.org/x/text v0.33.0. The user-approved exception
-# below expires six calendar months later; kubectl is not rebuilt or upgraded.
-#
 # Re-run before the expiration date:
 #   1. Inspect released binaries with `go version -m` and real binary scans
-#      (current minimum fixes: Go 1.26.9, x/net v0.60.0, x/text v0.39.0).
+#      (current minimum fixes: x/net v0.64.0, Go 1.26.12/1.27.5).
 #   2. Validate any replacement against the documented collector/server
 #      compatibility contract, then remove resolved exceptions early.
 #   3. Re-triage Issue #1662. Renewal requires fresh explicit risk approval;
 #      expiration must resurface these findings, not silently renew them.
 
-# x/net v0.49.0; fixed v0.55.0.
-CVE-2026-25681 exp:2027-04-11
-CVE-2026-27136 exp:2027-04-11
-# Also reported in Go stdlib; fixed Go 1.26.6.
-CVE-2026-39821 exp:2027-04-11
-
-# x/net v0.49.0; fixed v0.53.0.
-CVE-2026-33814 exp:2027-04-11
-
-# x/net v0.49.0; fixed v0.56.0. Also stdlib, fixed Go 1.26.6.
-CVE-2026-46600 exp:2027-04-11
-
-# Go stdlib v1.26.4; fixed Go 1.26.5.
-CVE-2026-39822 exp:2027-04-11
-
-# Go stdlib v1.26.4; fixed Go 1.26.6.
-CVE-2026-33818 exp:2027-04-11
-CVE-2026-56853 exp:2027-04-11
-CVE-2026-56858 exp:2027-04-11
-CVE-2026-56859 exp:2027-04-11
-CVE-2026-56860 exp:2027-04-11
-CVE-2026-56862 exp:2027-04-11
-
-# x/text v0.33.0; fixed v0.39.0.
-CVE-2026-56852 exp:2027-04-11
-
-# Newly observed Go stdlib CVEs; fixed Go 1.26.9 / 1.27.2.
-CVE-2026-78667 exp:2027-04-11
-CVE-2026-97031 exp:2027-04-11
-
-# Newly observed in both x/net (fixed v0.60.0) and stdlib (fixed Go 1.26.9).
-CVE-2026-78669 exp:2027-04-11
-
-# kubectl x/text v0.33.0; fixed v0.41.0. User-approved risk acceptance on
-# 2026-10-17; this is not vulnerability remediation.
-CVE-2026-56851 exp:2027-04-17
-
-# kubectl v1.36.2 embeds Go stdlib v1.26.4. The latest stable kubectl
-# releases v1.36.5 and v1.37.1 embed Go v1.26.8, still below the fixed
-# Go versions 1.26.10/1.27.3. User-approved six-month risk acceptance on
-# 2026-10-21; tracked with Issue #1662 and expires 2027-04-21.
-CVE-2026-111943 exp:2027-04-21
-
-# kubectl v1.36.2 embeds x/net v0.49.0; CVE-2026-78661 is fixed in x/net
-# v0.62.0. The latest supported stable kubectl releases inspected (v1.36.6
-# and v1.37.2) embed x/net v0.56.0 and v0.57.0 respectively. A v1.38.0-beta.0
-# artifact embeds v0.62.0 but is not a supported stable release and increases
-# the documented server-version skew risk for this image. User-approved
-# six-month risk acceptance on 2026-11-08; tracked with Issue #1662. This is
-# not vulnerability remediation; remove early when a compatible stable build
+# kubectl v1.36.8 embeds x/net v0.62.0; these five CVEs are fixed in x/net
+# v0.64.0 (also reported in the Go stdlib row, fixed Go 1.26.12/1.27.5).
+# VulnDB drift batch observed 2026-12-16 (Trivy DB gate, run 49753989164).
+# User-approved three-month risk acceptance on 2026-12-16; tracked with
+# Issue #1662 and expires 2027-03-16. This is not vulnerability remediation;
+# remove early when a stable kubectl embedding x/net v0.64.0 / Go 1.26.12+
 # is available, and require fresh approval before renewal.
-CVE-2026-78661 exp:2027-05-08
-
-# kubectl v1.36.2 embeds Go stdlib v1.26.4; CVE-2026-97054 is fixed in Go
-# 1.26.11/1.27.4. Latest stable kubectl releases inspected (v1.36.6 and
-# v1.37.2) embed go1.26.10, one patch below the fix. User-approved six-month
-# risk acceptance on 2026-11-19; tracked with Issue #1662 and expires
-# 2027-05-19. This is not vulnerability remediation; remove early when a
-# compatible stable kubectl built with Go 1.26.11+ is available, and require
-# fresh approval before renewal.
-CVE-2026-97054 exp:2027-05-19
+CVE-2026-97044 exp:2027-03-16
+CVE-2026-97047 exp:2027-03-16
+CVE-2026-97048 exp:2027-03-16
+CVE-2026-97049 exp:2027-03-16
+CVE-2026-97053 exp:2027-03-16

@@ -29,43 +29,19 @@ import (
 )
 
 var _ = Describe("Must-gather kubectl security exceptions [BR-SECURITY-2493]", func() {
-	It("UT-SEC-2493-007: accepts only the observed kubectl CVEs for their approved six-calendar-month windows", func() {
+	It("UT-SEC-2493-007: accepts only the observed kubectl CVEs for their approved three-month window", func() {
 		body, err := os.ReadFile(filepath.Join(getProjectRoot(), "cmd/must-gather/.trivyignore")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		legacyAcceptedAt, err := time.Parse(time.DateOnly, "2026-10-11")
+		acceptedAt, err := time.Parse(time.DateOnly, "2026-12-16")
 		Expect(err).NotTo(HaveOccurred())
-		legacyExpiresAt := "exp:" + legacyAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
-		newAcceptedAt, err := time.Parse(time.DateOnly, "2026-10-17")
-		Expect(err).NotTo(HaveOccurred())
-		newExpiresAt := "exp:" + newAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
-		latestAcceptedAt, err := time.Parse(time.DateOnly, "2026-10-21")
-		Expect(err).NotTo(HaveOccurred())
-		latestExpiresAt := "exp:" + latestAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
-		currentAcceptedAt, err := time.Parse(time.DateOnly, "2026-11-08")
-		Expect(err).NotTo(HaveOccurred())
-		currentExpiresAt := "exp:" + currentAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
-		goStdlibAcceptedAt, err := time.Parse(time.DateOnly, "2026-11-19")
-		Expect(err).NotTo(HaveOccurred())
-		goStdlibExpiresAt := "exp:" + goStdlibAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
-		legacyIDs := []string{
-			"CVE-2026-25681", "CVE-2026-27136", "CVE-2026-33814", "CVE-2026-33818",
-			"CVE-2026-39821", "CVE-2026-39822", "CVE-2026-46600", "CVE-2026-56852",
-			"CVE-2026-56853", "CVE-2026-56858", "CVE-2026-56859", "CVE-2026-56860",
-			"CVE-2026-56862", "CVE-2026-78667", "CVE-2026-78669", "CVE-2026-97031",
+		expiresAt := "exp:" + acceptedAt.AddDate(0, 3, 0).Format(time.DateOnly)
+		// The kubectl v1.36.8 bump (PR #2860, Issue #1662) resolved every
+		// previously accepted ID; only the five x/net v0.62.0 findings
+		// remain, all fixed upstream in x/net v0.64.0.
+		acceptedIDs := []string{
+			"CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053",
 		}
-		expectedExpirations := make(map[string]string, len(legacyIDs)+1)
-		for _, id := range legacyIDs {
-			expectedExpirations[id] = legacyExpiresAt
-		}
-		expectedExpirations["CVE-2026-56851"] = newExpiresAt
-		expectedExpirations["CVE-2026-111943"] = latestExpiresAt
-		expectedExpirations["CVE-2026-78661"] = currentExpiresAt
-		expectedExpirations["CVE-2026-97054"] = goStdlibExpiresAt
-		expectedIDs := make([]string, 0, len(expectedExpirations))
-		for id := range expectedExpirations {
-			expectedIDs = append(expectedIDs, id)
-		}
-		ids := make([]string, 0, len(expectedExpirations))
+		ids := make([]string, 0, len(acceptedIDs))
 		for _, line := range strings.Split(string(body), "\n") {
 			line = strings.TrimSpace(line)
 			if line == "" || strings.HasPrefix(line, "#") {
@@ -73,18 +49,16 @@ var _ = Describe("Must-gather kubectl security exceptions [BR-SECURITY-2493]", f
 			}
 			fields := strings.Fields(line)
 			Expect(fields).To(HaveLen(2), "every exception must have an explicit expiration: %s", line)
-			expectedExpiration, known := expectedExpirations[fields[0]]
-			Expect(known).To(BeTrue(), "unexpected exception: %s", line)
-			Expect(fields[1]).To(Equal(expectedExpiration), "exception: %s", fields[0])
+			Expect(fields[1]).To(Equal(expiresAt), "exception: %s", fields[0])
 			ids = append(ids, fields[0])
 		}
-		Expect(ids).To(ConsistOf(expectedIDs), "do not silently broaden the accepted CVE set or duplicate exceptions")
+		Expect(ids).To(ConsistOf(acceptedIDs), "do not silently broaden the accepted CVE set or duplicate exceptions")
 	})
 
 	It("UT-SEC-2493-008: records explicit risk acceptance without claiming the CVEs are fixed", func() {
 		body, err := os.ReadFile(filepath.Join(getProjectRoot(), "cmd/must-gather/.trivyignore")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		for _, evidence := range []string{"risk acceptance", "not vulnerability remediation", "2026-10-11", "2026-10-17", "2026-10-21", "2026-11-08", "2026-11-19", "2027-04-11", "2027-04-17", "2027-04-21", "2027-05-08", "2027-05-19", "Issue #1662", "DD-PLATFORM-003", "v1.36.5", "v1.37.1", "v1.36.6", "v1.37.2", "CVE-2026-56851", "CVE-2026-111943", "CVE-2026-78661", "CVE-2026-97054", "1.26.11"} {
+		for _, evidence := range []string{"risk acceptance", "not vulnerability remediation", "2026-12-16", "2027-03-16", "Issue #1662", "DD-PLATFORM-003", "v1.36.8", "v0.62.0", "v0.64.0", "1.26.12", "CVE-2026-97044", "CVE-2026-97053"} {
 			Expect(string(body)).To(ContainSubstring(evidence))
 		}
 		Expect(string(body)).NotTo(ContainSubstring("no fix available"))
