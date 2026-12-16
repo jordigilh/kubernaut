@@ -727,15 +727,34 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			now := time.Now().UTC()
 
 			// Seed enough executions in ONE lifecycle to exceed one page.
+			// #2856: the seeds sit at the newest in-window timestamps so
+			// the 5000-event retrieval cap (newest-first; IT-DS-2833-060
+			// and IT-DS-2842-070 bulk-seed from parallel processes against
+			// this same shared schema) cannot evict their events during
+			// this spec's traversal; relative order among the three is
+			// preserved. Note: seedFullChain offsets event timestamps
+			// past base, so with near-now bases the started/completed
+			// events land after the window's `until` bound and each row
+			// projects from selection.completed alone — an identity-bearing
+			// zero-time row (the IT-DS-2833-090 shape) that sorts last;
+			// the spec asserts only reachability and page multiplicity,
+			// both unaffected. Timed-row cursor pagination coverage stays
+			// via IT-DS-2833-110 and the IT-DS-2842-050 paged spec.
 			lc := newLifecycle()
-			seedFullChain(lc, executionName(lc, "-1"), now.Add(-30*time.Minute))
-			seedFullChain(lc, executionName(lc, "-2"), now.Add(-20*time.Minute))
-			seedFullChain(lc, executionName(lc, "-3"), now.Add(-10*time.Minute))
+			seedFullChain(lc, executionName(lc, "-1"), now.Add(-3*time.Second))
+			seedFullChain(lc, executionName(lc, "-2"), now.Add(-2*time.Second))
+			seedFullChain(lc, executionName(lc, "-3"), now.Add(-1*time.Second))
 
-			// Iterate the whole pagination sequence (the suite DB is shared,
-			// so other correlations' rows may interleave; count only this
-			// spec's lifecycle). AU-11: the only discoverability mechanism
-			// is next_cursor — no total is ever served.
+			// Iterate the pagination sequence until all three tracked
+			// executions are served (the suite DB is shared, so sibling
+			// specs in other parallel ginkgo processes legitimately
+			// interleave rows — #2856: the full traversal is not bounded
+			// by this spec's own rows, and the cursor walk is monotone
+			// over the deterministic sort, so served executions cannot be
+			// legitimately re-served). AU-11: the only discoverability
+			// mechanism is next_cursor — no total is ever served. The
+			// page-count guard below is a runaway-cursor guard, not a
+			// correctness bound.
 			seenExecutions := map[string]bool{}
 			pages := 0
 			nextCursor := ""
@@ -759,11 +778,16 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 					}
 				}
 
+				if len(seenExecutions) == 3 {
+					// All three tracked executions served; remaining pages are
+					// sibling-spec rows.
+					break
+				}
 				if !body.NextCursor.IsSet() {
 					break
 				}
 				nextCursor = body.NextCursor.Value
-				Expect(pages).To(BeNumerically("<", 10), "pagination must terminate")
+				Expect(pages).To(BeNumerically("<", 500), "pagination must terminate (runaway cursor or sibling-spec seeding starved the tracked executions)")
 			}
 
 			Expect(seenExecutions).To(HaveLen(3), "all three executions must be reachable via cursor pagination")
@@ -899,14 +923,30 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			seedFullChain(timed, executionName(timed, ""), now.Add(-10*time.Minute))
 
 			markerA := newLifecycle()
-			seedEMOnlyChain(markerA, now.Add(-5*time.Minute))
+			seedEMOnlyChain(markerA, now.Add(-1*time.Second))
 
 			markerB := newLifecycle()
-			seedEMOnlyChain(markerB, now.Add(-4*time.Minute))
+			seedEMOnlyChain(markerB, now.Add(-500*time.Millisecond))
 
+			// Flake #2856 (same class as IT-DS-2833-090): this windowed LIST
+			// pages over the suite's shared public schema, so sibling specs in
+			// other parallel ginkgo processes can concurrently seed in-window
+			// rows. A hard 20-page cap let those rows exhaust the traversal
+			// before the zero-time marker rows — which sort LAST — were served.
+			// Page until NextCursor is unset OR both markers are reached: the
+			// cursor walk is monotone over the deterministic sort, so served
+			// markers cannot be legitimately re-served and the exactly-once
+			// counters stay meaningful. The marker seeds sit at the newest
+			// in-window timestamps so the 5000-event retrieval cap (newest-first,
+			// IT-DS-2833-060's bulk seed runs in a parallel process) cannot evict
+			// their events during this spec's traversal. The 500-page bound is a
+			// runaway-cursor guard only.
 			reached := map[string]int{}
 			nextCursor := ""
-			for page := 0; page < 20; page++ {
+			for page := 0; ; page++ {
+				if page >= 500 {
+					Fail("paged 500 requests without reaching both zero-time marker rows or exhausting the cursor (runaway cursor, or sibling-spec seeding/retrieval-cap eviction starved the marker rows)")
+				}
 				path := "/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&limit=1"
 				if nextCursor != "" {
 					path += "&cursor=" + nextCursor
@@ -927,6 +967,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}
 
 				if !body.NextCursor.IsSet() {
+					break
+				}
+				if len(reached) == 2 {
+					// Both marker rows served where the deterministic sort places
+					// them; remaining pages are sibling-spec rows.
 					break
 				}
 				nextCursor = body.NextCursor.Value
@@ -1060,10 +1105,10 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 						"execution_name":   name,
 					}, ts)
 			}
-			insertSelectionEvent(identityOnly, identityExecName, now.Add(-5*time.Minute))
+			insertSelectionEvent(identityOnly, identityExecName, now.Add(-1*time.Second))
 
 			trailing := newLifecycle()
-			insertSelectionEvent(trailing, "wfe-2833-90-zzz-trailing", now.Add(-4*time.Minute))
+			insertSelectionEvent(trailing, "wfe-2833-90-zzz-trailing", now.Add(-500*time.Millisecond))
 
 			// Pages (limit=1) across the zero-time rows: the page ending on
 			// the tracked identity row MINTS its zero-flagged
@@ -1071,10 +1116,34 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 			// re-request is the page that 400s under the rejected mutant
 			// (re-added zero-cursor shape rejection); clean code serves 200
 			// everywhere and each row exactly once.
+			//
+			// Flake #2856: this windowed LIST pages over the suite's shared
+			// public schema, so sibling specs in other parallel ginkgo
+			// processes can concurrently seed rows inside the window. A hard
+			// 20-page cap let those rows exhaust the traversal before the
+			// tracked identity row was served (servedIdentityRow==0). Instead,
+			// page until NextCursor is unset OR both tracked rows have been
+			// served: cursor pagination is monotonic over the deterministic
+			// composite sort (cluster, namespace, execution name), so once
+			// the tracked rows are served, later pages contain only rows
+			// sorting after them and cannot legitimately re-serve either one
+			// — the exactly-once counters below remain meaningful. The tracked
+			// seeds sit at the newest in-window timestamps so the 5000-event
+			// retrieval cap (which scans newest-first, IT-DS-2833-060's bulk
+			// seed runs in a parallel process against this same schema)
+			// cannot evict their events from any page's re-query during
+			// this spec's traversal. The
+			// 500-page safety bound is a runaway-cursor guard: it should be
+			// unreachable under correct code, but if sibling seeding ever
+			// starves the tracked rows anyway, failing here is diagnosable
+			// rather than a silent truncation.
 			servedIdentityRow := 0
 			servedTrailingRow := 0
 			nextCursor := ""
-			for page := 0; page < 20; page++ {
+			for page := 0; ; page++ {
+				if page >= 500 {
+					Fail("paged 500 requests without serving both tracked zero-time rows or exhausting the cursor (runaway cursor, or sibling-spec seeding/retrieval-cap eviction starved the tracked rows)")
+				}
 				path := "/api/v1/remediation-history/executions?tier1Window=30m&tier2Window=2h&limit=1"
 				if nextCursor != "" {
 					path += "&cursor=" + nextCursor
@@ -1100,6 +1169,11 @@ var _ = Describe("BR-AUDIT-005: execution-history projection integration tests (
 				}
 
 				if !body.NextCursor.IsSet() {
+					break
+				}
+				if servedIdentityRow > 0 && servedTrailingRow > 0 {
+					// Both tracked rows served exactly where the deterministic
+					// sort places them; remaining pages are sibling-spec rows.
 					break
 				}
 				nextCursor = body.NextCursor.Value
