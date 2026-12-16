@@ -45,6 +45,7 @@ type Proxy struct {
 	holdVerb string
 	holdCap  chan struct{}
 	holdRel  chan struct{}
+	closedCh chan struct{}
 	conns    map[net.Conn]struct{}
 	closed   bool
 	wg       sync.WaitGroup
@@ -56,7 +57,7 @@ func New(ctx context.Context, backend string) (*Proxy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen for redis fault proxy: %w", err)
 	}
-	p := &Proxy{listener: listener, backend: backend, calls: make(map[string]int), conns: make(map[net.Conn]struct{})}
+	p := &Proxy{listener: listener, backend: backend, calls: make(map[string]int), conns: make(map[net.Conn]struct{}), closedCh: make(chan struct{})}
 	p.wg.Add(1)
 	go p.accept(ctx)
 	return p, nil
@@ -76,9 +77,16 @@ func (p *Proxy) Arm(verb string) {
 // closed once the reply is in hand, so a test can synchronize work in the
 // window between server-side execution and client-side visibility (#2858:
 // a real registration transition between a fenced read and its guard).
+// While the hold is active the paused connection is head-of-line blocked;
+// pooled clients continue on other connections. Call release exactly once —
+// it is idempotent, and Close unblocks a still-held reply.
 func (p *Proxy) HoldReply(verb string) (release func(), captured <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.holdCap != nil {
+		// Defensive: a previous arm never captured; unblock its waiter.
+		close(p.holdCap)
+	}
 	capturedCh := make(chan struct{})
 	p.holdVerb = verb
 	p.holdCap = capturedCh
@@ -102,6 +110,7 @@ func (p *Proxy) Calls(verb string) int {
 func (p *Proxy) Close() {
 	p.mu.Lock()
 	p.closed = true
+	close(p.closedCh)
 	_ = p.listener.Close()
 	for conn := range p.conns {
 		_ = conn.Close()
@@ -187,6 +196,8 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 			select {
 			case <-holdRelease:
 			case <-ctx.Done():
+				return
+			case <-p.closedCh:
 				return
 			}
 		}

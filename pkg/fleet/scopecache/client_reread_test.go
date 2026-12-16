@@ -426,16 +426,18 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 	})
 
 	It("UT-FMC-2858-012 [BR-SCOPE-001, AC-4, SI-10]: a caller deadline tighter than the budget fails closed without the internal-expiry mapping", func() {
-		// Boundary clamp: the per-check deadline is clamped to the caller's
-		// 150ms deadline, so the first read's stall expires the CALLER's
-		// context. internalBudgetExpired must not fire (parent expired), and
-		// the attempt's own cache_error identity is preserved — pinning the
-		// reason-identity split against the internal-budget path (010).
+		// Discriminating probe for the reason-identity split: attempt 1
+		// proof-changes (guard rotation) and attempt 2's read stalls past
+		// the CALLER's 150ms deadline, which the per-check deadline was
+		// clamped to. The expiry is caller-side by construction
+		// (budgetBound=false), so internalBudgetExpired must not fire and
+		// the attempt's own cache_error identity is preserved — without the
+		// budgetBound guard this would map to 010's registration_changed.
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 		defer cancel()
 		fixture := newFencedReReadFixture(
-			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 1},
-			&rotatingRegistrationGuard{},
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
+			&rotatingRegistrationGuard{failFirst: 1},
 		)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
@@ -444,9 +446,9 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 
 		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue())
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
-		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity")
+		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity, not the internal-budget mapping")
 		Expect(result.Retryable).To(BeTrue())
-		Expect(fixture.store.resourceReads).To(Equal(1))
-		Expect(fixture.guard.calls).To(Equal(0))
+		Expect(fixture.guard.calls).To(Equal(1))
+		Expect(fixture.store.resourceReads).To(Equal(2), "the stalled second read was abandoned at the caller's deadline")
 	})
 })

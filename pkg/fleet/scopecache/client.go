@@ -198,8 +198,12 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 	// caller cancellation of a proof-changed check surfaces ctx.Err() with
 	// the last typed result.
 	deadline := time.Now().Add(fencedReadRetryBudget)
+	budgetBound := true
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		// The caller's own deadline is the binding one: its expiry is
+		// caller-side cancellation, never the internal budget.
 		deadline = ctxDeadline
+		budgetBound = false
 	}
 	attemptCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -222,7 +226,7 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 			break
 		}
 		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)
-		if internalBudgetExpired(nextErr, ctx) {
+		if internalBudgetExpired(nextErr, budgetBound) {
 			// The in-flight read blew the internal deadline; the previous
 			// retryable outcome is the honest fail-closed result for
 			// persistent instability, not a cache_error.
@@ -240,9 +244,12 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 
 // internalBudgetExpired reports that the per-check retry deadline fired
 // while an attempt was in flight: the attempt's error carries the deadline
-// cancellation, but the caller's own context is still live (#2858).
-func internalBudgetExpired(err error, parent context.Context) bool {
-	return parent.Err() == nil && errors.Is(err, context.DeadlineExceeded)
+// cancellation and the binding deadline was the internal budget, not the
+// caller's own context (#2858). budgetBound is false when the caller's
+// deadline was clamped to be the binding one, so its expiry is classified
+// caller-side regardless of which timer fires first.
+func internalBudgetExpired(err error, budgetBound bool) bool {
+	return budgetBound && errors.Is(err, context.DeadlineExceeded)
 }
 
 // fencedProofChanged classifies the transient proof-change signals a bounded
