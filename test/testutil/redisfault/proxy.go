@@ -109,8 +109,10 @@ func (p *Proxy) Calls(verb string) int {
 
 func (p *Proxy) Close() {
 	p.mu.Lock()
-	p.closed = true
-	close(p.closedCh)
+	if !p.closed {
+		p.closed = true
+		close(p.closedCh)
+	}
 	_ = p.listener.Close()
 	for conn := range p.conns {
 		_ = conn.Close()

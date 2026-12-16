@@ -207,9 +207,11 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 // retryable outcome stands (a budget expiration is instability, not a
 // cache defect). Attempt-cap or deadline exhaustion returns the last
 // retained attempt's typed result and error, so persistent instability
-// still fails closed with the retryable registration_changed result;
-// caller cancellation of a proof-changed check surfaces ctx.Err() with the
-// last typed result.
+// still fails closed with the retryable registration_changed result.
+// Caller cancellation surfaces ctx.Err() with the last typed result when
+// the last retained outcome is still proof-changed; cancellation landing
+// mid-read instead surfaces the attempt's own typed identity (the
+// cancellation is visible through the returned error).
 func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.ResourceIdentity, group, version string, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
 	deadline := time.Now().Add(fencedReadRetryBudget)
 	budgetBound := true
