@@ -35,6 +35,18 @@ import (
 
 const (
 	ScopeCheckPath = "/api/v1/scope/check"
+	// scopeCheckResponseHeadroom and scopeCheckRequestBudget (#2858): the
+	// upstream HTTP client wraps a scope check in scopeCheckRetryCeiling
+	// (2s), but that bound is CLIENT-side; the server-side request context
+	// carries no deadline, so a late proof change could admit a fresh
+	// recovery window the caller can no longer wait for. The handler bounds
+	// the whole check with a trusted request deadline derived from the
+	// ceiling minus response-writing headroom: the fenced read's re-read
+	// cycle then clamps to the time the caller actually has left
+	// (scopecache.rereadFencedStatus), and the typed unavailable response
+	// reaches the caller before its timer.
+	scopeCheckResponseHeadroom = 200 * time.Millisecond
+	scopeCheckRequestBudget    = scopeCheckRetryCeiling - scopeCheckResponseHeadroom
 	// ClustersPath lists known clusters, for real scope-check/cluster-list
 	// data queries. DD-PLATFORM-010 (Issue #2169) moved HTTPClient.Ping's
 	// target off this path -- see ReadyzPath -- because #1993/DD-AUTH-014
@@ -162,7 +174,12 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := h.checker.Check(r.Context(), resource)
+	// #2858: bound the whole check with the trusted request deadline so the
+	// recovery budget is admitted and bounded by the time the caller has
+	// left, not a fresh 1s window.
+	ctx, cancel := context.WithTimeout(r.Context(), scopeCheckRequestBudget)
+	defer cancel()
+	result, err := h.checker.Check(ctx, resource)
 	if err == nil {
 		err = result.Validate()
 	}

@@ -37,13 +37,17 @@ import (
 
 // mockScopeChecker implements scope.ScopeChecker for testing.
 type mockScopeChecker struct {
-	managed map[string]bool
-	err     error
+	managed   map[string]bool
+	err       error
+	checkCtx  context.Context
+	checkCall int
 }
 
 var _ scope.ScopeChecker = (*mockScopeChecker)(nil)
 
-func (m *mockScopeChecker) Check(_ context.Context, r scope.ResourceIdentity) (scope.ScopeResult, error) {
+func (m *mockScopeChecker) Check(ctx context.Context, r scope.ResourceIdentity) (scope.ScopeResult, error) {
+	m.checkCtx = ctx
+	m.checkCall++
 	if m.err != nil {
 		return scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}, m.err
 	}
@@ -146,6 +150,26 @@ var _ = Describe("FMC HTTP Handler (BR-INTEGRATION-065, ADR-068)", func() {
 
 			Expect(w.Code).To(Equal(http.StatusOK))
 			Expect(decodeScopeCheck(w).State).To(Equal(scope.ScopeVerifiedManaged))
+		})
+
+		It("UT-FMC-2858-016 [BR-SCOPE-001, AC-4]: the scope check runs under a trusted request deadline with response headroom", func() {
+			// #2858: the upstream 2s ceiling is CLIENT-side; without a
+			// server-side deadline, a late proof change could admit a fresh
+			// recovery window the caller can no longer wait for. The handler
+			// derives the request budget from the ceiling minus headroom, so
+			// the fenced read's re-read cycle clamps to the time the caller
+			// actually has left and the typed response is writable first.
+			checker.managed["prod-east/apps/v1/Deployment/default/nginx"] = true
+
+			before := time.Now()
+			w := doGet(mux, "/api/v1/scope/check?cluster=prod-east&group=apps&version=v1&kind=Deployment&namespace=default&name=nginx")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			deadline, ok := checker.checkCtx.Deadline()
+			Expect(ok).To(BeTrue(), "the checker must receive a request context with a deadline")
+			Expect(deadline).To(BeTemporally("<=", before.Add(fmc.ScopeCheckRetryCeilingForTest)), "bounded by the upstream client ceiling")
+			Expect(deadline).To(BeTemporally(">=", before.Add(fmc.ScopeCheckRetryCeilingForTest-300*time.Millisecond)), "with response headroom, not degenerate")
+			Expect(deadline).To(BeTemporally("<=", time.Now().Add(fmc.ScopeCheckRetryCeilingForTest)), "measured from request receipt")
 		})
 
 		It("UT-FMC-API-002 [AC-4, SC-7]: scope check returns managed=false for out-of-scope resource", func() {

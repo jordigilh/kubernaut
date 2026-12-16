@@ -46,6 +46,10 @@ import (
 const (
 	scopeCheckMaxAttempts  = 3
 	scopeCheckRetryCeiling = 2 * time.Second
+
+	// ScopeCheckRetryCeilingForTest exposes the client ceiling to tests
+	// (#2858: the handler's server-side request budget is derived from it).
+	ScopeCheckRetryCeilingForTest = scopeCheckRetryCeiling
 )
 
 // scopeCheckBackoff configures the delay between retry attempts. With
