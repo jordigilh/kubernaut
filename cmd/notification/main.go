@@ -20,6 +20,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -127,8 +128,10 @@ func stateToString(state circuitbreaker.State) string {
 // config (ADR-030), discovers the controller namespace for CRD watch
 // restriction (ADR-057), and reconfigures the logger at the config-driven
 // log level (Issue #878). Exits the process on any failure, matching main()'s
-// original fail-fast behavior.
-func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger) (*notificationconfig.Config, string, logr.Logger, zaplog.AtomicLevel) {
+// original fail-fast behavior. logOutput receives the service-line logger's
+// lines; run() passes nil (stderr), tests pass a buffer to assert what the
+// production logger writes (Issue #2820).
+func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logOutput io.Writer) (*notificationconfig.Config, string, logr.Logger, zaplog.AtomicLevel) {
 	bootstrapLogger.Info("Starting Notification Controller",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
@@ -162,12 +165,12 @@ func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger) (*no
 	// Issue #878: Apply config-driven log level
 	atomicLevel := cfg.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "notification",
+		ServiceName: kubelog.ServiceNotification,
+		Output:      logOutput,
 	}, atomicLevel)
 	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
 
 	logger.Info("Configuration loaded successfully (ADR-030)",
-		"service", "notification",
 		"log_level", cfg.Logging.Level,
 		"metrics_addr", cfg.Controller.MetricsAddr,
 		"health_probe_addr", cfg.Controller.HealthProbeAddr,
@@ -213,7 +216,7 @@ func parseFlagsAndBootstrapLogger() (string, logr.Logger) {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	bootstrapLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "notification",
+		ServiceName: kubelog.ServiceNotification,
 	}, bootstrapLevel)
 	return configPath, bootstrapLogger
 }
@@ -325,7 +328,7 @@ func run() int {
 	configPath, bootstrapLogger := parseFlagsAndBootstrapLogger()
 	defer kubelog.Sync(bootstrapLogger)
 
-	cfg, controllerNS, logger, atomicLevel := loadNotificationConfig(configPath, bootstrapLogger)
+	cfg, controllerNS, logger, atomicLevel := loadNotificationConfig(configPath, bootstrapLogger, nil)
 
 	if !bootstrapAmbientCATrustStep(logger, cfg) {
 		return 1

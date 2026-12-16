@@ -25,13 +25,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
 	fmcconfig "github.com/jordigilh/kubernaut/pkg/fleet/fmc/config"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 // Issue #2694 (BR-SECURITY-016, FedRAMP AU-2): FleetMetadataCache's
@@ -39,8 +38,8 @@ import (
 // records onto the dedicated unsampled, non-level-gated logger derived from
 // the host logger.
 //
-// The host logger is a real zap core at INFO level writing to an in-memory
-// buffer. The level matters for discrimination: if the wiring were missing,
+// The host logger is a production pkg/log logger at INFO level writing to an
+// in-memory buffer. The level matters for discrimination: if the wiring were missing,
 // emitSecurityEvent's fallback would write the Info security_event record
 // into this host buffer and the spec would fail. With the wiring in place
 // the record goes to the dedicated logger instead. The dedicated logger's
@@ -59,8 +58,13 @@ var _ = Describe("FMC auth security_event dedicated logger wiring [Issue #2694]"
 		cfg.Server.TLS.CertDir = certDir
 
 		hostBuf := &syncBufferFMC{}
-		hostLogger := zapr.NewLogger(zap.New(zapcore.NewCore(
-			zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), hostBuf, zapcore.InfoLevel)))
+		// Issue #2820: the host is a production pkg/log logger (shared encoder
+		// config) writing to the buffer, so a misrouted record would show up
+		// under the schema's "message" key.
+		hostLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
+			ServiceName: kubelog.ServiceFleetMetadataCache,
+			Output:      hostBuf,
+		}, zap.NewAtomicLevelAt(zap.InfoLevel))
 
 		servers := buildFMCServers(cfg, testFMCDeps(fakeAuthorizedK8sClient(), unreachableValkeyAddr), hostLogger)
 
@@ -104,7 +108,7 @@ var _ = Describe("FMC auth security_event dedicated logger wiring [Issue #2694]"
 			}
 			var entry map[string]any
 			Expect(json.Unmarshal([]byte(line), &entry)).To(Succeed())
-			if entry["msg"] == "security_event" {
+			if entry["message"] == "security_event" {
 				securityEvents++
 			}
 		}

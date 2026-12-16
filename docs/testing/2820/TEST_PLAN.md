@@ -5,12 +5,12 @@
 
 **Test Plan Identifier**: TP-2820-v1.0
 **Feature**: Every Kubernaut service writes one flat JSONL schema (`timestamp`, `level`, `service`, `message`, `schema_version`, plus `correlation_id` = RemediationRequest name on RR-scoped lines), must-gather collects it as per-service `.jsonl`, and one DuckDB query over a fullpipeline run returns an RR's lines from every journey service in time order
-**Version**: 1.0
+**Version**: 1.1
 **Created**: 2026-12-14
 **Author**: VfourTwenty
-**Status**: Draft (AGENTS.md Step 4 gate: owner approval before PR 1)
-**Branch**: `docs/2820-pr0-test-plan`
-**Code baseline**: `main` @ `4a591857b` (every `file:line` in this plan was checked against it)
+**Status**: Approved (owner review on PR 0, 2026-12-14); updated by each PR of the series, PR 1 in v1.1
+**Branch**: `docs/2820-pr0-test-plan` (v1.0), `feat/2820-pr1-log-schema` (v1.1)
+**Code baseline**: `main` @ `4a591857b` (every `file:line` in this plan was checked against it, unless a PR section names its own base)
 
 ---
 
@@ -26,7 +26,7 @@
 2. **Correlation**: every line that runs on behalf of an RR (scenario matrix §4.4) carries `correlation_id` = that RR's `metadata.name`, under that single key, exactly once.
 3. **No duplicate keys**: no emitted line has a repeated JSON key (DuckDB 2.0.1 `read_json` rejects the whole file on one, §3).
 4. **Collection**: must-gather produces sanitized per-service `.jsonl` files, a sanitizer failure can't ship an unsanitized `.jsonl` or `.nonjson.log`, and `security_event` lines survive collection (contributor decision, §4.3).
-5. **Join**: on one fullpipeline run, filtering on `service` + non-null `correlation_id` = RR name returns lines from all 9 journey services (GW, SP, RO, AA, WFE, NT, EM, KA, DS) in timestamp order, and every RR-scoped §4.4 line, selected without the RR name, carries `correlation_id` = RR name (DD Validation §2).
+5. **Join**: on one fullpipeline run, filtering on `service` + non-null `correlation_id` = RR name returns lines from all 9 journey services (GW, SP, RO, AA, WE, NT, EM, KA, DS) in timestamp order, and every RR-scoped §4.4 line, selected without the RR name, carries `correlation_id` = RR name (DD Validation §2).
 
 ### 1.3 Success Metrics
 
@@ -45,14 +45,14 @@
 
 ### 2.1 Authority (governing documents)
 
-- [DD-METRICS-002](../../architecture/decisions/DD-METRICS-002-jsonl-sql-log-search.md) v1.7 — JSONL Log SQL Searchability
+- [DD-METRICS-002](../../architecture/decisions/DD-METRICS-002-jsonl-sql-log-search.md) v1.8 (v1.7 design, v1.8 adds the status after PR 1) — JSONL Log SQL Searchability
 - Issue [#2820](https://github.com/jordigilh/kubernaut/issues/2820), owner scope comment (issuecomment-7597206289) and owner decisions Q1–Q4 + PR 0 amendments (issuecomment-7675549887)
 - Issue [#2835](https://github.com/jordigilh/kubernaut/issues/2835) — PR 2 acceptance checklist (binding for PR 2a/2b)
 - BR-LOG-001, BR-LOG-002, BR-LOG-003, BR-LOG-004, BR-LOG-005, BR-LOG-006, BR-LOG-007, BR-LOG-009, BR-LOG-011 ([09_SHARED_UTILITIES_COMMON.md](../../requirements/09_SHARED_UTILITIES_COMMON.md))
 - BR-OPS-008, BR-AUDIT-005 ([01_MAIN_APPLICATIONS.md](../../requirements/01_MAIN_APPLICATIONS.md), BR-AUDIT-005 v2.0 in [11_SECURITY_ACCESS_CONTROL.md](../../requirements/11_SECURITY_ACCESS_CONTROL.md))
 - [BR-SECURITY-016](../../requirements/BR-SECURITY-016-kubernetes-rbac-enforcement.md) (security_event records), [BR-PLATFORM-001](../../requirements/BR-PLATFORM-001-must-gather-diagnostic-collection.md) (.3 pod logs, .9 sanitization)
 - [DD-AUDIT-CORRELATION-002](../../architecture/decisions/DD-AUDIT-CORRELATION-002-universal-correlation-id-standard.md) — `RemediationRequest.Name` as the correlation key
-- [LOG_CORRELATION_ID_STANDARD](../../architecture/LOG_CORRELATION_ID_STANDARD.md) v1.0 and [LOGGING_STANDARD](../../architecture/LOGGING_STANDARD.md) v2.0 — amended in PR 1 and PR 3a (not in PR 0, see §4.2)
+- [LOG_CORRELATION_ID_STANDARD](../../architecture/LOG_CORRELATION_ID_STANDARD.md) and [LOGGING_STANDARD](../../architecture/LOGGING_STANDARD.md) — amended in PR 1 (v1.1 and v2.1, key amendments) and PR 3a (value semantics), not in PR 0 (§4.2)
 
 ### 2.2 Cross-References
 
@@ -109,7 +109,7 @@ Owner decisions come from issuecomment-7675549887. Contributor decisions are thi
 |--------|----------|-----------|
 | Owner (Q1) | Q1: `correlation_id` required on lines running on behalf of an RR, incl. converting stored-logger reconcile-path helpers; background lines (watchers, cache sync, audit flush, readiness) stay NULL; codified in DD v1.7 incl. the conformance pre-query wording | Owner decision. Background work has no RR. §4.4 is the per-service definition |
 | Owner (Q2) | Q2: security_event logs the request id as `request_id`; audit-channel wire format untouched | Owner decision |
-| Contributor (implementation of Q2) | Q2 implementation: rename the Go field and tag too (`SecurityEventRecord.RequestID`, `json:"request_id"`), not only `logFields()` (`pkg/shared/auth/middleware.go:484`), lands in PR 1 | `ParseSecurityEventRecord` (`:542-551`) decodes via the struct tag at `:461`, a `logFields()`-only rename returns an empty field. `SecurityEventRecord` has no non-test user outside `middleware.go` (callers: `pkg/gateway/auth_security_event_wiring_test.go`, `pkg/shared/auth/middleware_security_event_test.go`, `pkg/shared/auth/middleware_security_event_delivery_test.go`), so only the log projection changes. Lands with the envelope change in PR 1, assertions in §15 |
+| Contributor (implementation of Q2) | Q2 implementation: rename the Go field and tag too (`SecurityEventRecord.RequestID`, `json:"request_id"`), not only `logFields()` (`pkg/shared/auth/middleware.go:477`), lands in PR 1 | `ParseSecurityEventRecord` (`:542-551`) decodes via the struct tag at `:461`, a `logFields()`-only rename returns an empty field. `SecurityEventRecord` has no non-test user outside `middleware.go` (callers: `pkg/gateway/auth_security_event_wiring_test.go`, `pkg/shared/auth/middleware_security_event_test.go`, `pkg/shared/auth/middleware_security_event_delivery_test.go`), so only the log projection changes. Lands with the envelope change in PR 1, assertions in §15 |
 | Owner (Q3) | Q3: per-hop propagation ITs + cross-service join in the fullpipeline E2E; an attached DuckDB run on one E2E's collected logs, no CI gate; acceptance query filters on `service` + non-null `correlation_id` | Owner decision. No IT suite runs all 9 services |
 | Owner (Q4) | Q4: must-gather is a forensic collection outside DD Validation §4; retention floor documented for retention-based recipes only; no retention recipe here | Owner decision. The DD's Collection paragraph, the BR-LOG-007 and AU-2 Compliance rows and Validation §4 (v1.6 lines `:202`, `:247`, `:249`, `:259`) are aligned in v1.7, together with the Negative Consequences item 4 and the retention row of Risks |
 | Contributor | DataStorage write-path echo lines log `event_category` / `event_categories`, and the join counts DataStorage only from write-path lines with a non-`apifrontend` category | apifrontend audit ids are client-settable, so a DataStorage echo line can carry a client-chosen value equal to an RR name (§4.4). The category keeps the join exact without dropping the echo. The owner asked for one line per distinct `correlation_id`, that stays, the categories are an extra field on it |
@@ -118,12 +118,12 @@ Owner decisions come from issuecomment-7675549887. Contributor decisions are thi
 | Contributor | FMC host logger converted in PR 2b (`cmd/fleetmetadatacache/main.go:733` → pkg/log) | Matches #2835. FMC joins the queryable set, its lines stop diverging (epoch-float `ts`) |
 | Contributor | apifrontend keys flip in PR 2b, not PR 1 | AF's production loggers are `newZapLogger` (`cmd/apifrontend/main.go:1230`) and two bootstrap `zap.NewProduction()` loggers (`:398`, `:405`), none built through pkg/log. `pkg/apifrontend/logging.NewLogger` (`logging.go:22-26`) has no production caller, only `logging_test.go`. #2835 criterion 4 reads AF's flip as PR 1's change of `logging.go:23-26`, that file isn't on AF's production path, so AF flips when PR 2b converts the three real sites and removes the dead constructor |
 | Contributor | Canonical `service` = `cmd/` directory name (`aianalysis`, `apifrontend`, `authwebhook`, `datastorage`, `effectivenessmonitor`, `fleetmetadatacache`, `gateway`, `kubernautagent`, `notification`, `remediationorchestrator`, `signalprocessing`, `workflowexecution`) | Today one binary logs several names: KA `kubernaut-agent` (`cmd/kubernautagent/main.go:464`) vs `kubernautagent` (`routes.go:115`), DS `datastorage` vs `"service","data-storage"` (`cmd/datastorage/main.go:112`), audit stores `remediation-orchestrator`/`notification-controller`/`effectiveness-monitor` (`cmd/*/main.go` `NewBufferedStore` calls). The collector reads the `service` field, not pod labels |
-| Contributor | One custom fixed-width UTC RFC 3339 nanosecond time encoder (`2026-12-10T09:00:00.120000000Z`) for every mechanism | controller-runtime's default is `RFC3339TimeEncoder` (seconds; `sigs.k8s.io/controller-runtime@v0.24.1` zap options default, `zap.go` line 212), pkg/log uses `ISO8601TimeEncoder` (ms, local offset, `pkg/log/logger.go:295`), FMC/audit stores write epoch floats. zap's `RFC3339NanoTimeEncoder` neither converts to UTC nor keeps a fixed width, so lexical order would not equal time order. DuckDB `TIMESTAMPTZ` keeps µs |
+| Contributor | One custom fixed-width UTC RFC 3339 nanosecond time encoder (`2026-12-10T09:00:00.120000000Z`) for every mechanism | controller-runtime's default is `RFC3339TimeEncoder` (seconds; `sigs.k8s.io/controller-runtime@v0.24.1` zap options default, `zap.go` line 212), pkg/log uses `ISO8601TimeEncoder` (ms, local offset, `pkg/log/logger.go:295`), FMC/audit stores write epoch floats. zap's `RFC3339NanoTimeEncoder` neither converts to UTC nor keeps a fixed width, so lexical order would not equal time order. DuckDB `TIMESTAMPTZ` keeps µs. zap applies the same encoder to `time.Time` field values (one `EncodeTime` per encoder config), so time fields also become UTC with 9 digits (PR 1, checked in UT-LOG-2820-002) |
 | Contributor | `request_id` = the logging service's per-HTTP-request id: UUID in gateway (`pkg/gateway/middleware/request_id.go:73`), client `X-Request-ID` or UUID in AF (`pkg/apifrontend/requestid/requestid.go:30-34`), chi `RequestID` in DS/KA/FMC (`pkg/datastorage/server/server_routes.go:99`, `cmd/kubernautagent/routes.go:157`, `cmd/fleetmetadatacache/main.go:535`) | Nothing mints `req-YYYY-MM-DD-xxxxxx` ids in code. DS (`pkg/datastorage/server/handlers.go:103`) and AF (`pkg/apifrontend/auth/middleware.go:64`) already log `request_id` |
 | Owner asked (dedupe), contributor proposed the line | DS logs one info line per distinct `correlation_id` per stored batch at `audit_events_batch_handler.go:286`, deduped | The batch path BufferedStore uses has no RR-named line, the single-event path already has one (`audit_events_handler.go:268`). Owner asked for the dedupe |
 | Contributor | Plain-text stderr lines are split out by the collector, routing via logr is a follow-up | §4.2 |
-| Contributor | Duplicate-key cleanup: each collision is removed with the PR whose logger change exposes it; the existing ones go with PR 1 (incl. KA's `error`, UT-KA-2820-002), PR 2a (crzap mains, reconcile-logger keys) or PR 2b (AF `level`, UT-AF-2820-001). Per-site list: DD-METRICS-002 Implementation Findings, "Duplicate keys" | One strict `read_json` over a file fails on one duplicate |
-| Contributor | authwebhook correlation lands in PR 3a, apifrontend correlation in PR 3b | Both mains are in the owner's 11 correlation sites. AW's RAR handler pairs with RO's RAR reconcile (3a). AF's owner-named targets are controller reconcilers with stored loggers, the same conversion as EM/WFE (3b) |
+| Contributor | Duplicate-key cleanup: each collision is removed with the PR whose logger change exposes it; the existing ones go with PR 1 (incl. KA's `error`, UT-KA-2820-002), PR 2a (crzap mains, reconcile-logger keys) or PR 2b (AF `level`, UT-AF-2820-001). Per-site list: DD-METRICS-002 Implementation Findings, "Duplicate keys". PR 1 renamed instead of dropping where the value carries information: GW/KA "Log level configured"/"logging configured" `level` → `log_level` (the key DS and NT already use), audit store `service` → `audit_service` (its audit source name, e.g. `remediation-orchestrator`; `NewBufferedStore` is shared, so this one line changes for every caller in PR 1, the RO/NT/EM/AF/crzap callers keep `ts`/`msg` on it until 2a/2b), KA's MCP go-sdk records: every reserved key the SDK passes (v1.9.1: `level` on "client log level set", `request_id` = JSON-RPC id) gets an `mcp_` prefix in `WithMCPLogger` (`level` → `mcp_log_level`, UT-KA-2820-001), ownerchain `level` → `depth` (traversal depth) and `service` → `k8s_service` (a Kubernetes Service name); dropped where it repeated the logger's own value: DS `"service","data-storage"`, NT `"service","notification"`, KA's explicit `"error"` | One strict `read_json` over a file fails on one duplicate |
+| Contributor | authwebhook correlation lands in PR 3a, apifrontend correlation in PR 3b | Both mains are in the owner's 11 correlation sites. AW's RAR handler pairs with RO's RAR reconcile (3a). AF's owner-named targets are controller reconcilers with stored loggers, the same conversion as EM/WE (3b) |
 
 ### 4.4 Scenario Matrix: "on behalf of an RR" per service
 
@@ -139,7 +139,7 @@ A line is **RR-scoped** when the work it logs is done for one identified RR. RR-
 | SignalProcessing | reconcile lines after the SP is fetched, incl. `pkg/signalprocessing` reconcile-path helpers converted to the ctx logger | `spec.remediationRequestRef.name` | not-found fetch, informer/cache, hot-reload | — | 3a |
 | RemediationOrchestrator | RR reconcile lines (incl. child-CRD creators), RAR reconcile lines | RR: `req.Name`. RAR: parent RR name (already used as audit correlation, `remediation_approval_request.go:178`; `:174` logs it under the `correlationID` key) | routing caches, lock housekeeping | `pkg/remediationorchestrator/helpers/logging.go:61` (`WithMethodLogging`) derives from `log.FromContext(ctx)`, so it inherits `correlation_id` once RO stores the enriched logger in ctx. It has no production caller today, only `logging_test.go` | 3a |
 | AIAnalysis | reconcile lines after fetch, incl. `reconcileParentCancellation` (`internal/controller/aianalysis/cancellation.go:23-26`) | `spec.remediationRequestRef.name` | not-found fetch | stored `Log` field (`internal/controller/aianalysis/aianalysis_controller.go:87`) is replaced by the ctx logger | 3a |
-| authwebhook | admission lines for RR, RAR, WFE, AgentSession, NR (when it has an RR ref) | RR name or the object's RR reference; RAR handler logs `parentRRName` today (`pkg/authwebhook/remediationapprovalrequest_handler.go:547`, key renamed) | RemediationWorkflow / ActionType admission, startup reconciler, catalog reconciler | — | 3a |
+| authwebhook | admission lines for RR, RAR, WE, AgentSession, NR (when it has an RR ref) | RR name or the object's RR reference; RAR handler logs `parentRRName` today (`pkg/authwebhook/remediationapprovalrequest_handler.go:547`, key renamed) | RemediationWorkflow / ActionType admission, startup reconciler, catalog reconciler | — | 3a |
 | WorkflowExecution | reconcile lines after fetch incl. cancellation and status marking | `spec.remediationRequestRef.name` | not-found fetch, executor informers | — | 3b |
 | Notification | reconcile lines of an NR with `spec.remediationRequestRef` set, incl. delivery calls made from that reconcile | `spec.remediationRequestRef.name` | standalone NRs (no RR ref: NT's own lines stay NULL rather than using the NR UID that the audit fallback in `pkg/notification/audit/manager.go:153-159` uses; the audit store's line for that NR's audit event still echoes the UID, audit-echo exception above), controller-runtime framework lines of the shared loop, routing file watcher | **NT shared reconcile loop**: lines NT writes inside `Reconcile` (`internal/controller/notification/notificationrequest_controller.go:255`, logger from `log.FromContext` at `:263`) after the NR is fetched are RR-scoped; lines controller-runtime writes for the same request are NULL | 3b |
 | EffectivenessMonitor | reconcile lines after fetch, **including the cancellation watchdog** | `spec.correlationID` (the RR name; replaces the explicit `"correlationID"` value at `reconciler.go:215`) | not-found fetch, external client setup | **EM cancellation watchdog after the RR went terminal** (`reconcileParentCancellation`, `internal/controller/effectivenessmonitor/cancellation.go:24-27`): RR-scoped, also when the parent RR is gone (orphan stop), the EA still names its RR | 3b |
@@ -214,7 +214,7 @@ Legend: **O11** = in the owner's 11 correlation sites (issue comment) · **K11**
 | 1 | `cmd/aianalysis/main.go:459` `ctrl.SetLogger(zap.New(...))` | controller-runtime zap | AA controller + setup lines | 2a | 3a | O11, K11 |
 | 2 | `cmd/remediationorchestrator/main.go:287` | controller-runtime zap | RO controller + setup | 2a | 3a | O11, K11 |
 | 3 | `cmd/notification/main.go:167` | controller-runtime zap | NT controller (reconcile) lines | 2a | 3b | O11, K11 |
-| 4 | `cmd/workflowexecution/main.go:231` | controller-runtime zap | WFE controller + setup | 2a | 3b | O11, K11 |
+| 4 | `cmd/workflowexecution/main.go:231` | controller-runtime zap | WE controller + setup | 2a | 3b | O11, K11 |
 | 5 | `cmd/effectivenessmonitor/main.go:97` | controller-runtime zap | EM controller + setup | 2a | 3b | O11, K11 |
 | 6 | `cmd/authwebhook/main.go:464` | controller-runtime zap | AW webhook + setup | 2a | 3a | O11, K11 |
 | 7 | `cmd/signalprocessing/main.go:629` | controller-runtime zap | SP controller + setup | 2a | 3a | O11, K11 |
@@ -254,7 +254,7 @@ Legend: **O11** = in the owner's 11 correlation sites (issue comment) · **K11**
 | Item | Version/Commit | Notes |
 |------|----------------|-------|
 | Code under test | `main` @ `4a591857b` | PR 0 base |
-| controller-runtime | v0.24.1 (`go.mod`) | default JSON encoder, `RFC3339TimeEncoder` |
+| controller-runtime | v0.24.1 (`go.mod` at `4a591857b`), v0.25.3 since #2847 (PR 1's base) | default JSON encoder, `RFC3339TimeEncoder`, the same in both; `SetLogger`/`Fulfill` once-only semantics unchanged |
 | zap / zapr | v1.28.0 / v1.3.0 (`go.mod`) | |
 | DuckDB (analyst side) | 2.0.1 (python) | behaviour in §10 |
 
@@ -264,16 +264,16 @@ Legend: **O11** = in the owner's 11 correlation sites (issue comment) · **K11**
 
 | BR ID | Description | Priority | Tier | Test ID | Status |
 |-------|-------------|----------|------|---------|--------|
-| BR-LOG-001 | JSON structured logging | P0 | Unit | UT-LOG-2820-001, -006, -020, UT-KA-2820-001 | Pending |
-| BR-LOG-001 | JSON structured logging | P0 | Integration | IT-GW/DS/NOT/KA-2820-001, IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002, IT-RO/NOT/EM-2820-003, IT-FMC/AF-2820-001 | Pending |
+| BR-LOG-001 | JSON structured logging | P0 | Unit | UT-LOG-2820-001, -006, -020, UT-KA-2820-001 | PR 1 IDs pass; -020 Pending (2a) |
+| BR-LOG-001 | JSON structured logging | P0 | Integration | IT-GW/DS/NOT/KA-2820-001, IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002, IT-RO/NOT/EM-2820-003, IT-FMC/AF-2820-001 | IT-GW/DS/NOT/KA-2820-001 pass (PR 1); rest Pending |
 | BR-LOG-002 | configurable levels (hot-reload) | P0 | Unit | UT-LOG-2820-020 (+ existing UT-CFG-875-007) | Pending |
 | BR-LOG-002 | configurable levels (hot-reload) | P0 | Integration | PR 2a IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002 (hot-reload through the extracted reload callback) | Pending |
 | BR-LOG-003 | contextual logging with correlation IDs | P0 | Unit | UT-LOG-2820-060/061, UT-RO/SP/AA/AW/WE/NOT/EM/AF/GW/KA/DS-2820-010 | Pending |
 | BR-LOG-003 | contextual logging with correlation IDs | P0 | Integration | IT-RO/SP/AA/AW/WE/NOT/EM/AF/GW/KA/DS-2820-010 | Pending |
-| BR-LOG-004 | consistent field schema | P0 | Unit | UT-LOG-2820-001..008, -021, UT-KA-2820-002, UT-AF-2820-001 | Pending |
+| BR-LOG-004 | consistent field schema | P0 | Unit | UT-LOG-2820-001..008, -021, UT-KA-2820-002, UT-AF-2820-001 | UT-LOG-2820-001..008, UT-KA-2820-002 pass (PR 1); rest Pending |
 | BR-LOG-004 | consistent field schema | P0 | E2E | E2E-FP-2820-002 | Pending |
-| BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Unit | UT-LOG-2820-005 | Pending |
-| BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Integration | IT-KA-2694-001, IT-FMC-2694-001, IT-DS-2694-001 (updated in PR 1): production wiring routes security events off the sampled host logger onto the unsampled one. IT-AUTH-2694-050 is not counted, it captures through a logr sink that bypasses zap sampling | Pending |
+| BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Unit | UT-LOG-2820-005 | Pass (PR 1) |
+| BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Integration | IT-KA-2694-001, IT-FMC-2694-001, IT-DS-2694-001 (updated in PR 1): production wiring routes security events off the sampled host logger onto the unsampled one. IT-AUTH-2694-050 is not counted, it captures through a logr sink that bypasses zap sampling | Pass (updated in PR 1) |
 | BR-LOG-006 / BR-LOG-009 | file destination, centralized collection | P1 | Unit | UT-MG-2820-012, -015 | Pending |
 | BR-LOG-006 / BR-LOG-009 | file destination, centralized collection | P1 | E2E | E2E-FP-2820-001 | Pending |
 | BR-LOG-011 / BR-PLATFORM-001.9 | sanitization | P0 | Unit | UT-MG-2820-001, -010, -011, -016 | Pending |
@@ -282,8 +282,8 @@ Legend: **O11** = in the owner's 11 correlation sites (issue comment) · **K11**
 | BR-OPS-008 | structured logging with correlation IDs | P0 | E2E | E2E-FP-2820-001, E2E-FP-2820-003 (attached) | Pending |
 | BR-AUDIT-005 (CC7.2) | reconstruction | P0 | Integration | audit-channel reconstruction ITs (§8.5), PR 3 per-hop ITs | Pending |
 | BR-AUDIT-005 (CC7.2) | reconstruction (log channel) | P0 | E2E | E2E-FP-2820-001 | Pending |
-| BR-SECURITY-016 (AU-2) | security_event records | P0 | Unit | UT-AUTH-2820-001, UT-LOG-2820-005, UT-MG-2820-013 | Pending |
-| BR-SECURITY-016 (AU-2) | security_event records | P0 | Integration | IT-AUTH-2664-055, IT-KA-2694-001, IT-FMC-2694-001, IT-DS-2694-001 | Pending |
+| BR-SECURITY-016 (AU-2) | security_event records | P0 | Unit | UT-AUTH-2820-001, UT-LOG-2820-005, UT-MG-2820-013 | UT-AUTH-2820-001, UT-LOG-2820-005 pass (PR 1); UT-MG-2820-013 Pending (4) |
+| BR-SECURITY-016 (AU-2) | security_event records | P0 | Integration | IT-AUTH-2664-055, IT-KA-2694-001, IT-FMC-2694-001, IT-DS-2694-001 | Pass (updated in PR 1) |
 
 BR-LOG-007 has no row: retention applies to retention-based recipes only (Q4), none ships here.
 
@@ -293,30 +293,43 @@ BR-LOG-007 has no row: retention applies to retention-based recipes only (Q4), n
 
 ### Test ID Naming Convention
 
-`{TIER}-{SERVICE}-2820-{NNN}` (AGENTS.md `UT-XX-NNN-NNN`). Schema-family UTs use `LOG` (DD Validation §1, matching the existing `UT-LOG-2694-*`). Service abbreviations follow existing IDs: GW, SP, RO, AA, WE, NOT, EM, KA, DS, AF, FMC, AW, AUTH (shared auth middleware), MG (must-gather bats), FP (fullpipeline). Number blocks apply to `UT-LOG-2820-*` only: 001–019 PR 1, 020–039 PR 2a, 040–059 PR 2b (none planned), 060–099 PR 3. Per-service IDs (`UT-/IT-{GW,SP,RO,AA,WE,NOT,EM,KA,DS,AF,FMC,AW}-2820-*`): 001–009 schema work in PR order (PR 1, then 2a, then 2b, e.g. IT-NOT-2820-001 PR 1, -002 PR 2a, -003 PR 2b), 010+ PR 3 correlation. `UT-AUTH`, `UT-MG` and `E2E-FP` number from 001 (UT-MG: 001 PR 2b, 010+ PR 4). All rows are critical (P0) unless marked P1.
+`{TIER}-{SERVICE}-2820-{NNN}` (AGENTS.md `UT-XX-NNN-NNN`). Schema-family UTs use `LOG` (DD Validation §1, matching the existing `UT-LOG-2694-*`). Service abbreviations follow existing IDs: GW, SP, RO, AA, WE, NOT, EM, KA, DS, AF, FMC, AW, AUTH (shared auth middleware), MG (must-gather bats), FP (fullpipeline). WorkflowExecution is WE in IDs and prose alike (the repo's existing test IDs use `WE`). Number blocks apply to `UT-LOG-2820-*` only: 001–019 PR 1, 020–039 PR 2a, 040–059 PR 2b (none planned), 060–099 PR 3. Per-service IDs (`UT-/IT-{GW,SP,RO,AA,WE,NOT,EM,KA,DS,AF,FMC,AW}-2820-*`): 001–009 schema work in PR order (PR 1, then 2a, then 2b, e.g. IT-NOT-2820-001 PR 1, -002 PR 2a, -003 PR 2b), 010+ PR 3 correlation. `UT-AUTH`, `UT-MG` and `E2E-FP` number from 001 (UT-MG: 001 PR 2b, 010+ PR 4). All rows are critical (P0) unless marked P1.
 
 ### 8.1 PR 1 — schema core in pkg/log (GW, DS, NT service lines, KA, security_event envelope)
 
-| ID | Tier | PR | Proves (real behaviour) | Emitted first | BR |
-|----|------|----|-------------------------|---------------|----|
-| UT-LOG-2820-001 | UT | 1 | pkg/log JSON lines carry `timestamp`, lowercase `level`, `service`, `message`, `schema_version` = `"1"`, no `ts`/`msg` | the written info line | BR-LOG-001, BR-LOG-004 |
-| UT-LOG-2820-002 | UT | 1 | time encoder: fixed-width UTC RFC 3339, 9 fractional digits, byte order = time order | — | BR-LOG-004 |
-| UT-LOG-2820-003 | UT | 1 | `service` is the constant, unchanged by `WithName` chains | — | BR-LOG-004 |
-| UT-LOG-2820-004 | UT | 1 | shared duplicate-key detector, and no duplicate on the shared-package cleanup lines (`pkg/audit/store.go:173`, ownerchain) | "Audit store initialized", the ownerchain lines | BR-LOG-004 |
-| UT-LOG-2820-005 | UT | 1 | security_event envelope has the new keys, stays unsampled and fixed at Info (extends UT-LOG-2694-002/003) | — | BR-SECURITY-016, BR-LOG-005 |
-| UT-LOG-2820-006 | UT | 1 | KA `format: console` still builds console output, `format: json` the schema | — | BR-LOG-001 |
-| UT-LOG-2820-007 | UT | 1 | canonical service constants = the 12 `cmd/` directory names | — | BR-LOG-004 |
-| UT-LOG-2820-008 | UT | 1 | five fields + no duplicate for loggers built with the GW/DS/NT/KA constants | a line from each of the four loggers | BR-LOG-004 |
-| UT-AUTH-2820-001 | UT | 1 | security_event carries `request_id` (header, chi fallback) and no `correlation_id`; `ParseSecurityEventRecord` reads `RequestID` | the security_event line | BR-SECURITY-016 |
-| UT-KA-2820-001 | UT | 1 | the MCP SDK `*slog.Logger` from `WithMCPLogger` writes the schema with `service` = `kubernautagent` | a record logged through it | BR-LOG-001, BR-LOG-004 |
-| UT-KA-2820-002 | UT | 1 | KA's existing `error` duplicate (`investigate_discovery.go:788-789`) is gone | "signal context resolution failed" | BR-LOG-004 |
-| IT-GW-2820-001 | IT | 1 | `loadGatewayConfig` (`cmd/gateway/main.go:58`) lines and controller-runtime lines have the schema, `service` = `gateway`, no `"msg":`/`"ts":` | the `:86` level line | BR-LOG-001, BR-LOG-004 |
-| IT-DS-2820-001 | IT | 1 | same for `loadRunConfig` (`cmd/datastorage/main.go:84`), `service` = `datastorage` | the `:112` line | BR-LOG-001, BR-LOG-004 |
-| IT-NOT-2820-001 | IT | 1 | same for NT service lines (`cmd/notification/main.go:131`), `service` = `notification` | the `:170` line | BR-LOG-001, BR-LOG-004 |
-| IT-KA-2820-001 | IT | 1 | same for `loadStartupConfig` (`cmd/kubernautagent/main.go:450`), `service` = `kubernautagent` (today `kubernaut-agent`) | the `:469` line | BR-LOG-001, BR-LOG-004 |
-| IT-AUTH-2664-055 (updated) | IT | 1 | gateway security_event `request_id` = the `X-Request-ID` returned to the client | the security_event line | BR-SECURITY-016 |
+| ID | Tier | PR | Proves (real behaviour) | Emitted first | BR | Status |
+|----|------|----|-------------------------|---------------|----|--------|
+| UT-LOG-2820-001 | UT | 1 | pkg/log JSON lines carry `timestamp`, lowercase `level`, `service`, `message`, `schema_version` = `"1"`, no `ts`/`msg` | the written info line | BR-LOG-001, BR-LOG-004 | Pass |
+| UT-LOG-2820-002 | UT | 1 | time encoder: fixed-width UTC RFC 3339, 9 fractional digits, byte order = time order | — | BR-LOG-004 | Pass |
+| UT-LOG-2820-003 | UT | 1 | `service` is the constant, unchanged by `WithName` chains | — | BR-LOG-004 | Pass |
+| UT-LOG-2820-004 | UT | 1 | shared duplicate-key detector, and no duplicate on the shared-package cleanup lines (`pkg/audit/store.go:173`, ownerchain) | "Audit store initialized", the ownerchain lines | BR-LOG-004 | Pass |
+| UT-LOG-2820-005 | UT | 1 | security_event envelope has the new keys, stays unsampled and fixed at Info (extends UT-LOG-2694-002/003) | — | BR-SECURITY-016, BR-LOG-005 | Pass |
+| UT-LOG-2820-006 | UT | 1 | pkg/log `Development: true` writes console output (not the JSON schema), `false` the schema. KA's `format` → `Development` mapping is checked through its real loader in IT-KA-2820-001 | — | BR-LOG-001 | Pass |
+| UT-LOG-2820-007 | UT | 1 | canonical service constants = the 12 `cmd/` directory names | — | BR-LOG-004 | Pass |
+| UT-LOG-2820-008 | UT | 1 | five fields + no duplicate for loggers built with the GW/DS/NT/KA constants | a line from each of the four loggers | BR-LOG-004 | Pass |
+| UT-AUTH-2820-001 | UT | 1 | security_event carries `request_id` (header, chi fallback) and no `correlation_id`; `ParseSecurityEventRecord` reads `RequestID` | the security_event line | BR-SECURITY-016 | Pass |
+| UT-KA-2820-001 | UT | 1 | the MCP SDK `*slog.Logger` from `WithMCPLogger` writes the schema with `service` = `kubernautagent`; the SDK's own `level` (real `logging/setLevel` over in-memory transports) and any other reserved key it passes are renamed, no duplicate | a record logged through it | BR-LOG-001, BR-LOG-004 | Pass |
+| UT-KA-2820-002 | UT | 1 | KA's existing `error` duplicate (`investigate_discovery.go:788-789`) is gone | "signal context resolution failed" | BR-LOG-004 | Pass |
+| IT-GW-2820-001 | IT | 1 | `loadGatewayConfig` (`cmd/gateway/main.go:58`) lines and controller-runtime lines have the schema, `service` = `gateway`, no `"msg":`/`"ts":` | the `:86` level line | BR-LOG-001, BR-LOG-004 | Pass |
+| IT-DS-2820-001 | IT | 1 | same for `loadRunConfig` (`cmd/datastorage/main.go:84`), `service` = `datastorage` | the `:112` line | BR-LOG-001, BR-LOG-004 | Pass |
+| IT-NOT-2820-001 | IT | 1 | same for NT service lines (`cmd/notification/main.go:131`), `service` = `notification` | the `:170` line | BR-LOG-001, BR-LOG-004 | Pass |
+| IT-KA-2820-001 | IT | 1 | same for `loadStartupConfig` (`cmd/kubernautagent/main.go:450`), `service` = `kubernautagent` (today `kubernaut-agent`); a second spec runs the loader with `format: console` and gets console output (DD mechanism 4) | the `:469` line; the console "logging configured" line | BR-LOG-001, BR-LOG-004 | Pass |
+| IT-AUTH-2664-055 (updated) | IT | 1 | gateway security_event `request_id` = the `X-Request-ID` returned to the client | the security_event line | BR-SECURITY-016 | Pass |
 
-Bootstrap loggers no IT reaches (gateway `:133`, DS `:147`, NT `:215`, KA `:287`) get the shared constants in PR 1 and are guarded by E2E-FP-2820-002's canonical-`service` check. Harness and setup details (suites, fault injection, env, logger install) are planned in that PR's own test-plan update.
+Bootstrap loggers no IT reaches (gateway `:133`, DS `:147`, NT `:215`, KA `:287`) get the shared constants in PR 1 and are guarded by E2E-FP-2820-002's canonical-`service` check.
+
+#### 8.1.1 PR 1 harness and setup (PR 1 is based on `main` after #2838 and #2847; the plan's `file:line` refs stay on its declared baseline `4a591857b` and were re-checked against PR 0's head `292a5561b`)
+
+- **Output seam**: `pkg/log.Options.Output io.Writer` (nil = stderr, production unchanged). The writer is registered as a zap sink under a unique `kubelog-writer://<id>` path, so test loggers go through the same `zap.Config.Build` call as production. The four loaders take the writer as a new last parameter (`loadGatewayConfig`, `loadRunConfig`, `loadNotificationConfig`, `loadStartupConfig`), `main`/`run()` pass nil. Seam commits first, behaviour unchanged (§5.4).
+- **Shared checks**: `test/shared/logschema` holds the token-level duplicate-key detector (`DuplicateKeys`) and `CheckLine` (valid JSON object, no duplicate key, the five fields as non-empty strings, `service` = expected constant, `schema_version` = `"1"`, lowercase level, fixed-width UTC timestamp, no `ts`/`msg`). Every PR 1 schema spec runs `CheckLine` on every line it decodes.
+- **`ctrl.SetLogger` once per process**: `loadGatewayConfig` and `loadStartupConfig` register their logger with controller-runtime, `loadNotificationConfig` registers NT's crzap logger. `cmd/gateway`, `cmd/notification` and `cmd/kubernautagent` call the loader once in a `TestMain` before `m.Run()`, with a shared buffer as the writer, and keep the loader's own output in a package variable for the spec. `TestMain` writes the temp config files with `os` calls and sets `KUBERNAUT_CONTROLLER_NAMESPACE` with `os.Setenv` (NT exits without it). The bootstrap logger passed in writes to stderr so a loader exit shows its reason. `cmd/gateway`, `cmd/datastorage` and `cmd/notification` get their first Ginkgo bootstrap (`suite_test.go`); `cmd/kubernautagent` already had one.
+- **DS**: `loadRunConfig` doesn't call `ctrl.SetLogger`, so IT-DS-2820-001 calls it per spec with `GinkgoT().Setenv("CONFIG_PATH", …)` and temp DB/Redis secret files.
+- **controller-runtime lines** (IT-GW/KA-2820-001): after `TestMain`, the spec writes a probe through `ctrl.Log.WithName(...)` and finds it in the shared buffer with the binary's `service` (KA's logger name `kubernautagent.controller-runtime.<name>`).
+- **UT-LOG-2820-004** real lines: `audit.NewBufferedStore` with a stub `DataStorageClient` (external dependency) and a pkg/log logger on a buffer; `ownerchain.NewK8sOwnerResolver` over a controller-runtime fake client (Service → Pod → ReplicaSet → Deployment) at DEBUG, so the V(1) `depth`/`k8s_service` lines are written.
+- **UT-KA-2820-002**: `NewInvestigateTool` with the existing `mockSessionManager`/`mockContextReconstructor`/`discoveryAutoMgr2439`/`workflowCatalog2439` fixtures, a resolver that returns an error, and the pkg/log logger passed through `WithAuditStore(audit.NopAuditStore{}, logger)`.
+- **UT-AUTH-2820-001**: the middleware's `SecurityEventLogger` is a pkg/log logger on a buffer, so the spec decodes the production encoder's bytes and parses them back with `ParseSecurityEventRecord`.
+- **§15.1 controls**: `logger_security_event_test.go`'s sampled control logger is built from `baseZapConfig` (sampler on) and also asserts a non-zero count; the KA/FMC/DS wiring tests' hosts are pkg/log loggers on their buffers, counting by `message`.
+- **RED evidence**: every PR 1 spec above fails on the seam commits (old `ts`/`msg` keys, duplicate `level`/`service`/`error`, `kubernaut-agent`), with the duplicate-key failures shown separately on the encoder change alone, before the call-site cleanup. UT-AUTH-2820-001 fails to compile before the field rename and fails on the missing `request_id` key when compiled against the old field. UT-LOG-2820-007 checks the constants added on the seam commit, so it has no failing run of its own.
 
 ### 8.2 PR 2a — 7 controller-runtime mains
 
@@ -338,7 +351,7 @@ authwebhook's `service` pair (`cmd/authwebhook/main.go:183`) sits outside the se
 | IT-FMC-2820-001 | IT | 2b | FMC host logger writes the schema with `service` = `fleetmetadatacache`, no `"msg":`/`"ts":`; IT-FMC-2694-001 still routes security events off it | the security_event on the dedicated logger | BR-LOG-001 |
 | IT-AF-2820-001 | IT | 2b | `setupConfigAndLogger` lines, controller-runtime lines and the config-error bootstrap line write the schema with `service` = `apifrontend`, no `"msg":`/`"ts":` | the config-error bootstrap line (`:398`) | BR-LOG-001 |
 | UT-AF-2820-001 | UT | 2b | AF's `level` duplicate (`pkg/apifrontend/ka/mcp_sdk_client.go:313`) is gone (built on CHAR-AF-1532-014) | "first event received from KA" | BR-LOG-004 |
-| UT-MG-2820-001 | UT (bats) | 2b | `sanitize-all.sh` masks the forms it handles in JSON lines and keeps them valid JSON (#2835 criterion 4); the JSON-key password gap is fixed in PR 4 | — | BR-PLATFORM-001.9 |
+| UT-MG-2820-001 | UT (bats) | 2b | `sanitize-all.sh` masks the forms it handles in JSON lines and keeps them valid JSON (#2835 criterion 4); the JSON-key password gap (`"password":"…"`) is to be fixed outside #2820, by [#2839](https://github.com/jordigilh/kubernaut/issues/2839) | — | BR-PLATFORM-001.9 |
 | E2E-AF-1274-001, E2E-AF-1273-001 | E2E | 2b | kept green as regression guards only | — | — |
 
 Harness and setup details (suites, fault injection, env, logger install) are planned in that PR's own test-plan update.
@@ -356,14 +369,14 @@ No integration test on `4a591857b` proves that a log-level hot-reload gates log 
 |------|------|----------------|
 | UT-CFG-875-001..005, UT-CFG-875-007 | `internal/config/logging_test.go` | `LoggingConfig` level mapping, `NewAtomicLevel`, `ParseAndSetLevel` (the helper every reload callback calls) |
 | UT-KA-875-001..006 | `internal/kubernautagent/config/logging_test.go` | KA level parsing and `ZapLevel` |
-| `TestLoadWorkflowExecutionConfig_AppliesLogLevelAndValidates` | `cmd/workflowexecution/main_helpers_test.go:77` | WFE startup applies the configured level to atomicLevel |
+| `TestLoadWorkflowExecutionConfig_AppliesLogLevelAndValidates` | `cmd/workflowexecution/main_helpers_test.go:77` | WE startup applies the configured level to atomicLevel |
 | `TestLoadEffectivenessMonitorConfig_AppliesLogLevel` | `cmd/effectivenessmonitor/main_helpers_test.go:74` | EM startup applies the configured level |
 | `TestReloadCallback_LogLevel` | `cmd/apifrontend/reload_test.go:13` | AF config parsing of a new level, on a test-local AtomicLevel (AF's production `newZapLogger` fixes the level at startup, PR 2b keeps that) |
 | "emits gateway.config.reloaded for the log_level component" | `pkg/gateway/config_reload_audit_test.go:100` | gateway reload audit event for log level |
 | UT-AF-LOG-002 | `pkg/apifrontend/logging/logging_test.go:29` | AF `NewLogger` honours an AtomicLevel. Deleted with `NewLogger` in PR 2b, no successor: apifrontend's production logger has no AtomicLevel (`newZapLogger` takes a fixed `zapcore.Level`, `cmd/apifrontend/main.go:1230`) |
 | UT-LOG-2694-003 | `pkg/log/logger_security_event_test.go:146` | security_event logger ignores host hot-reload |
 
-### 8.5 PR 3 — correlation_id = RR name (3a RO/SP/AA/AW → 3b WFE/NT/EM/AF ∥ 3c GW/KA/DS)
+### 8.5 PR 3 — correlation_id = RR name (3a RO/SP/AA/AW → 3b WE/NT/EM/AF ∥ 3c GW/KA/DS)
 
 | ID | Tier | PR | Proves (real behaviour) | Emitted first | BR |
 |----|------|----|-------------------------|---------------|----|
@@ -372,8 +385,8 @@ No integration test on `4a591857b` proves that a log-level hot-reload gates log 
 | UT-RO-2820-010 | UT | 3a | RR and RAR reconcile lines carry the RR name once; `correlationID` keys gone | the RR/RAR reconcile lines | BR-LOG-003 |
 | UT-SP-2820-010 | UT | 3a | SP reconcile lines and converted helpers carry `spec.remediationRequestRef.name` | — | BR-LOG-003 |
 | UT-AA-2820-010 | UT | 3a | AA lines incl. `reconcileParentCancellation` carry the RR name; stored `Log` unused on the reconcile path | the AA reconcile lines | BR-LOG-003 |
-| UT-AW-2820-010 | UT | 3a | AW admission lines for RR/RAR/WFE/AgentSession/NR-with-ref carry the RR name, catalog objects don't | the catalog-object admission line | BR-LOG-003 |
-| UT-WE-2820-010 | UT | 3b | WFE reconcile, cancellation and status-marking lines carry the RR name | — | BR-LOG-003 |
+| UT-AW-2820-010 | UT | 3a | AW admission lines for RR/RAR/WE/AgentSession/NR-with-ref carry the RR name, catalog objects don't | the catalog-object admission line | BR-LOG-003 |
+| UT-WE-2820-010 | UT | 3b | WE reconcile, cancellation and status-marking lines carry the RR name | — | BR-LOG-003 |
 | UT-NOT-2820-010 | UT | 3b | NR with an RR ref: reconcile and delivery lines carry it; standalone NR: no `correlation_id` | the standalone NR's reconcile lines | BR-LOG-003 |
 | UT-EM-2820-010 | UT | 3b | EA lines incl. the watchdog after a terminal RR and the orphan stop carry `spec.correlationID`; `correlationID` keys gone | the cancellation Error line (`cancellation.go:68`/`:80`/`:91`) | BR-LOG-003 |
 | UT-AF-2820-010 | UT | 3b | the three stored-logger reconcilers (§11.3) write the session's RR name | — | BR-LOG-003 |
@@ -393,14 +406,14 @@ Harness and setup details (suites, fault injection, env, logger install) are pla
 
 | ID | Tier | PR | Proves (real behaviour) | Emitted first | BR |
 |----|------|----|-------------------------|---------------|----|
-| UT-MG-2820-010 | UT (bats) | 4 | sanitizer covers `*.jsonl` incl. JSON-key secrets, lines stay valid JSON (commit before the collector) | — | BR-LOG-011, BR-PLATFORM-001.9 |
+| UT-MG-2820-010 | UT (bats) | 4 | sanitizer covers `*.jsonl`, lines stay valid JSON (commit before the collector); JSON-key secrets are #2839's rule, not re-tested here | — | BR-LOG-011, BR-PLATFORM-001.9 |
 | UT-MG-2820-011 | UT (bats) | 4 | sanitizer failure ships no `.jsonl` and no `.nonjson.log`; a successful archive has no `*.jsonl.pre-sanitize` or `*.nonjson.log.pre-sanitize`, and the archived `<service>.nonjson.log` has a fixture password masked | the masked secrets in both files and their `Sanitized:` lines | BR-LOG-011 |
 | UT-MG-2820-012 | UT (bats) | 4 | collector writes `<service>.jsonl` (prefix stripped, service container only), non-JSON to `<service>.nonjson.log` with a count | the non-JSON fixture line in `<service>.nonjson.log` | BR-LOG-009, BR-PLATFORM-001.3 |
 | UT-MG-2820-013 | UT (bats) | 4 | security_event lines stay in `<service>.jsonl` with their AU-2 fields (contributor decision, §4.3) | — | BR-SECURITY-016 |
 | UT-MG-2820-014 | UT (bats) | 4 | KA console output fails the recipe instead of being split out | — | BR-LOG-001 |
 | UT-MG-2820-015 | UT (bats) | 4 | files routed by the line's `service` field, not pod labels | a fixture line whose pod label differs from its `service` | BR-LOG-004 |
 | UT-MG-2820-016 | UT (bats) | 4 | sanitizer writes a `Scanned:` report line for every file (today only changed files, `sanitize-all.sh:153-161`) | — | BR-LOG-011 |
-| E2E-FP-2820-001 | E2E | 4 | log-channel CC7.2: after one remediation the spec collects logs itself (the suite runs must-gather only on failure, `test/e2e/fullpipeline/suite_test.go:399`); `service` + `correlation_id` = RR name returns all 9 journey services in timestamp order (DS only via non-`apifrontend` write-path lines); expected RR-scoped lines are selected independently of the RR name and of `correlation_id`, then each must carry `correlation_id` = RR name: controller lines by the reconcile logger's `controllerKind` + `name` of this RR's child objects read from the cluster (e.g. WFE `we-<rr>`, `pkg/remediationorchestrator/creator/workflowexecution.go:213`, so a bare "Reconciling Pending phase" line is caught), minus the lines §4.4 keeps NULL (controller-runtime's own "Reconciler error", not-found fetch); gateway lines by the `request_id` of an ingest POST the spec sends itself (`X-Request-ID` response header, `pkg/gateway/middleware/request_id.go:76`), minus the pre-RR lines §4.4 keeps NULL ("Incoming request" at `:103`, `ProcessSignal` lines before the RR is created); KA lines by a fixed list of journey messages the PR 4 spec names, inside this AIAnalysis's start-to-completion window with the spec marked `Serial`; DS write-path lines by the `event_id`s of this RR's audit events, read from the DS audit query API (`event_id` on single-event lines, `pkg/datastorage/server/audit_events_handler.go:264`, `event_ids` on the per-correlation batch line); every returned `event_id` must be named by at least one selected line (logs collected after the API read, the spec pages the query, default `limit` 100, `audit_events_handler.go:468`); a whole-value grep for the RR name stays as an extra check | the selected lines (non-empty per journey service) | BR-OPS-008, BR-AUDIT-005 |
+| E2E-FP-2820-001 | E2E | 4 | log-channel CC7.2: after one remediation the spec collects logs itself (the suite runs must-gather only on failure, `test/e2e/fullpipeline/suite_test.go:399`); `service` + `correlation_id` = RR name returns all 9 journey services in timestamp order (DS only via non-`apifrontend` write-path lines); expected RR-scoped lines are selected independently of the RR name and of `correlation_id`, then each must carry `correlation_id` = RR name: controller lines by the reconcile logger's `controllerKind` + `name` of this RR's child objects read from the cluster (e.g. WE `we-<rr>`, `pkg/remediationorchestrator/creator/workflowexecution.go:213`, so a bare "Reconciling Pending phase" line is caught), minus the lines §4.4 keeps NULL (controller-runtime's own "Reconciler error", not-found fetch); gateway lines by the `request_id` of an ingest POST the spec sends itself (`X-Request-ID` response header, `pkg/gateway/middleware/request_id.go:76`), minus the pre-RR lines §4.4 keeps NULL ("Incoming request" at `:103`, `ProcessSignal` lines before the RR is created); KA lines by a fixed list of journey messages the PR 4 spec names, inside this AIAnalysis's start-to-completion window with the spec marked `Serial`; DS write-path lines by the `event_id`s of this RR's audit events, read from the DS audit query API (`event_id` on single-event lines, `pkg/datastorage/server/audit_events_handler.go:264`, `event_ids` on the per-correlation batch line); every returned `event_id` must be named by at least one selected line (logs collected after the API read, the spec pages the query, default `limit` 100, `audit_events_handler.go:468`); a whole-value grep for the RR name stays as an extra check | the selected lines (non-empty per journey service) | BR-OPS-008, BR-AUDIT-005 |
 | E2E-FP-2820-002 | E2E | 4 | over the service containers: 0 NULL mandatory fields, 0 duplicate keys, 0 `ts`/`msg`, every `service` one of the 12 canonical names, a `Scanned:` line per `.jsonl` | a line from each service container the run deploys (11 in fullpipeline; FMC only runs with fleet on, `test/infrastructure/fullpipeline_e2e.go:688`, and is covered by IT-FMC-2820-001) | BR-LOG-004, BR-LOG-011 |
 | E2E-FP-2820-003 | E2E (manual, attached) | 4 | DuckDB 2.0.1 pre-query + RR join on E2E-FP-2820-001's `.jsonl`, output attached to PR 4, no CI gate (owner Q3) | — | BR-OPS-008 |
 
@@ -418,7 +431,56 @@ Docs only (stale `ts`/`msg` examples, DD list + DD-014 and the other docs found 
 
 ## 9. Test Cases
 
-Given/When/Then detail for the P0 rows is written in each PR's own test-plan update, against that PR's base. One example, for the PR 2a per-main ITs:
+Given/When/Then detail for the P0 rows is written in each PR's own test-plan update, against that PR's base.
+
+### 9.1 PR 1
+
+**IT-GW-2820-001** (BR-LOG-001, BR-LOG-004, P0, Integration, `cmd/gateway/log_schema_2820_test.go`)
+
+1. **Given**: `TestMain` wrote a temp config (`logging.level: INFO`) and called `loadGatewayConfig` once with a shared buffer as the logger's writer.
+2. **When**: the spec reads the loader's output, then writes one line through `ctrl.Log.WithName("it-gw-2820")`.
+3. **Then**: "Log level configured from config file" is present with `log_level` (emitted first), every loader line passes `CheckLine` with `service` = `gateway`, the output has no `"msg":`/`"ts":`, and the controller-runtime probe line is in the buffer with `logger` = `gateway.it-gw-2820` and the schema.
+
+**IT-DS-2820-001** (BR-LOG-001, BR-LOG-004, P0, Integration, `cmd/datastorage/log_schema_2820_test.go`)
+
+1. **Given**: a temp DS config with DB/Redis secret files, `CONFIG_PATH` set for the spec.
+2. **When**: `loadRunConfig` runs with a buffer as the writer.
+3. **Then**: "Configuration loaded successfully (ADR-030)" is present (emitted first), every line passes `CheckLine` with `service` = `datastorage` (no second `service` from the old `"service","data-storage"` pair), no `"msg":`/`"ts":`.
+
+**IT-NOT-2820-001** (BR-LOG-001, BR-LOG-004, P0, Integration, `cmd/notification/log_schema_2820_test.go`)
+
+1. **Given**: `TestMain` set `KUBERNAUT_CONTROLLER_NAMESPACE`, wrote a temp config and called `loadNotificationConfig` once with a shared buffer.
+2. **When**: the spec reads the service-line logger's output.
+3. **Then**: "Configuration loaded successfully (ADR-030)" is present (emitted first), every line passes `CheckLine` with `service` = `notification`, no `"msg":`/`"ts":`. NT's controller-runtime lines (site #3) are PR 2a and not checked.
+
+**IT-KA-2820-001** (BR-LOG-001, BR-LOG-004, P0, Integration, `cmd/kubernautagent/log_schema_2820_test.go`)
+
+1. **Given**: `TestMain` wrote a temp config (`format: json`, a placeholder provider) and llm-runtime file (model, endpoint; never dialled) and called `loadStartupConfig` once with a shared buffer.
+2. **When**: the spec reads the loader's output, then writes one line through `ctrl.Log.WithName("it-ka-2820")`.
+3. **Then**: "logging configured" is present with `log_level` and `format` (emitted first), every loader line passes `CheckLine` with `service` = `kubernautagent`, the output has no `"msg":`/`"ts":` and no `kubernaut-agent`, and the probe line has `logger` = `kubernautagent.controller-runtime.it-ka-2820` and the schema.
+4. **Console spec**: a second spec writes a `format: console` config and calls `loadStartupConfig` with its own buffer (its `ctrl.SetLogger` call is a no-op after `TestMain`). The "logging configured" line is present (emitted first), is not JSON, and carries `kubernautagent` as the logger name and `"service": "kubernautagent"` in its context. Deleting the `Development: cfg.Runtime.Logging.IsConsoleFormat()` mapping in `loadStartupConfig` makes it fail.
+
+**IT-AUTH-2664-055** (updated): the gateway security_event `record().RequestID` equals the `X-Request-ID` returned to the client; its title says `request_id`.
+
+PR 1 unit rows (all P0, real encoder output):
+
+| ID | Given | When | Then |
+|----|-------|------|------|
+| UT-LOG-2820-001 | `NewLoggerWithAtomicLevel` with `ServiceGateway` on a buffer | one Info and one Error line | both decode with `timestamp`, lowercase `level`, `service`, `message`, `schema_version` = `"1"`; no `ts`/`msg` |
+| UT-LOG-2820-002 | the shared encoder config | encode UTC, +05:30, -08:00 times incl. trailing zeros; then 1000 real lines | fixed-width `YYYY-MM-DDThh:mm:ss.NNNNNNNNNZ`, UTC; byte order = time order |
+| UT-LOG-2820-003 | a `ServiceNotification` logger | log through `WithName` chains and `WithValues` | `service` stays `notification`, names stay in `logger` |
+| UT-LOG-2820-004 | detector inputs; a real `BufferedStore` and owner-chain resolver on pkg/log loggers | detector on clean/duplicate/nested/non-JSON lines; store construction; Service → Deployment resolution at DEBUG | detector finds exactly the repeats; "Audit store initialized" and the resolver lines (emitted first) pass `CheckLine` |
+| UT-LOG-2820-005 | `buildSecurityEventLogger` with `ServiceDataStorage` on a file | 250 `security_event` lines | 250 lines by `message`, each passes `CheckLine`, level fixed at Info |
+| UT-LOG-2820-006 | pkg/log loggers with `Development: true` and `false` on buffers | one line each | console line is not JSON; JSON line passes `CheckLine` |
+| UT-LOG-2820-007 | `os.ReadDir("cmd")` minus `must-gather` | compare | equals `CanonicalServiceNames()` |
+| UT-LOG-2820-008 | a logger per GW/DS/NT/KA constant | one line each | each passes `CheckLine` with its constant |
+| UT-AUTH-2820-001 | middleware with a pkg/log `SecurityEventLogger` on a buffer | authorized request with `X-Request-ID`; then via chi `RequestID` without the header | the security_event line (emitted first) has `request_id`, no `correlation_id`; `ParseSecurityEventRecord(...).RequestID` matches |
+| UT-KA-2820-001 | `WithMCPLogger` over a `ServiceKubernautAgent` logger on a buffer; for the SDK spec, `NewMCPServer` with it, connected to a go-sdk client over `NewInMemoryTransports` | Info and Error (with `error` attribute) through `opts.Logger`; the client sends `SetLoggingLevel(debug)`; a record with every reserved key, one via `With`, one in a named group, three with empty-key groups (inline, `LogValuer`, `With`) | each line (emitted first) passes `CheckLine`, one `error` key; "client log level set" keeps `level` = `info` and carries `mcp_log_level` = `debug`; reserved keys come out `mcp_`-prefixed, also inside empty-key groups and an empty-key `LogValuer` group (zapr inlines those at the top level) and via `With`; named groups stay nested |
+| UT-KA-2820-002 | `discover_workflows` with a failing `SignalContextResolver`, logger via `WithAuditStore` | `Handle` | "signal context resolution failed" (emitted first) has one `error` key and passes `CheckLine` |
+
+### 9.2 Example for PR 2a
+
+For the PR 2a per-main ITs:
 
 **IT-RO-2820-001** (BR-LOG-001, BR-LOG-002, P0, Integration)
 
@@ -498,6 +560,16 @@ This plan, the Ginkgo UT/IT/E2E specs and bats specs listed in §8, the DuckDB q
 
 Per-PR commands go in each PR's test-plan update (`make test`, `make test-integration-<service>`, `bats cmd/must-gather/test/…`, `make test-e2e-fullpipeline`).
 
+PR 1 (no envtest, Postgres or Redis needed: the four ITs drive the config loaders only):
+
+```bash
+go test ./pkg/log/... ./test/shared/logschema/... ./pkg/shared/auth/... ./pkg/audit/... ./pkg/shared/k8s/ownerchain/... \
+  ./cmd/gateway/... ./cmd/datastorage/... ./cmd/notification/... ./cmd/kubernautagent/... ./cmd/fleetmetadatacache/... \
+  ./internal/kubernautagent/mcp/... ./pkg/gateway/... ./pkg/datastorage/server/...
+go test ./pkg/log/... ./test/shared/logschema/... ./pkg/shared/auth/... ./cmd/gateway/... ./cmd/datastorage/... \
+  ./cmd/notification/... ./cmd/kubernautagent/... ./internal/kubernautagent/mcp/... -ginkgo.focus="2820"
+```
+
 ---
 
 ## 14. Wiring Verification (Wiring Manifest)
@@ -514,6 +586,8 @@ Per-PR commands go in each PR's test-plan update (`make test`, `make test-integr
 | Correlation helper + ctx logger | each reconciler / handler entry (§4.4) | `pkg/log` helper, per service | IT-RO/SP/AA/AW-2820-010 (3a), IT-WE/NOT/EM/AF-2820-010 (3b), IT-GW/KA/DS-2820-010 (3c) |
 | DS per-correlation batch line | `/api/v1/audit/events/batch` handler | `pkg/datastorage/server/audit_events_batch_handler.go` `persistAuditEventsBatch` | IT-DS-2820-010 |
 | must-gather `.jsonl` collector + sanitizer | must-gather image entrypoint | `cmd/must-gather/gather.sh`, `collectors/logs.sh`, `sanitizers/sanitize-all.sh` | E2E-FP-2820-001, E2E-FP-2820-002 (shell has no IT tier, bats UT-MG-2820-010..016 cover the logic) |
+
+**CHECKPOINT W, PR 1**: the shared encoder config is built by `baseZapConfig`, which every pkg/log constructor and `buildSecurityEventLogger` call; production callers are the GW/DS/NT/KA mains (§6.3 #8–#18) and the 4 `NewSecurityEventLogger` sites (#28–#31), all passing the `pkg/log` service constants. IT-GW/DS/NOT/KA-2820-001 drive the production loaders and pass. `SecurityEventRecord.RequestID` is written by `emitSecurityEvent` in the shared middleware (GW/DS/KA/FMC); IT-AUTH-2664-055 passes. The new `Options.Output` field is a test seam with no production caller by design (nil = stderr). No deferred wiring.
 
 ---
 
@@ -541,13 +615,15 @@ Per-PR commands go in each PR's test-plan update (`make test`, `make test-integr
 | UT-AUTH-2664-013, `pkg/shared/auth/middleware_security_event_test.go:449` | `CorrelationID == contextRequestID` | `RequestID` |
 | UT-AUTH-2694-005, `pkg/shared/auth/middleware_security_event_delivery_test.go:246` | field list contains `"correlation_id"` | `"request_id"` |
 
+PR 1 applied every §15.1 and §15.2 row in the commit that needed it: §15.1 with the schema change, §15.2 with the field rename.
+
 ### 15.3 Other updates
 
 | Test / Location | Change | PR |
 |-----------------|--------|----|
 | `pkg/apifrontend/logging/logging_test.go` UT-AF-LOG-001/002 | deleted with `NewLogger` | 2b |
 | `pkg/apifrontend/logging/logging_test.go` UT-AF-LOG-003, -008..011 | rebased on a pkg/log logger (UT-AF-LOG-004 doesn't use `NewLogger`) | 2b |
-| integration suites' dev-mode `logf.SetLogger` calls (`test/integration/<svc>/suite_test.go`: RO `:157`/`:286`, EM `:133`/`:219`, AA `:183`/`:472`, SP `:124`/`:286`, WFE `:138`/`:228`, NT `:192`/`:282`, AF `:249`/`:578`, AW `:166`) | replaced by the production logger | 2a (RO, EM), 3a/3b/3c (others) |
+| integration suites' dev-mode `logf.SetLogger` calls (`test/integration/<svc>/suite_test.go`: RO `:157`/`:286`, EM `:133`/`:219`, AA `:183`/`:472`, SP `:124`/`:286`, WE `:138`/`:228`, NT `:192`/`:282`, AF `:249`/`:578`, AW `:166`) | replaced by the production logger | 2a (RO, EM), 3a/3b/3c (others) |
 | `test/integration/authwebhook/remediationapprovalrequest_test.go:176/178` | rebase with #2834, whichever lands first | 3a |
 
 ---
@@ -557,3 +633,4 @@ Per-PR commands go in each PR's test-plan update (`make test`, `make test-integr
 | Version | Date | Changes |
 |---------|------|---------|
 | 1.0 | 2026-12-14 | Initial test plan (PR 0 of #2820). Per-test harness and setup detail is planned in each later PR's test-plan update |
+| 1.1 | 2026-12-15 | PR 1: owner's PR 0 review nits (§4.3 `logFields()` cited at `:477`, WorkflowExecution is WE throughout, the JSON-key password sanitizer rule left to #2839 so UT-MG-2820-001/-010 no longer claim it); PR 1 duplicate-key renames recorded in §4.3; §8.1 status column and harness/setup (§8.1.1); §9.1 Given/When/Then for PR 1; §13 PR 1 commands; §14 CHECKPOINT W for PR 1; §7 statuses for the PR 1 IDs |

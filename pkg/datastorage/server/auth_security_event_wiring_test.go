@@ -25,12 +25,11 @@ import (
 	"sync"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/go-logr/zapr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/pkg/shared/auth"
 )
 
@@ -39,8 +38,8 @@ import (
 // security_event records onto the dedicated unsampled, non-level-gated
 // logger derived from the host logger.
 //
-// The host logger is a real zap core at INFO level writing to an in-memory
-// buffer. The level matters for discrimination: if the wiring were missing,
+// The host logger is a production pkg/log logger at INFO level writing to an
+// in-memory buffer. The level matters for discrimination: if the wiring were missing,
 // emitSecurityEvent's fallback would write the Info security_event record
 // into this host buffer and the spec would fail. With the wiring in place
 // the record goes to the dedicated logger instead. The WARN-gate and
@@ -52,8 +51,13 @@ import (
 var _ = Describe("DS auth security_event dedicated logger wiring [Issue #2694]", func() {
 	It("IT-DS-2694-001 [BR-SECURITY-016, AU-2]: registerAPIV1AuthMiddleware routes security events off the host logger", func() {
 		hostBuf := &syncBufferDS{}
-		hostLogger := zapr.NewLogger(zap.New(zapcore.NewCore(
-			zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), hostBuf, zapcore.InfoLevel)))
+		// Issue #2820: the host is a production pkg/log logger (shared encoder
+		// config) writing to the buffer, so a misrouted record would show up
+		// under the schema's "message" key.
+		hostLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
+			ServiceName: kubelog.ServiceDataStorage,
+			Output:      hostBuf,
+		}, zap.NewAtomicLevelAt(zap.InfoLevel))
 
 		srv := &Server{
 			logger:        hostLogger,
@@ -100,7 +104,7 @@ var _ = Describe("DS auth security_event dedicated logger wiring [Issue #2694]",
 			}
 			var entry map[string]any
 			Expect(json.Unmarshal([]byte(line), &entry)).To(Succeed())
-			if entry["msg"] == "security_event" {
+			if entry["message"] == "security_event" {
 				securityEvents++
 			}
 		}

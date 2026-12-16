@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -80,8 +81,10 @@ func main() {
 // to keep it under the funlen budget (matches logEffectiveServerConfig's
 // existing extraction pattern in this file) -- pure code motion, no behavior
 // change. ok=false means the failure has already been logged via
-// bootstrapLogger.
-func loadRunConfig(bootstrapLogger logr.Logger) (cfg *config.Config, cfgPath string, atomicLevel zaplog.AtomicLevel, logger logr.Logger, ok bool) {
+// bootstrapLogger. logOutput receives the configured logger's lines; run()
+// passes nil (stderr), tests pass a buffer to assert what the production
+// logger writes (Issue #2820).
+func loadRunConfig(bootstrapLogger logr.Logger, logOutput io.Writer) (cfg *config.Config, cfgPath string, atomicLevel zaplog.AtomicLevel, logger logr.Logger, ok bool) {
 	// ADR-030: Load configuration from YAML file (ConfigMap), load secrets,
 	// validate, and apply PORT/HEALTH_PORT env var overrides (DD-AUTH-014, #753).
 	cfgPath = os.Getenv("CONFIG_PATH")
@@ -105,11 +108,11 @@ func loadRunConfig(bootstrapLogger logr.Logger) (cfg *config.Config, cfgPath str
 	dsLogging := internalconfig.LoggingConfig{Level: strings.ToUpper(cfg.Logging.Level)}
 	atomicLevel = dsLogging.NewAtomicLevel()
 	logger = kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "datastorage",
+		ServiceName: kubelog.ServiceDataStorage,
+		Output:      logOutput,
 	}, atomicLevel)
 
 	logger.Info("Configuration loaded successfully (ADR-030)",
-		"service", "data-storage",
 		"port", cfg.Server.Port,
 		"database_host", cfg.Database.Host,
 		"database_port", cfg.Database.Port,
@@ -145,7 +148,7 @@ func run() int {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "datastorage",
+		ServiceName: kubelog.ServiceDataStorage,
 	}, bootstrapLevel)
 	defer kubelog.Sync(logger)
 
@@ -155,7 +158,7 @@ func run() int {
 		"buildDate", version.BuildDate,
 	)
 
-	cfg, cfgPath, atomicLevel, configuredLogger, ok := loadRunConfig(logger)
+	cfg, cfgPath, atomicLevel, configuredLogger, ok := loadRunConfig(logger, nil)
 	if !ok {
 		return 1
 	}

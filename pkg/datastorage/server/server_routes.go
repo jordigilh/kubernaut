@@ -155,7 +155,7 @@ func (s *Server) registerAPIV1AuthMiddleware(r chi.Router) (writeAuthMiddleware,
 	// must not be dropped by the host logger's zap sampling or suppressed by
 	// its level; derive the dedicated unsampled logger once and share it
 	// across all three SAR middlewares.
-	securityEventLogger := kubelog.NewSecurityEventLogger(s.logger, kubelog.Options{ServiceName: "datastorage"})
+	securityEventLogger := kubelog.NewSecurityEventLogger(s.logger, kubelog.Options{ServiceName: kubelog.ServiceDataStorage})
 
 	// DD-AUTH-011: Base middleware requires SAR verb "get" — read access to DS.
 	baseAuthMiddleware := auth.NewMiddleware(
