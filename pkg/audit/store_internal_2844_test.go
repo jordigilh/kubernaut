@@ -282,7 +282,12 @@ var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851
 	// event payloads in the registry for the store's lifetime.
 	It("UT-AU-2861-010: a plain admission concurrent with an active verification inserts no registry entry", func() {
 		storeIface, err := NewBufferedStore(noopDSClient{}, Config{
-			BufferSize: 10, BatchSize: 2, FlushInterval: 60 * time.Second, MaxRetries: 1,
+			// BatchSize 10: with a batch size equal to the admitted events,
+			// a batch-full write could mark the tracked event written before
+			// the assertion runs (CodeRabbit #2862: do not require the
+			// asynchronous outcome to remain admitted). No batch-full flush
+			// and a 60s tick keep the outcome deterministically admitted.
+			BufferSize: 10, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
 		}, "test-service", logr.Discard())
 		Expect(err).ToNot(HaveOccurred())
 		store := storeIface.(*BufferedAuditStore)
@@ -309,6 +314,35 @@ var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851
 			"the tracked pointer was admitted by the same StoreAudit path")
 		Expect(outcome).To(Equal(verificationAdmitted),
 			"a tracked pointer transitions in-flight to admitted on successful admission")
+	})
+
+	// UT-AU-2861-011 (CodeRabbit #2862 architecture finding): an
+	// ADMITTED-but-unresolved outcome (retained in memory) under a pure
+	// quarantine sentinel about FOREIGN events must NOT be certified (nil
+	// would persist a durable-write verdict for a pending write) and must
+	// NOT carry the quarantine sentinel (a retained event is
+	// recoverable-pending, never accepted loss) — a plain pending error
+	// keeps the caller's retry semantics.
+	It("UT-AU-2861-011: refuses to certify a retained event under a foreign quarantine disclosure", func() {
+		storeIface, err := NewBufferedStore(noopDSClient{}, Config{
+			BufferSize: 10, BatchSize: 2, FlushInterval: 60 * time.Second, MaxRetries: 1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := storeIface.(*BufferedAuditStore)
+		DeferCleanup(func() { Expect(store.Close()).To(Succeed()) })
+
+		event := internalVerifiedEvent("ut-2861-011")
+		store.beginVerification(event)
+		DeferCleanup(func() { store.endVerification(event) })
+		store.markVerificationAdmitted(event)
+
+		pure := fmt.Errorf("flush completed with 1 %w (accepted loss)", ErrQuarantinedDuringFlush)
+		got := classifyFlushError(store, event, pure)
+		Expect(got).To(HaveOccurred(),
+			"an admitted-but-unresolved (retained) event is never certified under a foreign disclosure")
+		Expect(errors.Is(got, ErrQuarantinedDuringFlush)).To(BeFalse(),
+			"pending, never escalated to terminal accepted loss")
+		Expect(errors.Is(got, ErrDeferredDuringFlush)).To(BeFalse())
 	})
 })
 

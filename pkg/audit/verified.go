@@ -243,6 +243,42 @@ func (s *BufferedAuditStore) classifyByRegistryOutcome(event *ogenclient.AuditEv
 	return fallback
 }
 
+// classifyPureSentinel resolves point 3, the pure quarantine-disclosure
+// shape, against THIS event's registry outcome: written certifies (the
+// disclosure concerns foreign events, round-6 finding 2); quarantined and
+// deferred route to their sentinels via the shared helper; an
+// admitted-but-unresolved (retained) outcome returns a PLAIN pending
+// error — never certified, never escalated to accepted loss (CodeRabbit
+// #2862 architecture finding); a never-admitted identity (transforming
+// wrapper) fails closed with the sentinel preserved (issue #2861).
+func classifyPureSentinel(buffered *BufferedAuditStore, event *ogenclient.AuditEventRequest, err error) error {
+	// Issue #2861 (round-2 review): a NEVER-ADMITTED tracked identity
+	// under a pure sentinel disclosure means the pointer
+	// StoreAuditVerified registered never reached this store — the
+	// fingerprint of a transforming wrapper (event pointer not
+	// forwarded). Never certify: fail closed, keeping the sentinel
+	// reachable. Unreachable for a direct store and forwarding
+	// wrappers (a successful StoreAudit marks the identity admitted).
+	if buffered.verificationIdentityBroken(event) {
+		return fmt.Errorf("verify audit write: %w", err)
+	}
+	// CodeRabbit #2862 (architecture finding): an ADMITTED-but-
+	// unresolved outcome (retained in memory after a retryable write
+	// failure, or a multi-store wrapper's foreign sentinel) must not be
+	// certified under a foreign quarantine disclosure — nil here would
+	// let a caller persist a durable-write verdict for an event whose
+	// write is still pending. Nor may the quarantine sentinel be
+	// attached to it (a retained event is recoverable-pending, never
+	// accepted loss): return a PLAIN pending error so callers keep
+	// their retry semantics. Missing (untracked) keeps the round-6
+	// finding-2 nil — the disclosure is then provably about other
+	// events only.
+	if outcome, tracked := buffered.verificationOutcomeOf(event); tracked && outcome == verificationAdmitted {
+		return fmt.Errorf("verify audit write: event outcome unresolved (retained) under a foreign quarantine disclosure")
+	}
+	return buffered.classifyByRegistryOutcome(event, nil)
+}
+
 // classifyFlushError turns a failed verification flush into this event's
 // verification verdict (issue #2844 round-6/round-7 classification;
 // CodeRabbit #2851 round-7 plan B-R2-1/B-R3-1/M-R4-1).
@@ -274,8 +310,11 @@ func (s *BufferedAuditStore) classifyByRegistryOutcome(event *ogenclient.AuditEv
 //   - pure sentinel disclosure (point 3): THIS event's outcome via the
 //     helper — quarantined → sentinel error; deferred → deferred sentinel
 //     (B-R3-1: a tick-deferred event under a FOREIGN quarantine disclosure
-//     must not be blind-certified); missing → nil (foreign losses never
-//     fail this event's verification, round-6 finding 2). A sentinel with
+//     must not be blind-certified); written → nil. An admitted-but-
+//     unresolved (retained) outcome returns a PLAIN pending error — never
+//     certified, never escalated to accepted loss (CodeRabbit #2862
+//     architecture finding); missing → nil (foreign losses never fail
+//     this event's verification, round-6 finding 2). A sentinel with
 //     no reachable registry fails closed (round-7 finding 3), as does a
 //     never-admitted tracked identity — the transforming-wrapper case
 //     (issue #2861 round-2 review; unreachable for a direct store);
@@ -324,24 +363,11 @@ func classifyFlushError(buffered *BufferedAuditStore, event *ogenclient.AuditEve
 		if buffered == nil {
 			return fmt.Errorf("verify audit write: %w", err)
 		}
-		// Issue #2861 (round-2 review): a NEVER-ADMITTED tracked identity
-		// under a pure sentinel disclosure means the pointer
-		// StoreAuditVerified registered never reached this store — the
-		// fingerprint of a transforming wrapper (event pointer not
-		// forwarded). Never certify: fail closed, keeping the sentinel
-		// reachable. Unreachable for a direct store and forwarding
-		// wrappers (a successful StoreAudit marks the identity admitted);
-		// an admitted-but-unresolved outcome is the retained-in-memory
-		// recoverable-pending state and resolves through the helper's
-		// round-6 finding-2 semantics below.
-		if buffered.verificationIdentityBroken(event) {
-			return fmt.Errorf("verify audit write: %w", err)
-		}
-		// Point 3 (B-R3-1): the helper checks the deferred outcome BEFORE
-		// the nil fallthrough — a tick-deferred event under a foreign
-		// quarantine disclosure is NOT certified. Missing → nil
-		// (round-6 finding-2 semantics, pre-existing).
-		return buffered.classifyByRegistryOutcome(event, nil)
+		// Point 3 (B-R3-1 and the #2862 architecture guard) lives in its
+		// own helper: written certifies, quarantined/deferred route to
+		// their sentinels, retained stays pending, broken identity fails
+		// closed.
+		return classifyPureSentinel(buffered, event, err)
 	}
 	// CodeRabbit #2851 (4923531903): a plain retryable/ctx failure must not
 	// mask THIS event's already-decided outcome. Mirror-case decision: an
