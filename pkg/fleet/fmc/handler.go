@@ -184,12 +184,15 @@ func (h *Handler) handleScopeCheck(w http.ResponseWriter, r *http.Request) {
 		// both — instead of discarding it into an empty unavailable.
 		//
 		// #2858 reason taxonomy note: a partition that becomes unavailable
-		// mid-check (inside the registration guard) is re-read once against
-		// the fresh partition state; when that re-read also fails, the
-		// outcome folds into the retryable registration_changed reason
-		// (formerly partition_unavailable with a nil error). Site-1
-		// unavailability (the partition is not ready before any read) keeps
-		// the partition_unavailable reason.
+		// mid-check (inside the registration guard) is re-read against the
+		// fresh partition state, bounded by the fenced-read attempt cap.
+		// When the rotation persists through the cap, the outcome is the
+		// retryable registration_changed result (formerly
+		// partition_unavailable with a nil error). A single rotation whose
+		// re-read finds the partition gone still surfaces
+		// partition_unavailable with a nil error on the completed-result
+		// path; site-1 unavailability before any read keeps
+		// partition_unavailable.
 		fallback := scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}
 		if result.State == scope.ScopeUnavailable && result.Reason != "" {
 			fallback.Reason = result.Reason
