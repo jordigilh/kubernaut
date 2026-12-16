@@ -62,20 +62,35 @@ type RejectionResponse struct {
 //
 // BR-SCOPE-002: Rejection response contains actionable instructions for operators.
 // The response includes the label key and command needed to opt-in the resource.
-func NewRejectedResponse(namespace, kind, name string) *ProcessingResponse {
+// When clusterID is non-empty (federated fleet signal, BR-INTEGRATION-065), the
+// instructions name the cluster explicitly via --context (#2863, CodeRabbit A3):
+// a mixed-cluster batch can carry identically named resources, and running the
+// suggested kubectl command from the wrong context would label the wrong
+// resource.
+func NewRejectedResponse(clusterID, namespace, kind, name string) *ProcessingResponse {
 	resourceRef := fmt.Sprintf("%s:%s:%s", namespace, kind, name)
 	if namespace == "" {
 		resourceRef = fmt.Sprintf("%s:%s", kind, name)
 	}
+	if clusterID != "" {
+		resourceRef = fmt.Sprintf("%s:%s", clusterID, resourceRef)
+	}
+
+	// kubectlContext prefixes the corrective command with the verified source
+	// cluster so the operator cannot apply the label from the wrong context.
+	kubectlContext := ""
+	if clusterID != "" {
+		kubectlContext = fmt.Sprintf("--context %s ", clusterID)
+	}
 
 	action := fmt.Sprintf(
-		"To manage this resource, add the label: kubectl label %s %s %s=%s",
-		kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+		"To manage this resource, add the label: kubectl %slabel %s %s %s=%s",
+		kubectlContext, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 	)
 	if namespace != "" {
 		action = fmt.Sprintf(
-			"To manage this resource, add the label: kubectl label -n %s %s %s %s=%s",
-			namespace, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+			"To manage this resource, add the label: kubectl %slabel -n %s %s %s %s=%s",
+			kubectlContext, namespace, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 		)
 	}
 

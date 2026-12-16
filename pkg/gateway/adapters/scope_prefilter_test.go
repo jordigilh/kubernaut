@@ -305,6 +305,23 @@ var _ = Describe("Scope prefilter before owner resolution (#2863, BR-SCOPE-002)"
 				"fleet mode requires an explicit cluster ID; an unattributed alert must fail closed without a precheck verdict")
 			Expect(checker.checks).To(Equal(0))
 		})
+
+		It("UT-SC-2863-011 [CodeRabbit A2]: fleet mode with an unusable MCP cluster route fails closed BEFORE any precheck verdict", func() {
+			checker := &stubScopeChecker{states: map[string]scope.ScopeState{
+				"kubernaut-agent-abc": scope.ScopeVerifiedUnmanaged,
+			}}
+			adapter := adapters.NewPrometheusAdapter(resolver, registry)
+			adapter.SetScopePrefilter(checker)
+			adapter.SetReaderFactory(&noReaderFactory{})
+
+			alert := buildAlert("KubePodCrashLooping", "kubernaut-agent-abc", "kubernaut-system")
+			alert["labels"].(map[string]any)["cluster"] = "remote-cluster-1"
+			_, err := adapter.ParseBatch(ctx, buildBatchPayload(alert))
+			Expect(err).To(HaveOccurred(),
+				"a broken MCP owner route must stop parsing exactly as before #2863 — no scope verdict may precede cluster admission")
+			Expect(checker.checks).To(Equal(0),
+				"the prefilter must not evaluate a target while the cluster route is unusable")
+		})
 	})
 
 	Context("Parse (single-signal pipeline) with a scope prefilter", func() {

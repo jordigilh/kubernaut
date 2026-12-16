@@ -126,6 +126,25 @@ var _ = Describe("BR-SCOPE-002/#2863: precheck marker handling in ProcessSignal"
 		Expect(k8sClient.List(ctx, &rrList)).To(Succeed())
 		Expect(rrList.Items).To(BeEmpty())
 	})
+
+	It("UT-GW-2863-012 [BR-INTEGRATION-065/CodeRabbit A3]: a fleet signal's rejection names the verified cluster in the kubectl instructions", func() {
+		mockScope := &mockScopeChecker{managed: false}
+		gwServer, err := newTestGatewayServer(k8sClient, metricsIns, mockScope)
+		Expect(err).ToNot(HaveOccurred())
+
+		signal, err := parsePrometheusSignal(ctx, "test-scope-precheck", "HighCPU", "kubernaut-agent-abc")
+		Expect(err).ToNot(HaveOccurred())
+		signal.ClusterID = "fleet-cluster-1"
+		signal.ScopePrecheckUnmanaged = true
+
+		response, err := gwServer.ProcessSignal(ctx, signal)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.Status).To(Equal(gatewaypkg.StatusRejected))
+		Expect(response.Rejection.Action).To(ContainSubstring("--context fleet-cluster-1"),
+			"a mixed-cluster batch must not let the operator apply the label from the wrong context")
+		Expect(response.Rejection.Resource).To(HavePrefix("fleet-cluster-1:"),
+			"the resource reference identifies the verified source cluster")
+	})
 })
 
 // perResourceScopeChecker routes unmanaged/managed verdicts by resource name so
@@ -291,6 +310,63 @@ func (s *slowScopeChecker) Check(ctx context.Context, _ scope.ResourceIdentity) 
 		return scope.ScopeResult{}, ctx.Err()
 	}
 }
+
+// sleepyScopeChecker delays every Check by a fixed amount (under the phase
+// budget) — two sequential checks (precheck + authoritative) exceed ONE
+// budget but fit two, proving per-phase budgeting (CodeRabbit A1).
+type sleepyScopeChecker struct{}
+
+func (s *sleepyScopeChecker) Check(_ context.Context, _ scope.ResourceIdentity) (scope.ScopeResult, error) {
+	time.Sleep(60 * time.Millisecond)
+	return scope.ScopeResult{State: scope.ScopeVerifiedUnmanaged, Provenance: scope.ScopeSourceNone}, nil
+}
+
+var _ scope.ScopeChecker = (*sleepyScopeChecker)(nil)
+
+var _ = Describe("IT-GW-2863-004 [#2863/CodeRabbit A1]: processing keeps a fresh budget after a slow parse", func() {
+	It("processes the signal instead of deadline-failing when parse consumed most of its own phase budget", func() {
+		k8sClient := newTestK8sClient("test-scope-precheck-fresh-budget")
+		metricsInstance := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
+
+		// Precheck (parse phase) and authoritative check (processing phase)
+		// each take 60ms of a 100ms budget: two phases fit, one shared
+		// budget would deadline at 100ms.
+		gwServer, err := newTestGatewayServerWithK8sTimeout(k8sClient, metricsInstance, &sleepyScopeChecker{}, 100*time.Millisecond)
+		Expect(err).ToNot(HaveOccurred())
+
+		resolver := &laneFailingOwnerResolver{}
+		adapter := adapters.NewPrometheusAdapter(resolver, adapters.NewTestAPIResourceRegistry(), logr.Discard())
+		adapter.SetScopePrefilter(&sleepyScopeChecker{})
+		Expect(gwServer.RegisterAdapter(adapter)).To(Succeed())
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		payload := fmt.Sprintf(`{
+			"status": "firing",
+			"commonLabels": {},
+			"alerts": [
+				{
+					"status": "firing",
+					"labels": {
+						"alertname": "KubePodCrashLooping",
+						"severity": "critical",
+						"namespace": "kubernaut-system",
+						"pod": "kubernaut-agent-abc"
+					},
+					"startsAt": "%s"
+				}
+			]
+		}`, now)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/signals/prometheus", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwServer.Handler().ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusOK),
+			"a slow-but-in-budget parse must not starve the processing phase: the signal reaches the rejection (200), not a 504")
+		Expect(rec.Body.String()).To(ContainSubstring("not managed by Kubernaut"))
+	})
+})
 
 var _ = Describe("IT-GW-2863-003 [#2863/CodeRabbit F4]: the scope prefilter shares the K8sRequestTimeout budget", func() {
 	It("returns 504, not 400, when the precheck exceeds the per-handler timeout during batch parse", func() {

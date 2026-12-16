@@ -161,16 +161,22 @@ func (a *PrometheusAdapter) SetScopePrefilter(checker scope.ScopeChecker) {
 // resolution, which fails closed exactly as before #2863 — the precheck
 // must not turn that refusal into a hub-derived scope verdict.
 //
-// Semantics note (#2863 review finding 1): the precheck evaluates the
-// alert's TARGET (pre-resolution) plus its namespace — the BR-SCOPE-001
-// 2-level hierarchy — because evaluating the resolved owner would require
-// the very traversal this precheck exists to avoid. Pre-#2863 the gateway
-// effectively authorized via the resolved OWNER's label (an accident of the
-// ordering bug this change fixes); post-#2863 the target-or-namespace label
-// is the whitelist, matching BR-SCOPE-002's "namespace/resource managed-label
-// check" contract. A labeled owner no longer rescues an unlabeled target in
-// an unlabeled namespace: the signal is rejected with instructions to label
-// the target or its namespace.
+// Semantics note (#2863 review finding 1, CodeRabbit round-2 inline): the
+// precheck is a fail-fast REJECTION gate, not an acceptance basis. It
+// evaluates the alert's TARGET (pre-resolution) plus its namespace — the
+// BR-SCOPE-001 2-level hierarchy — because evaluating the resolved owner
+// would require the very traversal this precheck exists to avoid. Only a
+// verified-unmanaged TARGET short-circuits into rejection; a managed or
+// unknown target falls through to owner resolution, after which the
+// authoritative validateScope authorizes against the RESOLVED OWNER (the RR
+// target, which RO re-checks per BR-SCOPE-010). Effective acceptance
+// therefore requires BOTH the target-or-namespace (precheck) AND the
+// resolved-owner-or-namespace (authoritative gate) to be in scope. Known
+// pre-existing gap (predates #2863, unchanged here): a labeled TARGET whose
+// owner and namespace are unlabeled is still rejected by the authoritative
+// gate — accepting it on the target label alone would create RRs the RO
+// scope gate blocks, stranding them; changing that is a cross-service
+// contract decision, out of scope for this ordering fix.
 func (a *PrometheusAdapter) prefilterUnmanaged(ctx context.Context, resource types.ResourceIdentifier, alertClusterID, clusterID string) bool {
 	if a.scopePrefilter == nil {
 		return false
@@ -365,16 +371,18 @@ func (a *PrometheusAdapter) Parse(ctx context.Context, rawData []byte) (*types.N
 		}
 		clusterID := a.effectiveClusterID(alertClusterID)
 
-		// #2863 (BR-SCOPE-002): reject prefilter-verified unmanaged targets
-		// before the owner-chain traversal (see parseOneAlertInBatch).
-		if a.prefilterUnmanaged(ctx, resource, alertClusterID, clusterID) {
-			return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), nil
-		}
-
+		// CodeRabbit A2: resolver selection (the Fleet MCP admission gate)
+		// precedes any precheck verdict — see parseOneAlertInBatch.
 		resolver, resolverErr := a.resolverForCluster(ctx, alertClusterID)
 		if resolverErr != nil {
 			lastErr = resolverErr
 			continue
+		}
+
+		// #2863 (BR-SCOPE-002): reject prefilter-verified unmanaged targets
+		// before the owner-chain traversal (see parseOneAlertInBatch).
+		if a.prefilterUnmanaged(ctx, resource, alertClusterID, clusterID) {
+			return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), nil
 		}
 
 		fingerprint, resolvedResource, err := a.resolveAlertForParse(ctx, i, resource, clusterID, resolver)
@@ -607,6 +615,16 @@ func (a *PrometheusAdapter) parseOneAlertInBatch(
 	}
 	clusterID := a.effectiveClusterID(alertClusterID)
 
+	// CodeRabbit A2 (#2792/BR-INTEGRATION-065): in Fleet mode the resolver
+	// selection is the MCP admission gate — the merge base refused parsing
+	// when the cluster route was unusable, and no scope verdict may precede
+	// that refusal. Resolve the resolver FIRST (cheap construction, no
+	// owner-chain traversal), then run the precheck.
+	resolver, resolverErr := a.resolverForCluster(ctx, alertClusterID)
+	if resolverErr != nil {
+		return nil, false, resolverErr
+	}
+
 	// #2863 (BR-SCOPE-002): a prefilter-verified unmanaged target is rejected
 	// without ever paying the owner-chain traversal — including the #2649
 	// CRD-gate existence read — preserving batch independence for the managed
@@ -615,11 +633,6 @@ func (a *PrometheusAdapter) parseOneAlertInBatch(
 	// precheck/full-check disagreement fail closed (BR-GATEWAY-004).
 	if a.prefilterUnmanaged(ctx, resource, alertClusterID, clusterID) {
 		return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), true, nil
-	}
-
-	resolver, resolverErr := a.resolverForCluster(ctx, alertClusterID)
-	if resolverErr != nil {
-		return nil, false, resolverErr
 	}
 
 	fingerprint, resolvedResource, ok := a.resolveAlertFingerprint(ctx, alertIndex, resource, clusterID, resolver)

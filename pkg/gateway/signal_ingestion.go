@@ -134,22 +134,29 @@ func (s *Server) createAdapterHandler(adapter adapters.SignalAdapter) http.Handl
 			return
 		}
 
-		// BR-GATEWAY-102 + #2863 (CodeRabbit r4952370953): enforce the
-		// per-handler timeout across the WHOLE delivery — parse-time work
-		// (owner resolution, and any adapter-side K8s operations) shares one
-		// budget with processing. Deadline expiry during parsing is a 504,
-		// not a 400 validation error.
+		// BR-GATEWAY-102 + #2863 (CodeRabbit r4952370953/A1): bound parse-time
+		// work (owner resolution and any adapter-side K8s operations) with
+		// its own budget; processing then runs on a separate fresh budget.
+		// Deadline expiry during parsing is a 504, not a 400 validation error.
 		k8sTimeout := s.config.Server.K8sRequestTimeout
+		parseCtx := ctx
+		if k8sTimeout > 0 {
+			var parseCancel context.CancelFunc
+			parseCtx, parseCancel = context.WithTimeout(ctx, k8sTimeout)
+			defer parseCancel()
+		}
+
+		// Read, parse, and validate signal
+		signal, err := s.readParseValidateSignal(parseCtx, w, r, adapter, logger)
+		if err != nil {
+			return // Error response already sent
+		}
+
+		// Processing phase: fresh budget (see NOTE above)
 		if k8sTimeout > 0 {
 			var cancel context.CancelFunc
 			ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
 			defer cancel()
-		}
-
-		// Read, parse, and validate signal
-		signal, err := s.readParseValidateSignal(ctx, w, r, adapter, logger)
-		if err != nil {
-			return // Error response already sent
 		}
 
 		// Process signal through pipeline
@@ -202,22 +209,25 @@ func (s *Server) handleBatchRequest(
 		return
 	}
 
-	// BR-GATEWAY-102 + #2863 (CodeRabbit F4): enforce the per-handler K8s
-	// timeout across the WHOLE batch delivery — parse-time work (the scope
-	// prefilter's Check and owner resolution) shares one budget with
-	// processing, so a slow remote lookup cannot silently consume
-	// AlertManager's notify deadline. Deadline expiry during parsing is a
-	// 504, not a 400 parse error.
+	// BR-GATEWAY-102 + #2863 (CodeRabbit F4/A1): bound parse-time work (the
+	// scope prefilter's Check and owner resolution) with its own K8sRequestTimeout
+	// budget so a slow remote lookup cannot silently consume AlertManager's
+	// notify deadline. Processing then runs on a SEPARATE fresh budget
+	// (restored inside processSingleSignal/processMultiSignalBatch): a parse
+	// that legitimately used most of its phase must not starve the processing
+	// phase into per-alert "failed" items (#1036). Deadline expiry during
+	// parsing is a retryable 504, never a 400 parse error or a partial 207.
 	k8sTimeout := s.config.Server.K8sRequestTimeout
+	parseCtx := ctx
 	if k8sTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
-		defer cancel()
+		var parseCancel context.CancelFunc
+		parseCtx, parseCancel = context.WithTimeout(ctx, k8sTimeout)
+		defer parseCancel()
 	}
 
-	signals, err := batchAdapter.ParseBatch(ctx, body)
+	signals, err := batchAdapter.ParseBatch(parseCtx, body)
 	if err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
+		if parseCtx.Err() == context.DeadlineExceeded {
 			logger.Error(err, "K8s request timeout exceeded during batch parse",
 				"adapter", adapter.Name(), "timeout", k8sTimeout)
 			s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
@@ -230,11 +240,11 @@ func (s *Server) handleBatchRequest(
 
 	// CodeRabbit r4952370953: ParseBatch can return PARTIAL results (signals
 	// parsed before the deadline + nil error) when a later alert's precheck
-	// stalls past the budget. A delivery that hit the deadline must surface as
-	// a retryable 504, never as a partial 207 AlertManager would treat as
-	// delivered.
-	if ctx.Err() == context.DeadlineExceeded {
-		logger.Error(ctx.Err(), "K8s request timeout exceeded during batch parse (partial results discarded)",
+	// stalls past the budget. A delivery that hit its parse deadline must
+	// surface as a retryable 504, never as a partial 207 AlertManager would
+	// treat as delivered.
+	if parseCtx.Err() == context.DeadlineExceeded {
+		logger.Error(parseCtx.Err(), "K8s request timeout exceeded during batch parse (partial results discarded)",
 			"adapter", adapter.Name(), "timeout", k8sTimeout, "parsed_signals", len(signals))
 		s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
 		return
@@ -280,10 +290,15 @@ func (s *Server) processSingleSignal(
 		return
 	}
 
-	// NOTE (#2863): the K8s timeout is applied once by handleBatchRequest so
-	// parse-time work (prefilter Check, owner resolution) and processing
-	// share a single budget; do not reset it here.
+	// NOTE (#2863, CodeRabbit A1): processing runs on its own FRESH budget —
+	// the parse phase was bounded separately by handleBatchRequest, and a
+	// slow parse must not starve processing into per-alert "failed" items.
 	k8sTimeout := s.config.Server.K8sRequestTimeout
+	if k8sTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
+		defer cancel()
+	}
 
 	response, procErr := s.ProcessSignal(ctx, signal)
 	if procErr != nil {
@@ -312,9 +327,16 @@ func (s *Server) processMultiSignalBatch(
 	signals []*types.NormalizedSignal,
 	logger logr.Logger,
 ) {
-	// NOTE (#2863): the K8s timeout is applied once by handleBatchRequest so
-	// parse-time work (prefilter Check, owner resolution) and processing
-	// share a single budget; do not reset it here.
+	// NOTE (#2863, CodeRabbit A1): processing runs on its own FRESH budget —
+	// the parse phase was bounded separately by handleBatchRequest, and a
+	// slow parse must not starve processing into per-alert "failed" items.
+	k8sTimeout := s.config.Server.K8sRequestTimeout
+	if k8sTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
+		defer cancel()
+	}
+
 	results := make([]ProcessingResult, 0, len(signals))
 	var summary BatchSummary
 	summary.Total = len(signals)
@@ -546,7 +568,7 @@ func (s *Server) validateScope(ctx context.Context, signal *types.NormalizedSign
 			"name", signal.Resource.Name,
 			"fingerprint", signal.Fingerprint)
 		s.metricsInstance.SignalsRejectedTotal.WithLabelValues(RejectionReasonScopeCheckerNotInitialized).Inc()
-		return NewRejectedResponse(signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
+		return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
 	}
 
 	rejectInvalidIdentity := func(err error) (*ProcessingResponse, error) {
@@ -629,7 +651,7 @@ func (s *Server) validateScope(ctx context.Context, signal *types.NormalizedSign
 		"reason", RejectionReasonUnmanagedResource,
 		"fingerprint", signal.Fingerprint)
 
-	return NewRejectedResponse(signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
+	return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
 }
 
 // Note: ProcessSignal and its per-signal pipeline helpers
