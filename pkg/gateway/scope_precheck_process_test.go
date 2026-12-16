@@ -145,6 +145,33 @@ var _ = Describe("BR-SCOPE-002/#2863: precheck marker handling in ProcessSignal"
 		Expect(response.Rejection.Resource).To(HavePrefix("fleet-cluster-1:"),
 			"the resource reference identifies the verified source cluster")
 	})
+
+	It("UT-GW-2863-013 [BR-SCOPE-002/CodeRabbit round-3]: a grouped kind's rejection uses the fully-qualified resource in the kubectl advice", func() {
+		mockScope := &mockScopeChecker{managed: false}
+		gwServer, err := newTestGatewayServer(k8sClient, metricsIns, mockScope)
+		Expect(err).ToNot(HaveOccurred())
+
+		// An unqualified "deployment" in the corrective command could resolve
+		// to another API group with an identically named object; the verified
+		// group (apps) must qualify it.
+		signal := &types.NormalizedSignal{
+			Fingerprint: "test-fingerprint-group-qualify",
+			SignalName:  "HighCPU",
+			Severity:    "warning",
+			Namespace:   "production",
+			Resource: types.ResourceIdentifier{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+			},
+		}
+
+		response, err := gwServer.ProcessSignal(ctx, signal)
+		Expect(err).ToNot(HaveOccurred())
+		Expect(response.Status).To(Equal(gatewaypkg.StatusRejected))
+		Expect(response.Rejection.Action).To(ContainSubstring("deployment.apps api "),
+			"the corrective command must target the verified API group, not an arbitrary kind match")
+	})
 })
 
 // perResourceScopeChecker routes unmanaged/managed verdicts by resource name so
@@ -312,13 +339,19 @@ func (s *slowScopeChecker) Check(ctx context.Context, _ scope.ResourceIdentity) 
 }
 
 // sleepyScopeChecker delays every Check by a fixed amount (under the phase
-// budget) — two sequential checks (precheck + authoritative) exceed ONE
-// budget but fit two, proving per-phase budgeting (CodeRabbit A1).
+// budget) and respects ctx cancellation: two sequential checks (precheck +
+// authoritative) exceed ONE shared budget but fit two phase budgets — and on
+// a shared budget the second check returns ctx.Err() so the handler 504s
+// (CodeRabbit round-3: the helper must discriminate the two designs).
 type sleepyScopeChecker struct{}
 
-func (s *sleepyScopeChecker) Check(_ context.Context, _ scope.ResourceIdentity) (scope.ScopeResult, error) {
-	time.Sleep(60 * time.Millisecond)
-	return scope.ScopeResult{State: scope.ScopeVerifiedUnmanaged, Provenance: scope.ScopeSourceNone}, nil
+func (s *sleepyScopeChecker) Check(ctx context.Context, _ scope.ResourceIdentity) (scope.ScopeResult, error) {
+	select {
+	case <-time.After(60 * time.Millisecond):
+		return scope.ScopeResult{State: scope.ScopeVerifiedUnmanaged, Provenance: scope.ScopeSourceNone}, nil
+	case <-ctx.Done():
+		return scope.ScopeResult{}, ctx.Err()
+	}
 }
 
 var _ scope.ScopeChecker = (*sleepyScopeChecker)(nil)

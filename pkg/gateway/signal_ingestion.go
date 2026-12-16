@@ -152,6 +152,18 @@ func (s *Server) createAdapterHandler(adapter adapters.SignalAdapter) http.Handl
 			return // Error response already sent
 		}
 
+		// CodeRabbit round-3 (major): a parse can SUCCEED after its deadline
+		// (the k8s-event resolver suppresses mid-chain lookup errors when a
+		// partial owner was found). An expired parse result must never reach
+		// the fresh processing budget — the intermediate fingerprint/target
+		// could be persisted as a RemediationRequest.
+		if parseCtx.Err() == context.DeadlineExceeded {
+			logger.Error(parseCtx.Err(), "K8s request timeout exceeded during parse (result discarded)",
+				"adapter", adapter.Name(), "timeout", k8sTimeout)
+			s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
+			return
+		}
+
 		// Processing phase: fresh budget (see NOTE above)
 		if k8sTimeout > 0 {
 			var cancel context.CancelFunc
@@ -568,7 +580,7 @@ func (s *Server) validateScope(ctx context.Context, signal *types.NormalizedSign
 			"name", signal.Resource.Name,
 			"fingerprint", signal.Fingerprint)
 		s.metricsInstance.SignalsRejectedTotal.WithLabelValues(RejectionReasonScopeCheckerNotInitialized).Inc()
-		return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
+		return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name, signal.Resource.APIVersion), nil
 	}
 
 	rejectInvalidIdentity := func(err error) (*ProcessingResponse, error) {
@@ -651,7 +663,7 @@ func (s *Server) validateScope(ctx context.Context, signal *types.NormalizedSign
 		"reason", RejectionReasonUnmanagedResource,
 		"fingerprint", signal.Fingerprint)
 
-	return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name), nil
+	return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name, apiVersion), nil
 }
 
 // Note: ProcessSignal and its per-signal pipeline helpers

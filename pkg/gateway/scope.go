@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
@@ -67,13 +69,26 @@ type RejectionResponse struct {
 // a mixed-cluster batch can carry identically named resources, and running the
 // suggested kubectl command from the wrong context would label the wrong
 // resource.
-func NewRejectedResponse(clusterID, namespace, kind, name string) *ProcessingResponse {
+// When apiVersion carries an API group, the corrective command uses the
+// fully-qualified resource name (e.g. deployment.apps): an unqualified kind can
+// resolve to a different API group with an identically named object, and the
+// operator could label the wrong resource (CodeRabbit round-3). Core-group
+// kinds stay unqualified (kubectl's fully-qualified form has no group suffix
+// for core).
+func NewRejectedResponse(clusterID, namespace, kind, name, apiVersion string) *ProcessingResponse {
 	resourceRef := fmt.Sprintf("%s:%s:%s", namespace, kind, name)
 	if namespace == "" {
 		resourceRef = fmt.Sprintf("%s:%s", kind, name)
 	}
 	if clusterID != "" {
 		resourceRef = fmt.Sprintf("%s:%s", clusterID, resourceRef)
+	}
+
+	// kubectlResource is the corrective command's resource name: lowercased
+	// kind, qualified with the verified API group when one exists.
+	kubectlResource := kindToKubectlResource(kind)
+	if gv, err := schema.ParseGroupVersion(apiVersion); err == nil && gv.Group != "" {
+		kubectlResource = fmt.Sprintf("%s.%s", kubectlResource, gv.Group)
 	}
 
 	// kubectlContext prefixes the corrective command with the verified source
@@ -85,12 +100,12 @@ func NewRejectedResponse(clusterID, namespace, kind, name string) *ProcessingRes
 
 	action := fmt.Sprintf(
 		"To manage this resource, add the label: kubectl %slabel %s %s %s=%s",
-		kubectlContext, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+		kubectlContext, kubectlResource, name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 	)
 	if namespace != "" {
 		action = fmt.Sprintf(
 			"To manage this resource, add the label: kubectl %slabel -n %s %s %s %s=%s",
-			kubectlContext, namespace, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+			kubectlContext, namespace, kubectlResource, name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 		)
 	}
 
