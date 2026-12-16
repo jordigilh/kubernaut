@@ -179,14 +179,25 @@ func NewManager(store audit.AuditStore, logger logr.Logger) *Manager {
 // must Flush before the controller records AuditRecorded=True; otherwise a
 // later transport failure could silently acknowledge a missing compliance
 // event (ADR-032, DD-AUDIT-010).
+//
+// Issue #2844 (round-6 review findings 1 & 2): StoreAuditVerified replaces
+// the raw Store+Flush sequence. It additionally (a) catches the event being
+// quarantined by a concurrent tick/foreign flush between Store and Flush
+// (which made Flush's nil falsely certify a quarantined event), and (b)
+// treats a Flush disclosure about OTHER events as verified, so one poison
+// event in the shared lane cannot wedge every WFE audit condition. An error
+// wrapping audit.ErrQuarantinedDuringFlush means THIS event is accepted
+// loss — callers surface it terminally, they must not re-emit.
+//
+// CodeRabbit #2851 (comment 4935323317): a THIRD class exists alongside
+// accepted loss — audit.ErrDeferredDuringFlush (a singleton 413: the event
+// exceeds DataStorage's OPERATOR-CONFIGURABLE request-body cap). It is
+// recoverable-pending, NOT accepted loss: the store keeps retrying it on
+// its own cycle, and callers must NOT treat it via the quarantine
+// terminality path. The deferred-lane EventID dedup collapses re-emissions
+// of the same event, so requeue loops cannot fill the lane.
 func (m *Manager) storeMandatoryAudit(ctx context.Context, event *api.AuditEventRequest) error {
-	if err := m.store.StoreAudit(ctx, event); err != nil {
-		return err
-	}
-	if err := m.store.Flush(ctx); err != nil {
-		return fmt.Errorf("flush mandatory audit event: %w", err)
-	}
-	return nil
+	return audit.StoreAuditVerified(ctx, m.store, event)
 }
 
 // RecordWorkflowCompleted records a workflow.completed audit event.

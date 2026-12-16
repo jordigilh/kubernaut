@@ -28,6 +28,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 )
+
 var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "audit", "dd-api-001"), func() {
 	var (
 		ctx    context.Context
@@ -98,14 +99,14 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload1 := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert-1",
+					SignalName:  "test-alert-1",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint-1",
 				}
 				payload2 := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert-2",
+					SignalName:  "test-alert-2",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint-2",
 				}
@@ -161,7 +162,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -197,7 +198,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -237,7 +238,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -276,7 +277,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -317,7 +318,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -358,7 +359,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 				payload := ogenclient.GatewayAuditPayload{
 					EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 					SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-					SignalName:   "test-alert",
+					SignalName:  "test-alert",
 					Namespace:   "default",
 					Fingerprint: "test-fingerprint",
 				}
@@ -410,7 +411,7 @@ var _ = Describe("OpenAPIClientAdapter - DD-API-001 Compliance", Label("unit", "
 			payload := ogenclient.GatewayAuditPayload{
 				EventType:   ogenclient.GatewayAuditPayloadEventTypeGatewayCrdCreated,
 				SignalType:  ogenclient.GatewayAuditPayloadSignalTypeAlert, // Updated enum
-				SignalName:   "dd-api-001-compliance-test",
+				SignalName:  "dd-api-001-compliance-test",
 				Namespace:   "default",
 				Fingerprint: "compliance-fingerprint",
 			}

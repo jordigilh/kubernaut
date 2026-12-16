@@ -147,7 +147,7 @@ func (v *NotificationRequestValidator) ValidateDelete(ctx context.Context, obj r
 	auditEvent.EventData = api.NewAuditEventRequestEventDataWebhookNotificationCancelledAuditEventRequestEventData(payload)
 
 	// Store audit event asynchronously (buffered write)
-	if err := v.auditStore.StoreAudit(ctx, auditEvent); err != nil {
+	if err := storeAuditBudgeted(ctx, v.auditStore, auditEvent); err != nil {
 		// Log error but don't fail the webhook (audit should not block operations)
 		// The audit store has retry + DLQ mechanisms
 		return admission.Warnings{fmt.Sprintf("audit storage failed: %v", err)}, nil

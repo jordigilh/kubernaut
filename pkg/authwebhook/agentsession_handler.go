@@ -70,6 +70,11 @@ func NewAgentSessionHandler(auditStore audit.AuditStore, k8sClient client.Reader
 // Handle processes admission requests for AgentSession CRD. Only CREATE is
 // intercepted -- see the type doc comment for why UPDATE/DELETE need no gate.
 func (h *AgentSessionHandler) Handle(ctx context.Context, req admission.Request) admission.Response {
+	// CodeRabbit #2851 (4924711594): the SHARED admission budget starts at
+	// handler entry — lookup + audit wait + response all draw on it.
+	ctx, cancel := admissionRequestBudget(ctx)
+	defer cancel()
+
 	if req.Operation != admissionv1.Create {
 		return admission.Allowed("operation not intercepted")
 	}

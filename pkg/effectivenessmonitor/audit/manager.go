@@ -18,10 +18,14 @@ package audit
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
@@ -32,6 +36,12 @@ import (
 // ServiceName is the canonical service identifier for audit events.
 // Follows naming convention: "<service>-controller"
 const ServiceName = "effectivenessmonitor-controller"
+
+// emAuditFlushTimeout bounds the write-verification Flush in
+// RecordAssessmentCompleted so a DataStorage outage degrades to an
+// observable error instead of parking the reconcile worker for the store's
+// full retry budget (issue #2844 adversarial review finding 6).
+const emAuditFlushTimeout = 10 * time.Second
 
 // Event category for EM audit events (ADR-034 v1.7: Service-level category).
 const CategoryEffectiveness = "effectiveness"
@@ -783,6 +793,22 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, ea *eav1.Effectiv
 //   - ctx: Context for the audit call
 //   - ea: The EffectivenessAssessment that completed
 //   - reason: Assessment completion reason (full, partial, expired, etc.)
+//
+// assessmentCompletedHashInput is the typed projection hashed into the
+// deterministic assessment-completed EventID (CodeRabbit #2851 round-8 plan
+// N1). Field order is load-bearing: fields MUST stay in alphabetical
+// json-tag order so the marshaled bytes match the previous sorted-map
+// projection byte-for-byte — changing the order changes every existing
+// deterministic id. New identity fields may only be appended in tag order.
+type assessmentCompletedHashInput struct {
+	CompletedAt        string   `json:"completed_at"`
+	ComponentsAssessed []string `json:"components_assessed"`
+	CorrelationID      string   `json:"correlation_id"`
+	Details            string   `json:"details"`
+	Reason             string   `json:"reason"`
+	SignalName         string   `json:"signal_name"`
+}
+
 func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) error {
 	if m.store == nil {
 		m.logger.V(1).Info("AuditStore is nil, skipping assessment completed audit event")
@@ -793,6 +819,53 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	assessed := payload.ComponentsAssessed
 
 	event := pkgaudit.NewAuditEventRequest()
+	// CodeRabbit #2851 (comment 4935323317; round-7 plan M-R2-2/M-R3-2):
+	// deterministic CONTENT-BOUND EventID (RO precedent,
+	// remediationorchestrator/audit/manager.go:402). Same assessment
+	// re-emitted → same id (DataStorage dedups via 409 per DD-AUDIT-010;
+	// the deferred-413 lane dedups requeue copies by EventID + content);
+	// two DIFFERENT assessments of the same RR (distinct CR UID, distinct
+	// completed_at, distinct payload) → distinct ids. UID, not Name:
+	// names are reusable across CR delete/recreate. The hash input is a
+	// TYPED projection of the payload's content-bearing fields (round-8
+	// plan N1: compiler-checked identity schema — the field set and value
+	// types cannot drift, and unrelated value types cannot enter the hash
+	// input; the ogen payload itself does not marshal when optional
+	// discriminator fields are unset). Fields are declared in alphabetical
+	// json-tag order so the marshaled bytes are IDENTICAL to the previous
+	// map-based projection (encoding/json sorts map keys; struct fields
+	// serialize in declaration order) — the hashed identity is unchanged.
+	signalName, _ := payload.SignalName.Get()
+	details, _ := payload.Details.Get()
+	completedAtPayload := ""
+	if ca, ok := payload.CompletedAt.Get(); ok {
+		completedAtPayload = ca.UTC().Format(time.RFC3339Nano)
+	}
+	hashInput := assessmentCompletedHashInput{
+		CompletedAt:        completedAtPayload,
+		ComponentsAssessed: payload.ComponentsAssessed,
+		CorrelationID:      ea.Spec.CorrelationID,
+		Details:            details,
+		Reason:             reason,
+		SignalName:         signalName,
+	}
+	payloadJSON, jsonErr := json.Marshal(hashInput)
+	if jsonErr != nil {
+		// Deterministic-id derivation failure is non-fatal: fall back to
+		// no explicit EventID (DataStorage assigns one) and log.
+		m.logger.Error(jsonErr, "Failed to marshal assessment payload for deterministic EventID",
+			"resource", ea.Name)
+	} else {
+		payloadHash := sha256.Sum256(payloadJSON)
+		completedAt := ""
+		if ea.Status.CompletedAt != nil {
+			completedAt = ea.Status.CompletedAt.Time.UTC().Format(time.RFC3339Nano)
+		}
+		pkgaudit.SetEventID(event, uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf(
+			"effectivenessmonitor/assessment-completed/%s/%s/%s/%s/%s",
+			ea.UID, completedAt, ea.Spec.CorrelationID, reason, hex.EncodeToString(payloadHash[:])),
+		)))
+	}
 	pkgaudit.SetEventType(event, string(emtypes.AuditAssessmentCompleted))
 	pkgaudit.SetEventCategory(event, CategoryEffectiveness)
 	pkgaudit.SetEventAction(event, ActionAssessed)
@@ -807,11 +880,26 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	}
 	event.EventData = ogenclient.NewAuditEventRequestEventDataEffectivenessAssessmentCompletedAuditEventRequestEventData(payload)
 
-	if err := m.store.StoreAudit(ctx, event); err != nil {
-		m.logger.Error(err, "Failed to store assessment completed audit event",
+	// Issue #2844 AC3 (BR-AUDIT-005, ADR-032): verify THIS event's durable
+	// write. This is EM's terminal event; StoreAudit alone only proves
+	// admission, not persistence. StoreAuditVerified additionally closes
+	// the false-nil hole where a concurrent flush quarantines the event
+	// before the verifying Flush runs over a drained lane (round-6
+	// finding 1) while never failing this event's verification for a
+	// FOREIGN event's quarantine (round-6 finding 2).
+	//
+	// The verification is bounded by a per-call deadline so a hard
+	// DataStorage outage cannot park the EM reconcile worker for the
+	// store's full retry budget (~90s). On a bounded timeout the event
+	// stays buffered and is retried by the store's tick loop — degraded,
+	// observable, and never lost (adversarial review finding 6).
+	verifyCtx, cancelVerify := context.WithTimeout(ctx, emAuditFlushTimeout)
+	defer cancelVerify()
+	if err := pkgaudit.StoreAuditVerified(verifyCtx, m.store, event); err != nil {
+		m.logger.Error(err, "Failed to verify assessment completed audit event write",
 			"correlationID", ea.Spec.CorrelationID,
 			"reason", reason)
-		return err
+		return fmt.Errorf("verify assessment completed audit event write: %w", err)
 	}
 
 	m.logger.V(2).Info("Assessment completed audit event stored",
