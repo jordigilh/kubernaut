@@ -392,24 +392,46 @@ var _ = Describe("BufferedAuditStore", func() {
 		})
 
 		// GAP-9: ADR-032 requires callers to know about dropped events
-		// so they can implement DLQ fallback
-		It("should return error when buffer is full (ADR-032 compliance)", func() {
-			// Slow down the background writer so buffer fills up
-			mockClient.SetWriteDelay(1 * time.Second)
-			defer mockClient.SetWriteDelay(0)
+		// so they can implement DLQ fallback.
+		//
+		// Issue #2844 AC1 update: buffer-full admission is now BOUNDED
+		// BLOCKING — it only degrades to an observable rejection after
+		// AdmissionWaitLimit (or caller ctx cancellation). This legacy
+		// drop expectation therefore runs with a short admission bound so
+		// the rejection path stays proven: the caller MUST still learn the
+		// event was not accepted (BR-AUDIT-005, FedRAMP AU-9).
+		It("should return error when buffer stays full beyond the admission wait limit (ADR-032 compliance)", func() {
+			// CodeRabbit #2851 (4924879361): hold the writer with a release
+			// channel instead of a sleep — the buffer stays provably full for
+			// the whole assertion window, so the test cannot become
+			// timing-dependent if the delay expires early.
+			gated := newGatedDSClient()
 
-			// Create store with small buffer
+			// Create store with small buffer and a short admission bound
 			smallBufferConfig := audit.Config{
-				BufferSize:    5,                // Very small buffer
-				BatchSize:     5,                // Small batch
-				FlushInterval: 10 * time.Second, // Long flush interval
-				MaxRetries:    1,
+				BufferSize:         5,                // Very small buffer
+				BatchSize:          5,                // Small batch
+				FlushInterval:      10 * time.Second, // Long flush interval
+				MaxRetries:         1,
+				AdmissionWaitLimit: 100 * time.Millisecond, // Bounded rejection
 			}
-			smallStore, err := audit.NewBufferedStore(mockClient, smallBufferConfig, "test-service", logger)
+			smallStore, err := audit.NewBufferedStore(gated, smallBufferConfig, "test-service", logger)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { _ = smallStore.Close() }()
+			// CodeRabbit #2851 (4929851023): failure-safe cleanup registered
+			// IMMEDIATELY after construction — one callback releases the gate
+			// BEFORE closing (so a failed mid-spec assertion can never park
+			// Close on the gated writer). Close is idempotent: after the
+			// body's own Close it returns nil, so only a REAL close here
+			// (mid-spec failure) is asserted — and it must disclose the
+			// deliberate dropped-event loss.
+			defer func() {
+				gated.unblock()
+				if closeErr := smallStore.Close(); closeErr != nil {
+					expectCloseDiscloses(closeErr, "dropped")
+				}
+			}()
 
-			// Rapidly fill the small buffer (background worker is slow)
+			// Rapidly fill the small buffer (background worker is gated)
 			var bufferFullErr error
 			for i := 0; i < 20; i++ { // Try more events than buffer can hold
 				event := createTestEvent()
@@ -418,11 +440,25 @@ var _ = Describe("BufferedAuditStore", func() {
 					break
 				}
 			}
+			// The writer is provably still inside the gated write: the
+			// rejection was caused by the admission bound, not a drained lane.
+			Expect(gated.entered).To(Receive(),
+				"the writer must still be held inside its write at the rejection point")
 
-			// GAP-9: Should have received buffer full error
-			// ADR-032: Caller MUST know event was dropped to implement DLQ fallback
+			// GAP-9: Should have received buffer full error after the bound
+			// ADR-032: Caller MUST know event was not accepted
 			Expect(bufferFullErr).To(HaveOccurred())
 			Expect(bufferFullErr.Error()).To(ContainSubstring("buffer full"))
+			// CodeRabbit #2851 (4923531877): distinguish wait-limit expiry from
+			// an immediate drop — the base revision's drop error also matched
+			// the assertion above; only the bounded-blocking rejection says this.
+			Expect(bufferFullErr.Error()).To(ContainSubstring("admission wait limit"))
+
+			// Normal path: release the writer AFTER the assertions, then close
+			// (the deferred cleanup re-runs both halves as no-ops).
+			gated.unblock()
+			closeErr := smallStore.Close()
+			expectCloseDiscloses(closeErr, "dropped")
 		})
 	})
 
@@ -552,8 +588,11 @@ var _ = Describe("BufferedAuditStore", func() {
 
 		// GAP-10: 4xx errors should NOT be retried (non-retryable)
 		// BEHAVIOR: Client errors indicate invalid data, retry won't help
-		// CORRECTNESS: Only 1 attempt should be made for 4xx errors
-		It("should NOT retry on 4xx client error (GAP-10)", func() {
+		// CORRECTNESS: A rejected subset is never re-sent as-is; issue #2844
+		// bisection splits the batch to isolate the poison events, so a
+		// uniformly-rejected 10-event batch costs exactly 2N-1 single-attempt
+		// probes (never MaxRetries per probe).
+		It("should NOT retry a 4xx-rejected subset (GAP-10, issue #2844 bisection)", func() {
 			// Set a 400 Bad Request error (non-retryable)
 			mockClient.SetCustomError(audit.NewHTTPError(400, "Bad Request"))
 
@@ -563,14 +602,17 @@ var _ = Describe("BufferedAuditStore", func() {
 				_ = store.StoreAudit(ctx, event)
 			}
 
-			// Wait for batch to be processed
-			Eventually(func() int {
-				return mockClient.AttemptCount()
-			}, "5s").Should(BeNumerically(">=", 1))
+			// Wait for bisection to fully process the batch. CodeRabbit #2851
+			// (4932130446): the FINAL STATE (10 quarantined) is awaited FIRST —
+			// the exact probe count is a terminal assertion, not a race; both
+			// counters are monotonic, so the reorder is safe.
+			concrete := store.(*audit.BufferedAuditStore)
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(10)))
+			Expect(mockClient.AttemptCount()).To(Equal(2*10-1),
+				"uniformly-rejected 10-event batch: every subset probed exactly once")
 
-			// GAP-10: Should NOT retry 4xx errors - only 1 attempt
-			Expect(mockClient.AttemptCount()).To(Equal(1), "4xx errors should NOT be retried")
-			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should be dropped (not written)")
+			// GAP-10: nothing was written and nothing was re-sent as-is
+			Expect(mockClient.BatchCount()).To(Equal(0), "Batch should not be written")
 		})
 
 		// GAP-10: 5xx errors SHOULD be retried (server errors)

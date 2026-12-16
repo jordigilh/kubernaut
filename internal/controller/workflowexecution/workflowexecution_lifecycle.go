@@ -574,7 +574,11 @@ func (r *WorkflowExecutionReconciler) holdDeletionForPendingTransitionAudit(
 	if cond.Reason != weconditions.ReasonTransitionAuditFailed {
 		// ReasonTransitionAuditUnrecoverable: the round 2 finding 5
 		// adjudication — the warning K8s event survives deletion as the
-		// alarm; nothing is flushable.
+		// alarm; nothing is flushable. ReasonTransitionAuditQuarantined:
+		// additionally, the separate persistent
+		// ConditionTransitionAuditQuarantined alarm condition (CodeRabbit
+		// #2851, 4923531822) survives this slot's replacement by later
+		// transitions; nothing is flushable.
 		return nil
 	}
 	// Recoverable pending pair: previous = the predecessor recorded in the

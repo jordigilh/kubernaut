@@ -73,17 +73,44 @@ var _ = Describe("Audit Error Types (GAP-11)", func() {
 			Expect(err.IsAuthError()).To(BeTrue())
 		})
 
-		It("should NOT be retryable for 404 Not Found", func() {
+		// UT-AU-2844-037 (CodeRabbit #2851, comment 4932130471): 404 is
+		// ROUTE-LEVEL, not event-level — the batch endpoint is temporarily
+		// unavailable; retry like 5xx so the batch is retained for a later
+		// flush instead of quarantining valid events irrevocably. A 404
+		// that fails to decode still retries via IsRetryable's fail-safe
+		// default for unknown errors.
+		It("UT-AU-2844-037: should be retryable for 404 Not Found (route-level, never quarantined)", func() {
 			err := audit.NewHTTPError(404, "Not Found")
 
-			Expect(err.IsRetryable()).To(BeFalse())
+			Expect(err.IsRetryable()).To(BeTrue(), "404 route-level failures must be retried, not quarantined (CodeRabbit 4932130471)")
 			Expect(err.Is4xxError()).To(BeTrue())
+			Expect(audit.IsRetryable(err)).To(BeTrue())
 		})
 
 		It("should NOT be retryable for 422 Unprocessable Entity", func() {
 			err := audit.NewHTTPError(422, "Unprocessable Entity")
 
 			Expect(err.IsRetryable()).To(BeFalse())
+			Expect(err.Is4xxError()).To(BeTrue())
+		})
+
+		// UT-AU-2844-027 (CodeRabbit #2851): 429 is transient backpressure —
+		// retried with the store's exponential backoff and retained (never
+		// quarantined) if retries fail.
+		It("UT-AU-2844-027: should be retryable for 429 Too Many Requests", func() {
+			err := audit.NewHTTPError(429, "Too Many Requests")
+
+			Expect(err.IsRetryable()).To(BeTrue(), "429 backpressure should be retried with backoff")
+			Expect(err.Is4xxError()).To(BeTrue())
+			Expect(audit.IsRetryable(err)).To(BeTrue())
+		})
+
+		// UT-AU-2844-028: 409 (genuine id-key conflict, DD-AUDIT-010) stays
+		// NON-retryable — bisection quarantines the conflicting events.
+		It("UT-AU-2844-028: should NOT be retryable for 409 Conflict", func() {
+			err := audit.NewHTTPError(409, "audit event id conflict")
+
+			Expect(err.IsRetryable()).To(BeFalse(), "409 conflicts are isolated by bisection, not retried")
 			Expect(err.Is4xxError()).To(BeTrue())
 		})
 

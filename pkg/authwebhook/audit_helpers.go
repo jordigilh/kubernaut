@@ -65,12 +65,82 @@ func buildAuditEnvelope(req admission.Request, opts WebhookAuditOpts) *api.Audit
 	return event
 }
 
+// auditWebhookResponseMargin is reserved at the front of the admission
+// webhook deadline for handler work that precedes the audit emit plus
+// writing the admission response (CodeRabbit #2851, comment 4922874532).
+const auditWebhookResponseMargin = 2 * time.Second
+
+// admissionRequestBudget establishes the SHARED admission budget at HANDLER
+// ENTRY (CodeRabbit #2851, comment 4924711594): one deadline spans the
+// lookup, the audit emit (including a buffer-full admission wait), and the
+// response — no stage restarts the clock, so a slow lookup consumes the
+// audit wait's budget rather than extending past the apiserver deadline.
+//
+//	budget = audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
+//
+// Every admission Handle() wraps its request context with this ONCE and
+// passes it through; storeAuditBestEffort/storeAuditBudgeted inherit the
+// remaining time (see admissionAuditCtx). Background emitters
+// (config-reload-watcher, startup-reconciler) pass context.Background()
+// without a deadline and get the same full budget applied at the audit
+// seam — bounded, just not shared with any lookup.
+func admissionRequestBudget(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, audit.AdmissionWebhookDeadline-auditWebhookResponseMargin)
+}
+
+// admissionAuditCtx bounds the audit-store portion of an admission request
+// by the SHARED budget established at handler entry (admissionRequestBudget):
+//
+//   - a parent context whose remaining time is SHORTER than the budget
+//     (every admission Handle()) inherits its REMAINING time — the audit
+//     wait cannot restart the clock after a slow lookup (CodeRabbit #2851,
+//     comment 4924711594);
+//   - a parent without a deadline (background emitters) gets the full
+//     budget applied here;
+//   - a parent whose deadline is LATER than the budget (e.g. the
+//     notification-request validator's standalone path carrying an
+//     unrelated 30s deadline) is still CAPPED at the budget — the audit
+//     wait can never outlive the response margin even when no
+//     entry-level budget was established (CodeRabbit #2851, 4929851122).
+//
+// BufferedAuditStore's bounded blocking admission honors this context, so a
+// buffer-full wait can never consume the margin the handler needs to
+// respond; the apiserver's own request-context cancellation remains the
+// hard backstop.
+func admissionAuditCtx(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := audit.AdmissionWebhookDeadline - auditWebhookResponseMargin
+	if parentDeadline, ok := ctx.Deadline(); ok {
+		if time.Until(parentDeadline) <= budget {
+			// The handler already established the shared entry-level budget
+			// (or any earlier parent deadline) — inherit its remaining time
+			// instead of creating a fresh one.
+			return context.WithCancel(ctx)
+		}
+		// An unrelated LATER parent deadline: cap the audit wait at the
+		// budget; the earlier deadline (the cap) wins either way.
+		return context.WithTimeout(ctx, budget)
+	}
+	return admissionRequestBudget(ctx)
+}
+
 // storeAuditBestEffort persists an audit event, logging any error without propagating.
 func storeAuditBestEffort(ctx context.Context, store audit.AuditStore, event *api.AuditEventRequest, loggerName, eventType string) {
-	if err := store.StoreAudit(ctx, event); err != nil {
+	budgetedCtx, cancel := admissionAuditCtx(ctx)
+	defer cancel()
+	if err := store.StoreAudit(budgetedCtx, event); err != nil {
 		logger := ctrl.Log.WithName(loggerName)
 		logger.Error(err, "Audit event storage failed (non-blocking)", "eventType", eventType)
 	}
+}
+
+// storeAuditBudgeted persists an audit event under the admission audit
+// budget (see admissionAuditCtx), PROPAGATING the error — for admission-path
+// sites whose contract reacts to audit failure (e.g. notificationrequest
+// denial). CodeRabbit #2851 (4922874532).
+func storeAuditBudgeted(ctx context.Context, store audit.AuditStore, event *api.AuditEventRequest) error {
+	auditCtx, cancel := admissionAuditCtx(ctx)
+	defer cancel()
+	return store.StoreAudit(auditCtx, event)
 }
 
 // RecordConfigReloaded records a hot-reloadable component's reload outcome

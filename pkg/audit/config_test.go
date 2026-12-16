@@ -125,5 +125,36 @@ var _ = Describe("audit.Config", func() {
 			err := config.Validate()
 			Expect(err).ToNot(HaveOccurred())
 		})
+
+		// Issue #2844: the admission-backpressure knob's Validate()
+		// branches are load-bearing for the Close-delay safety argument and
+		// must have requirements-based coverage like every other rule.
+		It("UT-AU-2844-018: should allow zero admission_wait_limit (means default)", func() {
+			config.AdmissionWaitLimit = 0
+			err := config.Validate()
+			Expect(err).ToNot(HaveOccurred(),
+				"zero is the unset sentinel normalized to DefaultAdmissionWaitLimit in NewBufferedStore")
+		})
+
+		It("UT-AU-2844-019: should reject negative admission_wait_limit", func() {
+			config.AdmissionWaitLimit = -1 * time.Second
+			err := config.Validate()
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("admission_wait_limit must be non-negative"))
+		})
+
+		It("UT-AU-2844-020: should reject admission_wait_limit above MaxAdmissionWaitLimit", func() {
+			config.AdmissionWaitLimit = audit.MaxAdmissionWaitLimit + time.Second
+			err := config.Validate()
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("MaxAdmissionWaitLimit"),
+				"an oversized bound would delay Close()'s channel-close by the same amount")
+		})
+
+		It("UT-AU-2844-021: should accept admission_wait_limit at MaxAdmissionWaitLimit", func() {
+			config.AdmissionWaitLimit = audit.MaxAdmissionWaitLimit
+			err := config.Validate()
+			Expect(err).ToNot(HaveOccurred())
+		})
 	})
 })

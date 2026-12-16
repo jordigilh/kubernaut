@@ -33,18 +33,18 @@ This package provides a **shared library** for asynchronous buffered audit trace
 
 **All services MUST use this library** to ensure:
 - ✅ **Consistent behavior** across all services
-- ✅ **Non-blocking business logic** (audit failures don't block operations)
+- ✅ **Bounded-impact business logic** (audit failures degrade observably, never silently)
 - ✅ **Efficient batching and retry logic**
-- ✅ **Graceful degradation** (drop events if buffer full, don't crash)
+- ✅ **Admission durability** (issue #2844: bounded blocking admission — an open store never silently drops an event)
 - ✅ **Zero code duplication** (73% code reduction vs per-service implementation)
 
 ---
 
 ## 🎯 **Key Features**
 
-### **1. Non-Blocking Audit Writes**
+### **1. Bounded-Blocking Audit Admission (issue #2844)**
 - Audit events are buffered in memory and written asynchronously
-- Business logic never blocks waiting for audit writes
+- Business logic never blocks indefinitely: a full buffer blocks up to `AdmissionWaitLimit` (default 5s), then degrades to an observable rejection
 - If audit write fails, business logic continues (graceful degradation)
 
 ### **2. Automatic Batching**
@@ -54,11 +54,11 @@ This package provides a **shared library** for asynchronous buffered audit trace
 
 ### **3. Retry with Exponential Backoff**
 - Failed writes are retried automatically (default: 3 attempts)
-- Exponential backoff: 1s, 4s, 9s delays
+- Exponential backoff: ~1s, ~2s, ~4s delays (base 1s, multiplier 2, ±10% jitter)
 - Handles transient failures (network blips, database restarts)
 
 ### **4. Graceful Degradation**
-- If buffer is full, events are dropped (not queued indefinitely)
+- If buffer stays full beyond `AdmissionWaitLimit`, the event is rejected with an observable error (never queued indefinitely, never silently dropped)
 - Dropped events are logged and counted in metrics
 - Service continues operating normally
 
@@ -133,7 +133,7 @@ event.ResourceID = "fp-abc123"
 event.CorrelationID = "remediation-123"
 event.EventData = eventDataJSON
 
-// Store event (non-blocking)
+// Store event (bounded blocking admission, issue #2844)
 if err := auditStore.StoreAudit(ctx, event); err != nil {
     logger.Error("Failed to buffer audit event", "error", err)
 }
@@ -229,7 +229,7 @@ rate(audit_events_dropped_total[5m])
 
 ```go
 type AuditStore interface {
-    // StoreAudit adds an event to the buffer (non-blocking)
+    // StoreAudit adds an event to the buffer (bounded blocking admission, issue #2844)
     StoreAudit(ctx context.Context, event *AuditEvent) error
 
     // Close flushes remaining events and stops background worker
@@ -329,7 +329,7 @@ func (g *Gateway) handleSignal(ctx context.Context, signal *Signal) error {
         return err
     }
 
-    // Audit (non-blocking)
+    // Audit (bounded blocking admission, issue #2844)
     g.auditSignalReceived(ctx, signal, crd)
 
     return nil
@@ -365,7 +365,7 @@ func (g *Gateway) auditSignalReceived(ctx context.Context, signal *Signal, crd *
     event.Namespace = &signal.Namespace
     event.EventData = eventDataJSON
 
-    // Store event (non-blocking)
+    // Store event (bounded blocking admission, issue #2844)
     if err := g.auditStore.StoreAudit(ctx, event); err != nil {
         g.logger.Error("Failed to buffer audit event", "error", err)
     }
@@ -421,10 +421,12 @@ Integration tests should verify:
 ## ❓ **FAQ**
 
 ### **Q: What happens if the buffer is full?**
-**A**: Events are dropped (graceful degradation). The service continues operating normally. Monitor `audit_events_dropped_total` metric to detect buffer overruns.
+**A**: Admission blocks up to the configured `AdmissionWaitLimit` (default 5s, max 30s), honoring the caller's context (issue #2844). Only after the bound is exhausted is the event rejected with an observable error and the `audit_events_dropped_total` metric incremented — an open store never silently drops an event. Monitor `audit_events_dropped_total` to detect sustained buffer overruns.
 
 ### **Q: What happens if audit writes fail?**
-**A**: The library retries with exponential backoff (default: 3 attempts). After max retries, the batch is dropped and logged. Monitor `audit_events_dropped_total` to detect persistent failures. Business logic is never blocked.
+**A**: The library retries with exponential backoff (default: 3 attempts). Retryable failures (5xx, network) retain the batch in memory for a later retry. Non-retryable (4xx) rejections are isolated by bisection: only the minimal rejecting events are moved to a bounded forensic quarantine (`audit_events_quarantined_total`), so one malformed event cannot wedge the lane or destroy valid batch-mates (issue #2844). Quarantined events are logged with their event and correlation IDs; they are accepted-loss on crash (in-memory only).
+
+**413 note** (CodeRabbit #2851): a singleton rejected with HTTP 413 (payload too large) is NOT quarantined — DataStorage's request-body cap is operator-configurable (`maxBodySize`, clamped 1–50 MiB), so the event is moved to a bounded **deferred-413 retry lane** (`audit_events_deferred_413_total`, `Deferred413Count()`/`Deferred413Len()`/`Deferred413OverflowLen()`) outside the write lane (never head-of-line blocking) and retried by a **dedicated deferred worker goroutine** (round-8: never on the writer — a sweep cannot delay a normal flush, and each attempt gets the main write path's 30s budget so a deferred write that fits normal DataStorage latency completes after a cap raise; `Config.DeferredAttemptTimeout` shrinks the window for bounded specs). The worker sweeps on the `FlushInterval` cadence and on explicit-flush kicks (post-reply); buffered-event arrivals never sweep. A cap raise admits the event; dedup by EventID **and content** keeps same-content re-emissions from filling the queues, while a differing-content payload under a live EventID terminates as an explicit conflict quarantine (DD-AUDIT-010 id-key contract — never reported recoverable through the first copy's retry); when the lane is full, new events wait in a bounded **overflow queue** that the sweep promotes back into the lane as capacity frees — and attempts in place while the lane stays full, so a cap increase admitting only an overflow event is still honored — only beyond BOTH bounds does an event reach the forensic quarantine (explicit terminal accepted loss). `Close()` discloses the unwritten remainder (lane + overflow, both named, one coherent snapshot), and `StoreAuditVerified` reports a deferred event via `ErrDeferredDuringFlush` (recoverable-pending — never the quarantine's accepted-loss sentinel).
 
 ### **Q: How do I tune buffer size for my service?**
 **A**: Use `audit.RecommendedConfig(serviceName)` for service-specific defaults. Monitor `audit_events_dropped_total` -- if events are being dropped, consider increasing the buffer size.

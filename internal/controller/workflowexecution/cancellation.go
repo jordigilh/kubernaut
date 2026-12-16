@@ -2,6 +2,7 @@ package workflowexecution
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/go-logr/logr"
@@ -16,6 +17,7 @@ import (
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	pkgaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	"github.com/jordigilh/kubernaut/pkg/shared/cancellation"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
@@ -588,6 +590,14 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 		return fmt.Errorf("AuditManager is nil: mandatory %s audit event cannot be recorded", weaudit.EventTypePhaseTransitioned)
 	}
 	if err := r.AuditManager.RecordPhaseTransitioned(ctx, wfe, previous); err != nil {
+		if errors.Is(err, pkgaudit.ErrQuarantinedDuringFlush) {
+			// Issue #2844 (round-6 review finding 2): a quarantined event is
+			// accepted loss with a futile retry (deterministic ID repeats the
+			// same 4xx). Escalate to the terminal alarm instead of requeueing
+			// forever: the persistent condition reason plus a warning event
+			// are the alarm; the already-committed transition proceeds.
+			return r.markTransitionAuditQuarantined(ctx, wfe, previous, err)
+		}
 		logger.Error(err, "Failed to record phase transition audit event",
 			"previous", previous, "phase", wfe.Status.Phase)
 		// The A1 pending condition (False, ReasonTransitionAuditFailed,
@@ -606,6 +616,62 @@ func (r *WorkflowExecutionReconciler) recordTransitionAuditRecoverably(
 		logger.Error(err, "Failed to persist PhaseTransitionAuditRecorded condition",
 			"previous", previous, "phase", wfe.Status.Phase)
 		return fmt.Errorf("persist PhaseTransitionAuditRecorded condition: %w", err)
+	}
+	return nil
+}
+
+// markTransitionAuditQuarantined escalates a quarantined (accepted-loss)
+// phase-transition audit to the TERMINAL alarm state: the persistent
+// condition reason (ReasonTransitionAuditQuarantined, message = the
+// pre-transition phase, preserved for forensics) plus a warning K8s event
+// survive as the alarm; the already-committed transition proceeds — a
+// futile deterministic-ID retry must never wedge the cancel lane
+// (issue #2844 round-6 review finding 2, mirroring the
+// ReasonTransitionAuditUnrecoverable adjudication).
+//
+// CodeRabbit #2851 adjudications:
+//   - The warning event is emitted BEFORE the status update so a failed
+//     status write cannot delete the deletion-surviving alarm evidence
+//     (the K8s event outlives the object; the controller log also carries
+//     the quarantine).
+//   - The per-transition ConditionTransitionAuditRecorded slot is documented
+//     lossy across consecutive transitions (#2833 A3): a LATER successful
+//     transition overwrites a Quarantined condition with Succeeded.
+//     (CodeRabbit #2851, comment 4923531822): the PERSISTENT on-object alarm
+//     is the separate ConditionTransitionAuditQuarantined condition set
+//     below — it survives later transitions because only this helper writes
+//     it and nothing clears it. Rationale for overturning the earlier
+//     "no new condition type" position: K8s warning events have ~1h TTL, so
+//     they are NOT durable evidence; the alarm condition lives as long as
+//     the object, is kubectl-inspectable, requires no schema change (generic
+//     metav1.Condition list), and persists via the SAME status write (no
+//     second write path).
+//   - The warning K8s event, controller log, audit_events_quarantined_total,
+//     and Close()'s disclosure remain the four SUPPLEMENTARY evidence
+//     channels (the event survives object deletion; the alarm condition
+//     survives condition-slot replacement — together they cover both).
+func (r *WorkflowExecutionReconciler) markTransitionAuditQuarantined(
+	ctx context.Context,
+	wfe *workflowexecutionv1.WorkflowExecution,
+	previous string,
+	cause error,
+) error {
+	logger := log.FromContext(ctx)
+	logger.Error(cause, "Phase transition audit event quarantined (accepted loss); marking condition terminally",
+		"previous", previous, "phase", wfe.Status.Phase)
+	if r.Recorder != nil {
+		r.Recorder.Event(wfe, corev1.EventTypeWarning, "PhaseTransitionAuditQuarantined",
+			"Mandatory phase-transition audit event was rejected by DataStorage and quarantined (accepted loss)")
+	}
+	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditRecorded,
+		metav1.ConditionFalse, weconditions.ReasonTransitionAuditQuarantined, previous)
+	// CodeRabbit #2851 (4923531822): the persistent alarm condition — same
+	// status write, separate condition type, survives later transitions.
+	weconditions.SetCondition(wfe, weconditions.ConditionTransitionAuditQuarantined,
+		metav1.ConditionTrue, weconditions.ReasonTransitionAuditQuarantined,
+		fmt.Sprintf("phase transition %q -> %s audit event quarantined (accepted loss)", previous, wfe.Status.Phase))
+	if err := r.Status().Update(ctx, wfe); err != nil {
+		return fmt.Errorf("persist quarantined PhaseTransitionAuditRecorded condition: %w", err)
 	}
 	return nil
 }
@@ -657,9 +723,14 @@ func (r *WorkflowExecutionReconciler) retryUnrecordedTransitionAudit(
 	if cond.Status == metav1.ConditionTrue {
 		return nil
 	}
-	// Once terminally unrecoverable, do not warn or requeue again (round 2
-	// finding #5): the persistent condition reason IS the alarm.
-	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable {
+	// Once terminally unrecoverable or terminally quarantined (issue #2844
+	// round-6 finding 2), do not warn or requeue again (round 2 finding #5):
+	// the persistent condition reason IS the alarm. For quarantined
+	// transitions the separate ConditionTransitionAuditQuarantined alarm
+	// condition (CodeRabbit #2851, 4923531822) additionally persists across
+	// later transitions that replace this per-transition slot.
+	if cond.Reason == weconditions.ReasonTransitionAuditUnrecoverable ||
+		cond.Reason == weconditions.ReasonTransitionAuditQuarantined {
 		return nil
 	}
 	// cond.Message is the pre-transition phase recorded atomically by the

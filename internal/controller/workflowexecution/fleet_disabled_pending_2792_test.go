@@ -26,9 +26,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -37,14 +37,14 @@ import (
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 
 	workflowexecutionv1alpha1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
-	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	weconditions "github.com/jordigilh/kubernaut/pkg/workflowexecution"
 	weaudit "github.com/jordigilh/kubernaut/pkg/workflowexecution/audit"
+	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 	wephase "github.com/jordigilh/kubernaut/pkg/workflowexecution/phase"
 	westatus "github.com/jordigilh/kubernaut/pkg/workflowexecution/status"
-	weexecutor "github.com/jordigilh/kubernaut/pkg/workflowexecution/executor"
 )
 
 type fleetDisabledClientFactory2792 struct{}
@@ -142,8 +142,6 @@ type plainErrorClientFactory2792 struct{}
 func (plainErrorClientFactory2792) ClientFor(_ context.Context, _ string) (weexecutor.ExecutorClient, error) {
 	return nil, errors.New("MCP session not available (gateway disconnected)")
 }
-
-
 
 // recordingAuditStore2792 is a minimal in-memory pkg/audit.AuditStore so the
 // mandatory workflow.failed event (ADR-032) can be recorded in-process. It
@@ -424,7 +422,7 @@ var _ = Describe("WorkflowExecution pending-lane fleet-disabled mismatch (#2792)
 				},
 			},
 			Status: workflowexecutionv1alpha1.WorkflowExecutionStatus{
-				Phase:       workflowexecutionv1alpha1.PhasePending,
+				Phase:        workflowexecutionv1alpha1.PhasePending,
 				ExecutionRef: &corev1.LocalObjectReference{Name: "wfe-fleet-ref-set-job"},
 			},
 		}

@@ -105,6 +105,26 @@ const (
 	// without double-storing) until the condition turns true — unlike a silent
 	// drop, which the ADR-032 mandatory pattern forbids.
 	ConditionTransitionAuditRecorded = "PhaseTransitionAuditRecorded"
+
+	// ConditionTransitionAuditQuarantined is the PERSISTENT alarm condition
+	// for a mandatory workflowexecution.phase.transitioned audit event that
+	// DataStorage 4xx-rejected and was quarantined (explicit accepted loss,
+	// issue #2844 / CodeRabbit #2851 comment 4923531822).
+	//
+	// Unlike ConditionTransitionAuditRecorded (per-transition, overwritten by
+	// each later phase commit), this alarm SURVIVES later transitions: no code
+	// path sets it except markTransitionAuditQuarantined and nothing clears
+	// it, so `kubectl describe` shows the accepted loss for the object's
+	// remaining lifetime. It is deliberately a separate type in the generic
+	// metav1.Condition list — no CRD schema change — written by the SAME
+	// status update as the per-transition condition (one write, no second
+	// write path). K8s warning events have ~1h TTL; the alarm condition is
+	// the only on-object evidence that outlives both the condition slot and
+	// the event TTL.
+	//
+	// Reason: ReasonTransitionAuditQuarantined; message = the lost
+	// pre-transition phase (forensics).
+	ConditionTransitionAuditQuarantined = "PhaseTransitionAuditQuarantined"
 )
 
 // Condition reasons for ExecutionCreated
@@ -176,6 +196,22 @@ const (
 	// mandatory transition audit can never be re-emitted. Terminal alarm
 	// state: distinct from ReasonTransitionAuditFailed's retryable state.
 	ReasonTransitionAuditUnrecoverable = "TransitionAuditUnrecoverable"
+
+	// ReasonTransitionAuditQuarantined - the transition audit event was
+	// quarantined after a non-retryable DataStorage rejection (issue #2844
+	// AC2, explicit accepted loss; errors.Is audit.ErrQuarantinedDuringFlush).
+	// Re-emission is futile: the deterministic event ID repeats the same
+	// rejection. Terminal alarm state mirroring ReasonTransitionAuditUnrecoverable:
+	// the persistent condition reason plus a warning event survive as the
+	// alarm; reconcile and deletion proceed (round-6 review finding 2).
+	//
+	// CodeRabbit #2851 (comment 4935323317): a singleton 413 (payload too
+	// large for DataStorage's OPERATOR-CONFIGURABLE cap) does NOT reach this
+	// terminal state — the store routes it to the bounded deferred-413 retry
+	// lane (audit.ErrDeferredDuringFlush, recoverable-pending) and keeps
+	// retrying on its own cycle; this condition fires ONLY on the quarantine
+	// sentinel.
+	ReasonTransitionAuditQuarantined = "TransitionAuditQuarantined"
 )
 
 // Ready condition reasons
