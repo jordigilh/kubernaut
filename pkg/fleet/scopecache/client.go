@@ -211,7 +211,10 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 // Caller cancellation surfaces ctx.Err() with the last typed result when
 // the last retained outcome is still proof-changed; cancellation landing
 // mid-read instead surfaces the attempt's own typed identity (the
-// cancellation is visible through the returned error).
+// cancellation is visible through the returned error). Only budget-CAUSED
+// failures reuse the previous outcome: an independent terminal error from
+// a retry keeps its own identity even when it lands coincident with the
+// deadline (internalBudgetExpired).
 func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.ResourceIdentity, group, version string, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
 	deadline := time.Now().Add(fencedReadRetryBudget)
 	budgetBound := true
@@ -245,10 +248,10 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 			break
 		}
 		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)
-		if nextErr != nil && internalBudgetExpired(attemptCtx, budgetBound) {
-			// The in-flight read blew the internal deadline; the previous
-			// retryable outcome is the honest fail-closed result for
-			// persistent instability, not a cache_error.
+		if nextErr != nil && internalBudgetExpired(nextErr, budgetBound) {
+			// The in-flight read failed because the internal deadline fired;
+			// the previous retryable outcome is the honest fail-closed result
+			// for persistent instability, not a cache_error.
 			break
 		}
 		result, err = nextResult, nextErr
@@ -261,16 +264,16 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 	return result, err
 }
 
-// internalBudgetExpired reports structurally that the per-check retry
-// deadline fired while an attempt was in flight: the attempt failed and its
-// own deadline context is done (#2858). Structural detection is required
-// because the real status store flattens context errors into
-// RepairFailureError message text (status_store.go repairFailureError),
-// severing the errors.Is chain; and budgetBound is false when the caller's
-// deadline was clamped to be the binding one, so its expiry is classified
-// caller-side regardless of which timer fires first.
-func internalBudgetExpired(attemptCtx context.Context, budgetBound bool) bool {
-	return budgetBound && attemptCtx.Err() == context.DeadlineExceeded
+// internalBudgetExpired reports that a retry attempt failed because the
+// per-check retry deadline fired: the attempt's error carries the deadline
+// cancellation through the store path (#2858). RepairFailureError preserves
+// the underlying cause, so only budget-CAUSED failures match — an
+// independent protocol error that lands coincident with the deadline keeps
+// its terminal identity. budgetBound is false when the caller's deadline was
+// clamped to be the binding one, so its expiry is classified caller-side
+// regardless of which timer fires first.
+func internalBudgetExpired(err error, budgetBound bool) bool {
+	return budgetBound && errors.Is(err, context.DeadlineExceeded)
 }
 
 // fencedProofChanged classifies the transient proof-change signals a bounded

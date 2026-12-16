@@ -711,7 +711,7 @@ func repairFailureError(code RepairFailureCode, err error, retryable bool) error
 	if err != nil {
 		message = err.Error()
 	}
-	return RepairFailureError{Failure: RepairFailure{Code: code, Message: message, Retryable: retryable}}
+	return RepairFailureError{Failure: RepairFailure{Code: code, Message: message, Retryable: retryable}, cause: err}
 }
 
 func failRepairResult(result RepairResult, code RepairFailureCode, err error, retryable bool) (RepairResult, error) {

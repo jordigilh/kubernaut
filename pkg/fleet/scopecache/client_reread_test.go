@@ -56,6 +56,7 @@ type rereadStatusStore struct {
 	mismatchFirstNamespace  bool
 	mismatchNamespaceAlways bool
 	blockReadsFrom          int
+	independentError        string
 }
 
 func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache.FencedReadRequest) (scopecache.FencedReadResult, error) {
@@ -65,15 +66,18 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 	}
 	if s.blockReadsFrom > 0 && s.resourceReads+1 >= s.blockReadsFrom {
 		// #2858 budget probe: the in-flight read stalls until its context
-		// deadline fires, modeling a read slower than the retry budget.
-		// The returned error mirrors the real store's flattening
-		// (repairFailureError): only the message survives, severing
-		// errors.Is(context.DeadlineExceeded), so the client must detect
-		// budget expiry structurally from the attempt context.
+		// deadline fires, modeling a read slower than the retry budget. The
+		// returned error preserves the deadline cause the way the real store
+		// does now (RepairFailureError.cause), so internalBudgetExpired can
+		// classify it by causation.
 		s.resourceReads++
 		<-ctx.Done()
-		//nolint:errorlint // intentional: mirrors repairFailureError's message-only flattening
-		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified transport failed: %s", ctx.Err())
+		if s.independentError != "" {
+			// A protocol error whose round trip completed independent of
+			// the cancellation: no deadline cause in the chain.
+			return scopecache.FencedReadResult{}, errors.New(s.independentError)
+		}
+		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified transport failed: %w", ctx.Err())
 	}
 	if request.Identity.Kind == "Namespace" {
 		s.namespaceReads++
@@ -394,8 +398,8 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		// caller's context stays alive: the budget is enforced on in-flight
 		// reads and the first attempt's retryable registration_changed
 		// outcome stands — a budget expiration is instability, not a
-		// cache_error defect. The store flattens the deadline error like
-		// the real store does, so only structural detection can fire.
+		// cache_error defect. The store preserves the deadline cause, so
+		// only budget-CAUSED failures reuse the previous outcome.
 		fixture := newFencedReReadFixture(
 			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
 			&rotatingRegistrationGuard{failFirst: 1},
@@ -411,6 +415,29 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.Retryable).To(BeTrue())
 		Expect(fixture.guard.calls).To(Equal(1), "the stalled second read never reaches the guard")
 		Expect(fixture.store.resourceReads).To(Equal(2), "the stalled second read was abandoned at the budget deadline")
+	})
+
+	It("UT-FMC-2858-013 [BR-SCOPE-001, SI-10]: a terminal protocol error coincident with budget expiry keeps its identity", func() {
+		// CodeRabbit coincidence probe: the second read's round trip
+		// completes with an INDEPENDENT protocol error just as the internal
+		// deadline fires. The expired context proves elapsed time, not
+		// causation — the terminal defect must surface, not the previous
+		// retryable outcome.
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2, independentError: "read_verified wrong type"},
+			&rotatingRegistrationGuard{failFirst: 1},
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(MatchError(ContainSubstring("read_verified wrong type")), "the independent protocol error is preserved")
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeFalse(), "the protocol error carries no deadline cause")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"), "a terminal defect is never masked as budget instability")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(2))
 	})
 
 	It("UT-FMC-2858-011 [BR-SCOPE-001, AC-4]: caller cancellation during the final attempt surfaces ctx.Err()", func() {
@@ -453,8 +480,8 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
 		})
 
-		Expect(err).To(MatchError(ContainSubstring("read_verified transport failed: context deadline exceeded")), "the real store flattens the deadline error to message text")
-		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeFalse(), "pinning the flattening the structural detection must see through")
+		Expect(err).To(MatchError(ContainSubstring("read_verified transport failed: context deadline exceeded")))
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "the store preserves the deadline cause; budgetBound alone keeps the cache_error identity")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity, not the internal-budget mapping")
 		Expect(result.Retryable).To(BeTrue())
