@@ -179,21 +179,19 @@ var _ = Describe("waitFlushResult prefer-done semantics (Issue #2844 §4, advers
 })
 
 var _ = Describe("classifyFlushError fail-closed branches (Issue #2844, round-9 finding 1)", func() {
-	// UT-AU-2844-029: a non-BufferedAuditStore cannot be membership-checked,
-	// so BOTH sentinel-carrying shapes (pure disclosure and the mixed
-	// retained-write failure) must keep the sentinel reachable — never be
-	// blind-certified (fail-open) or stripped to a plain retryable error.
-	// The concrete test in store_durability_2844_test.go covers the pure
-	// sentinel shape through the public API; this pins the mixed shape at
-	// the classifyFlushError seam.
-	It("UT-AU-2844-029: keeps the sentinel for a mixed error from a non-buffered store", func() {
+	// UT-AU-2844-029: a store with no reachable registry cannot be
+	// membership-checked, so BOTH sentinel-carrying shapes (pure disclosure
+	// and the mixed retained-write failure) must keep the sentinel reachable —
+	// never be blind-certified (fail-open) or stripped to a plain retryable
+	// error. The concrete test in store_durability_2844_test.go covers the
+	// pure sentinel shape through the public API; this pins the mixed shape
+	// at the classifyFlushError seam.
+	It("UT-AU-2844-029: keeps the sentinel for a mixed error with no reachable registry", func() {
 		event := &ogenclient.AuditEventRequest{}
 		cause := fmt.Errorf("audit batch write failed after 1 attempts: %w", NewHTTPError(503, "outage"))
 		mixed := &retainedWriteFailureError{cause: cause, quarantined: 2}
 
-		foreign := &fakeFlushingStore{flushErr: mixed}
-
-		err := classifyFlushError(foreign, event, mixed)
+		err := classifyFlushError(nil, event, mixed)
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, ErrQuarantinedDuringFlush)).To(BeTrue(),
 			"fail closed: the sentinel survives so a wrapping store's own-quarantine cannot be misclassified as retryable")
@@ -201,13 +199,11 @@ var _ = Describe("classifyFlushError fail-closed branches (Issue #2844, round-9 
 			"the retryable cause also stays reachable for diagnosis")
 	})
 
-	It("UT-AU-2844-030: fails closed for a pure sentinel error from a non-buffered store", func() {
+	It("UT-AU-2844-030: fails closed for a pure sentinel error with no reachable registry", func() {
 		event := &ogenclient.AuditEventRequest{}
 		pure := fmt.Errorf("flush completed with 1 %w (accepted loss)", ErrQuarantinedDuringFlush)
 
-		foreign := &fakeFlushingStore{flushErr: pure}
-
-		err := classifyFlushError(foreign, event, pure)
+		err := classifyFlushError(nil, event, pure)
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, ErrQuarantinedDuringFlush)).To(BeTrue(),
 			"never certify a foreign store's sentinel disclosure blindly")
@@ -515,21 +511,6 @@ type noopDSClient struct{}
 func (noopDSClient) StoreBatch(_ context.Context, _ []*ogenclient.AuditEventRequest) error {
 	return nil
 }
-
-// fakeFlushingStore is a minimal AuditStore double for classifyFlushError
-// seam tests: StoreAudit succeeds, Flush returns a preset error, and it is
-// deliberately NOT a *BufferedAuditStore.
-type fakeFlushingStore struct {
-	flushErr error
-}
-
-func (s *fakeFlushingStore) StoreAudit(_ context.Context, _ *ogenclient.AuditEventRequest) error {
-	return nil
-}
-
-func (s *fakeFlushingStore) Flush(_ context.Context) error { return s.flushErr }
-
-func (s *fakeFlushingStore) Close() error { return nil }
 
 var _ = Describe("Admission bound vs webhook deadline (Issue #2844 watch-item, issuecomment-7714722748)", func() {
 	// UT-AU-2844-016: pins the safety claim that bounded admission backpressure
