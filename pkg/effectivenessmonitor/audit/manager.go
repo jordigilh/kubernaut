@@ -793,6 +793,22 @@ func (m *Manager) RecordPhaseTransitioned(ctx context.Context, ea *eav1.Effectiv
 //   - ctx: Context for the audit call
 //   - ea: The EffectivenessAssessment that completed
 //   - reason: Assessment completion reason (full, partial, expired, etc.)
+//
+// assessmentCompletedHashInput is the typed projection hashed into the
+// deterministic assessment-completed EventID (CodeRabbit #2851 round-8 plan
+// N1). Field order is load-bearing: fields MUST stay in alphabetical
+// json-tag order so the marshaled bytes match the previous sorted-map
+// projection byte-for-byte — changing the order changes every existing
+// deterministic id. New identity fields may only be appended in tag order.
+type assessmentCompletedHashInput struct {
+	CompletedAt        string   `json:"completed_at"`
+	ComponentsAssessed []string `json:"components_assessed"`
+	CorrelationID      string   `json:"correlation_id"`
+	Details            string   `json:"details"`
+	Reason             string   `json:"reason"`
+	SignalName         string   `json:"signal_name"`
+}
+
 func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.EffectivenessAssessment, reason string) error {
 	if m.store == nil {
 		m.logger.V(1).Info("AuditStore is nil, skipping assessment completed audit event")
@@ -807,27 +823,31 @@ func (m *Manager) RecordAssessmentCompleted(ctx context.Context, ea *eav1.Effect
 	// deterministic CONTENT-BOUND EventID (RO precedent,
 	// remediationorchestrator/audit/manager.go:402). Same assessment
 	// re-emitted → same id (DataStorage dedups via 409 per DD-AUDIT-010;
-	// the deferred-413 lane dedups requeue copies by EventID); two
-	// DIFFERENT assessments of the same RR (distinct CR UID, distinct
+	// the deferred-413 lane dedups requeue copies by EventID + content);
+	// two DIFFERENT assessments of the same RR (distinct CR UID, distinct
 	// completed_at, distinct payload) → distinct ids. UID, not Name:
 	// names are reusable across CR delete/recreate. The hash input is a
-	// map projection of the payload's content-bearing fields — the typed
-	// ogen payload itself does not marshal when optional discriminator
-	// fields (phase/previous_phase) are unset; json.Marshal sorts map
-	// keys, so the projection is deterministic.
+	// TYPED projection of the payload's content-bearing fields (round-8
+	// plan N1: compiler-checked identity schema — the field set and value
+	// types cannot drift, and unrelated value types cannot enter the hash
+	// input; the ogen payload itself does not marshal when optional
+	// discriminator fields are unset). Fields are declared in alphabetical
+	// json-tag order so the marshaled bytes are IDENTICAL to the previous
+	// map-based projection (encoding/json sorts map keys; struct fields
+	// serialize in declaration order) — the hashed identity is unchanged.
 	signalName, _ := payload.SignalName.Get()
 	details, _ := payload.Details.Get()
 	completedAtPayload := ""
 	if ca, ok := payload.CompletedAt.Get(); ok {
 		completedAtPayload = ca.UTC().Format(time.RFC3339Nano)
 	}
-	hashInput := map[string]any{
-		"correlation_id":      ea.Spec.CorrelationID,
-		"components_assessed": payload.ComponentsAssessed,
-		"signal_name":         signalName,
-		"details":             details,
-		"completed_at":        completedAtPayload,
-		"reason":              reason,
+	hashInput := assessmentCompletedHashInput{
+		CompletedAt:        completedAtPayload,
+		ComponentsAssessed: payload.ComponentsAssessed,
+		CorrelationID:      ea.Spec.CorrelationID,
+		Details:            details,
+		Reason:             reason,
+		SignalName:         signalName,
 	}
 	payloadJSON, jsonErr := json.Marshal(hashInput)
 	if jsonErr != nil {

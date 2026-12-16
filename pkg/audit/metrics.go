@@ -57,7 +57,7 @@ var (
 	auditEventsDeferred413 = promauto.NewCounterVec(
 		prometheus.CounterOpts{
 			Name: "audit_events_deferred_413_total",
-			Help: "Total number of audit events deferred after HTTP 413 (payload too large for the current DataStorage cap); recoverable-pending, retried on the writer cycle",
+			Help: "Total number of audit events deferred after HTTP 413 (payload too large for the current DataStorage cap); recoverable-pending, retried on the deferred worker cycle",
 		},
 		[]string{"service"},
 	)

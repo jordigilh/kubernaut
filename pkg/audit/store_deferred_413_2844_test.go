@@ -38,7 +38,7 @@ import (
 // round-7 plan): a singleton rejected with HTTP 413 is cap-bound, not
 // poison — DataStorage's maxBodySize is OPERATOR-CONFIGURABLE, so the
 // event stays recoverable in a bounded lane OUTSIDE the write lane and is
-// retried on the writer cycle, never blocking later events (BR-AUDIT-005,
+// retried by the deferred worker, never blocking later events (BR-AUDIT-005,
 // ADR-032; FedRAMP AU-9 observability).
 
 // sizeCapClient accepts a batch iff the TOTAL marshaled size of its events
@@ -53,6 +53,10 @@ type sizeCapClient struct {
 	inner     *MockDataStorageClient
 	capBytes  atomic.Int64
 	lastTotal atomic.Int64
+	// attempts counts EVERY StoreBatch call (writer and deferred worker
+	// alike) so UT-047 can prove buffer-arm arrivals trigger no sweep
+	// attempts (round-8 plan T5/B4).
+	attempts atomic.Int64
 }
 
 func newSizeCapClient(inner *MockDataStorageClient, capBytes int64) *sizeCapClient {
@@ -62,6 +66,7 @@ func newSizeCapClient(inner *MockDataStorageClient, capBytes int64) *sizeCapClie
 }
 
 func (c *sizeCapClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	c.attempts.Add(1)
 	total := int64(0)
 	for _, e := range events {
 		if e == nil {
@@ -139,6 +144,115 @@ func capBelowEveryEvent(events ...*ogenclient.AuditEventRequest) int64 {
 		}
 	}
 	return minSingle - 1
+}
+
+// expectDeferFlush asserts a defer-phase driving flush discloses the
+// deferral (round-8 plan T3, CodeRabbit #2851, 4938047141): the singleton
+// 413 defers during THIS flush, so the result must carry the deferred
+// sentinel — never silently nil, never an unrelated error.
+func expectDeferFlush(err error) {
+	// A nil is legitimate ONLY as the batch-full preemption: with
+	// BatchSize=1 the writer's batch-full flush processes (and defers)
+	// the singleton BEFORE the explicit flush, whose batch is then empty
+	// and returns nil (CodeRabbit #2851, 4938047141: "accept only nil or
+	// the expected disclosure and fail on unrelated errors"). Any other
+	// error shape fails.
+	if err == nil {
+		return
+	}
+	ExpectWithOffset(1, errors.Is(err, audit.ErrDeferredDuringFlush)).To(BeTrue(),
+		"a defer-phase flush must disclose the deferral; got: %v", err)
+}
+
+// expectQuarantineFlush asserts a driving flush whose singleton is
+// terminally quarantined (both queues full, or a content conflict)
+// discloses the quarantine (round-8 plan T3).
+func expectQuarantineFlush(err error) {
+	// nil = batch-full preemption (see expectDeferFlush); any other error
+	// shape must disclose the accepted loss.
+	if err == nil {
+		return
+	}
+	ExpectWithOffset(1, errors.Is(err, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+		"a quarantine-phase flush must disclose the accepted loss; got: %v", err)
+}
+
+// slowAdmitClient is a size-cap client whose under-cap writes sleep a
+// fixed delay first — used by UT-056 to prove a deferred write needing
+// longer than the OLD 2s attempt budget can complete (round-8 plan P8,
+// CodeRabbit #2851, 4938047255).
+type slowAdmitClient struct {
+	inner    *MockDataStorageClient
+	capBytes atomic.Int64
+	delay    time.Duration
+}
+
+func (c *slowAdmitClient) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	total := int64(0)
+	for _, e := range events {
+		if e == nil {
+			continue
+		}
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		total += int64(len(b))
+	}
+	if total > c.capBytes.Load() {
+		return audit.NewHTTPError(413, "request entity too large")
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(c.delay):
+	}
+	return c.inner.StoreBatch(ctx, events)
+}
+
+// gated409Client combines size-cap semantics (see sizeCapClient) with a
+// gated 409: once ARMED, the deferred retry attempt of the given
+// correlation parks on the release channel and then rejects with 409;
+// every other batch takes the normal size-check path and delegates to
+// the inner mock. The delegate counter lets UT-057 observe that the
+// writer's write is IN FLIGHT before releasing the gate (round-8 plan
+// A2 probe: a worker-side quarantine landing mid-flush must not pollute
+// the flush result).
+type gated409Client struct {
+	inner      *MockDataStorageClient
+	capBytes   atomic.Int64
+	gateCorr   string
+	armed      atomic.Bool
+	release    chan struct{}
+	parked     chan struct{}
+	parkedOnce sync.Once
+	delegates  atomic.Int64
+}
+
+func (c *gated409Client) StoreBatch(ctx context.Context, events []*ogenclient.AuditEventRequest) error {
+	for _, e := range events {
+		if e != nil && c.armed.Load() && e.CorrelationID == c.gateCorr {
+			c.parkedOnce.Do(func() { close(c.parked) })
+			<-c.release
+			return audit.NewHTTPError(409, "event id conflict")
+		}
+	}
+	total := int64(0)
+	for _, e := range events {
+		if e == nil {
+			continue
+		}
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		total += int64(len(b))
+	}
+	if total > c.capBytes.Load() {
+		return audit.NewHTTPError(413, "request entity too large")
+	}
+	c.delegates.Add(1)
+	return c.inner.StoreBatch(ctx, events)
 }
 
 // sizeCapPoisonClient combines the size-cap and poison behaviors: a batch
@@ -301,31 +415,54 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 				"the foreign big event is the deferred one")
 		})
 
-		// UT-AU-2844-046b: a TICK defers our event between Store and Flush;
-		// the flush returns nil over a drained lane — the nil path must
-		// surface the deferred outcome, not blind-certify (B-R3-1's
-		// verifyOutcomeAfterFlush half).
-		It("UT-AU-2844-046b: a tick-deferred event fails verification via the nil path", func() {
+		// UT-AU-2844-046b: a nil Flush over a lane whose tracked event was
+		// deferred by an EARLIER write must surface the deferred outcome,
+		// not blind-certify (B-R3-1's verifyOutcomeAfterFlush half).
+		//
+		// Round-8 plan T1/A1 (CodeRabbit #2851, 4938047126): the event
+		// carries a deterministic EventID and the earlier plain write defers
+		// the original, so the verification flush's re-admitted copy
+		// dedup-drops at defer time (no NEW deferral delta) and the
+		// verification flush returns NIL — the nil path is forced
+		// deterministically instead of raced against a tick (the explicit
+		// flush could previously handle the event before the first tick,
+		// letting the deferred-sentinel branch satisfy every assertion
+		// even if the nil path blind-certified).
+		It("UT-AU-2844-046b: a nil-Flush verification surfaces the deferred outcome", func() {
 			mock := NewMockDataStorageClient()
 			ours := oversizedEvent("046b")
+			ours.EventID.SetTo(deterministicTestUUID())
 			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(ours, createTestEvent()))
 			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
 				BufferSize: 100, BatchSize: 10,
-				FlushInterval: 100 * time.Millisecond, // tick drives the write
+				FlushInterval: 60 * time.Second, // no tick races — determinism
 				MaxRetries:    1,
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { expectCloseDiscloses(store.Close(), "deferred") }()
 
+			// Admit the tracked event once; the earlier write defers it.
+			Expect(store.StoreAudit(ctx, ours)).To(Succeed())
+			firstFlush := store.Flush(ctx)
+			Expect(errors.Is(firstFlush, audit.ErrDeferredDuringFlush)).To(BeTrue(),
+				"the earlier write defers the tracked event (deferred disclosure)")
+
+			// Raw Flush on the drained lane: nothing to flush, no new
+			// deferral — the nil path's precondition.
+			Expect(store.Flush(ctx)).To(Succeed(),
+				"the raw flush over the drained lane returns nil — the nil path itself")
+
+			// The verification flush re-admits a same-EventID same-content
+			// copy: it dedup-drops at defer time (no new deferral counter
+			// delta), so the flush result is nil and ONLY the per-event
+			// registry outcome can refuse certification.
 			verifiedErr := audit.StoreAuditVerified(ctx, store, ours)
-			// Whether the tick or the flush owns the write, the outcome is
-			// our event deferred: either the flush discloses the deferral or
-			// (tick-first) the nil path reports the deferred outcome.
 			Expect(verifiedErr).To(HaveOccurred(),
-				"a deferred event is never certified")
+				"a deferred event is never certified through the nil path")
 			Expect(errors.Is(verifiedErr, audit.ErrDeferredDuringFlush)).To(BeTrue(),
-				"both the deferred-sentinel path and the tick-deferred nil path report the deferred sentinel")
-			Expect(errors.Is(verifiedErr, audit.ErrQuarantinedDuringFlush)).To(BeFalse())
+				"the nil path reports the deferred sentinel from the registry outcome")
+			Expect(errors.Is(verifiedErr, audit.ErrQuarantinedDuringFlush)).To(BeFalse(),
+				"pending, never accepted loss")
 			Expect(store.(*audit.BufferedAuditStore).Deferred413Len()).To(Equal(int64(1)))
 		})
 
@@ -390,7 +527,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 		})
 
 		// UT-AU-2844-041: raising the cap (the operator action this design
-		// exists for) admits the deferred event on the next writer cycle.
+		// exists for) admits the deferred event on the worker's next cycle.
 		It("UT-AU-2844-041: a deferred event is written after the cap is raised", func() {
 			mock := NewMockDataStorageClient()
 			big := oversizedEvent("041")
@@ -411,9 +548,10 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// The operator raises the DataStorage cap.
 			sizeCap.capBytes.Store(1024 * 1024)
 
-			// The next explicit flush's POST-REPLY sweep retries the lane.
+			// The next explicit flush KICKS the deferred worker's sweep
+			// (post-reply, off the writer — round-8 plan DD).
 			Expect(store.Flush(ctx)).To(Succeed(),
-				"the empty-batch flush succeeds; the sweep runs post-reply")
+				"the empty-batch flush succeeds; the kick runs the sweep post-reply")
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(0)),
 				"the deferred event must leave the lane once the cap admits it")
@@ -439,9 +577,10 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() {
-				closeErr := store.Close()
-				ExpectWithOffset(1, closeErr).To(HaveOccurred())
-				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("deferred"))
+				// Round-8 plan T2 (CodeRabbit #2851, 4938047134): require a
+				// COMPLETED close disclosing the deferred class — a shutdown
+				// timeout also contains "deferred=" and must not pass.
+				expectCloseDiscloses(store.Close(), "deferred")
 			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
@@ -449,7 +588,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// write; the oversized ones defer one at a time.
 			for i := 0; i < 100; i++ {
 				Expect(store.StoreAudit(ctx, oversizedEvent("042"))).To(Succeed())
-				_ = store.Flush(ctx) // deferral disclosures
+				expectDeferFlush(store.Flush(ctx)) // deferral disclosures
 			}
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(100)),
 				"the lane fills to its bound")
@@ -458,7 +597,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// queue — recoverable-pending, NOT quarantined.
 			for i := 0; i < 100; i++ {
 				Expect(store.StoreAudit(ctx, oversizedEvent("042"))).To(Succeed())
-				_ = store.Flush(ctx)
+				expectDeferFlush(store.Flush(ctx))
 			}
 			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(100)),
 				"the overflow queue fills to its bound")
@@ -470,7 +609,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// The 201st distinct event is the terminal accepted-loss class:
 			// forensic quarantine, logged, observable.
 			Expect(store.StoreAudit(ctx, oversizedEvent("terminal"))).To(Succeed())
-			_ = store.Flush(ctx)
+			expectQuarantineFlush(store.Flush(ctx)) // both queues full: terminal accepted loss
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
 				"the event beyond both bounds is quarantined observably")
 			Expect(concrete.Deferred413Len()).To(Equal(int64(100)))
@@ -500,19 +639,38 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			// Fill the lane (100) and the overflow queue (1) under the low cap.
 			for i := 0; i < 101; i++ {
 				Expect(store.StoreAudit(ctx, oversizedEvent("053"))).To(Succeed())
-				_ = store.Flush(ctx)
+				expectDeferFlush(store.Flush(ctx))
 			}
 			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)),
 				"the 101st event waits in the overflow queue")
 			writtenBefore := mock.TotalEventsWritten()
 
-			// Raise the cap: the sweep writes lane members, promotion
-			// refills the lane from the overflow queue, and the promoted
-			// member is eventually written too — bounded at ~101/4 cycles,
-			// each cycle one explicit Flush (deterministic driver).
+			// Raise the cap: the worker's sweeps write lane members,
+			// promotion refills the lane from the overflow queue, and the
+			// promoted member is written too — bounded at ~101/4 cycles.
+			//
+			// Round-8 plan A3/B3: the sweep is KICKED (it runs on the
+			// deferred worker) and kicks coalesce while a sweep is in flight,
+			// so a fixed 40-flush loop no longer drives ~101 attempts. The
+			// driver is progress-driven instead: each iteration kicks ONE
+			// sweep and waits for its progress (or full drain) before the
+			// next — a stall FAILS the bounded Eventually instead of hanging.
 			sizeCap.capBytes.Store(1024 * 1024)
-			for i := 0; i < 40; i++ {
-				_ = store.Flush(ctx) // each cycle: up to 4 writes/promotions
+			for i := 0; i < 100; i++ {
+				if concrete.Deferred413Len()+concrete.Deferred413OverflowLen() == 0 {
+					break
+				}
+				// Snapshot BEFORE the flush: the flush's own kick guarantees a
+				// sweeping write while events remain (capturing after the flush
+				// could absorb the sweep's writes into the baseline and then
+				// wait for a FUTURE kick only the next iteration would send —
+				// a self-deadlock found by the -race runs).
+				writtenNow := mock.TotalEventsWritten()
+				Expect(store.Flush(ctx)).To(Succeed(),
+					"the empty-batch flush succeeds; the kick runs the sweep post-reply")
+				Eventually(func() int { return mock.TotalEventsWritten() }, "10s", "50ms").
+					Should(BeNumerically(">", writtenNow),
+						"each kicked sweep must make progress (write or promote-then-write)")
 			}
 			Eventually(func() int { return mock.TotalEventsWritten() }, "30s").Should(Equal(writtenBefore+101),
 				"every lane member AND the promoted overflow member are durably written")
@@ -540,7 +698,7 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("043"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			_ = store.Flush(ctx) // defer the big singleton
+			expectDeferFlush(store.Flush(ctx)) // defer the big singleton
 
 			closeErr := store.Close()
 			Expect(closeErr).To(HaveOccurred(),
@@ -616,13 +774,16 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("045-400"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			_ = store.Flush(ctx) // defer
+			expectDeferFlush(store.Flush(ctx)) // defer
 
-			// Raise the cap so the retry passes the size check, then reject
-			// with 400: genuinely poison now.
-			sizeCap.capBytes.Store(1024 * 1024)
+			// Round-8 plan T4 (CodeRabbit #2851, 4938047148): install the 400
+			// rejection FIRST — while the size check still blocks the event,
+			// every attempt keeps 413-ing, so no sweep can write the event in
+			// the gap — THEN raise the cap so the next retry attempt hits the
+			// 400 deterministically.
 			mock.SetCustomError(audit.NewHTTPError(400, "schema violation"))
-			Expect(store.Flush(ctx)).To(Succeed()) // triggers the sweep
+			sizeCap.capBytes.Store(1024 * 1024)
+			Expect(store.Flush(ctx)).To(Succeed()) // kicks the sweep
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
 				"a 400 on retry reclassifies the deferred event to quarantine")
@@ -639,21 +800,27 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			Expect(err).ToNot(HaveOccurred())
 			Expect(store2.StoreAudit(ctx, oversizedEvent("045-409"))).To(Succeed())
 			Expect(store2.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			_ = store2.Flush(ctx)
-			sizeCap2.capBytes.Store(1024 * 1024)
+			expectDeferFlush(store2.Flush(ctx))
+			// Round-8 plan T4: rejection BEFORE the cap raise (same rationale
+			// as the 400 variant).
 			mock2.SetCustomError(audit.NewHTTPError(409, "event id conflict"))
+			sizeCap2.capBytes.Store(1024 * 1024)
 			Expect(store2.Flush(ctx)).To(Succeed())
 			concrete2 := store2.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete2.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
 				"a 409 on retry follows the main path's quarantine ruling")
 			Expect(concrete2.Deferred413Len()).To(Equal(int64(0)))
-			Expect(store.Close()).To(HaveOccurred())
-			Expect(store2.Close()).To(HaveOccurred())
+			// Round-8 plan T2 (CodeRabbit #2851, 4938047134): require a
+			// COMPLETED close disclosing the quarantined class — a shutdown
+			// timeout also contains "quarantined=" and must not pass.
+			expectCloseDiscloses(store.Close(), "quarantined")
+			expectCloseDiscloses(store2.Close(), "quarantined")
 		})
 
 		// UT-AU-2844-047: buffered-event arrivals NEVER trigger the
-		// deferred sweep — only tick tops and explicit flushes do
-		// (round-7 plan M1: no per-event sweeps on a hot buffer).
+		// deferred sweep — only the worker's FlushInterval cadence and
+		// explicit-flush kicks do (round-7 plan M1 + round-8 plan DD: no
+		// per-event sweeps on a hot buffer).
 		It("UT-AU-2844-047: buffer-arm arrivals do not trigger deferred retries", func() {
 			mock := NewMockDataStorageClient()
 			big := oversizedEvent("047")
@@ -671,11 +838,25 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, oversizedEvent("047"))).To(Succeed())
 			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
-			_ = store.Flush(ctx) // defer + one post-reply sweep attempt (413 again, kept)
+			expectDeferFlush(store.Flush(ctx)) // defer
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(1)))
 
 			writtenBefore := mock.TotalEventsWritten()
+			// Round-8 plan T5/B4 (CodeRabbit #2851, 4938047162): the flush's
+			// post-reply kick triggers ONE worker sweep asynchronously.
+			// The barrier is the DETERMINISTIC final attempt count: the
+			// driving flush itself attempts 3 writes (the aggregate batch,
+			// then the big singleton 413, then the small singleton), and
+			// the kicked sweep burns exactly maxDeferredAttemptsPerCycle=4
+			// attempts on the single lane member (each 413 → kept+rotated)
+			// before the worker parks (ticker is 60s here — no further
+			// sweeps inside the window). A ">=1" barrier would let
+			// attempts 2-4 land inside the no-increase window and flake.
+			Eventually(func() int64 { return sizeCap.attempts.Load() }, "5s", "50ms").
+				Should(Equal(int64(7)),
+					"flush attempts (3) + the post-kick sweep's bounded attempts (4) complete before the window opens")
+			attemptsSettled := sizeCap.attempts.Load()
 			// Buffer-arm traffic below BatchSize: appends only, no write,
 			// no sweep.
 			for i := 0; i < 5; i++ {
@@ -683,67 +864,94 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			}
 			Consistently(func() int64 { return concrete.Deferred413Len() }, "500ms").Should(Equal(int64(1)),
 				"buffer-arm arrivals must not sweep the deferred lane")
+			Consistently(func() int64 { return sizeCap.attempts.Load() }, "500ms").
+				Should(Equal(attemptsSettled),
+					"buffer-arm arrivals must not trigger ANY deferred retry attempt")
 			Expect(mock.TotalEventsWritten()).To(Equal(writtenBefore),
 				"no deferred retry attempts fire on the buffer arm")
 		})
 
-		// UT-AU-2844-051: the lane dedups by EventID — re-emissions of the
-		// same event (WFE requeue; EM same-id semantics) cannot fill the
-		// lane with copies; events WITHOUT an EventID never dedup.
+		// UT-AU-2844-051: the lane dedups by EventID AND content (round-8
+		// plan P7, CodeRabbit #2851, 4938047243) — same-content re-emissions
+		// (WFE requeue; EM same-id semantics) cannot fill the lane with
+		// copies; differing-content payloads under a live EventID are
+		// explicit conflicts; events WITHOUT an EventID never dedup.
 		It("UT-AU-2844-051: deferral dedups by EventID and grows for unset ids", func() {
 			mock := NewMockDataStorageClient()
 			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(oversizedEvent("051"), createTestEvent()))
 			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
-				BufferSize:    100,
-				BatchSize:     1,
+				BufferSize: 100,
+				// BatchSize 10 keeps each singleton IN the batch until the
+				// EXPLICIT flush — the dedup/conflict sentinel shapes are
+				// deterministic (no batch-full preemption).
+				BatchSize:     10,
 				FlushInterval: 60 * time.Second,
 				MaxRetries:    1,
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() {
-				closeErr := store.Close()
-				ExpectWithOffset(1, closeErr).To(HaveOccurred())
-				ExpectWithOffset(1, closeErr.Error()).To(ContainSubstring("deferred"))
+				// Round-8 plan T2: require a COMPLETED close — a timeout must
+				// not pass as the deferred-class disclosure.
+				expectCloseDiscloses(store.Close(), "deferred")
 			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
 
-			// Same EventID, same content: the second copy is dropped at
-			// defer time (deliberate, m-R2-8: the lane's first copy owns
-			// the retry).
+			// Same EventID, same content: the second copy dedup-drops at
+			// defer time (the lane's first copy owns the retry; observable
+			// via the deferred413Deduped counter).
 			first := oversizedEvent("051")
 			first.EventID.SetTo(deterministicTestUUID())
 			Expect(store.StoreAudit(ctx, first)).To(Succeed())
-			_ = store.Flush(ctx)
+			expectDeferFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(1)))
 
 			second := oversizedEvent("051")
 			second.EventID = first.EventID
 			Expect(store.StoreAudit(ctx, second)).To(Succeed())
-			_ = store.Flush(ctx)
+			// The re-admitted copy dedup-drops — NO new deferral, so the
+			// flush reports nil (the nil path UT-046b pins for verification).
+			Expect(store.Flush(ctx)).To(Succeed(),
+				"a same-content same-EventID re-emission dedup-drops without a new deferral")
 			Consistently(func() int64 { return concrete.Deferred413Len() }, "300ms").Should(Equal(int64(1)),
 				"a same-EventID re-emission must not grow the lane")
 
 			// Unset EventID (createTestEvent leaves it unset): never dedups.
 			third := oversizedEvent("051-noid")
 			Expect(store.StoreAudit(ctx, third)).To(Succeed())
-			_ = store.Flush(ctx)
+			expectDeferFlush(store.Flush(ctx))
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(2)),
 				"events without an EventID never dedup")
 
-			// Same EventID, DIFFERING content (m-R2-8): the new copy is
-			// dropped at defer time too — deliberate (the lane's first
-			// copy owns the retry); the drop is logged and observable
-			// (deferred413Deduped counter).
+			// Same EventID, DIFFERING content: an EXPLICIT CONFLICT
+			// (round-8 plan P7, CodeRabbit #2851, 4938047243 — supersedes
+			// the round-7 m-R2-8 drop ruling): the differing payload must
+			// NOT be reported recoverable through the first copy's retry.
+			// It is quarantined at defer time as observable accepted loss
+			// (DataStorage would 409 it under the id-key contract,
+			// DD-AUDIT-010).
 			dedupedBefore := concrete.Deferred413DedupedCount()
 			fourth := oversizedEvent("051-differing")
 			fourth.EventID = first.EventID
 			Expect(store.StoreAudit(ctx, fourth)).To(Succeed())
-			_ = store.Flush(ctx)
+			expectQuarantineFlush(store.Flush(ctx))
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
+				"a differing-content payload under a live EventID terminates as an explicit conflict quarantine")
 			Consistently(func() int64 { return concrete.Deferred413Len() }, "300ms").Should(Equal(int64(2)),
-				"a same-EventID copy with differing content is also dropped — the first copy owns the retry")
-			Expect(concrete.Deferred413DedupedCount()).To(BeNumerically(">", dedupedBefore),
-				"the dedup drop is observable via the counter")
+				"the conflict copy never enters the lane")
+			Expect(concrete.Deferred413DedupedCount()).To(Equal(dedupedBefore),
+				"a content conflict is NOT a dedup drop — the counters stay separate (P6)")
+
+			// Unhashed-field probe (round-8 plan A8): a payload differing
+			// only in a field OUTSIDE the EM hash projection still differs
+			// in logical content — conflict quarantine, never a silent drop.
+			fifth := oversizedEvent("051-unhashed")
+			fifth.EventID = first.EventID
+			fifth.EventAction = "assessment.unverified-conflict"
+			Expect(store.StoreAudit(ctx, fifth)).To(Succeed())
+			expectQuarantineFlush(store.Flush(ctx))
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(2)),
+				"a payload differing only in an unhashed field is still a content conflict")
 		})
 
 		// UT-AU-2844-052 (implementation-review MAJOR-1): the sweep ROTATES
@@ -766,26 +974,30 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 
 			Expect(store.StoreAudit(ctx, bigHead)).To(Succeed())
 			Expect(store.StoreAudit(ctx, smallTail)).To(Succeed())
-			_ = store.Flush(ctx) // both defer
+			expectDeferFlush(store.Flush(ctx)) // both defer
 			concrete := store.(*audit.BufferedAuditStore)
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(2)))
 
 			// Raise the cap above the TAIL only.
 			client.capBytes.Store(capBetweenEvents(smallTail, bigHead) - 1)
 
-			// The next sweep attempts the head (413, rotated) then the
-			// tail (admitted) — without rotation the tail would starve
+			// The next kicked sweep attempts the head (413, rotated) then
+			// the tail (admitted) — without rotation the tail would starve
 			// forever behind the over-cap head.
-			_ = store.Flush(ctx)
+			Expect(store.Flush(ctx)).To(Succeed(),
+				"the empty-batch recovery flush succeeds; the kick runs the sweep")
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(1)),
 				"the under-cap tail must be written despite the over-cap head")
 			Expect(mock.TotalEventsWritten()).To(Equal(1),
 				"the tail is durably written")
 			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)))
 		})
-		// UT-AU-2844-049: the SHUTDOWN flush itself defers a singleton 413 —
-		// the writer exits after, so no later cycle retries it — and Close's
-		// disclosure must carry the deferred class (m4 probe).
+		// UT-AU-2844-049: the SHUTDOWN flush itself defers a singleton 413
+		// and Close's disclosure must carry the deferred class (m4 probe).
+		// Round-8 plan A11: the deferred worker now runs ONE final
+		// post-writer sweep at close (still 413 — the cap is unchanged), so
+		// "the writer exits and no later cycle retries it" is no longer
+		// accurate; the event stays deferred through close either way.
 		It("UT-AU-2844-049: a shutdown-flush deferral is disclosed at Close", func() {
 			mock := NewMockDataStorageClient()
 			big := oversizedEvent("049")
@@ -806,15 +1018,18 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 				"nothing was admitted under the cap")
 		})
 
-		// UT-AU-2844-050: the sweep is POST-REPLY and bounded — the explicit
-		// flush's caller gets its result promptly even with a hanging
-		// DataStorage and a non-empty lane (M-R2-3), and the sweep attempts
-		// at most maxDeferredAttemptsPerCycle per cycle against a per-attempt
-		// timeout (M2).
+		// UT-AU-2844-050: the sweep is WORKER-ISOLATED and bounded — the
+		// explicit flush's caller gets its result promptly even with a
+		// hanging DataStorage and a non-empty lane (M-R2-3 + round-8 plan
+		// DD), the sweep attempts at most maxDeferredAttemptsPerCycle per
+		// cycle against the per-attempt timeout (M2 + round-8 plan B6: the
+		// Config.DeferredAttemptTimeout override shrinks the per-attempt
+		// window to 2s for this spec; the per-cycle cap stays the constant).
 		It("UT-AU-2844-050: the deferred sweep is post-reply, capped per cycle, and deadline-bounded", func() {
 			hang := &hangingPhaseClient{}
 			store, err := audit.NewBufferedStore(hang, audit.Config{
 				BufferSize: 100, BatchSize: 1, FlushInterval: 60 * time.Second, MaxRetries: 1,
+				DeferredAttemptTimeout: 2 * time.Second, // round-8 plan B6: bounded hang window
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
 			defer func() { expectCloseDiscloses(store.Close(), "deferred") }()
@@ -825,16 +1040,16 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			hang.capBytes.Store(capBelowEveryEvent(oversizedEvent("050"), createTestEvent()))
 			for i := 0; i < 5; i++ {
 				Expect(store.StoreAudit(ctx, oversizedEvent("050"))).To(Succeed())
-				_ = store.Flush(ctx)
+				expectDeferFlush(store.Flush(ctx))
 			}
 			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(5)),
 				"five events await retry in the lane")
 
 			// Phase 1 (hang): StoreBatch blocks until its per-attempt ctx
 			// expires (2s), counting attempts. First let the deferral-phase
-			// post-reply sweeps FINISH — they are CPU-instant in phase 0
+			// post-kick sweeps FINISH — they are CPU-instant in phase 0
 			// (mock 413s), so a 1s settle barrier is 6 orders of magnitude
-			// beyond their runtime and guarantees the writer is parked in
+			// beyond their runtime and guarantees the WORKER is parked in
 			// its select loop before the timing window opens (a
 			// counter-stability poll cannot see a sweep that has not yet
 			// started, which raced the flip in earlier runs).
@@ -850,14 +1065,224 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 				"the sweep runs AFTER the reply — it must never eat the caller's verification budget")
 
 			// The sweep attempts at most 4 events (cap per cycle), each
-			// bounded by the 2s per-attempt timeout within the 8s sweep
-			// deadline.
+			// bounded by the 2s per-attempt timeout configured above (the
+			// sweep deadline itself is the worker's 30s constant).
 			Eventually(func() int64 { return hang.attempts.Load() }, "12s").Should(Equal(int64(4)),
 				"the sweep attempts exactly maxDeferredAttemptsPerCycle events")
 			Consistently(func() int64 { return hang.attempts.Load() }, "2s").Should(Equal(int64(4)),
 				"no further attempts fire within one cycle")
 			Expect(concrete.Deferred413Len()).To(Equal(int64(5)),
 				"ctx-deadline attempts are retryable — the events stay in the lane")
+		})
+
+		// UT-AU-2844-054 (round-8 plan P9, CodeRabbit #2851, 4938047267):
+		// overflow entries get a SHARE of the attempt budget even while the
+		// retry lane stays FULL of too-large events — a cap increase that
+		// admits ONLY an overflow event is honored without freeing a lane
+		// slot (in-place overflow attempts on every second attempt).
+		It("UT-AU-2844-054: an overflow event is retried while the lane stays full", func() {
+			mock := NewMockDataStorageClient()
+			big := oversizedEvent("054-big")
+			mid := createTestEvent()
+			mid.CorrelationID = "054-mid-" + strings.Repeat("m", 100)
+			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(big, mid))
+			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
+				BufferSize: 1000, BatchSize: 1, FlushInterval: 60 * time.Second, MaxRetries: 1,
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { expectCloseDiscloses(store.Close(), "deferred") }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+			// Fill the lane with 100 too-large events, then queue the mid
+			// event in overflow (lane full under the low cap).
+			for i := 0; i < 100; i++ {
+				Expect(store.StoreAudit(ctx, big)).To(Succeed())
+				expectDeferFlush(store.Flush(ctx))
+			}
+			Expect(store.StoreAudit(ctx, mid)).To(Succeed())
+			expectDeferFlush(store.Flush(ctx)) // overflow admission (UT-055 pins the disclosure)
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)),
+				"the mid event waits in the overflow queue")
+
+			// Raise the cap to admit ONLY the mid event — every lane member
+			// stays over the cap, so no promotion can free a lane slot.
+			sizeCap.capBytes.Store(capBetweenEvents(mid, big))
+			Expect(store.Flush(ctx)).To(Succeed(), "the kick runs the sweep post-reply")
+			Eventually(func() int { return mock.TotalEventsWritten() }, "5s").Should(Equal(1),
+				"the overflow event is written by its in-place attempt share")
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(0)),
+				"the overflow queue drains without a lane slot")
+			Consistently(func() int64 { return concrete.Deferred413Len() }, "300ms").Should(Equal(int64(100)),
+				"the still-oversized lane members stay queued")
+
+			// Fairness pin (round-8 plan A15, fresh-eyes review finding 5):
+			// under a cap that admits BOTH queues with the lane still full,
+			// one cycle progresses BOTH — the lane write at i0 frees a slot,
+			// promotion at i1 moves the overflow member into the lane, and
+			// i1's attempt writes it (when lane heads are NOT writable, the
+			// i1 in-place overflow share applies — pinned by phase 1 above).
+			Expect(store.StoreAudit(ctx, big)).To(Succeed())
+			expectDeferFlush(store.Flush(ctx)) // lane full → overflow
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)))
+			sizeCap.capBytes.Store(1024 * 1024)
+			Expect(store.Flush(ctx)).To(Succeed())
+			Eventually(func() int64 {
+				return concrete.Deferred413Len() + concrete.Deferred413OverflowLen()
+			}, "5s").Should(BeNumerically("<=", int64(97)),
+				"one cycle writes from BOTH queues (3 lane attempts + 1 overflow attempt)")
+			Consistently(func() int64 { return concrete.Deferred413OverflowLen() }, "300ms").Should(Equal(int64(0)),
+				"the overflow member was written, not stranded behind the full lane")
+		})
+
+		// UT-AU-2844-055 (round-8 plan P6, CodeRabbit #2851, 4938047233):
+		// an OVERFLOW admission during an explicit flush is disclosed via
+		// ErrDeferredDuringFlush — the flush previously returned nil for an
+		// event it did not write (the counter bracket covered the lane only).
+		It("UT-AU-2844-055: an overflow admission during a flush discloses the deferred sentinel", func() {
+			mock := NewMockDataStorageClient()
+			sizeCap := newSizeCapClient(mock, capBelowEveryEvent(oversizedEvent("055"), createTestEvent()))
+			store, err := audit.NewBufferedStore(sizeCap, audit.Config{
+				// BatchSize 10: the batch-full flush fills the lane in batches
+				// of ten, and the 101st event stays IN the batch until the
+				// EXPLICIT flush — the overflow admission must be disclosed on
+				// THAT flush's result (the spec's core assertion).
+				BufferSize: 1000, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { expectCloseDiscloses(store.Close(), "deferred") }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+			// Fill the lane to its bound under the low cap (batch-full
+			// flushes defer ten at a time via bisection).
+			for i := 0; i < 100; i++ {
+				Expect(store.StoreAudit(ctx, oversizedEvent("055"))).To(Succeed())
+			}
+			Eventually(func() int64 { return concrete.Deferred413Len() }, "5s").Should(Equal(int64(100)),
+				"the lane fills to its bound")
+
+			// The 101st oversized singleton overflows the lane — its
+			// EXPLICIT flush MUST disclose the deferral (nil would falsely
+			// certify it; the old counter bracket covered the lane only).
+			Expect(store.StoreAudit(ctx, oversizedEvent("055-overflow"))).To(Succeed())
+			overflowFlush := store.Flush(ctx)
+			Expect(overflowFlush).To(HaveOccurred(),
+				"an overflow admission is just as unwritten as a lane one — nil would falsely certify it")
+			Expect(errors.Is(overflowFlush, audit.ErrDeferredDuringFlush)).To(BeTrue(),
+				"the disclosure covers BOTH queues (writer-local chunkOutcome)")
+			Expect(errors.Is(overflowFlush, audit.ErrQuarantinedDuringFlush)).To(BeFalse(),
+				"recoverable-pending, never accepted loss")
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)))
+			Expect(concrete.QuarantinedCount()).To(Equal(int64(0)),
+				"an overflow admission is NOT a quarantine")
+
+			// Fill the overflow queue to its bound, then the next event —
+			// the terminal BOTH-QUEUES-FULL quarantine — must be disclosed on
+			// the EXPLICIT flush result (fresh-eyes review finding 1: the
+			// terminal loss used to be invisible to the raw Flush, which
+			// returned nil; the writer-local chunkOutcome now counts it in
+			// the quarantined bucket). Batch-full cadence admits 90 via nine
+			// batch flushes; the explicit flush below admits the remaining
+			// nine; the terminal singleton then hits both bounds.
+			for i := 0; i < 99; i++ {
+				Expect(store.StoreAudit(ctx, oversizedEvent("055"))).To(Succeed())
+			}
+			// The writer processes the buffer ASYNCHRONOUSLY — sync on the
+			// eventual state, not an instant snapshot.
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s", "50ms").
+				Should(Equal(int64(91)), "nine batch-full flushes admit 90 to the overflow queue")
+			fillFlush := store.Flush(ctx)
+			Expect(errors.Is(fillFlush, audit.ErrDeferredDuringFlush)).To(BeTrue(),
+				"the remaining nine overflow admissions are disclosed as deferrals")
+			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(100)),
+				"the overflow queue fills to its bound")
+			Expect(store.StoreAudit(ctx, oversizedEvent("055-terminal"))).To(Succeed())
+			terminalFlush := store.Flush(ctx)
+			Expect(terminalFlush).To(HaveOccurred(),
+				"the terminal both-queues-full loss is disclosed on the raw Flush, never a false nil")
+			Expect(errors.Is(terminalFlush, audit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+				"the explicit-flush quarantine sentinel carries the terminal loss")
+			Expect(errors.Is(terminalFlush, audit.ErrDeferredDuringFlush)).To(BeFalse())
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)))
+		})
+
+		// UT-AU-2844-056 (round-8 plan P8, CodeRabbit #2851, 4938047255):
+		// a deferred write that needs LONGER than the old 2s attempt budget
+		// completes once the cap admits it — the deferred worker's attempt
+		// budget now matches the main write path's.
+		It("UT-AU-2844-056: a deferred write outlasting the old 2s budget completes", func() {
+			mock := NewMockDataStorageClient()
+			big := oversizedEvent("056")
+			slow := &slowAdmitClient{inner: mock, delay: 3 * time.Second}
+			slow.capBytes.Store(capBetweenEvents(createTestEvent(), big))
+			store, err := audit.NewBufferedStore(slow, audit.Config{
+				BufferSize: 100, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { ExpectWithOffset(1, store.Close()).To(Succeed()) }()
+
+			Expect(store.StoreAudit(ctx, big)).To(Succeed())
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			expectDeferFlush(store.Flush(ctx)) // the big singleton defers
+
+			// The operator raises the cap; the deferred worker's next attempt
+			// needs 3s of DataStorage latency — longer than the OLD 2s
+			// per-attempt cancellation, which would have aborted it forever.
+			slow.capBytes.Store(1024 * 1024)
+			Expect(store.Flush(ctx)).To(Succeed(), "the kick runs the sweep post-reply")
+			Eventually(func() int { return mock.TotalEventsWritten() }, "15s", "250ms").Should(Equal(2),
+				"the 3s deferred write completes under the 30s attempt budget")
+			Expect(store.(*audit.BufferedAuditStore).Deferred413Len()).To(Equal(int64(0)))
+			Expect(store.(*audit.BufferedAuditStore).QuarantinedCount()).To(Equal(int64(0)))
+		})
+
+		// UT-AU-2844-057 (round-8 plan A2, adversarial round-1 finding 2):
+		// a quarantine executed by the deferred WORKER while a flush is in
+		// flight must never bleed into that flush's result — the accounting
+		// is writer-local (chunkOutcome), not a global counter delta. The
+		// old delta-based code fabricated a quarantine disclosure (or a
+		// flushed-count) for a caller whose batch fully wrote.
+		It("UT-AU-2844-057: a worker-side quarantine never pollutes a concurrent flush result", func() {
+			mock := NewMockDataStorageClient()
+			mock.SetWriteDelay(500 * time.Millisecond) // widen the flush-in-flight window
+			big := oversizedEvent("057-big")
+			gate := &gated409Client{
+				inner: mock, gateCorr: big.CorrelationID,
+				release: make(chan struct{}), parked: make(chan struct{}),
+			}
+			gate.capBytes.Store(capBetweenEvents(createTestEvent(), big))
+			store, err := audit.NewBufferedStore(gate, audit.Config{
+				BufferSize: 100, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
+			}, "test-service", logger.logr)
+			Expect(err).ToNot(HaveOccurred())
+			defer func() { expectCloseDiscloses(store.Close(), "quarantined") }()
+
+			concrete := store.(*audit.BufferedAuditStore)
+			Expect(store.StoreAudit(ctx, big)).To(Succeed())
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			expectDeferFlush(store.Flush(ctx)) // big defers; small writes (delegate 1)
+
+			// Arm the gate and kick a sweep: the worker parks on the big
+			// event's retry attempt.
+			gate.armed.Store(true)
+			Expect(store.Flush(ctx)).To(Succeed(), "empty-batch kick")
+			<-gate.parked
+
+			// Start a flush whose write is IN FLIGHT (the small2 write is
+			// delegated and sleeping in the mock's write delay), then release
+			// the gate: the worker's 409 quarantine of the big event lands
+			// MID-FLUSH. The flush result must stay nil.
+			Expect(store.StoreAudit(ctx, createTestEvent())).To(Succeed())
+			flushDone := make(chan error, 1)
+			go func() { flushDone <- store.Flush(ctx) }()
+			Eventually(func() int64 { return gate.delegates.Load() }, "5s", "10ms").Should(Equal(int64(2)),
+				"the flush's write is in flight before the gate releases")
+			close(gate.release)
+			Expect(<-flushDone).To(Succeed(),
+				"a worker-side quarantine landing mid-flush must not pollute the flush result")
+			Eventually(func() int64 { return concrete.QuarantinedCount() }, "5s").Should(Equal(int64(1)),
+				"the worker's 409 reclassify is observable on its own")
+			Expect(mock.TotalEventsWritten()).To(Equal(2),
+				"both small events are durably written; the big event is the worker's quarantine")
 		})
 	})
 })

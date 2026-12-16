@@ -48,7 +48,8 @@ type Config struct {
 	// Default: 3
 	// Recommendation: Handles transient failures (network blips, DB restarts)
 	//
-	// Retries use exponential backoff: 1s, 4s, 9s (attempt^2 seconds).
+	// Retries use exponential backoff: ~1s, ~2s, ~4s (base 1s, multiplier
+	// 2.0, ±10% jitter — pkg/shared/backoff).
 	// After MaxRetries, the batch is retained in memory and the failure is
 	// reported via failed_batch_count and the Close() error (issue #2844:
 	// retained, never silently dropped).
@@ -73,6 +74,16 @@ type Config struct {
 	//
 	// Zero means "use the default". Negative values fail Validate().
 	AdmissionWaitLimit time.Duration
+
+	// DeferredAttemptTimeout bounds each deferred-413 retry attempt on the
+	// deferred worker (round-8 plan P8, CodeRabbit #2851, 4938047255).
+	// Zero means the default (deferredAttemptTimeout — 30s, matching the
+	// main write path's per-attempt budget, so a deferred write that fits
+	// normal DataStorage latency can complete after a cap raise). The
+	// override exists so bounded specs can shrink the attempt window; the
+	// attempt stays a CHILD of the sweep deadline and of the store context
+	// (cancellable during shutdown).
+	DeferredAttemptTimeout time.Duration
 }
 
 // DefaultAdmissionWaitLimit is the default bound on buffer-full StoreAudit
@@ -132,12 +143,14 @@ const AdmissionWebhookDeadline = 10 * time.Second
 // shutdown — that failure mode is process-global infrastructure, out of
 // scope for this deadline.
 //
-// Deferred-413 sweep budget (CodeRabbit #2851, comment 4935323317; round-7
-// plan m-R3-6): the shutdown path runs ONE budget-capped deferred sweep
-// (deadline ≤ min(8s, remaining drain budget)) before the final batch
-// flush — the sweep, the flush retries, and the drain share the same 30s
-// absolute window; a tick-triggered sweep in flight when Close starts is
-// aborted promptly by the timeout path's ctxCancel.
+// Deferred-413 sweep budget (CodeRabbit #2851, comment 4935323317; round-8
+// plan DD/A7): the sweep runs on the DEDICATED deferred worker. After the
+// writer's ordinary shutdown batch, the worker performs ONE final sweep
+// with a deadline ≤ min(deferredSweepDeadline, remaining drain budget) —
+// the sweep, the flush retries, and the drain share the same 30s absolute
+// window; any worker sweep STARTED after Close() is entry-capped the same
+// way, and a sweep already in flight when Close starts is bounded by its
+// own deadline and aborted promptly by the timeout path's ctxCancel.
 //
 // A blocked admission's drop accounting happens under its RLock, released
 // before Close's Lock is granted, so the disclosure sees it. New

@@ -1068,10 +1068,9 @@ var _ = Describe("BufferedAuditStore durability (Issue #2844, BR-AUDIT-005)", fu
 			Expect(mockClient.TotalEventsWritten()).To(Equal(0))
 
 			// Close discloses the accepted loss instead of certifying it as
-			// a clean shutdown.
-			err = store.Close()
-			Expect(err).To(HaveOccurred())
-			Expect(err.Error()).To(ContainSubstring("quarantined events"))
+			// a clean shutdown — as a COMPLETED close, never a shutdown
+			// timeout (round-8 plan A12, CodeRabbit #2851, 4938047180).
+			expectCloseDiscloses(store.Close(), "quarantined events")
 		})
 	})
 

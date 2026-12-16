@@ -1,7 +1,9 @@
 package audit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -9,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff"
 
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -184,8 +187,8 @@ type BufferedAuditStore struct {
 	// OPERATOR-CONFIGURABLE request-body cap (maxBodySize, clamped
 	// 1–50 MiB) — a later cap raise would admit them — so they are NOT
 	// quarantined (permanent removal) but moved here, OUTSIDE the write
-	// lane (never head-of-line blocking), and retried on the writer's
-	// cycle cadence. Bounded; deduped by EventID (across both queues) so
+	// lane (never head-of-line blocking), and retried by the dedicated
+	// deferred worker goroutine (round-8 plan DD). Bounded; deduped by EventID (across both queues) so
 	// deterministic-id re-emissions (EM/WFE requeue) cannot fill either
 	// with copies; when the lane is full, new events queue in the bounded
 	// deferredOverflow (comment 4936986387: recoverable-pending — the
@@ -202,11 +205,29 @@ type BufferedAuditStore struct {
 	deferred413OverflowCnt int64 // atomic; cumulative lane-overflow events moved to the overflow queue
 	deferredLen            int64 // atomic; current lane length (Close disclosures)
 	deferredOverflowLen    int64 // atomic; current overflow-queue length
-	// closeEntry, set under the closed CAS before close(s.buffer), lets
-	// handleShutdown (writer goroutine) compute the REMAINING drain
-	// budget so the shutdown sweep cannot exceed Close's 30s absolute
-	// window (CodeRabbit #2851 round-7 plan m-R4-4).
-	closeEntry time.Time
+	// deferredKick wakes the deferred-413 worker (CodeRabbit #2851 round-8
+	// plan DD): the sweep runs on its OWN goroutine, so writer-side sweeps
+	// never block normal flush requests. Buffered cap-1 — kicks coalesce;
+	// the worker's FlushInterval ticker provides the base cadence.
+	deferredKick chan struct{}
+	// closeEntryNanos is Close()'s entry time as Unix nanoseconds (0 =
+	// Close not yet entered; CodeRabbit #2851 round-7 plan m-R4-4, round-8
+	// plan B1). ATOMIC: the deferred worker's tick/kick sweeps may start
+	// while Close is sealing (before any happens-before edge), so a plain
+	// time.Time field would be a torn read under -race. Both the worker's
+	// budget cap and the final writerDone sweep read it.
+	closeEntryNanos atomic.Int64
+
+	// shutdownTimeoutCh is closed by Close()'s timeout path (round-8 plan
+	// P1, CodeRabbit #2851 4938047193): a Flush caller parked on the
+	// writer when shutdown times out would otherwise wait forever — the
+	// closed-store wait has no signal for "the writer will not come back".
+	// The signal releases queued flush callers and callers waiting to
+	// submit; they prefer an already-delivered result and otherwise get an
+	// error that claims neither success nor failure. Constructor-time
+	// init; closed exactly once (the timeout branch is reachable only
+	// under the closed CAS).
+	shutdownTimeoutCh chan struct{}
 
 	// Per-event write-verification registry (CodeRabbit #2851): outcomes for
 	// events admitted via StoreAuditVerified, tracked independently of the
@@ -237,19 +258,23 @@ const quarantineCapacity = 100
 // comment 4935323317).
 const deferred413Capacity = 100
 
-// deferred sweep bounds (CodeRabbit #2851 round-7 plan M2): the cycle IS
-// the backoff — each sweep makes at most maxDeferredAttemptsPerCycle
+// deferred sweep bounds (CodeRabbit #2851 round-8 plan DD/P8): the cycle
+// IS the backoff — each sweep makes at most maxDeferredAttemptsPerCycle
 // SINGLE StoreBatch attempts (no in-call retry loop), the per-attempt
 // timeout is a CHILD of the per-sweep deadline, and the sweep deadline
 // derives from s.ctx so Close's timeout-path ctxCancel aborts an
-// in-flight sweep promptly. 4 attempts x 2s within an 8s window keeps a
-// hung DataStorage from wedging the writer while staying inside EM's
-// 10s emAuditFlushTimeout headroom (the explicit-flush sweep runs
-// POST-REPLY, so it never delays the caller's verification).
+// in-flight sweep promptly. The sweep runs on the DEDICATED deferred
+// worker goroutine (round-8 plan DD), so it never blocks the writer's
+// normal flush requests — the 30s budgets match the main write path's
+// per-attempt timeout (writeBatchChunkWithRetry), letting a deferred
+// write that fits normal DataStorage latency complete after a cap raise
+// instead of being cancelled every cycle (CodeRabbit #2851, 4938047255).
+// Config.DeferredAttemptTimeout shrinks the per-attempt timeout for
+// bounded specs; the per-cycle attempt cap stays the constant.
 const (
 	maxDeferredAttemptsPerCycle = 4
-	deferredSweepDeadline       = 8 * time.Second
-	deferredAttemptTimeout      = 2 * time.Second
+	deferredSweepDeadline       = 30 * time.Second
+	deferredAttemptTimeout      = 30 * time.Second
 )
 
 // NewBufferedStore creates a new buffered audit store.
@@ -260,10 +285,12 @@ const (
 // - serviceName: Name of the service using this store (for metrics labels)
 // - logger: Structured logger for audit store operations (logr.Logger per DD-005 v2.0)
 //
-// The store starts a background worker goroutine that:
+// The store starts a background writer goroutine that:
 // - Batches events for efficient writes
 // - Flushes partial batches periodically
 // - Retries failed writes with exponential backoff
+// and a dedicated deferred-413 worker goroutine (round-8 plan DD) that
+// retries cap-bound deferred events without ever blocking the writer.
 //
 // Call Close() during graceful shutdown to flush remaining events.
 //
@@ -303,13 +330,25 @@ func NewBufferedStore(client DataStorageClient, config Config, serviceName strin
 		// CodeRabbit #2851 (4923531892): constructor-time init — a lazy init
 		// in Close would race a concurrent admitEvent reading the field.
 		shutdownCh: make(chan struct{}),
-		ctx:        storeCtx,
-		ctxCancel:  storeCancel,
+		// Round-8 plan P1 (4938047193): constructor-time init for the same
+		// reason — a lazy init in Close's timeout path would race a
+		// concurrent Flush reading the field.
+		shutdownTimeoutCh: make(chan struct{}),
+		// Round-8 plan DD: wake channel for the deferred-413 worker.
+		deferredKick: make(chan struct{}, 1),
+		ctx:          storeCtx,
+		ctxCancel:    storeCancel,
 	}
 
 	// Start background worker
 	store.wg.Add(1)
 	go store.backgroundWriter()
+	// Start the deferred-413 worker (round-8 plan DD): the deferred sweep
+	// is isolated from the writer so a sweep can never delay a normal
+	// flush (CodeRabbit #2851, 4938047225) and deferred attempts get the
+	// full 30s write budget (4938047255).
+	store.wg.Add(1)
+	go store.deferredWorker()
 
 	logger.Info("Audit store initialized",
 		"service", serviceName,
@@ -557,6 +596,16 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 	case <-ctx.Done():
 		return fmt.Errorf("flush cancelled: %w", ctx.Err())
 
+	case <-s.shutdownTimeoutCh:
+		// Round-8 plan P1 (CodeRabbit #2851, 4938047193): Close timed out
+		// while this caller was parked trying to submit. Prefer an
+		// already-delivered result; the error otherwise claims neither
+		// success nor failure — the write outcome is unknown.
+		if err, ok := readyFlushResult(done); ok {
+			return s.reportFlushResult(err, flushResultAfterStoreClose)
+		}
+		return fmt.Errorf("audit flush not served: store shutdown timed out; write outcome unknown")
+
 	case <-s.writerDone:
 		// CodeRabbit #2851: a caller parked on a FULL flushChan (cap 1)
 		// after the writer exited would never be served. Prefer a delivered
@@ -573,13 +622,16 @@ func (s *BufferedAuditStore) Flush(ctx context.Context) error {
 }
 
 // waitFlushResult waits for the background writer's flush result, preferring
-// an already-delivered result over ctx cancellation or store closure
-// (issue #2844 §4 spurious Flush error; adversarial review findings 2 & 7).
+// an already-delivered result over ctx cancellation, store closure, or a
+// shutdown timeout (issue #2844 §4 spurious Flush error; adversarial review
+// findings 2 & 7; round-8 plan P1).
 //
 // A ctx cancelled after the write durably completed must not fabricate a
-// failure, and a store closed while the writer is still serving the flush
+// failure, a store closed while the writer is still serving the flush
 // must not give up on an arbitrary timer: it waits for the writer to either
-// deliver the result or provably exit (writerDone).
+// deliver the result or provably exit (writerDone), and a Close() that
+// timed out its drain releases the caller via shutdownTimeoutCh with an
+// outcome-unknown error.
 func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Context) error {
 	select {
 	case err := <-done:
@@ -616,6 +668,17 @@ func (s *BufferedAuditStore) waitFlushResult(done chan error, ctx context.Contex
 				return s.reportFlushResult(err, flushResultAfterStoreClose)
 			}
 			return fmt.Errorf("audit store closed during flush; shutdown drain takes over remaining events")
+		case <-s.shutdownTimeoutCh:
+			// Round-8 plan P1 (CodeRabbit #2851, 4938047193): Close's
+			// drain timed out with the writer unserved. An already-delivered
+			// result still wins; otherwise the error claims neither success
+			// nor failure — the write outcome is unknown (the event may
+			// still complete later; Close's timeout error owns the loss
+			// accounting).
+			if err, ok := readyFlushResult(done); ok {
+				return s.reportFlushResult(err, flushResultAfterStoreClose)
+			}
+			return fmt.Errorf("audit flush not served: store shutdown timed out; write outcome unknown")
 		}
 	}
 }
@@ -683,7 +746,7 @@ func deferredDisclosureMessage(c flushResultContext) string {
 	case flushResultAfterContextCancel:
 		return "⚠️ Flush completed with deferred (payload too large) events (context cancelled after completion)"
 	default:
-		return "⚠️ Flush completed with deferred (payload too large) events; retry scheduled on the writer cycle"
+		return "⚠️ Flush completed with deferred (payload too large) events; retry scheduled on the deferred worker cycle"
 	}
 }
 
@@ -768,10 +831,11 @@ func drainBudgetRemaining(entry time.Time) time.Duration {
 // the process exits), so callers can observe every loss class at shutdown
 // (ADR-032 GAP-12, FedRAMP AU-9).
 //
-// CodeRabbit #2851 round-7 plan m-R3-6: the shutdown path runs ONE
-// budget-capped deferred-413 sweep (deadline ≤ min(8s, remaining drain
-// budget)) before the final batch flush — the sweep, the flush retries,
-// and the drain share Close's 30s absolute window.
+// CodeRabbit #2851 round-8 plan DD/P3: the dedicated deferred-413 worker
+// performs its final sweep AFTER the writer's ordinary shutdown batch (so
+// the batch gets its write attempt first) with a deadline capped at the
+// remaining drain budget — the sweep, the flush retries, and the drain
+// share Close's 30s absolute window.
 func (s *BufferedAuditStore) Close() error {
 	// Pre-budget logging (CodeRabbit #2851, verdict 4934599496): the
 	// opening log runs BEFORE the deadline clock starts so a stalled
@@ -798,13 +862,14 @@ func (s *BufferedAuditStore) Close() error {
 		return nil
 	}
 
-	// CodeRabbit #2851 round-7 plan m-R4-4: publish Close's entry time so
-	// handleShutdown (writer goroutine) can cap the shutdown deferred-413
-	// sweep at the REMAINING drain budget — the sweep must never open a
-	// fresh window inside Close's 30s absolute deadline. Safely published
-	// to the writer via the buffer-channel close below (happens-after
-	// this store under the same CAS).
-	s.closeEntry = entry
+	// CodeRabbit #2851 round-7 plan m-R4-4, round-8 plan B1: publish
+	// Close's entry time so the deferred worker can cap its sweeps at the
+	// REMAINING drain budget — a sweep must never open a fresh window
+	// inside Close's 30s absolute deadline. ATOMIC (UnixNano, 0 = not
+	// entered): the worker's tick/kick sweeps may start while Close is
+	// sealing, before any happens-before edge, so a plain time.Time field
+	// would be a torn read under -race.
+	s.closeEntryNanos.Store(entry.UnixNano())
 
 	// CodeRabbit #2851 (comment 4923531892): signal shutdown to admissions
 	// ALREADY blocked on a full buffer BEFORE taking the write lock, so the
@@ -872,13 +937,11 @@ func (s *BufferedAuditStore) Close() error {
 		// unwritten at close are a loss class of their own (recoverable in
 		// life only by a cap raise; the in-memory lane dies with the
 		// process). Snapshot the CURRENT lane AND overflow-queue lengths
-		// under the mutex — the writer has exited (wg.Wait above), so this
-		// is stable. Both queues are named (comment 4936986387: the
+		// via the coherent snapshot helper (round-8 plan P2) — the writer
+		// AND the deferred worker have exited (wg.Wait above), so this is
+		// stable. Both queues are named (comment 4936986387: the
 		// overflow queue is equally recoverable-pending).
-		s.deferredMu.Lock()
-		deferredUnwritten := len(s.deferred)
-		overflowUnwritten := len(s.deferredOverflow)
-		s.deferredMu.Unlock()
+		deferredUnwritten, overflowUnwritten := s.deferredPendingSnapshot()
 		if deferredUnwritten+overflowUnwritten > 0 {
 			lossErrs = append(lossErrs, fmt.Errorf("%d events deferred (payload too large) unwritten at close (retry lane %d, overflow queue %d)",
 				deferredUnwritten+overflowUnwritten, deferredUnwritten, overflowUnwritten))
@@ -891,14 +954,29 @@ func (s *BufferedAuditStore) Close() error {
 	case <-time.After(drainBudgetRemaining(entry)):
 		// Timeout waiting for background worker -- cancel context to abort any stuck retries
 		s.ctxCancel()
-		deferredNow := atomic.LoadInt64(&s.deferredLen) + atomic.LoadInt64(&s.deferredOverflowLen)
-		overflowNow := atomic.LoadInt64(&s.deferredOverflowLen)
+		// Round-8 plan P1 (CodeRabbit #2851, 4938047193): release every
+		// pending flush caller — queued on flushChan or parked in the
+		// closed-store wait — with a signal. They prefer an
+		// already-delivered result; otherwise they return an outcome-
+		// unknown error instead of waiting forever on a writer that will
+		// not come back. Closed exactly once: this branch is reachable
+		// only under the closed CAS above.
+		close(s.shutdownTimeoutCh)
+		// Round-8 plan P2/A10 (CodeRabbit #2851, 4938047201): ONE coherent
+		// snapshot of the pending deferred events — reading the two lane
+		// length atomics separately can miss an event mid-promotion (lane
+		// count read before its increment, overflow count after its
+		// decrement). deferredMu is held only for brief slice operations,
+		// never across I/O, so this read stays independent of writer
+		// latency.
+		lanePending, overflowPending := s.deferredPendingSnapshot()
+		deferredNow := lanePending + overflowPending
 		s.logger.Error(nil, "Timeout waiting for audit store to close",
 			"dropped_count", atomic.LoadInt64(&s.droppedCount),
 			"failed_batch_count", atomic.LoadInt64(&s.failedBatchCount),
 			"quarantined_count", atomic.LoadInt64(&s.quarantinedCount),
 			"deferred_count", deferredNow,
-			"deferred_overflow_count", overflowNow,
+			"deferred_overflow_count", overflowPending,
 		)
 		// CodeRabbit #2851 NIT: disclose every observed loss class on the
 		// timeout path too — a timeout-with-quarantine shutdown must not
@@ -976,39 +1054,36 @@ func (s *BufferedAuditStore) backgroundWriter() {
 
 // handleShutdown flushes any remaining batched events when the buffer
 // channel is closed, then logs final background-writer statistics.
+//
+// Round-8 plan DD/P3 (CodeRabbit #2851, 4938047208): the ordinary final
+// batch gets its write attempt HERE, FIRST — the deferred-413 sweep runs
+// afterwards on the dedicated worker (it observes writerDone), with its
+// deadline capped at the remaining drain budget. The old design swept
+// BEFORE the batch, letting deferred retries eat the shutdown window.
 func (s *BufferedAuditStore) handleShutdown(state *auditWriterLoopState) {
-	// CodeRabbit #2851 (comment 4935323317; round-7 plan m-R4-4): ONE
-	// best-effort deferred-413 sweep before the final batch flush, with
-	// its deadline capped at the REMAINING drain budget (Close's entry
-	// time was published under the closed CAS) so the sweep + shutdown
-	// flush jointly stay inside Close's 30s absolute window.
-	remaining := drainBudgetRemaining(s.closeEntry)
-	sweepCap := deferredSweepDeadline
-	if remaining < sweepCap {
-		sweepCap = remaining
-	}
-	s.attemptDeferred413WithBudget(sweepCap)
-
 	if len(state.batch) > 0 {
 		batchSizeBeforeFlush := len(state.batch)
 		s.logger.V(1).Info("🛑 Flushing remaining events on shutdown",
 			"batch_size", batchSizeBeforeFlush)
-		// CodeRabbit #2851 (4922874586): separate durably-written from
-		// quarantined in the consumed count (both branches).
-		quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
-		written, err := s.writeBatchWithRetry(state.batch)
-		if written > 0 {
-			state.batch = state.batch[written:]
+		// CodeRabbit #2851 (4922874586, 4938047216; round-8 plan A2):
+		// writer-local chunkOutcome separates durably-written from
+		// quarantined and deferred in the consumed count (all branches).
+		outcome, err := s.writeBatchWithRetry(state.batch)
+		if outcome.consumed > 0 {
+			state.batch = state.batch[outcome.consumed:]
 		}
-		quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 		if err != nil {
 			s.logger.Error(err, "Shutdown audit flush failed; events remain unacknowledged",
-				"durably_flushed_count", written-int(quarantineDelta),
-				"quarantined_during_flush", quarantineDelta)
+				"durably_flushed_count", outcome.written,
+				"quarantined_during_flush", outcome.quarantined,
+				"deferred_during_flush", outcome.deferred,
+				"consumed_count", outcome.consumed)
 		} else {
 			s.logger.Info("✅ Shutdown flush completed",
-				"durably_flushed_count", written-int(quarantineDelta),
-				"quarantined_during_flush", quarantineDelta)
+				"durably_flushed_count", outcome.written,
+				"quarantined_during_flush", outcome.quarantined,
+				"deferred_during_flush", outcome.deferred,
+				"consumed_count", outcome.consumed)
 		}
 	}
 	s.logger.Info("🛑 Audit background writer stopped",
@@ -1035,27 +1110,29 @@ func (s *BufferedAuditStore) handleBufferedEvent(state *auditWriterLoopState, ev
 		"batch_size", batchSizeBeforeFlush,
 		"buffer_utilization", bufferUtilizationBeforeFlush,
 		"time_since_last_flush", timeSinceLastFlush)
-	// CodeRabbit #2851 (4922874586): separate durably-written from
-	// quarantined in the consumed count — a quarantine delta is possible in
-	// both the success and error branches.
-	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
-	written, err := s.writeBatchWithRetry(state.batch)
-	if written > 0 {
-		state.batch = state.batch[written:]
+	// CodeRabbit #2851 (4922874586, 4938047216; round-8 plan A2): writer-
+	// local chunkOutcome — a quarantine or deferral is possible in both the
+	// success and error branches; the consumed count still trims the batch.
+	outcome, err := s.writeBatchWithRetry(state.batch)
+	if outcome.consumed > 0 {
+		state.batch = state.batch[outcome.consumed:]
 	}
-	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 	if err != nil {
 		// Keep the batch for a later tick/explicit Flush. Clearing it here
 		// would turn a transient DataStorage failure into silent audit loss.
 		s.logger.Error(err, "Audit batch flush failed; retaining unsent events for retry",
-			"durably_flushed_count", written-int(quarantineDelta),
-			"quarantined_during_flush", quarantineDelta)
+			"durably_flushed_count", outcome.written,
+			"quarantined_during_flush", outcome.quarantined,
+			"deferred_during_flush", outcome.deferred,
+			"consumed_count", outcome.consumed)
 		return
 	}
 	state.lastFlushTime = time.Now()
 	s.logger.V(2).Info("✅ Batch-full flush completed",
-		"durably_flushed_count", written-int(quarantineDelta),
-		"quarantined_during_flush", quarantineDelta,
+		"durably_flushed_count", outcome.written,
+		"quarantined_during_flush", outcome.quarantined,
+		"deferred_during_flush", outcome.deferred,
+		"consumed_count", outcome.consumed,
 		"batch_size_after_flush", len(state.batch),
 		"buffer_utilization_after_flush", len(s.buffer))
 }
@@ -1068,11 +1145,12 @@ func (s *BufferedAuditStore) handleFlushTick(state *auditWriterLoopState, tickTi
 	expectedInterval := s.config.FlushInterval
 	drift := timeSinceLastFlush - expectedInterval
 
-	// CodeRabbit #2851 (comment 4935323317): the deferred-413 sweep runs
-	// at the TOP of the tick — BEFORE the empty-batch early return below,
-	// so a non-empty deferred lane drains even when no new events await.
-	// The cycle IS the backoff (bounded: see attemptDeferred413).
-	s.attemptDeferred413()
+	// Round-8 plan DD (CodeRabbit #2851, 4938047225): the deferred-413
+	// sweep runs on the DEDICATED WORKER, never on this tick — a sweep
+	// can never delay the writer's normal flush processing. The worker's
+	// FlushInterval ticker provides the retry cadence (this used to be a
+	// tick-top sweep); the cycle IS the backoff (bounded: see
+	// attemptDeferred413).
 
 	// Capture batch size BEFORE any flushing (AA Team: prevent misleading logs)
 	// This prevents the "batch_size: 0" confusion that occurred when logging AFTER flush
@@ -1112,25 +1190,27 @@ func (s *BufferedAuditStore) handleFlushTick(state *auditWriterLoopState, tickTi
 		"batch_size", batchSizeBeforeFlush,
 		"buffer_utilization", bufferUtilizationBeforeFlush,
 		"time_since_last_flush", timeSinceLastFlush)
-	// CodeRabbit #2851 (4922874586): separate durably-written from
-	// quarantined in the consumed count (both branches).
-	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
-	written, err := s.writeBatchWithRetry(state.batch)
-	if written > 0 {
-		state.batch = state.batch[written:]
+	// CodeRabbit #2851 (4922874586, 4938047216; round-8 plan A2): writer-
+	// local chunkOutcome — the consumed count still trims the batch.
+	outcome, err := s.writeBatchWithRetry(state.batch)
+	if outcome.consumed > 0 {
+		state.batch = state.batch[outcome.consumed:]
 	}
-	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
 	if err != nil {
 		// Keep the batch in memory so a subsequent tick or Flush can retry it.
 		s.logger.Error(err, "Audit timer flush failed; retaining unsent events for retry",
-			"durably_flushed_count", written-int(quarantineDelta),
-			"quarantined_during_flush", quarantineDelta)
+			"durably_flushed_count", outcome.written,
+			"quarantined_during_flush", outcome.quarantined,
+			"deferred_during_flush", outcome.deferred,
+			"consumed_count", outcome.consumed)
 		return
 	}
 	state.lastFlushTime = time.Now()
 	s.logger.V(2).Info("✅ Timer-based flush completed",
-		"durably_flushed_count", written-int(quarantineDelta),
-		"quarantined_during_flush", quarantineDelta,
+		"durably_flushed_count", outcome.written,
+		"quarantined_during_flush", outcome.quarantined,
+		"deferred_during_flush", outcome.deferred,
+		"consumed_count", outcome.consumed,
 		"batch_size_after_flush", len(state.batch),
 		"buffer_utilization_after_flush", len(s.buffer))
 }
@@ -1167,9 +1247,12 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		s.logger.V(2).Info("✅ Explicit flush completed (no events to flush)",
 			"buffer_was_empty", initialBufferSize == 0)
 		done <- nil // Signal success (nothing to flush)
-		// Round-7 plan M-R2-3: post-reply sweep — an empty batch with a
-		// non-empty deferred lane still gets its retry cadence here.
-		s.attemptDeferred413()
+		// Round-7 plan M-R2-3 / round-8 plan DD: an empty batch with a
+		// non-empty deferred lane still gets its retry cadence — the KICK
+		// runs the sweep on the deferred worker, post-reply, so it never
+		// eats the caller's verification budget (EM's
+		// emAuditFlushTimeout).
+		s.kickDeferredSweep()
 		return
 	}
 
@@ -1177,24 +1260,24 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 	// is a write-VERIFICATION contract (AC3: EM's RecordAssessmentCompleted,
 	// WFE's storeMandatoryAudit). If events from this flush were quarantined
 	// (non-retryable 4xx rejection — accepted loss), returning nil would
-	// certify an unpersisted event as verified. Disclose the quarantine delta
-	// via ErrQuarantinedDuringFlush; the write of the surviving events still
+	// certify an unpersisted event as verified. Disclose the quarantine via
+	// ErrQuarantinedDuringFlush; the write of the surviving events still
 	// succeeded, so this is a disclosure, not a retry signal (BR-AUDIT-005,
 	// FedRAMP AU-9).
-	quarantinedBefore := atomic.LoadInt64(&s.quarantinedCount)
-	// CodeRabbit #2851 (comment 4935323317): bracket the deferral counter
-	// the same way — a deferral during this flush must be disclosed
-	// (recoverable-pending, NOT accepted loss).
-	deferredBefore := atomic.LoadInt64(&s.deferred413Count)
-
-	written, err := s.writeBatchWithRetry(state.batch)
-	if written > 0 {
-		state.batch = state.batch[written:]
+	//
+	// Round-8 plan A2 (CodeRabbit #2851, 4938047216/4938047233): the
+	// accounting is WRITER-LOCAL (chunkOutcome), never a global counter
+	// delta — the deferred worker mutates the global counters concurrently,
+	// and a delta here would attribute the worker's outcomes to this flush
+	// (including fabricating a quarantine disclosure in the returned error).
+	// deferred counts new admissions to BOTH the lane and the overflow
+	// queue (P6: an overflow admission is just as unwritten as a lane one).
+	outcome, err := s.writeBatchWithRetry(state.batch)
+	if outcome.consumed > 0 {
+		state.batch = state.batch[outcome.consumed:]
 	}
-	// `written` counts consumed events (durably written + quarantined); the
-	// durably-written count is written - quarantineDelta (round-5 finding 4).
-	quarantineDelta := atomic.LoadInt64(&s.quarantinedCount) - quarantinedBefore
-	deferredDelta := atomic.LoadInt64(&s.deferred413Count) - deferredBefore
+	quarantineDelta := outcome.quarantined
+	deferredDelta := outcome.deferred
 
 	if err == nil {
 		state.lastFlushTime = time.Now()
@@ -1206,11 +1289,12 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 			// disclosures are Info there per the round-5 adjudication).
 			s.logger.V(1).Info("⚠️ Explicit flush completed with quarantined events; surviving writes are durable",
 				"quarantined_during_flush", quarantineDelta,
-				"durably_flushed_count", written-int(quarantineDelta),
-				"consumed_count", written)
+				"durably_flushed_count", outcome.written,
+				"consumed_count", outcome.consumed)
 		} else {
 			s.logger.V(2).Info("✅ Explicit flush completed",
-				"flushed_count", written,
+				"flushed_count", outcome.written,
+				"deferred_during_flush", deferredDelta,
 				"drained_from_buffer", drainedCount,
 				"buffer_size_after", len(s.buffer))
 		}
@@ -1221,17 +1305,21 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 		// The typed wrapper (round-6 finding 3) keeps both reachable via
 		// errors.Is/As so reportFlushResult and StoreAuditVerified classify
 		// it as a write failure, not a pure disclosure.
-		err = &retainedWriteFailureError{cause: err, quarantined: quarantineDelta}
+		err = &retainedWriteFailureError{cause: err, quarantined: int64(quarantineDelta)}
 	}
 
-	// CodeRabbit #2851 (comment 4935323317; round-7 plan B1 option (a)):
-	// a deferral during THIS flush makes the result non-nil — a nil return
-	// certifies every flushed event durably written, and a deferred event
-	// is not yet written. The deferred sentinel is recoverable-pending
-	// (distinct from the quarantine's accepted loss). On a retryable
-	// failure (incl. the retainedWriteFailureError mixed shape) the
-	// deferred info is LOGGED only — deferred events stay in the lane
+	// CodeRabbit #2851 (comment 4935323317; round-7 plan B1 option (a),
+	// round-8 plan A2/P6): a deferral during THIS flush — new admission to
+	// the lane OR the overflow queue — makes the result non-nil: a nil
+	// return certifies every flushed event durably written, and a deferred
+	// event is not yet written. The deferred sentinel is recoverable-
+	// pending (distinct from the quarantine's accepted loss). On a
+	// retryable failure (incl. the retainedWriteFailureError mixed shape)
+	// the deferred info is LOGGED only — deferred events stay queued
 	// (still recoverable) and the write failure is returned as-is.
+	// Same-content dedup drops count in neither bucket (observable via
+	// deferred413Deduped) — the documented duplicate behavior stays
+	// separate from new overflow admissions.
 	if deferredDelta > 0 {
 		deferredErr := fmt.Errorf("flush completed with %d %w (payload too large for the current DataStorage cap; recoverable-pending)",
 			deferredDelta, ErrDeferredDuringFlush)
@@ -1240,8 +1328,8 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 			err = deferredErr
 			s.logger.V(1).Info("⚠️ Explicit flush completed with deferred events; surviving writes are durable; deferred retry scheduled",
 				"deferred_during_flush", deferredDelta,
-				"durably_flushed_count", written-int(quarantineDelta),
-				"consumed_count", written)
+				"durably_flushed_count", outcome.written,
+				"consumed_count", outcome.consumed)
 		case errors.Is(err, ErrQuarantinedDuringFlush) && !IsRetainedWriteFailure(err):
 			// Joined shape: a pure quarantine disclosure AND a deferral in
 			// one flush — both sentinels stay reachable via errors.Is.
@@ -1249,8 +1337,8 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 			s.logger.V(1).Info("⚠️ Explicit flush completed with quarantined and deferred events; surviving writes are durable",
 				"deferred_during_flush", deferredDelta,
 				"quarantined_during_flush", quarantineDelta,
-				"durably_flushed_count", written-int(quarantineDelta),
-				"consumed_count", written)
+				"durably_flushed_count", outcome.written,
+				"consumed_count", outcome.consumed)
 		default:
 			s.logger.Error(err, "Explicit flush failed with deferrals; deferred events retained in the lane for the next cycle",
 				"deferred_during_flush", deferredDelta)
@@ -1259,10 +1347,11 @@ func (s *BufferedAuditStore) handleExplicitFlush(state *auditWriterLoopState, do
 
 	done <- err
 
-	// Round-7 plan M-R2-3: the deferred sweep runs POST-REPLY on the
-	// writer goroutine — it can never eat the caller's verification
-	// budget (EM's emAuditFlushTimeout); the writer owns the lane.
-	s.attemptDeferred413()
+	// Round-7 plan M-R2-3 / round-8 plan DD: the deferred sweep runs on the
+	// WORKER, kicked POST-REPLY — it can never eat the caller's
+	// verification budget (EM's emAuditFlushTimeout), and it can never
+	// delay the next flush request either (worker isolation).
+	s.kickDeferredSweep()
 }
 
 // ErrQuarantinedDuringFlush is wrapped into every Flush error that discloses
@@ -1502,25 +1591,41 @@ func (s *BufferedAuditStore) quarantineChunk(chunk []*ogenclient.AuditEventReque
 // 4935323317). The event is NOT quarantined: the rejection is bound to
 // DataStorage's OPERATOR-CONFIGURABLE request-body cap (maxBodySize,
 // clamped 1–50 MiB), so a later cap raise would admit it — it stays
-// recoverable. Deduplicated by EventID across BOTH the lane and the
-// overflow queue (round-7 plan v6 AI-2) so deterministic-id re-emissions
-// (WFE requeue loop; EM same-id semantics) cannot fill either with
-// copies; a new copy with the same EventID is dropped here (logged,
-// counted) — the first copy owns the retry. When the lane is full the NEW
-// event moves to the bounded deferred-OVERFLOW queue (comment 4936986387:
-// a recoverable path for overflow — the sweep promotes the oldest
-// overflow member back into the lane whenever capacity frees); only when
-// BOTH are full does the event reach the forensic quarantine as the
-// terminal accepted-loss class of the bounded chain (100 lane + 100
-// overflow recoverable-pending, then explicit, logged, counted loss).
+// recoverable.
 //
-// Writer-goroutine-only (all call sites descend from the writer loop), so
-// the queues need no lock against concurrent deferral — deferredMu exists
-// for the Close/read-side accessors.
-func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest, cause error) {
+// Dedup is CONTENT-AWARE (CodeRabbit #2851, 4938047243): a retry is shared
+// only between events with the same EventID AND equivalent logical content
+// (byte-equal JSON serialization). A same-EventID re-emission with the SAME
+// content (WFE requeue loop; EM same-id semantics) is dropped here (logged,
+// counted) — the first copy owns the retry. A same-EventID payload with
+// DIFFERING content is an explicit id-conflict: DataStorage's idempotency
+// contract keys ids to logical content (DD-AUDIT-010), so the second
+// payload would 409 at DataStorage anyway; it is quarantined here as
+// observable accepted loss and NEVER reported recoverable through the
+// first copy's retry. Events without an EventID never dedup.
+//
+// When the lane is full the NEW event moves to the bounded deferred-
+// OVERFLOW queue (comment 4936986387: a recoverable path for overflow —
+// the sweep promotes the oldest overflow member back into the lane
+// whenever capacity frees, and attempts overflow heads in place while the
+// lane stays full); only when BOTH are full does the event reach the
+// forensic quarantine as the terminal accepted-loss class of the bounded
+// chain (100 lane + 100 overflow recoverable-pending, then explicit,
+// logged, counted loss).
+//
+// Returns the per-chunk outcome counts (round-8 plan B2): deferred = new
+// admissions to the lane or overflow queue; quarantined = terminal
+// both-full quarantines and content-conflict quarantines. Dedup drops
+// count in neither (they are observable via deferred413Deduped).
+//
+// The queues are mutated under deferredMu, shared between the writer
+// goroutine (this path) and the dedicated deferred worker (round-8 plan
+// DD) — the mutex, not goroutine ownership, is the guard.
+func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest, cause error) (deferred, quarantined int) {
 	// Record the recoverable-pending outcome for any events under
 	// per-event verification BEFORE lane insertion (registry semantics
-	// are independent of lane capacity).
+	// are independent of lane capacity). A conflict or terminal
+	// quarantine below re-marks the affected event via quarantineChunk.
 	s.markVerificationDeferred(chunk)
 
 	for _, e := range chunk {
@@ -1528,95 +1633,205 @@ func (s *BufferedAuditStore) deferChunk413(chunk []*ogenclient.AuditEventRequest
 			continue
 		}
 		if id, ok := e.EventID.Get(); ok {
-			if s.deferredContains(id.String()) {
-				atomic.AddInt64(&s.deferred413Deduped, 1)
-				s.logger.Info("Audit event deferred (payload too large) dropped as duplicate; lane or overflow queue already holds this EventID",
-					"event_id", id.String(),
-					"correlation_id", e.CorrelationID,
-					"deferred_deduped_total", atomic.LoadInt64(&s.deferred413Deduped),
-					"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
-				)
+			switch s.resolveDeferredDuplicate(e, id) {
+			case deferredConflictQuarantined:
+				quarantined++
 				continue
+			case deferredDroppedAsDuplicate:
+				// Counted via deferred413Deduped; the first copy owns
+				// the retry — never admitted twice.
+				continue
+			case deferredNotDuplicate:
+				// No existing entry — enqueue below.
 			}
 		}
 
-		s.deferredMu.Lock()
-		if len(s.deferred) >= deferred413Capacity {
-			// Lane full: the NEW event moves to the bounded deferred-
-			// OVERFLOW queue (CodeRabbit #2851, comment 4936986387: a
-			// recoverable path for overflow events — the sweep promotes
-			// the oldest overflow member back into the lane whenever
-			// capacity frees; a cap raise eventually admits it). Only
-			// when the overflow queue is ALSO full does the event reach
-			// the forensic quarantine — the terminal accepted-loss class
-			// of the bounded chain (100 lane + 100 overflow
-			// recoverable-pending, then explicit, logged, counted loss).
-			if len(s.deferredOverflow) >= deferred413Capacity {
-				s.deferredMu.Unlock()
-				s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, cause)
-				s.logger.Info("Audit deferred-413 lane AND overflow queue full; new event quarantined (explicit accepted loss on crash; recoverable in life only by cap raise + re-emission)",
-					"deferred_lane_capacity", deferred413Capacity,
-					"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
-					"correlation_id", e.CorrelationID,
-				)
-				continue
-			}
-			s.deferredOverflow = append(s.deferredOverflow, e)
-			s.deferredMu.Unlock()
-
-			atomic.AddInt64(&s.deferred413OverflowCnt, 1)
-			atomic.AddInt64(&s.deferredOverflowLen, 1)
-			s.metrics.RecordDeferred413(1)
-
-			s.logger.Error(cause, "Audit event deferred to the overflow queue (payload too large; lane full); it is promoted into the retry lane when capacity frees",
-				"correlation_id", e.CorrelationID,
-				"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
-				"mitigation", "raise the DataStorage maxBodySize cap; the store retries deferred events automatically",
-			)
-			continue
-		}
-		s.deferred = append(s.deferred, e)
-		s.deferredMu.Unlock()
-
-		atomic.AddInt64(&s.deferred413Count, 1)
-		atomic.AddInt64(&s.deferredLen, 1)
-		s.metrics.RecordDeferred413(1)
-
-		s.logger.Error(cause, "Audit event deferred (payload too large); lane continues; retry scheduled on writer cycle",
-			"correlation_id", e.CorrelationID,
-			"mitigation", "raise the DataStorage maxBodySize cap; the store retries deferred events automatically",
-		)
+		d, q := s.enqueueDeferred(e, cause)
+		deferred += d
+		quarantined += q
 	}
+	return deferred, quarantined
 }
 
-// deferredContains reports whether the deferred lane OR the deferred-
-// overflow queue already holds an event with the given EventID string
-// (round-7 plan v6 AI-2: dedup covers BOTH queues — an event whose
-// original copy sits in overflow must not re-enter and terminate as a
-// 409 duplicate). Caller must NOT hold deferredMu.
-func (s *BufferedAuditStore) deferredContains(eventID string) bool {
+// deferredDuplicateDisposition classifies a deferring event against an
+// existing same-EventID entry (round-8 plan P7/A6, CodeRabbit #2851,
+// 4938047243).
+type deferredDuplicateDisposition int
+
+const (
+	// deferredNotDuplicate: no existing entry — enqueue normally.
+	deferredNotDuplicate deferredDuplicateDisposition = iota
+	// deferredDroppedAsDuplicate: same EventID AND equivalent content —
+	// dropped at defer time (the first copy owns the retry; observable via
+	// the deferred413Deduped counter).
+	deferredDroppedAsDuplicate
+	// deferredConflictQuarantined: same EventID with DIFFERING content
+	// (or an unresolvable comparison): explicit conflict — quarantined as
+	// observable accepted loss, NEVER reported recoverable through the
+	// first copy's retry (DD-AUDIT-010 id-key contract; DataStorage would
+	// 409 it anyway).
+	deferredConflictQuarantined
+)
+
+// resolveDeferredDuplicate handles the duplicate/conflict cases of a
+// deferring event whose EventID is already held by the lane or the
+// overflow queue. Only the conflict paths quarantine (re-marking the
+// event's verification outcome via quarantineChunk); the same-content
+// duplicate is dropped with the dedup counter.
+func (s *BufferedAuditStore) resolveDeferredDuplicate(e *ogenclient.AuditEventRequest, id uuid.UUID) deferredDuplicateDisposition {
+	existing := s.deferredFindByID(id.String())
+	if existing == nil {
+		return deferredNotDuplicate
+	}
+	equal, cmpErr := sameLogicalAuditContent(e, existing)
+	if cmpErr != nil {
+		// Round-8 plan A6: a comparison failure must NOT fall back to the
+		// dedup-drop — that would report a possibly-different payload
+		// recoverable through the first copy's retry. Fail-safe: explicit
+		// quarantine (observable accepted loss). Unreachable for ogen
+		// structs in practice (json.Marshal of these plain data structs
+		// does not fail).
+		conflictErr := fmt.Errorf("deferred-413 dedup comparison failed for event id %s: %w", id.String(), cmpErr)
+		s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, conflictErr)
+		s.logger.Error(conflictErr, "Audit event quarantined after deferred-dedup comparison failure",
+			"event_id", id.String(),
+			"correlation_id", e.CorrelationID,
+		)
+		return deferredConflictQuarantined
+	}
+	if equal {
+		atomic.AddInt64(&s.deferred413Deduped, 1)
+		s.logger.Info("Audit event deferred (payload too large) dropped as duplicate; lane or overflow queue already holds this EventID",
+			"event_id", id.String(),
+			"correlation_id", e.CorrelationID,
+			"deferred_deduped_total", atomic.LoadInt64(&s.deferred413Deduped),
+			"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
+		)
+		return deferredDroppedAsDuplicate
+	}
+	// Same EventID, DIFFERING content: explicit conflict (CodeRabbit
+	// #2851, 4938047243). The second payload is preserved in the forensic
+	// quarantine (observable, retrievable) — it is NOT recoverable through
+	// the first copy's retry, and DataStorage would reject it with 409
+	// under the id-key contract (DD-AUDIT-010).
+	conflictErr := fmt.Errorf("event id conflict: EventID %s is already deferred with different content (DD-AUDIT-010 id-key contract)", id.String())
+	s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, conflictErr)
+	s.logger.Error(conflictErr, "Audit event quarantined as an EventID conflict at defer time; the first deferred copy owns the retry",
+		"event_id", id.String(),
+		"correlation_id", e.CorrelationID,
+		"mitigation", "inspect the quarantined event; a differing payload under a live EventID violates the id-key contract",
+	)
+	return deferredConflictQuarantined
+}
+
+// enqueueDeferred admits one dedup-cleared event to the deferred lane, the
+// bounded overflow queue, or — when BOTH are full — the forensic quarantine
+// as the terminal accepted-loss class of the bounded chain (100 lane +
+// 100 overflow recoverable-pending, then explicit, logged, counted loss;
+// CodeRabbit #2851 comments 4935323317 + 4936986387). Returns the outcome
+// counts: (1, 0) for a recoverable-pending admission (lane or overflow),
+// (0, 1) for the terminal quarantine — the terminal loss MUST reach the
+// caller's quarantined bucket so the flush's quarantineDelta discloses it
+// on the raw Flush result (fresh-eyes review finding 1: returning only the
+// deferred count made the both-full loss invisible to the flush that
+// caused it).
+func (s *BufferedAuditStore) enqueueDeferred(e *ogenclient.AuditEventRequest, cause error) (deferred, quarantined int) {
+	s.deferredMu.Lock()
+	if len(s.deferred) >= deferred413Capacity {
+		// Lane full: the NEW event moves to the bounded deferred-OVERFLOW
+		// queue (CodeRabbit #2851, comment 4936986387: a recoverable path
+		// for overflow events — the sweep promotes the oldest overflow
+		// member back into the lane whenever capacity frees, and attempts
+		// overflow heads in place while the lane stays full; a cap raise
+		// eventually admits it). Only when the overflow queue is ALSO
+		// full does the event reach the forensic quarantine.
+		if len(s.deferredOverflow) >= deferred413Capacity {
+			s.deferredMu.Unlock()
+			s.quarantineChunk([]*ogenclient.AuditEventRequest{e}, cause)
+			s.logger.Info("Audit deferred-413 lane AND overflow queue full; new event quarantined (explicit accepted loss on crash; recoverable in life only by cap raise + re-emission)",
+				"deferred_lane_capacity", deferred413Capacity,
+				"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+				"correlation_id", e.CorrelationID,
+			)
+			return 0, 1
+		}
+		s.deferredOverflow = append(s.deferredOverflow, e)
+		s.deferredMu.Unlock()
+
+		atomic.AddInt64(&s.deferred413OverflowCnt, 1)
+		atomic.AddInt64(&s.deferredOverflowLen, 1)
+		s.metrics.RecordDeferred413(1)
+
+		s.logger.Error(cause, "Audit event deferred to the overflow queue (payload too large; lane full); it is promoted into the retry lane when capacity frees",
+			"correlation_id", e.CorrelationID,
+			"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+			"mitigation", "raise the DataStorage maxBodySize cap; the store retries deferred events automatically",
+		)
+		return 1, 0
+	}
+	s.deferred = append(s.deferred, e)
+	s.deferredMu.Unlock()
+
+	atomic.AddInt64(&s.deferred413Count, 1)
+	atomic.AddInt64(&s.deferredLen, 1)
+	s.metrics.RecordDeferred413(1)
+
+	s.logger.Error(cause, "Audit event deferred (payload too large); lane continues; retry scheduled on the deferred worker cycle",
+		"correlation_id", e.CorrelationID,
+		"mitigation", "raise the DataStorage maxBodySize cap; the store retries deferred events automatically",
+	)
+	return 1, 0
+}
+
+// sameLogicalAuditContent reports whether two audit events carry equivalent
+// logical content: byte-equal under json.Marshal (struct fields serialize
+// in declaration order; map values serialize with sorted keys — both
+// deterministic for equal values). Used by deferChunk413's content-aware
+// dedup (CodeRabbit #2851, 4938047243): a retry is shared ONLY between
+// equivalent payloads, never between different payloads that happen to
+// share an EventID.
+func sameLogicalAuditContent(a, b *ogenclient.AuditEventRequest) (bool, error) {
+	aJSON, err := json.Marshal(a)
+	if err != nil {
+		return false, fmt.Errorf("marshal first event: %w", err)
+	}
+	bJSON, err := json.Marshal(b)
+	if err != nil {
+		return false, fmt.Errorf("marshal second event: %w", err)
+	}
+	return bytes.Equal(aJSON, bJSON), nil
+}
+
+// deferredFindByID returns the event with the given EventID string held in
+// the deferred lane OR the deferred-overflow queue, or nil when neither
+// holds it (round-8 plan AI-2/4938047243: dedup covers BOTH queues — an
+// event whose original copy sits in overflow must not re-enter and
+// terminate as a 409 duplicate). Caller must NOT hold deferredMu.
+func (s *BufferedAuditStore) deferredFindByID(eventID string) *ogenclient.AuditEventRequest {
 	s.deferredMu.Lock()
 	defer s.deferredMu.Unlock()
 	for _, e := range s.deferred {
 		if id, ok := e.EventID.Get(); ok && id.String() == eventID {
-			return true
+			return e
 		}
 	}
 	for _, e := range s.deferredOverflow {
 		if id, ok := e.EventID.Get(); ok && id.String() == eventID {
-			return true
+			return e
 		}
 	}
-	return false
+	return nil
 }
 
-// attemptDeferred413 sweeps the deferred-413 lane on the writer cycle
-// (CodeRabbit #2851, comment 4935323317). At most
-// maxDeferredAttemptsPerCycle SINGLE StoreBatch attempts per cycle — the
-// cycle IS the backoff (no in-call retry loop, no backoff sleeps). The
-// per-attempt ctx is a CHILD of the per-sweep deadline ctx, and the sweep
-// deadline derives from s.ctx (Close's timeout-path ctxCancel aborts an
-// in-flight shutdown sweep promptly).
+// attemptDeferred413WithBudget sweeps the deferred-413 queues on the
+// dedicated WORKER (CodeRabbit #2851, comments 4935323317 +
+// 4938047225/4938047255: round-8 plan DD). At most maxDeferredAttemptsPerCycle SINGLE StoreBatch
+// attempts per cycle — the cycle IS the backoff (no in-call retry loop, no
+// backoff sleeps). The per-attempt ctx is a CHILD of the per-sweep deadline
+// ctx, and the sweep deadline derives from s.ctx (Close's timeout-path
+// ctxCancel aborts an in-flight shutdown sweep promptly). The worker owns
+// the sweep, so a hung DataStorage delays NO normal flush — the attempt
+// budget can match the main write path's 30s.
 //
 // Per-event outcomes: success → written + removed; 413 again → kept,
 // ROTATED to the tail so one stuck head cannot starve later members
@@ -1627,20 +1842,15 @@ func (s *BufferedAuditStore) deferredContains(eventID string) bool {
 // the persisted copy exists) → quarantined. Sweep-time outcomes are LANE
 // outcomes — logged with their own accounting
 // (deferred_sweep_written/deferred_sweep_quarantined) and intentionally
-// OUTSIDE any flush-result delta brackets (a flush's nil certifies only
-// the caller's batch).
+// OUTSIDE any flush-result accounting (round-8 plan A2: the worker's
+// outcomes never bleed into a concurrent flush's chunkOutcome).
 //
-// A hung DataStorage can consume the full sweep window and may trip
-// handleFlushTick's drift alarm — accepted: a hung DataStorage IS a
-// genuine anomaly worth alarming on.
-func (s *BufferedAuditStore) attemptDeferred413() {
-	s.attemptDeferred413WithBudget(deferredSweepDeadline)
-}
-
-// attemptDeferred413WithBudget is attemptDeferred413 with an explicit
-// sweep deadline (handleShutdown passes the REMAINING drain budget so the
-// shutdown sweep stays inside Close's 30s absolute window; round-7 plan
-// m-R4-4). A non-positive budget skips the sweep entirely.
+// OVERFLOW SHARE (CodeRabbit #2851, 4938047267): when the lane is FULL and
+// the overflow queue is non-empty, every second attempt targets the
+// OVERFLOW head in place (kept events rotate to the overflow tail) — a cap
+// increase that admits only an overflow event is honored even though the
+// lane's 100 members stay too large to free a slot, while the lane still
+// keeps ≥2 attempts per cycle under contention.
 func (s *BufferedAuditStore) attemptDeferred413WithBudget(sweepBudget time.Duration) {
 	if sweepBudget <= 0 {
 		return
@@ -1655,107 +1865,270 @@ func (s *BufferedAuditStore) attemptDeferred413WithBudget(sweepBudget time.Durat
 	sweepCtx, cancel := context.WithTimeout(s.ctx, sweepBudget)
 	defer cancel()
 
+	attemptTimeout := s.config.DeferredAttemptTimeout
+	if attemptTimeout <= 0 {
+		attemptTimeout = deferredAttemptTimeout
+	}
+
 	for i := 0; i < maxDeferredAttemptsPerCycle; i++ {
 		// Promotion (round-7 plan v6 item 2): ONE promotion per iteration
 		// top — whenever lane capacity frees, the OLDEST overflow member
 		// moves to the lane TAIL (FIFO preserved; ≤4 promotions/cycle;
 		// worst-case recovery for the oldest overflow member after a cap
-		// raise is bounded at ≈(lane_len + 100)/4 cycles). The guard above
-		// covers both queues, so a drained lane with a non-empty overflow
-		// queue still promotes here — the branch below is reached only
-		// when BOTH queues are empty mid-loop.
+		// raise is bounded at ≈(lane_len + 100)/4 cycles).
 		s.promoteDeferredOverflow()
 
-		s.deferredMu.Lock()
-		if len(s.deferred) == 0 {
-			s.deferredMu.Unlock()
+		// Victim selection (round-8 plan P9): normally the lane head;
+		// when the lane is FULL and the overflow queue is non-empty,
+		// every second attempt targets the overflow head IN PLACE so
+		// overflow entries get a guaranteed share of the attempt budget.
+		attemptOverflow, event, queuesEmpty := s.pickDeferredVictim(i)
+		if queuesEmpty {
 			return
 		}
-		event := s.deferred[0]
-		s.deferredMu.Unlock()
 
 		if event == nil {
-			s.deferredMu.Lock()
-			s.deferred = s.deferred[1:]
-			s.deferredMu.Unlock()
-			atomic.AddInt64(&s.deferredLen, -1)
+			// A nil head is removed without an attempt.
+			s.removeDeferredHead(attemptOverflow)
 			continue
 		}
 
-		attemptCtx, attemptCancel := context.WithTimeout(sweepCtx, deferredAttemptTimeout)
+		// The attempt runs IN PLACE — the event stays in its queue (at the
+		// head) for the whole attempt. Popping it first would hide it from
+		// the writer's concurrent dedup lookup (deferredFindByID), letting
+		// a same-id re-emission double-queue (found by UT-046b under the
+		// round-8 worker). Heads are stable during the attempt: only this
+		// goroutine removes from the front, promotion no-ops while the
+		// lane is full (the overflow-attempt precondition), and the writer
+		// only appends at the tail.
+		attemptCtx, attemptCancel := context.WithTimeout(sweepCtx, attemptTimeout)
 		err := s.client.StoreBatch(attemptCtx, []*ogenclient.AuditEventRequest{event})
 		attemptCancel()
 
-		if err == nil {
-			s.deferredMu.Lock()
-			s.deferred = s.deferred[1:]
-			s.deferredMu.Unlock()
-			atomic.AddInt64(&s.deferredLen, -1)
-			atomic.AddInt64(&s.writtenCount, 1)
-			s.markVerificationWritten([]*ogenclient.AuditEventRequest{event})
-			s.logger.Info("Deferred audit event written after retry",
-				"deferred_sweep_written", 1,
-				"correlation_id", event.CorrelationID,
-				"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
-			)
-			continue
-		}
+		s.resolveDeferredAttempt(event, err, attemptOverflow)
+	}
+}
 
-		var rej *nonRetryableRejectionError
-		if errors.As(err, &rej) || (!IsPayloadTooLargeError(err) && !IsRetryable(err)) {
-			// Non-retryable while deferred — either a pre-wrapped rejection
-			// or a raw 400/409 from the direct client call: genuinely poison
-			// now (400), or a 409 id-conflict (round-3 finding 1: quarantine
-			// — observable; for SAME-CONTENT deterministic-id re-emissions
-			// after a durable persist no data is lost, the persisted copy
-			// exists; a genuine different-content 409 IS accepted loss of
-			// the deferred event — the client cannot distinguish; DD-AUDIT-010).
-			// NOTE: unlike writeBatchChunkWithRetry, this sweep calls the
-			// client DIRECTLY, so the raw error is not wrapped in
-			// nonRetryableRejectionError — classify it here. 413-again
-			// rotates the event (cap unchanged); everything IsRetryable
-			// (5xx/429/404/auth/ctx deadline) rotates it for the next cycle.
-			cause := err
-			if rej != nil {
-				cause = rej.cause
-			}
-			s.deferredMu.Lock()
-			s.deferred = s.deferred[1:]
-			s.deferredMu.Unlock()
-			atomic.AddInt64(&s.deferredLen, -1)
-			s.quarantineChunk([]*ogenclient.AuditEventRequest{event}, cause)
-			s.logger.Info("Deferred audit event reclassified to quarantine after non-retryable retry rejection",
-				"deferred_sweep_quarantined", 1,
-				"correlation_id", event.CorrelationID,
-				"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
-			)
-			continue
-		}
+// pickDeferredVictim selects this iteration's retry target: normally the
+// lane head; when the lane is FULL and the overflow queue is non-empty,
+// every second attempt (round-8 plan P9) targets the overflow head IN
+// PLACE so overflow entries get a guaranteed share of the attempt budget.
+// queuesEmpty reports that BOTH queues drained mid-loop.
+func (s *BufferedAuditStore) pickDeferredVictim(iteration int) (overflow bool, event *ogenclient.AuditEventRequest, queuesEmpty bool) {
+	s.deferredMu.Lock()
+	defer s.deferredMu.Unlock()
+	laneLen := len(s.deferred)
+	overflowLen := len(s.deferredOverflow)
+	if laneLen == 0 && overflowLen == 0 {
+		return false, nil, true
+	}
+	if laneLen >= deferred413Capacity && overflowLen > 0 && iteration%2 == 1 {
+		overflow = true
+	}
+	if overflow {
+		event = s.deferredOverflow[0]
+	} else if laneLen > 0 {
+		event = s.deferred[0]
+	}
+	return overflow, event, false
+}
 
-		// Retryable (413 again, 5xx, 429, 404, or the sweep/attempt
-		// deadline): keep for the next cycle. ROTATE the kept head to the
-		// TAIL (implementation-review MAJOR-1): without rotation, a head
-		// still over the cap would consume every attempt of every cycle
-		// and STARVE the lane's later members — the exact head-of-line
-		// wedge the deferred lane exists to eliminate. With rotation, each
-		// keep consumes exactly ONE attempt and the sweep walks the lane.
-		s.deferredMu.Lock()
+// resolveDeferredAttempt applies a deferred retry attempt's outcome to its
+// (in-place) queue head: success → remove + written; non-retryable (400,
+// and 409 per the main path's round-3 finding-1 ruling — a deterministic-
+// id re-emission after durable persist terminates here with NO data loss:
+// the persisted copy exists; a genuine different-content 409 IS accepted
+// loss — the client cannot distinguish; DD-AUDIT-010) → remove +
+// quarantine; retryable (413 again, 5xx, 429, 404, or the sweep/attempt
+// deadline) → keep, ROTATED to the tail so one stuck head cannot starve
+// later members (implementation-review MAJOR-1). Sweep-time outcomes are
+// queue outcomes — logged with their own accounting
+// (deferred_sweep_written/deferred_sweep_quarantined) and intentionally
+// OUTSIDE any flush-result accounting (round-8 plan A2: the worker's
+// outcomes never bleed into a concurrent flush's chunkOutcome).
+func (s *BufferedAuditStore) resolveDeferredAttempt(event *ogenclient.AuditEventRequest, err error, overflow bool) {
+	if err == nil {
+		s.removeDeferredHead(overflow)
+		atomic.AddInt64(&s.writtenCount, 1)
+		s.markVerificationWritten([]*ogenclient.AuditEventRequest{event})
+		s.logger.Info("Deferred audit event written after retry",
+			"deferred_sweep_written", 1,
+			"queue", queueName(overflow),
+			"correlation_id", event.CorrelationID,
+			"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
+			"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+		)
+		return
+	}
+
+	var rej *nonRetryableRejectionError
+	if errors.As(err, &rej) || (!IsPayloadTooLargeError(err) && !IsRetryable(err)) {
+		// Non-retryable while deferred — either a pre-wrapped rejection
+		// or a raw 400/409 from the direct client call: genuinely poison
+		// now (400), or a 409 id-conflict (round-3 finding 1: quarantine
+		// — observable; for SAME-CONTENT deterministic-id re-emissions
+		// after a durable persist no data is lost, the persisted copy
+		// exists; a genuine different-content 409 IS accepted loss of
+		// the deferred event — the client cannot distinguish; DD-AUDIT-010).
+		// NOTE: unlike writeBatchChunkWithRetry, this sweep calls the
+		// client DIRECTLY, so the raw error is not wrapped in
+		// nonRetryableRejectionError — classify it here. 413-again
+		// rotates the event (cap unchanged); everything IsRetryable
+		// (5xx/429/404/auth/ctx deadline) rotates it for the next cycle.
+		cause := err
+		if rej != nil {
+			cause = rej.cause
+		}
+		s.removeDeferredHead(overflow)
+		s.quarantineChunk([]*ogenclient.AuditEventRequest{event}, cause)
+		s.logger.Info("Deferred audit event reclassified to quarantine after non-retryable retry rejection",
+			"deferred_sweep_quarantined", 1,
+			"queue", queueName(overflow),
+			"correlation_id", event.CorrelationID,
+			"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
+		)
+		return
+	}
+
+	// Retryable (413 again, 5xx, 429, 404, or the sweep/attempt
+	// deadline): keep for the next cycle, ROTATED to the TAIL of its
+	// queue — without rotation, a head still over the cap would consume
+	// every attempt of every cycle and STARVE the queue's later members.
+	s.rotateDeferredHead(overflow)
+	s.logger.V(2).Info("Deferred audit event retry not yet admitted; rotated for the next attempt",
+		"queue", queueName(overflow),
+		"correlation_id", event.CorrelationID,
+		"error", err.Error(),
+		"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
+		"deferred_overflow_len", atomic.LoadInt64(&s.deferredOverflowLen),
+	)
+}
+
+// removeDeferredHead removes the head of the lane or overflow queue and
+// maintains the matching current-length atomic. Worker-only.
+func (s *BufferedAuditStore) removeDeferredHead(overflow bool) {
+	s.deferredMu.Lock()
+	if overflow {
+		s.deferredOverflow = s.deferredOverflow[1:]
+	} else {
+		s.deferred = s.deferred[1:]
+	}
+	s.deferredMu.Unlock()
+	if overflow {
+		atomic.AddInt64(&s.deferredOverflowLen, -1)
+	} else {
+		atomic.AddInt64(&s.deferredLen, -1)
+	}
+}
+
+// rotateDeferredHead moves the head of the lane or overflow queue to its
+// tail (kept-for-next-cycle fairness). Worker-only.
+func (s *BufferedAuditStore) rotateDeferredHead(overflow bool) {
+	s.deferredMu.Lock()
+	if overflow {
+		if len(s.deferredOverflow) > 1 {
+			s.deferredOverflow = append(s.deferredOverflow[1:], s.deferredOverflow[0])
+		}
+	} else {
 		if len(s.deferred) > 1 {
 			s.deferred = append(s.deferred[1:], s.deferred[0])
 		}
-		s.deferredMu.Unlock()
-		s.logger.V(2).Info("Deferred audit event retry not yet admitted; rotated for the next attempt",
-			"correlation_id", event.CorrelationID,
-			"error", err.Error(),
-			"deferred_lane_len", atomic.LoadInt64(&s.deferredLen),
-		)
 	}
+	s.deferredMu.Unlock()
+}
+
+// queueName labels deferred-queue log lines ("lane"/"overflow").
+func queueName(overflow bool) string {
+	if overflow {
+		return "overflow"
+	}
+	return "lane"
+}
+
+// deferredWorker runs the dedicated deferred-413 retry loop (round-8 plan
+// DD, CodeRabbit #2851 4938047225/4938047255). Sweeps run HERE, never on
+// the writer: a sweep can never delay a normal flush request, and the
+// per-attempt budget can accommodate normal DataStorage latency. Cadence:
+// the FlushInterval ticker (the base retry cadence — formerly the
+// tick-top sweep) plus kicks from explicit flushes (formerly the
+// post-reply sweeps); buffered-event arrivals NEVER kick (round-7 plan
+// M1: no per-event sweeps on a hot buffer).
+//
+// Exit paths: Close's timeout path cancels s.ctx (in-flight attempts are
+// children of s.ctx and abort promptly); on NORMAL close the writer's
+// exit (writerDone) triggers ONE final budget-capped sweep AFTER the
+// ordinary shutdown batch (round-8 plan P3), and Close's join-path
+// disclosure snapshots both queues only after wg.Wait covers this exit.
+func (s *BufferedAuditStore) deferredWorker() {
+	defer s.wg.Done()
+	ticker := time.NewTicker(s.config.FlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			// Close's timeout path cancelled the store context: the drain
+			// budget is exhausted; an in-flight attempt has been aborted.
+			return
+		case <-s.writerDone:
+			// The writer exited: its ordinary shutdown batch is complete.
+			// Run the final best-effort deferred sweep with the remaining
+			// drain budget, then exit (round-8 plans P3/A7/B1).
+			s.attemptDeferred413WithBudget(s.deferredSweepBudget())
+			return
+		case <-s.deferredKick:
+			s.attemptDeferred413WithBudget(s.deferredSweepBudget())
+		case <-ticker.C:
+			s.attemptDeferred413WithBudget(s.deferredSweepBudget())
+		}
+	}
+}
+
+// kickDeferredSweep requests one deferred-413 sweep on the worker.
+// Non-blocking and coalescing: a kick while a sweep is in flight or queued
+// is absorbed by the cap-1 channel — the worker's ticker guarantees the
+// base cadence, so a lost extra kick only delays the next sweep to the
+// cadence, never drops it while the worker lives.
+func (s *BufferedAuditStore) kickDeferredSweep() {
+	select {
+	case s.deferredKick <- struct{}{}:
+	default:
+	}
+}
+
+// deferredSweepBudget caps a worker-initiated sweep at the REMAINING drain
+// budget once Close() has been entered (round-8 plans A7/B1): a sweep
+// must never open a fresh window inside Close's 30s absolute deadline.
+// Before Close (closeEntryNanos == 0) the full constant deadline applies.
+// The read is ATOMIC — a tick/kick sweep may start while Close is sealing,
+// before any happens-before edge.
+func (s *BufferedAuditStore) deferredSweepBudget() time.Duration {
+	if nanos := s.closeEntryNanos.Load(); nanos > 0 {
+		if remaining := drainBudgetRemaining(time.Unix(0, nanos)); remaining < deferredSweepDeadline {
+			return remaining
+		}
+	}
+	return deferredSweepDeadline
+}
+
+// deferredPendingSnapshot returns ONE coherent snapshot of the pending
+// deferred events (lane length, overflow-queue length) taken under
+// deferredMu (round-8 plans P2/A10, CodeRabbit #2851 4938047201): reading
+// the two length atomics separately can miss an event mid-promotion (lane
+// count read before its increment, overflow count after its decrement).
+// deferredMu is held only for brief slice operations, never across I/O,
+// so this read stays independent of writer/worker latency.
+func (s *BufferedAuditStore) deferredPendingSnapshot() (int, int) {
+	s.deferredMu.Lock()
+	defer s.deferredMu.Unlock()
+	return len(s.deferred), len(s.deferredOverflow)
 }
 
 // promoteDeferredOverflow moves the OLDEST overflow-queue member to the
 // lane TAIL when the lane has capacity (round-7 plan v6, CodeRabbit
-// #2851 comment 4936986387). Writer-goroutine-only. No-op when the lane
-// is full or the overflow queue is empty.
+// #2851 comment 4936986387). Runs on the deferred worker; all queue
+// mutations are guarded by deferredMu (shared with the writer's
+// deferChunk413). No-op when the lane is full or the overflow queue is
+// empty.
 func (s *BufferedAuditStore) promoteDeferredOverflow() {
 	s.deferredMu.Lock()
 	if len(s.deferred) >= deferred413Capacity || len(s.deferredOverflow) == 0 {
@@ -1821,20 +2194,52 @@ func (e *nonRetryableRejectionError) Unwrap() error { return e.cause }
 // (issue #2844 AC2) — and leaves the caller responsible for removing that
 // prefix from its in-memory batch. A retryable failure returns the consumed
 // prefix and an error; the remainder is retained by the caller for retry.
-func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventRequest) (int, error) {
-	written := 0
-	for written < len(batch) {
-		end := written + maxDataStorageAuditBatchSize
+// chunkOutcome is the WRITER-LOCAL accounting of one write attempt's fate
+// (round-8 plan A2, CodeRabbit #2851, 4938047216): consumed = events removed
+// from the batch head (written + quarantined + deferred), written = durably
+// written, quarantined = explicitly lost to the forensic quarantine,
+// deferred = moved to the deferred-413 lane or overflow queue
+// (recoverable-pending). LOCAL, not global deltas: the deferred worker
+// mutates the global counters concurrently (round-8 plan DD), so a
+// flush-site delta of writtenCount/quarantinedCount would attribute the
+// worker's outcomes to this flush — including fabricating a quarantine
+// disclosure in the returned flush error. The global atomics remain the
+// source for Close's disclosures, metrics, and the test accessors.
+type chunkOutcome struct {
+	consumed    int
+	written     int
+	quarantined int
+	deferred    int
+}
+
+// add aggregates a child chunk's outcome into the parent's.
+func (o *chunkOutcome) add(other chunkOutcome) {
+	o.consumed += other.consumed
+	o.written += other.written
+	o.quarantined += other.quarantined
+	o.deferred += other.deferred
+}
+
+// writeBatchWithRetry writes the batch in API-sized chunks, isolating
+// non-retryable (poison) events by bisection (issue #2844 AC2 + adversarial
+// review finding: chunk-wide quarantine would destroy valid events sharing
+// the batch with a single malformed one). Returns the aggregate
+// chunkOutcome for the events consumed from the head of the batch plus the
+// first retryable error encountered, if any (round-8 plan A2).
+func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventRequest) (chunkOutcome, error) {
+	var total chunkOutcome
+	for total.consumed < len(batch) {
+		end := total.consumed + maxDataStorageAuditBatchSize
 		if end > len(batch) {
 			end = len(batch)
 		}
-		consumed, err := s.writeChunkQuarantineAware(batch[written:end])
-		written += consumed
+		outcome, err := s.writeChunkQuarantineAware(batch[total.consumed:end])
+		total.add(outcome)
 		if err != nil {
-			return written, err
+			return total, err
 		}
 	}
-	return written, nil
+	return total, nil
 }
 
 // writeChunkQuarantineAware writes one chunk, isolating non-retryable
@@ -1845,22 +2250,24 @@ func (s *BufferedAuditStore) writeBatchWithRetry(batch []*ogenclient.AuditEventR
 // only the minimal rejecting single events are quarantined. Valid events
 // sharing the batch are written, not lost.
 //
-// Returns the number of events consumed from the head of the chunk (written
-// or quarantined) and the first retryable error encountered, if any.
+// Returns the chunkOutcome for the events consumed from the head of the
+// chunk and the first retryable error encountered, if any (round-8 plan
+// A2/B2: a partial outcome survives a retryable failure — the events
+// consumed before the failure keep their classification).
 // Recursion depth is bounded by log2(maxDataStorageAuditBatchSize) ≈ 9, and
 // the worst-case probe count by 2N-1 ≈ 999 single-attempt probes per
 // 500-event chunk (each rejected subset is probed exactly once — never
 // retried).
-func (s *BufferedAuditStore) writeChunkQuarantineAware(chunk []*ogenclient.AuditEventRequest) (int, error) {
+func (s *BufferedAuditStore) writeChunkQuarantineAware(chunk []*ogenclient.AuditEventRequest) (chunkOutcome, error) {
 	err := s.writeBatchChunkWithRetry(chunk)
 	if err == nil {
-		return len(chunk), nil
+		return chunkOutcome{consumed: len(chunk), written: len(chunk)}, nil
 	}
 
 	var rej *nonRetryableRejectionError
 	if !errors.As(err, &rej) {
 		// Retryable failure: nothing from this chunk was consumed.
-		return 0, err
+		return chunkOutcome{}, err
 	}
 
 	if len(chunk) == 1 {
@@ -1870,22 +2277,23 @@ func (s *BufferedAuditStore) writeChunkQuarantineAware(chunk []*ogenclient.Audit
 		// deferred retry lane (outside the write lane — never
 		// head-of-line blocking) instead of the forensic quarantine.
 		if IsPayloadTooLargeError(rej.cause) {
-			s.deferChunk413(chunk, rej.cause)
-			return 1, nil
+			deferred, quarantined := s.deferChunk413(chunk, rej.cause)
+			return chunkOutcome{consumed: 1, deferred: deferred, quarantined: quarantined}, nil
 		}
 		// Minimal poison event isolated: quarantine it (bounded, observable)
 		// and let the lane continue (BR-AUDIT-005, ADR-032, FedRAMP AU-9).
 		s.quarantineChunk(chunk, rej.cause)
-		return 1, nil
+		return chunkOutcome{consumed: 1, quarantined: 1}, nil
 	}
 
 	mid := len(chunk) / 2
-	leftConsumed, err := s.writeChunkQuarantineAware(chunk[:mid])
+	leftOutcome, err := s.writeChunkQuarantineAware(chunk[:mid])
 	if err != nil {
-		return leftConsumed, err
+		return leftOutcome, err
 	}
-	rightConsumed, err := s.writeChunkQuarantineAware(chunk[mid:])
-	return leftConsumed + rightConsumed, err
+	rightOutcome, err := s.writeChunkQuarantineAware(chunk[mid:])
+	leftOutcome.add(rightOutcome)
+	return leftOutcome, err
 }
 
 // writeBatchChunkWithRetry writes one API-sized batch with exponential

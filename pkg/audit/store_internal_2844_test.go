@@ -18,11 +18,14 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -211,6 +214,21 @@ var _ = Describe("classifyFlushError fail-closed branches (Issue #2844, round-9 
 	})
 })
 
+// expectCloseDisclosesInternal is the package-internal twin of the
+// audit_test helper expectCloseDiscloses (round-8 plan T7/A4, CodeRabbit
+// #2851, 4938047180): the close result must carry the named loss class
+// AND must not be the shutdown TIMEOUT error, which also embeds the same
+// words as counters ("dropped=N failed_batches=N quarantined=N") — a
+// timeout must never satisfy a loss-disclosure assertion.
+func expectCloseDisclosesInternal(err error, class string) {
+	ExpectWithOffset(1, err).To(HaveOccurred(),
+		"the close result must carry a loss disclosure")
+	ExpectWithOffset(1, err.Error()).To(ContainSubstring(class),
+		"the close result must disclose the "+class+" loss class")
+	ExpectWithOffset(1, err.Error()).ToNot(ContainSubstring("timeout waiting"),
+		"a shutdown timeout must not pass as the "+class+" loss disclosure")
+}
+
 var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851, 4935323317)", func() {
 	// UT-AU-2844-048: the plain-error branch is PINNED to return a plain
 	// retryable error AS-IS when THIS event's registry outcome is DEFERRED
@@ -228,7 +246,10 @@ var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851
 		store.markVerificationDeferred([]*ogenclient.AuditEventRequest{event})
 		DeferCleanup(func() {
 			store.endVerification(event)
-			_ = store.Close()
+			// Round-8 plan T6 (CodeRabbit #2851, 4938047170): stop discarding
+			// the shutdown result — the fixture never enqueues an event, so a
+			// clean close is provable and a shutdown failure must fail the spec.
+			ExpectWithOffset(1, store.Close()).To(Succeed())
 		})
 		return store, event
 	}
@@ -256,6 +277,234 @@ var _ = Describe("classifyFlushError deferred-outcome branches (CodeRabbit #2851
 			"point 2: a deferred event under a retained-mixed failure is reported recoverable-pending")
 		Expect(errors.Is(got, ErrQuarantinedDuringFlush)).To(BeFalse(),
 			"point 2: pending, never accepted loss")
+	})
+})
+
+// parkGateClient parks every StoreBatch call on its release channel and
+// signals the first entry (round-8 plan probes 1-3, CodeRabbit #2851,
+// 4938047193/4938047201/4938047208).
+type parkGateClient struct {
+	release     chan struct{}
+	entered     chan struct{}
+	enteredOnce sync.Once
+}
+
+func (c *parkGateClient) StoreBatch(_ context.Context, _ []*ogenclient.AuditEventRequest) error {
+	c.enteredOnce.Do(func() { close(c.entered) })
+	<-c.release
+	return nil
+}
+
+// orderRecordingClient records each StoreBatch's correlation ids in order
+// (probe 3: the shutdown batch write must start before the final deferred
+// sweep) and applies size-cap semantics.
+type orderRecordingClient struct {
+	mu       sync.Mutex
+	order    []string
+	capBytes int64
+}
+
+func (c *orderRecordingClient) StoreBatch(_ context.Context, events []*ogenclient.AuditEventRequest) error {
+	c.mu.Lock()
+	for _, e := range events {
+		if e != nil {
+			c.order = append(c.order, e.CorrelationID)
+		}
+	}
+	c.mu.Unlock()
+	total := int64(0)
+	for _, e := range events {
+		if e == nil {
+			continue
+		}
+		b, err := json.Marshal(e)
+		if err != nil {
+			return err
+		}
+		total += int64(len(b))
+	}
+	if total > c.capBytes {
+		return NewHTTPError(413, "request entity too large")
+	}
+	return nil
+}
+
+func (c *orderRecordingClient) snapshot() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(c.order))
+	copy(out, c.order)
+	return out
+}
+
+var _ = Describe("Round-8 plan probes: shutdown-timeout release, coherent snapshot, shutdown ordering", func() {
+	ctx := context.Background()
+
+	// UT-AU-2844-058 (round-8 plan P1 probe, CodeRabbit #2851,
+	// 4938047193): a Flush caller parked on a writer that Close's drain
+	// timeout abandoned is RELEASED by the shutdown-timeout signal with an
+	// outcome-unknown error — both the queued caller (closed-store wait)
+	// and the caller parked trying to submit. The signal is fired
+	// directly at the seam (Close's timeout branch closes it after the
+	// 30s budget; the spec does not wait that out).
+	It("UT-AU-2844-058: the shutdown-timeout signal releases parked flush callers promptly", func() {
+		client := &parkGateClient{release: make(chan struct{}), entered: make(chan struct{})}
+		iface, err := NewBufferedStore(client, Config{
+			BufferSize: 10, BatchSize: 10, FlushInterval: 50 * time.Millisecond, MaxRetries: 1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := iface.(*BufferedAuditStore)
+
+		// Park the writer on a tick write of a buffered event.
+		Expect(store.StoreAudit(ctx, internalVerifiedEvent("058-tick"))).To(Succeed())
+		<-client.entered
+
+		// Caller A: flush request queued behind the parked writer — it
+		// ends up in the closed-store wait once Close seals. A's queueing
+		// is OBSERVED via the flush channel length before Close starts, so
+		// A deterministically passes the closed check pre-seal.
+		flushA := make(chan error, 1)
+		go func() { flushA <- store.Flush(ctx) }()
+		Eventually(func() int { return len(store.flushChan) }, "5s", "50ms").Should(Equal(1),
+			"caller A's flush request is queued behind the parked writer")
+
+		// Start Close: the seal (shutdownCh, buffer, closedCh) completes
+		// immediately; the drain waits on the gated writer.
+		closeDone := make(chan error, 1)
+		go func() { closeDone <- store.Close() }()
+		Eventually(func() bool {
+			select {
+			case <-store.closedCh:
+				return true
+			default:
+				return false
+			}
+		}, "5s", "10ms").Should(BeTrue(), "Close sealed the store")
+
+		// Fire the shutdown-timeout seam.
+		close(store.shutdownTimeoutCh)
+
+		// The queued caller returns the outcome-unknown error PROMPTLY —
+		// the writer is still gated, so the signal is its only release
+		// (CodeRabbit #2851, 4938047193: the released caller must not wait
+		// for a writer that will not come back).
+		Eventually(flushA, "2s").Should(Receive(MatchError(
+			ContainSubstring("store shutdown timed out; write outcome unknown"))),
+			"the queued caller is released by the shutdown-timeout signal")
+
+		// A caller arriving AFTER the seal fails fast at the closed check
+		// — the timeout signal exists for callers parked BEFORE it.
+		Expect(store.Flush(ctx)).To(MatchError(ContainSubstring("audit store is closed")))
+
+		// Release the gate so Close's drain completes via the done path —
+		// its 30s timeout branch must NOT fire (it would close the
+		// already-closed signal channel).
+		close(client.release)
+		Eventually(closeDone, "10s").Should(Receive(Succeed()))
+	})
+
+	// UT-AU-2844-059 (round-8 plan P2/A10 probe, CodeRabbit #2851,
+	// 4938047201): the pending-deferred snapshot is COHERENT while a
+	// worker sweep is mid-attempt — the in-place attempt does not hide
+	// the head from the count (a pop-first sweep would).
+	It("UT-AU-2844-059: the pending snapshot stays coherent during a parked sweep attempt", func() {
+		client := &parkGateClient{release: make(chan struct{}), entered: make(chan struct{})}
+		iface, err := NewBufferedStore(client, Config{
+			BufferSize: 10, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := iface.(*BufferedAuditStore)
+
+		// White-box fill (internal seam, mirroring UT-048's direct registry
+		// use): 3 lane members + 2 overflow members.
+		store.deferredMu.Lock()
+		store.deferred = append(store.deferred,
+			internalVerifiedEvent("059-l1"), internalVerifiedEvent("059-l2"), internalVerifiedEvent("059-l3"))
+		store.deferredOverflow = append(store.deferredOverflow,
+			internalVerifiedEvent("059-o1"), internalVerifiedEvent("059-o2"))
+		store.deferredMu.Unlock()
+		atomic.StoreInt64(&store.deferredLen, 3)
+		atomic.StoreInt64(&store.deferredOverflowLen, 2)
+
+		// Run the sweep exactly as the worker does; it parks on the first
+		// attempt with the head IN PLACE.
+		sweepDone := make(chan struct{})
+		go func() {
+			store.attemptDeferred413WithBudget(10 * time.Second)
+			close(sweepDone)
+		}()
+		<-client.entered
+
+		// Concurrent snapshot: exact counts, no mid-promotion hole. The
+		// sweep's loop top promoted one overflow member into the lane
+		// BEFORE the parked attempt (4 + 1 is the coherent state — a
+		// pop-first or torn snapshot could lose the promoted event).
+		lane, overflow := store.deferredPendingSnapshot()
+		Expect(lane).To(Equal(4), "the parked in-place attempt does not hide the lane head")
+		Expect(overflow).To(Equal(1))
+
+		close(client.release)
+		Eventually(sweepDone, "10s").Should(BeClosed())
+		// One sweep: 4 attempts (3 lane writes + 1 promoted-then-written),
+		// leaving exactly 1 pending.
+		Eventually(func() int {
+			l, o := store.deferredPendingSnapshot()
+			return l + o
+		}, "5s", "50ms").Should(Equal(1), "4 in-place attempts + promotion resolve 4 of the 5 events")
+
+		// The worker's final post-writerDone sweep attempts the last
+		// pending event with the released client and writes it — Close is
+		// clean (P3's ordering property incidentally probed here too).
+		Expect(store.Close()).To(Succeed())
+	})
+
+	// UT-AU-2844-060 (round-8 plan P3 probe, CodeRabbit #2851,
+	// 4938047208): the ordinary shutdown batch gets its write attempt
+	// FIRST; the final deferred sweep (worker, post-writerDone) attempts
+	// afterwards.
+	It("UT-AU-2844-060: the shutdown batch is written before the final deferred sweep", func() {
+		big := internalVerifiedEvent("060-big")
+		big.CorrelationID = strings.Repeat("b", 255)
+		small := internalVerifiedEvent("060-small")
+		bigJSON, err := json.Marshal(big)
+		Expect(err).ToNot(HaveOccurred())
+		smallJSON, err := json.Marshal(small)
+		Expect(err).ToNot(HaveOccurred())
+		client := &orderRecordingClient{capBytes: (int64(len(smallJSON)) + int64(len(bigJSON))) / 2}
+		iface, err := NewBufferedStore(client, Config{
+			BufferSize: 10, BatchSize: 10, FlushInterval: 60 * time.Second, MaxRetries: 1,
+		}, "test-service", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		store := iface.(*BufferedAuditStore)
+
+		// big defers under the cap (deterministic: BatchSize 10 keeps it
+		// in the batch until the explicit flush).
+		bigCorr := strings.Repeat("b", 255)
+		Expect(store.StoreAudit(ctx, big)).To(Succeed())
+		flushErr := store.Flush(ctx)
+		Expect(flushErr).To(HaveOccurred())
+		Expect(errors.Is(flushErr, ErrDeferredDuringFlush)).To(BeTrue())
+		// Let the flush's post-reply kick sweep finish its bounded 4
+		// attempts (all 413 → kept+rotated) before the shutdown window.
+		Eventually(func() []string { return client.snapshot() }, "5s", "50ms").
+			Should(HaveLen(5), "1 deferral attempt + the kick sweep's 4 bounded attempts")
+		// small stays buffered for the shutdown batch.
+		Expect(store.StoreAudit(ctx, small)).To(Succeed())
+
+		Expect(store.Close()).To(HaveOccurred())
+		// Recorded order: [big x5 (deferral attempt + kick sweep)], then
+		// the shutdown BATCH write (small), THEN the final post-writerDone
+		// sweep's 4 attempts (big x4). The batch write starting first is
+		// the probe's claim (CodeRabbit #2851, 4938047208).
+		snapshot := client.snapshot()
+		Expect(snapshot).To(HaveLen(10))
+		for i := 0; i < 5; i++ {
+			Expect(snapshot[i]).To(Equal(bigCorr), "pre-shutdown records are the deferral + kick-sweep attempts")
+		}
+		Expect(snapshot[5]).To(Equal("060-small"), "the ordinary shutdown batch is written next")
+		for i := 6; i < 10; i++ {
+			Expect(snapshot[i]).To(Equal(bigCorr), "the final deferred sweep attempts AFTER the batch write")
+		}
 	})
 })
 
@@ -432,8 +681,10 @@ var _ = Describe("StoreAuditVerified internal seams (Issue #2844, CodeRabbit #28
 			"round-6 finding 1: verification must catch an event quarantined by a concurrent flush")
 		Expect(errors.Is(err, ErrQuarantinedDuringFlush)).To(BeTrue())
 
-		// CodeRabbit #2851 (4923531864): Close must disclose the accepted loss.
-		Expect(store.Close()).To(MatchError(ContainSubstring("quarantined")))
+		// CodeRabbit #2851 (4923531864): Close must disclose the accepted
+		// loss — as a COMPLETED close, never a shutdown timeout (round-8
+		// plan T7, 4938047180: a timeout also contains "quarantined=").
+		expectCloseDisclosesInternal(store.Close(), "quarantined")
 	})
 
 	It("UT-AU-2844-031b: classifyFlushError tolerates a foreign event's quarantine in the same flush", func() {
@@ -473,8 +724,9 @@ var _ = Describe("StoreAuditVerified internal seams (Issue #2844, CodeRabbit #28
 		Expect(client.written).To(HaveLen(1), "the good event was durably written")
 		Expect(client.written[0]).To(ContainElement(good))
 
-		// CodeRabbit #2851 (4923531864): Close must disclose the accepted loss.
-		Expect(store.Close()).To(MatchError(ContainSubstring("quarantined")))
+		// CodeRabbit #2851 (4923531864): Close must disclose the accepted
+		// loss — as a COMPLETED close (round-8 plan T7).
+		expectCloseDisclosesInternal(store.Close(), "quarantined")
 	})
 })
 

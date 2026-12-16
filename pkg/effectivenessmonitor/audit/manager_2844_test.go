@@ -18,12 +18,17 @@ package audit_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -215,6 +220,82 @@ var _ = Describe("Manager RecordAssessmentCompleted write-verification (Issue #2
 		Expect(ok3).To(BeTrue())
 		Expect(id3.String()).ToNot(Equal(id1.String()),
 			"a distinct assessment of the same RR hashes to a distinct id")
+
+		// Fixture ground-truth fidelity (fresh-eyes review finding 3): the
+		// recording client above ACCEPTS the same-id re-emission, which
+		// pins the id-determinism but not the documented re-emission
+		// outcome — production DataStorage 409s a deterministic-id
+		// re-emission per DD-AUDIT-010, routing it to quarantine: NO data
+		// lost (the persisted copy exists), observable at Close. This
+		// phase pins that terminal (uses its own store — the AfterEach
+		// clean-shutdown contract does not hold for accepted loss).
+		rejecting := &recordingDSClient{}
+		rejecting.setErr(pkgaudit.NewHTTPError(409, "event id conflict"))
+		rejectingStore, err := pkgaudit.NewBufferedStore(rejecting, pkgaudit.Config{
+			BufferSize: 100, BatchSize: 100, FlushInterval: 10 * time.Second, MaxRetries: 1,
+		}, "effectiveness-monitor", logr.Discard())
+		Expect(err).ToNot(HaveOccurred())
+		rejectingMgr := emaudit.NewManager(rejectingStore, logr.Discard())
+		err = rejectingMgr.RecordAssessmentCompleted(ctx, newCompletedEA(), "full")
+		Expect(err).To(HaveOccurred(),
+			"a 409-rejected terminal event must never be reported as stored")
+		Expect(errors.Is(err, pkgaudit.ErrQuarantinedDuringFlush)).To(BeTrue(),
+			"the re-emission terminates as observable accepted loss, per the DD-AUDIT-010 409 ruling")
+		closeErr := rejectingStore.Close()
+		Expect(closeErr).To(MatchError(ContainSubstring("quarantined")),
+			"the loss is disclosed at shutdown, never silent")
+		Expect(closeErr.Error()).ToNot(ContainSubstring("timeout waiting"),
+			"a shutdown timeout must not pass as the quarantine disclosure")
+	})
+
+	// UT-EM-2844-016 (round-8 plan N1, CodeRabbit review 6361641116): the
+	// typed hash-input struct must serialize BYTE-IDENTICALLY to the
+	// previous sorted-map projection — the hashed identity is unchanged.
+	// This spec recomputes the id with the PRE-change map projection (kept
+	// here as ground truth: encoding/json sorts map keys; the typed struct
+	// declares its fields in the same alphabetical tag order) and pins
+	// equality, so any future field-order or field-set drift in the typed
+	// projection changes an existing deterministic id and FAILS here.
+	It("UT-EM-2844-016: the typed projection preserves the deterministic id byte-for-byte", func() {
+		ea := newCompletedEA()
+		Expect(mgr.RecordAssessmentCompleted(ctx, ea, "full")).To(Succeed())
+		produced := dsClient.batches[0][0]
+		idProduced, ok := produced.EventID.Get()
+		Expect(ok).To(BeTrue(), "the terminal event carries an explicit EventID")
+
+		// Ground truth: the legacy map-based projection (pre round-8).
+		var legacyAssessed []string
+		if ea.Status.Components.HealthAssessed {
+			legacyAssessed = append(legacyAssessed, "health")
+		}
+		if ea.Status.Components.HashComputed {
+			legacyAssessed = append(legacyAssessed, "hash")
+		}
+		if ea.Status.Components.AlertAssessed {
+			legacyAssessed = append(legacyAssessed, "alert")
+		}
+		if ea.Status.Components.MetricsAssessed {
+			legacyAssessed = append(legacyAssessed, "metrics")
+		}
+		legacyHashInput := map[string]any{
+			"correlation_id":      ea.Spec.CorrelationID,
+			"components_assessed": legacyAssessed,
+			"signal_name":         ea.Spec.SignalName,
+			"details":             fmt.Sprintf("Assessment completed: %s", "full"),
+			"completed_at":        ea.Status.CompletedAt.Time.UTC().Format(time.RFC3339Nano),
+			"reason":              "full",
+		}
+		legacyJSON, err := json.Marshal(legacyHashInput)
+		Expect(err).ToNot(HaveOccurred())
+		legacyHash := sha256.Sum256(legacyJSON)
+		legacyID := uuid.NewSHA1(uuid.NameSpaceURL, []byte(fmt.Sprintf(
+			"effectivenessmonitor/assessment-completed/%s/%s/%s/%s/%s",
+			ea.UID,
+			ea.Status.CompletedAt.Time.UTC().Format(time.RFC3339Nano),
+			ea.Spec.CorrelationID, "full", hex.EncodeToString(legacyHash[:]),
+		)))
+		Expect(idProduced.String()).To(Equal(legacyID.String()),
+			"the typed struct projection must not change any deterministic assessment id")
 	})
 
 	// UT-EM-2844-014 (round-6 review finding 1, BLOCKER pin): the terminal
