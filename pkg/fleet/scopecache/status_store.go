@@ -80,16 +80,19 @@ func (s *ValkeyStatusStore) LoadScript(ctx context.Context) error {
 	return s.scripts.Load(ctx)
 }
 
-// Close closes the Valkey connection owned by the status store.
-// Options returns a copy of the underlying Valkey client options (#2858:
-// tests pin the context-timeout wiring the fenced-read budget depends on).
+// Options returns a shallow copy of the underlying Valkey client options
+// (#2858: tests pin the context-timeout wiring the fenced-read budget
+// depends on). Mutating the returned value does not affect the live client
+// configuration.
 func (s *ValkeyStatusStore) Options() *redis.Options {
 	if s == nil || s.client == nil {
 		return nil
 	}
-	return s.client.Options()
+	copied := *s.client.Options()
+	return &copied
 }
 
+// Close closes the Valkey connection owned by the status store.
 func (s *ValkeyStatusStore) Close() error {
 	if s == nil || s.client == nil {
 		return nil

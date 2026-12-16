@@ -102,6 +102,25 @@ type Client struct {
 	statusStore  StatusStore
 	registration registry.CurrentRegistrationGuard
 	readiness    *FMCReadinessSnapshot
+	// now reports the current time for the #2858 re-read policy (deadline
+	// creation and retry admission). Production uses time.WithNowFn's
+	// default, time.Now; tests inject a controlled clock so execution
+	// stalls cannot flip admission decisions.
+	now func() time.Time
+}
+
+// ClientOption customizes a status-store-backed Client.
+type ClientOption func(*Client)
+
+// WithNowFn overrides the clock the #2858 re-read policy uses for its
+// deadline creation and retry-admission checks (tests only; production
+// uses time.Now).
+func WithNowFn(now func() time.Time) ClientOption {
+	return func(c *Client) {
+		if now != nil {
+			c.now = now
+		}
+	}
 }
 
 // NewClient creates a scope cache client backed by actual observations.
@@ -111,7 +130,7 @@ func NewClient(reader ObservationReader) *Client {
 
 // NewClientWithStatusStore creates a scope client that reads only the fenced
 // v2 materialized state for the current registration incarnation.
-func NewClientWithStatusStore(statusStore StatusStore, registration registry.CurrentRegistrationGuard, readiness *FMCReadinessSnapshot) (*Client, error) {
+func NewClientWithStatusStore(statusStore StatusStore, registration registry.CurrentRegistrationGuard, readiness *FMCReadinessSnapshot, opts ...ClientOption) (*Client, error) {
 	if statusStore == nil {
 		return nil, fmt.Errorf("scopecache: status store is required")
 	}
@@ -121,7 +140,11 @@ func NewClientWithStatusStore(statusStore StatusStore, registration registry.Cur
 	if readiness == nil {
 		return nil, fmt.Errorf("scopecache: readiness snapshot is required")
 	}
-	return &Client{statusStore: statusStore, registration: registration, readiness: readiness}, nil
+	client := &Client{statusStore: statusStore, registration: registration, readiness: readiness, now: time.Now}
+	for _, opt := range opts {
+		opt(client)
+	}
+	return client, nil
 }
 
 // Check evaluates a resource using the presence-aware cache contract. A
@@ -222,7 +245,7 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 // keeps its own identity even when it lands coincident with the deadline
 // (internalBudgetExpired).
 func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.ResourceIdentity, group, version string, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
-	deadline := time.Now().Add(fencedReadRetryBudget)
+	deadline := c.now().Add(fencedReadRetryBudget)
 	budgetBound := true
 	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
 		// The caller's own deadline binds: its expiry is caller-side
@@ -240,7 +263,7 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr
 		}
-		if !time.Now().Add(fencedReadRetryBackoff).Before(deadline) {
+		if !c.now().Add(fencedReadRetryBackoff).Before(deadline) {
 			break
 		}
 		timer := time.NewTimer(fencedReadRetryBackoff)
@@ -250,7 +273,7 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 			return result, ctx.Err()
 		case <-timer.C:
 		}
-		if !time.Now().Before(deadline) {
+		if !c.now().Before(deadline) {
 			break
 		}
 		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)

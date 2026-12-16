@@ -179,12 +179,14 @@ func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, 
 	return callback(g.snapshot.Info)
 }
 
-// gatedDeadlineCtx is a test context whose deadline reports from creation
-// (so rereadFencedStatus clamps and the CALLER's deadline is the binding
-// one, budgetBound=false) while Done/Err fire only when the test trips
-// expire() — from the fake store's blocked-read-entry hook — removing the
-// wall-clock race between fixture setup, backoff, and deadline expiry
-// (#2858, CodeRabbit discussion_r4947289983).
+// gatedDeadlineCtx is a test context whose deadline is a fixed instant
+// derived from a controlled clock (so rereadFencedStatus clamps and the
+// CALLER's deadline is the binding one, budgetBound=false) while Done/Err
+// fire only when the test trips expire() — from the fake store's
+// blocked-read-entry hook. Paired with the injected frozen clock, no
+// wall-clock reading gates deadline creation or retry admission, so
+// execution stalls cannot flip the test's outcome (#2858, CodeRabbit
+// discussion_r4948609145).
 type gatedDeadlineCtx struct {
 	context.Context
 	deadline time.Time
@@ -194,10 +196,10 @@ type gatedDeadlineCtx struct {
 	err      error
 }
 
-func newGatedDeadlineCtx(parent context.Context) *gatedDeadlineCtx {
+func newGatedDeadlineCtx(parent context.Context, deadline time.Time) *gatedDeadlineCtx {
 	return &gatedDeadlineCtx{
 		Context:  parent,
-		deadline: time.Now().Add(500 * time.Millisecond),
+		deadline: deadline,
 		done:     make(chan struct{}),
 	}
 }
@@ -232,13 +234,17 @@ type fencedReReadFixture struct {
 }
 
 func newFencedReReadFixture(store *rereadStatusStore, guard *rotatingRegistrationGuard) *fencedReReadFixture {
+	return newFencedReReadFixtureWithOpts(store, guard)
+}
+
+func newFencedReReadFixtureWithOpts(store *rereadStatusStore, guard *rotatingRegistrationGuard, opts ...scopecache.ClientOption) *fencedReReadFixture {
 	info := registry.ClusterInfo{ID: "cluster-a", RegistrationUID: "registration-a", ToolPrefix: "cluster-a__"}
 	partition := scopecache.PartitionStateKey{ClusterID: info.ID, RegistrationUID: info.RegistrationUID}
 	fence := scopecache.WriterFence{HolderPodUID: "pod-a", HolderSessionUID: "session-a", LeaseEpoch: 1, Fence: 1}
 	readiness := cleanReadiness(partition, info, 1, fence, 1)
 	guard.snapshot = registry.RegistrationSnapshot{Info: info, Revision: 1}
-	client, err := scopecache.NewClientWithStatusStore(store, guard, readiness)
-	ExpectWithOffset(1, err).ToNot(HaveOccurred())
+	client, err := scopecache.NewClientWithStatusStore(store, guard, readiness, opts...)
+	ExpectWithOffset(2, err).ToNot(HaveOccurred())
 	return &fencedReReadFixture{
 		client: client, guard: guard, store: store, readiness: readiness,
 		info: info, partition: partition, fence: fence,
@@ -525,12 +531,16 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		// cache_error identity is preserved — without the budgetBound
 		// guard this would map to 010's registration_changed. The gated
 		// context trips the deadline from the blocked read's entry hook,
-		// so no wall-clock margin separates setup, backoff, and expiry.
-		ctx := newGatedDeadlineCtx(context.Background())
+		// and the frozen clock removes the last wall-clock dependency:
+		// deadline creation and retry admission both compare against the
+		// controlled instant, so execution stalls cannot reject read 2.
+		start := time.Now()
+		ctx := newGatedDeadlineCtx(context.Background(), start.Add(500*time.Millisecond))
 		defer ctx.expire()
-		fixture := newFencedReReadFixture(
+		fixture := newFencedReReadFixtureWithOpts(
 			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2, onBlockedReadEntry: ctx.expire},
 			&rotatingRegistrationGuard{failFirst: 1},
+			scopecache.WithNowFn(func() time.Time { return start }),
 		)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{

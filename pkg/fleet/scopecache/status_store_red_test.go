@@ -45,6 +45,9 @@ var _ = Describe("Valkey repair lifecycle (BR-SCOPE-001, BR-SECURITY-016)", func
 		Expect(err).ToNot(HaveOccurred())
 		DeferCleanup(store.Close)
 		Expect(store.Options().ContextTimeoutEnabled).To(BeTrue(), "the derived retry budget must bound in-flight socket reads")
+		returned := store.Options()
+		returned.ContextTimeoutEnabled = false
+		Expect(store.Options().ContextTimeoutEnabled).To(BeTrue(), "mutating the returned options must not affect the live client configuration")
 	})
 
 	DescribeTable("lost begin replies are never replayed (BR-SCOPE-001)", func(injected, flush bool) {
