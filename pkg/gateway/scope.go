@@ -31,6 +31,12 @@ const StatusRejected = "rejected"
 const (
 	RejectionReasonUnmanagedResource          = "unmanaged_resource"
 	RejectionReasonScopeCheckerNotInitialized = "scope_checker_not_initialized"
+	// RejectionReasonScopePrecheckDisagreement marks a signal whose owner
+	// resolution was skipped by the adapter's scope prefilter (unmanaged) but
+	// whose authoritative scope check then authorized it (#2863). The signal
+	// fails closed — no RR — and AlertManager retries; the counter makes this
+	// ultra-rare race observable (GA dimension 12, fail-open safety).
+	RejectionReasonScopePrecheckDisagreement = "scope_precheck_disagreement"
 	// RejectionReasonInvalidTargetIdentity marks a signal whose target resource
 	// identity is missing or malformed (e.g. no apiVersion, #1040/#2066). This
 	// is a permanent signal-quality defect, not a scope-infrastructure failure:

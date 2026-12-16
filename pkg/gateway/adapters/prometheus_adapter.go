@@ -147,11 +147,22 @@ func (a *PrometheusAdapter) SetScopePrefilter(checker scope.ScopeChecker) {
 	a.scopePrefilter = checker
 }
 
-// prefilterUnmanaged reports whether the scope prefilter VERIFIED the target
-// resource as unmanaged (#2863). It returns false on every non-verified
-// outcome — managed, unavailable, invalid, backend error, or an identity it
-// cannot build (missing apiVersion the registry cannot determine) — so the
-// caller falls through to fail-closed owner resolution.
+// prefilterUnmanaged reports whether the scope prefilter VERIFIED the alert's
+// TARGET resource as unmanaged (#2863). It returns false on every
+// non-verified outcome — managed, unavailable, invalid, backend error, or an
+// identity it cannot build (missing apiVersion the registry cannot
+// determine) — so the caller falls through to fail-closed owner resolution.
+//
+// Semantics note (#2863 review finding 1): the precheck evaluates the
+// alert's TARGET (pre-resolution) plus its namespace — the BR-SCOPE-001
+// 2-level hierarchy — because evaluating the resolved owner would require
+// the very traversal this precheck exists to avoid. Pre-#2863 the gateway
+// effectively authorized via the resolved OWNER's label (an accident of the
+// ordering bug this change fixes); post-#2863 the target-or-namespace label
+// is the whitelist, matching BR-SCOPE-002's "namespace/resource managed-label
+// check" contract. A labeled owner no longer rescues an unlabeled target in
+// an unlabeled namespace: the signal is rejected with instructions to label
+// the target or its namespace.
 func (a *PrometheusAdapter) prefilterUnmanaged(ctx context.Context, resource types.ResourceIdentifier, clusterID string) bool {
 	if a.scopePrefilter == nil {
 		return false
@@ -481,6 +492,11 @@ func (a *PrometheusAdapter) unmanagedPrecheckSignal(
 
 	a.logger.Info("Alert target verified unmanaged by scope prefilter; skipping owner resolution",
 		"resource", resource.String(), "cluster", clusterID)
+	if a.ownerResolutionMetric != nil {
+		// Observability (#2863 review finding 2): make the skip visible on
+		// the same counter that tracks resolution outcomes.
+		a.ownerResolutionMetric.WithLabelValues(resource.Kind, "skipped_unmanaged").Inc()
+	}
 
 	return &types.NormalizedSignal{
 		Fingerprint:            types.CalculateClusterAwareFingerprint(clusterID, resource),

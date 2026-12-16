@@ -52,7 +52,9 @@ func (s *countingOwnerResolver) ResolveTopLevelOwnerIdentity(_ context.Context, 
 var _ types.OwnerResolver = (*countingOwnerResolver)(nil)
 
 // stubScopeChecker returns a fixed scope result per resource name, and counts
-// Check invocations.
+// Check invocations. A MISSING key defaults to managed (fall through to owner
+// resolution) so a name typo in a spec fails loudly instead of silently
+// exercising the skip path (review finding 3).
 type stubScopeChecker struct {
 	states  map[string]scope.ScopeState
 	err     error
@@ -68,7 +70,7 @@ func (s *stubScopeChecker) Check(_ context.Context, resource scope.ResourceIdent
 	}
 	state, ok := s.states[resource.Name]
 	if !ok {
-		state = scope.ScopeVerifiedUnmanaged
+		state = scope.ScopeVerifiedManaged
 	}
 	provenance := scope.ScopeSourceResourceLabel
 	if state == scope.ScopeUnavailable {
@@ -153,6 +155,10 @@ var _ = Describe("Scope prefilter before owner resolution (#2863, BR-SCOPE-002)"
 			Expect(signals[0].Resource.Kind).To(Equal("Pod"))
 			Expect(signals[0].Resource.Name).To(Equal("kubernaut-agent-abc"))
 			Expect(signals[0].Resource.Namespace).To(Equal("kubernaut-system"))
+			Expect(checker.seenFor).To(ContainElement(scope.ResourceIdentity{
+				Group: "", Version: "v1", Kind: "Pod",
+				Namespace: "kubernaut-system", Name: "kubernaut-agent-abc",
+			}), "the precheck must evaluate the alert's target identity")
 		})
 
 		It("UT-SC-2863-002 [#2649]: managed signal still pays owner resolution (fail-closed semantics preserved)", func() {

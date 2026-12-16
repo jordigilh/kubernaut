@@ -82,6 +82,7 @@ func (s *Server) ProcessSignal(ctx context.Context, signal *types.NormalizedSign
 			"kind", signal.Resource.Kind,
 			"name", signal.Resource.Name,
 			"fingerprint", signal.Fingerprint)
+		s.metricsInstance.SignalsRejectedTotal.WithLabelValues(RejectionReasonScopePrecheckDisagreement).Inc()
 		return nil, fmt.Errorf("owner resolution was skipped by the scope prefilter for %s but the scope check authorizes the signal; failing closed for retry", signal.Resource.String())
 	}
 

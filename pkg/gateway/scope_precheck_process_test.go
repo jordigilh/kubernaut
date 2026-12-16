@@ -85,12 +85,20 @@ var _ = Describe("BR-SCOPE-002/#2863: precheck marker handling in ProcessSignal"
 			"a managed verdict on a precheck-skipped signal must fail closed: the fingerprint is target-level, not owner-chain")
 		Expect(err.Error()).To(ContainSubstring("owner resolution"))
 
+		Expect(getMetricValue(metricsIns.SignalsRejectedTotal, gatewaypkg.RejectionReasonScopePrecheckDisagreement)).To(Equal(float64(1)),
+			"the disagreement must be observable on SignalsRejectedTotal (#2863 review finding 2)")
+
 		var rrList remediationv1alpha1.RemediationRequestList
 		Expect(k8sClient.List(ctx, &rrList)).To(Succeed())
 		Expect(rrList.Items).To(BeEmpty(),
 			"no RemediationRequest may be created from a fallback fingerprint when the owner-chain fingerprint was owed")
 	})
 
+	// Accepted #2863 semantics (review finding 1): the whitelist is the
+	// target-or-namespace label, NOT the resolved owner's — a labeled owner no
+	// longer rescues an unlabeled target in an unlabeled namespace; such
+	// signals get the actionable rejection with instructions to label the
+	// target or its namespace (see prefilterUnmanaged's doc comment).
 	It("UT-GW-2863-011 [BR-SCOPE-002/AC-4]: precheck-unmanaged signal confirmed unmanaged gets the actionable rejection", func() {
 		mockScope := &mockScopeChecker{managed: false}
 		gwServer, err := newTestGatewayServer(k8sClient, metricsIns, mockScope)
@@ -233,5 +241,3 @@ var _ = Describe("IT-GW-2863-002 [#1036/#2863]: mixed AlertManager batch through
 			"only the managed alert traversed the owner chain; the unmanaged alert never paid for it")
 	})
 })
-
-var _ = scope.ScopeChecker((*perResourceScopeChecker)(nil))
