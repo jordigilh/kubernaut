@@ -195,6 +195,12 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 	// pkg/fleet/fmc/http_client.go).
 	result, err := c.attemptFencedRead(ctx, resource, group, version)
 	if !fencedProofChanged(err) {
+		if callerInterrupted(err, ctx) {
+			// The caller's own cancellation/deadline ended the read: surface
+			// ctx.Err() alongside the interrupted attempt's typed result
+			// instead of a misleading cache_error error identity (#2858).
+			return result, ctx.Err()
+		}
 		return result, err
 	}
 	return c.rereadFencedStatus(ctx, resource, group, version, result, err)
@@ -208,13 +214,13 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 // cache defect). Attempt-cap or deadline exhaustion returns the last
 // retained attempt's typed result and error, so persistent instability
 // still fails closed with the retryable registration_changed result.
-// Caller cancellation surfaces ctx.Err() with the last typed result when
-// the last retained outcome is still proof-changed; cancellation landing
-// mid-read instead surfaces the attempt's own typed identity (the
-// cancellation is visible through the returned error). Only budget-CAUSED
-// failures reuse the previous outcome: an independent terminal error from
-// a retry keeps its own identity even when it lands coincident with the
-// deadline (internalBudgetExpired).
+// Caller cancellation surfaces ctx.Err() with the last typed result — both
+// when the retained outcome is still proof-changed and when the
+// cancellation lands mid-read (callerInterrupted); only the RESULT keeps
+// the interrupted attempt's typed identity. Only budget-CAUSED failures
+// reuse the previous outcome: an independent terminal error from a retry
+// keeps its own identity even when it lands coincident with the deadline
+// (internalBudgetExpired).
 func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.ResourceIdentity, group, version string, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
 	deadline := time.Now().Add(fencedReadRetryBudget)
 	budgetBound := true
@@ -256,10 +262,26 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 		}
 		result, err = nextResult, nextErr
 	}
+	return settleFencedReread(ctx, result, err)
+}
+
+// settleFencedReread maps the re-read loop's final outcome per the #2858
+// contract: a retained proof-change with a canceled caller surfaces
+// ctx.Err(); a caller-caused mid-read interruption surfaces ctx.Err() with
+// the interrupted attempt's typed result; everything else — cap exhaustion,
+// terminal defects, completed outcomes — returns the last retained
+// result and error unchanged.
+func settleFencedReread(ctx context.Context, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
 	if fencedProofChanged(err) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return result, ctx.Err()
+			return result, ctxErr
 		}
+	}
+	if callerInterrupted(err, ctx) {
+		// The caller's own cancellation/deadline ended the read: surface
+		// ctx.Err() alongside the interrupted attempt's typed result
+		// instead of a misleading cache_error error identity (#2858).
+		return result, ctx.Err()
 	}
 	return result, err
 }
@@ -274,6 +296,19 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 // regardless of which timer fires first.
 func internalBudgetExpired(err error, budgetBound bool) bool {
 	return budgetBound && errors.Is(err, context.DeadlineExceeded)
+}
+
+// callerInterrupted reports that an attempt failed because the CALLER'S
+// context ended — cancellation or the caller's own deadline firing mid-read
+// (#2858). The interruption cause survives the store path
+// (RepairFailureError.cause), so the caller receives ctx.Err() alongside the
+// interrupted attempt's typed result. An independent protocol error that
+// lands coincident with caller cancellation carries no cancellation cause
+// and keeps its terminal identity; an internal-budget expiry is excluded
+// because the caller's context is still live when it fires.
+func callerInterrupted(err error, caller context.Context) bool {
+	return caller.Err() != nil &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 }
 
 // fencedProofChanged classifies the transient proof-change signals a bounded

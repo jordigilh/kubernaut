@@ -480,12 +480,54 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
 		})
 
-		Expect(err).To(MatchError(ContainSubstring("read_verified transport failed: context deadline exceeded")))
-		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "the store preserves the deadline cause; budgetBound alone keeps the cache_error identity")
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "the caller's deadline expiry surfaces as ctx.Err()")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("cache_error"), "a caller-deadline expiry keeps the attempt's typed identity, not the internal-budget mapping")
 		Expect(result.Retryable).To(BeTrue())
 		Expect(fixture.guard.calls).To(Equal(1))
 		Expect(fixture.store.resourceReads).To(Equal(2), "the stalled second read was abandoned at the caller's deadline")
+	})
+
+	It("UT-FMC-2858-014 [BR-SCOPE-001, AC-4]: in-flight caller cancellation surfaces ctx.Err() with the typed result", func() {
+		By("cancellation interrupting a retry read mid-flight")
+		ctx, cancel := context.WithCancel(context.Background())
+		// 110ms: past the 100ms backoff, so the cancellation lands while
+		// attempt 2's read is blocked, not during the backoff select.
+		cancelTimer := time.AfterFunc(110*time.Millisecond, cancel)
+		defer cancelTimer.Stop()
+		retryFixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 2},
+			&rotatingRegistrationGuard{failFirst: 1},
+		)
+
+		result, err := retryFixture.client.Check(ctx, scope.ResourceIdentity{
+			ClusterID: retryFixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, context.Canceled)).To(BeTrue(), "the caller's cancellation is surfaced as ctx.Err(), not a cache_error identity")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"), "the interrupted attempt's typed identity is preserved on the result")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(retryFixture.guard.calls).To(Equal(1))
+		Expect(retryFixture.store.resourceReads).To(Equal(2))
+
+		By("cancellation interrupting the first attempt's read")
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		cancelTimer2 := time.AfterFunc(10*time.Millisecond, cancel2)
+		defer cancelTimer2.Stop()
+		firstFixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, blockReadsFrom: 1},
+			&rotatingRegistrationGuard{},
+		)
+
+		result, err = firstFixture.client.Check(ctx2, scope.ResourceIdentity{
+			ClusterID: firstFixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, context.Canceled)).To(BeTrue(), "first-attempt in-flight cancellation also surfaces ctx.Err()")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(firstFixture.store.resourceReads).To(Equal(1))
 	})
 })
