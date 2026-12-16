@@ -210,6 +210,23 @@ func (c *slowAdmitClient) StoreBatch(ctx context.Context, events []*ogenclient.A
 	return c.inner.StoreBatch(ctx, events)
 }
 
+// mockHasCorrelationPrefix reports whether the mock has durably written
+// any event whose correlation id starts with the prefix (UT-054's
+// promoted-member pin; same test package — the mock's fields are
+// accessible).
+func mockHasCorrelationPrefix(m *MockDataStorageClient, prefix string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, batch := range m.batches {
+		for _, e := range batch {
+			if e != nil && strings.HasPrefix(e.CorrelationID, prefix) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // gated409Client combines size-cap semantics (see sizeCapClient) with a
 // gated 409: once ARMED, the deferred retry attempt of the given
 // correlation parks on the release channel and then rejects with 409;
@@ -1090,7 +1107,13 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 				BufferSize: 1000, BatchSize: 1, FlushInterval: 60 * time.Second, MaxRetries: 1,
 			}, "test-service", logger.logr)
 			Expect(err).ToNot(HaveOccurred())
-			defer func() { expectCloseDiscloses(store.Close(), "deferred") }()
+			// A non-nil close MUST disclose the deferred remainder; a clean
+			// close is legitimate when the final phase drained everything.
+			defer func() {
+				if closeErr := store.Close(); closeErr != nil {
+					expectCloseDiscloses(closeErr, "deferred")
+				}
+			}()
 
 			concrete := store.(*audit.BufferedAuditStore)
 			// Fill the lane with 100 too-large events, then queue the mid
@@ -1115,23 +1138,42 @@ var _ = Describe("BufferedAuditStore deferred-413 retry lane (Issue #2844, CodeR
 			Consistently(func() int64 { return concrete.Deferred413Len() }, "300ms").Should(Equal(int64(100)),
 				"the still-oversized lane members stay queued")
 
-			// Fairness pin (round-8 plan A15, fresh-eyes review finding 5):
-			// under a cap that admits BOTH queues with the lane still full,
-			// one cycle progresses BOTH — the lane write at i0 frees a slot,
-			// promotion at i1 moves the overflow member into the lane, and
-			// i1's attempt writes it (when lane heads are NOT writable, the
-			// i1 in-place overflow share applies — pinned by phase 1 above).
-			Expect(store.StoreAudit(ctx, big)).To(Succeed())
-			expectDeferFlush(store.Flush(ctx)) // lane full → overflow
+			// Fairness pin (round-8 plan A15; corrected per CodeRabbit
+			// 4939608146): under a cap that admits BOTH queues with the lane
+			// still full, ONE cycle progresses BOTH — the lane write at i0
+			// frees a slot, promotion at i1 moves the overflow member into
+			// the lane, and the cycle's remaining attempts advance the lane.
+			// The PROMOTED member sits at the lane TAIL: it is provably
+			// written within the bounded rotation window (≈lane/4 further
+			// cycles), NOT necessarily the first cycle — pinned below by
+			// scanning the mock for its distinguishable correlation.
+			promoted := oversizedEvent("054-ovf")
+			Expect(store.StoreAudit(ctx, promoted)).To(Succeed())
+			expectDeferFlush(store.Flush(ctx)) // lane full → overflow admission
 			Eventually(func() int64 { return concrete.Deferred413OverflowLen() }, "5s").Should(Equal(int64(1)))
 			sizeCap.capBytes.Store(1024 * 1024)
 			Expect(store.Flush(ctx)).To(Succeed())
 			Eventually(func() int64 {
 				return concrete.Deferred413Len() + concrete.Deferred413OverflowLen()
 			}, "5s").Should(BeNumerically("<=", int64(97)),
-				"one cycle writes from BOTH queues (3 lane attempts + 1 overflow attempt)")
+				"one cycle progresses BOTH queues: the promotion drains the overflow queue and the lane advances")
 			Consistently(func() int64 { return concrete.Deferred413OverflowLen() }, "300ms").Should(Equal(int64(0)),
-				"the overflow member was written, not stranded behind the full lane")
+				"the overflow queue drained via promotion, not stranding")
+			// The promoted member is durably written within the bounded
+			// rotation window — progress-driven kicks (kicks coalesce, so
+			// each iteration waits for its sweep's writes before the next)
+			// drive the now-writable lane members out ahead of it.
+			for i := 0; i < 60 && !mockHasCorrelationPrefix(mock, "oversized-054-ovf"); i++ {
+				writtenNow := mock.TotalEventsWritten()
+				Expect(store.Flush(ctx)).To(Succeed(), "kick the sweep")
+				if concrete.Deferred413Len()+concrete.Deferred413OverflowLen() == 0 {
+					break
+				}
+				Eventually(func() int { return mock.TotalEventsWritten() }, "10s", "50ms").
+					Should(BeNumerically(">", writtenNow), "each kicked sweep writes")
+			}
+			Expect(mockHasCorrelationPrefix(mock, "oversized-054-ovf")).To(BeTrue(),
+				"the promoted overflow member is durably written within the bounded rotation window")
 		})
 
 		// UT-AU-2844-055 (round-8 plan P6, CodeRabbit #2851, 4938047233):
