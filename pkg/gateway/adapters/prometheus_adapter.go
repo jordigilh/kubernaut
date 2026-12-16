@@ -306,6 +306,8 @@ func (a *PrometheusAdapter) GetSourceType() string {
 // Processing steps:
 // 1. Unmarshal JSON payload
 // 2. Iterate alerts, skip stale ones where owner resolution fails (Issue #451)
+//    2a. A prefilter-verified unmanaged target short-circuits the scan and
+//    terminates it with the rejection-bound signal (#2863)
 // 3. Determine resource (Pod, Deployment, Node) from labels
 // 4. Generate fingerprint: SHA256(namespace:ownerKind:ownerName) — alertname excluded (Issue #63)
 // 5. Merge alert labels with common labels

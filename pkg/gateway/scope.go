@@ -36,6 +36,10 @@ const (
 	// whose authoritative scope check then authorized it (#2863). The signal
 	// fails closed — no RR — and AlertManager retries; the counter makes this
 	// ultra-rare race observable (GA dimension 12, fail-open safety).
+	// NOTE (#2863 review pass 2): counted here as rejected-for-RR-creation,
+	// but surfaced to callers as a retryable failure (per-alert "failed" in
+	// the 207 batch body, 500 on the single-signal path) — do not reconcile
+	// this reason against the API's rejected counts.
 	RejectionReasonScopePrecheckDisagreement = "scope_precheck_disagreement"
 	// RejectionReasonInvalidTargetIdentity marks a signal whose target resource
 	// identity is missing or malformed (e.g. no apiVersion, #1040/#2066). This
