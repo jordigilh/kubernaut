@@ -356,7 +356,10 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 
 	It("UT-FMC-2858-009 [BR-SCOPE-001, AC-4]: context cancellation stops the re-read loop and surfaces the cancellation", func() {
 		ctx, cancel := context.WithCancel(context.Background())
-		guard := &rotatingRegistrationGuard{failFirst: 99, cancelCtx: cancel}
+		// Cancel from inside the first attempt, but delayed: the attempt
+		// completes, the loop passes its top-of-loop ctx check, and the
+		// cancellation lands inside the backoff select's ctx.Done branch.
+		guard := &rotatingRegistrationGuard{failFirst: 99, cancelCtx: func() { time.AfterFunc(10*time.Millisecond, cancel) }}
 		fixture := newFencedReReadFixture(&rereadStatusStore{label: scope.LabelStateTrue}, guard)
 
 		result, err := fixture.client.Check(ctx, scope.ResourceIdentity{
