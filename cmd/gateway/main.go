@@ -20,6 +20,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -54,8 +55,10 @@ import (
 // single --config flag, all functional config in YAML ConfigMap; secrets via
 // env per LoadFromEnv), and reconfigures the logger at the config-driven log
 // level (Issue #877). Exits the process on load or validation failure,
-// matching main()'s original fail-fast behavior.
-func loadGatewayConfig(configPath string, bootstrapLogger logr.Logger) (*config.ServerConfig, logr.Logger, zap.AtomicLevel) {
+// matching main()'s original fail-fast behavior. logOutput receives the
+// configured logger's lines; main passes nil (stderr), tests pass a buffer
+// to assert what the production logger writes (Issue #2820).
+func loadGatewayConfig(configPath string, bootstrapLogger logr.Logger, logOutput io.Writer) (*config.ServerConfig, logr.Logger, zap.AtomicLevel) {
 	bootstrapLogger.Info("Starting Gateway Service",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
@@ -80,10 +83,11 @@ func loadGatewayConfig(configPath string, bootstrapLogger logr.Logger) (*config.
 	// Issue #877: Apply config-driven log level
 	atomicLevel := serverCfg.Logging.NewAtomicLevel()
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "gateway",
+		ServiceName: kubelog.ServiceGateway,
+		Output:      logOutput,
 	}, atomicLevel)
 	ctrl.SetLogger(logger)
-	logger.Info("Log level configured from config file", "level", serverCfg.Logging.Level)
+	logger.Info("Log level configured from config file", "log_level", serverCfg.Logging.Level)
 
 	// Override configuration with environment variables (e.g., secrets only per ADR-030)
 	serverCfg.LoadFromEnv()
@@ -131,7 +135,7 @@ func parseFlagsAndBootstrapLogger() (string, logr.Logger) {
 	// Bootstrap logger at INFO for config loading
 	bootstrapLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
 	bootstrapLogger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
-		ServiceName: "gateway",
+		ServiceName: kubelog.ServiceGateway,
 	}, bootstrapLevel)
 	ctrl.SetLogger(bootstrapLogger)
 	return configPath, bootstrapLogger
@@ -192,7 +196,7 @@ func run() int {
 	configPath, bootstrapLogger := parseFlagsAndBootstrapLogger()
 	defer kubelog.Sync(bootstrapLogger)
 
-	serverCfg, logger, atomicLevel := loadGatewayConfig(configPath, bootstrapLogger)
+	serverCfg, logger, atomicLevel := loadGatewayConfig(configPath, bootstrapLogger, nil)
 
 	if !bootstrapAmbientCATrustStep(logger, serverCfg) {
 		return 1

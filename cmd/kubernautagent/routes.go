@@ -112,7 +112,7 @@ func newAuthMiddleware(infra *k8sInfra, interactiveCfg kaconfig.InteractiveConfi
 		Verb:         "create",
 		// Issue #2694 (BR-SECURITY-016, FedRAMP AU-2): security_event
 		// records bypass the host logger's zap sampling and level gate.
-		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: "kubernautagent"}),
+		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: kubelog.ServiceKubernautAgent}),
 	}, logger)
 	return mw, cleanup
 }
@@ -154,7 +154,7 @@ func registerAPIRoutes(r chi.Router, ctx context.Context, p apiRoutesParams) (*m
 		// shows up as a per-hop breakdown against enrichment, tool calls,
 		// and the DS/audit writes. No-op cost when no TracerProvider is
 		// registered.
-		r.Use(chimiddleware.RequestID) // Issue #2664: correlation_id for security_event before auth
+		r.Use(chimiddleware.RequestID) // Issue #2664/#2820: request_id for security_event before auth
 		r.Use(otelhttp.NewMiddleware("kubernautagent.http",
 			otelhttp.WithSpanNameFormatter(func(_ string, r *http.Request) string {
 				return r.Method + " " + r.URL.Path

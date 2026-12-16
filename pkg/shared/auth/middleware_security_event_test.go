@@ -117,9 +117,9 @@ func (e capturedEvent) record() auth.SecurityEventRecord {
 
 var _ = Describe("Auth middleware security_event ADR-034 fields [Issue #2664]", func() {
 	const (
-		testUser          = "system:serviceaccount:kubernaut-system:caller"
-		testToken         = "secret-bearer-token-value"
-		testCorrelationID = "req-2664-correlation"
+		testUser      = "system:serviceaccount:kubernaut-system:caller"
+		testToken     = "secret-bearer-token-value"
+		testRequestID = "req-2664-request"
 	)
 
 	var (
@@ -394,11 +394,11 @@ var _ = Describe("Auth middleware security_event ADR-034 fields [Issue #2664]", 
 			}
 		})
 
-		It("UT-AUTH-2664-012: correlation_id groups the security decisions of one request", func() {
-			doRequestWithCorrelation := func(mw *auth.Middleware, authHeader, correlationID string) {
+		It("UT-AUTH-2664-012: request_id groups the security decisions of one request", func() {
+			doRequestWithRequestID := func(mw *auth.Middleware, authHeader, requestID string) {
 				recorder := httptest.NewRecorder()
 				req := httptest.NewRequest(http.MethodPost, "/api/v1/audit/events", nil)
-				req.Header.Set("X-Request-ID", correlationID)
+				req.Header.Set("X-Request-ID", requestID)
 				if authHeader != "" {
 					req.Header.Set("Authorization", authHeader)
 				}
@@ -408,21 +408,21 @@ var _ = Describe("Auth middleware security_event ADR-034 fields [Issue #2664]", 
 			}
 
 			mw := newMiddleware(validAuthenticator())
-			doRequestWithCorrelation(mw, "Bearer "+testToken, testCorrelationID)
+			doRequestWithRequestID(mw, "Bearer "+testToken, testRequestID)
 
 			events := logs.securityEvents()
 			Expect(events).To(HaveLen(1))
-			Expect(events[0].record().CorrelationID).To(Equal(testCorrelationID),
-				"auth events must be queryable by the request correlation ID (ADR-034 AU-3)")
+			Expect(events[0].record().RequestID).To(Equal(testRequestID),
+				"auth events must be queryable by the request ID (ADR-034 AU-3)")
 
-			doRequestWithCorrelation(mw, "", testCorrelationID)
+			doRequestWithRequestID(mw, "", testRequestID)
 			events = logs.securityEvents()
 			Expect(events).To(HaveLen(2))
-			Expect(events[1].record().CorrelationID).To(Equal(testCorrelationID),
-				"grant and denial for the same request share one correlation_id")
+			Expect(events[1].record().RequestID).To(Equal(testRequestID),
+				"grant and denial for the same request share one request_id")
 		})
 
-		It("UT-AUTH-2664-013: chi RequestID supplies a fallback correlation_id when the caller sends no header", func() {
+		It("UT-AUTH-2664-013: chi RequestID supplies a fallback request_id when the caller sends no header", func() {
 			mw := newMiddleware(validAuthenticator())
 
 			var contextRequestID string
@@ -446,7 +446,7 @@ var _ = Describe("Auth middleware security_event ADR-034 fields [Issue #2664]", 
 			events := logs.securityEvents()
 			Expect(events).To(HaveLen(1))
 			Expect(contextRequestID).NotTo(BeEmpty())
-			Expect(events[0].record().CorrelationID).To(Equal(contextRequestID),
+			Expect(events[0].record().RequestID).To(Equal(contextRequestID),
 				"FMC/KA rely on chi RequestID being registered before auth")
 		})
 	})

@@ -452,24 +452,29 @@ func (m *Middleware) logSecurityGrant(r *http.Request, user string) {
 // that this middleware emits on the log channel: event identity, action,
 // outcome, actor and resource context. Keeping one struct means field names
 // and types are refactorable and cannot drift between call sites.
+//
+// RequestID is the per-HTTP-request id, logged as request_id (Issue #2820,
+// owner decision Q2): on log lines correlation_id is the RemediationRequest
+// name (DD-METRICS-002 v1.7), which an auth decision never has. The record
+// is log-only, the audit-channel wire format is unaffected.
 type SecurityEventRecord struct {
-	EventID       string                `json:"event_id"`
-	EventType     string                `json:"event_type"`
-	EventAction   string                `json:"event_action"`
-	EventOutcome  string                `json:"event_outcome"`
-	Reason        string                `json:"reason"`
-	CorrelationID string                `json:"correlation_id"`
-	ActorType     string                `json:"actor_type"`
-	ActorID       string                `json:"actor_id"`
-	User          string                `json:"user"`
-	StatusCode    int                   `json:"status_code"`
-	Method        string                `json:"method"`
-	Path          string                `json:"path"`
-	RemoteAddr    string                `json:"remote_addr"`
-	Resource      string                `json:"resource"`
-	ResourceName  string                `json:"resource_name"`
-	Verb          string                `json:"verb"`
-	ErrorDetails  *SecurityErrorDetails `json:"error_details,omitempty"`
+	EventID      string                `json:"event_id"`
+	EventType    string                `json:"event_type"`
+	EventAction  string                `json:"event_action"`
+	EventOutcome string                `json:"event_outcome"`
+	Reason       string                `json:"reason"`
+	RequestID    string                `json:"request_id"`
+	ActorType    string                `json:"actor_type"`
+	ActorID      string                `json:"actor_id"`
+	User         string                `json:"user"`
+	StatusCode   int                   `json:"status_code"`
+	Method       string                `json:"method"`
+	Path         string                `json:"path"`
+	RemoteAddr   string                `json:"remote_addr"`
+	Resource     string                `json:"resource"`
+	ResourceName string                `json:"resource_name"`
+	Verb         string                `json:"verb"`
+	ErrorDetails *SecurityErrorDetails `json:"error_details,omitempty"`
 }
 
 // logFields expands the record into logr key/value pairs. This is the single
@@ -481,7 +486,7 @@ func (r SecurityEventRecord) logFields() []interface{} {
 		"event_action", r.EventAction,
 		"event_outcome", r.EventOutcome,
 		"reason", r.Reason,
-		"correlation_id", r.CorrelationID,
+		"request_id", r.RequestID,
 		"actor_type", r.ActorType,
 		"actor_id", r.ActorID,
 		"user", r.User,
@@ -515,23 +520,23 @@ func (m *Middleware) emitSecurityEvent(r *http.Request, evt securityEvent) {
 		eventType, action = securityEventClassification(evt.reason)
 	}
 	record := SecurityEventRecord{
-		EventID:       uuid.NewString(),
-		EventType:     eventType,
-		EventAction:   action,
-		EventOutcome:  evt.outcome,
-		Reason:        evt.reason,
-		CorrelationID: requestCorrelationID(r),
-		ActorType:     securityActorType(evt.user),
-		ActorID:       evt.user,
-		User:          evt.user,
-		StatusCode:    evt.statusCode,
-		Method:        r.Method,
-		Path:          r.URL.Path,
-		RemoteAddr:    r.RemoteAddr,
-		Resource:      m.config.Resource,
-		ResourceName:  m.config.ResourceName,
-		Verb:          m.config.Verb,
-		ErrorDetails:  evt.errorDetails,
+		EventID:      uuid.NewString(),
+		EventType:    eventType,
+		EventAction:  action,
+		EventOutcome: evt.outcome,
+		Reason:       evt.reason,
+		RequestID:    requestID(r),
+		ActorType:    securityActorType(evt.user),
+		ActorID:      evt.user,
+		User:         evt.user,
+		StatusCode:   evt.statusCode,
+		Method:       r.Method,
+		Path:         r.URL.Path,
+		RemoteAddr:   r.RemoteAddr,
+		Resource:     m.config.Resource,
+		ResourceName: m.config.ResourceName,
+		Verb:         m.config.Verb,
+		ErrorDetails: evt.errorDetails,
 	}
 	m.securityEventLogger.Info("security_event", record.logFields()...)
 }
@@ -592,19 +597,19 @@ func securityEventClassification(reason string) (eventType, action string) {
 	}
 }
 
-// requestCorrelationID resolves the request-scoped correlation identifier.
+// requestID resolves the per-HTTP-request id logged as request_id.
 //
 // ADR-034's canonical correlation_id is the remediation ID, which the payload
 // handler owns and which does not exist yet when authentication runs. The auth
-// middleware therefore records the standard request correlation ID: the
-// X-Request-ID request header when the service's request-ID middleware set it
-// (Gateway's RequestIDMiddleware rewrites it to the ID it returns and logs),
-// otherwise chi's RequestID context value (see
-// docs/architecture/LOG_CORRELATION_ID_STANDARD.md). It groups every security
-// decision made for one request (e.g. DS's base "get" and route-level "create"
-// grant lines). It is empty only when the caller is not behind a correlation-ID
-// middleware and sent no header.
-func requestCorrelationID(r *http.Request) string {
+// middleware therefore records the request id (Issue #2820, owner decision
+// Q2, DD-METRICS-002 v1.7 request_id): the X-Request-ID request header when
+// the service's request-ID middleware set it (Gateway's RequestIDMiddleware
+// rewrites it to the ID it returns and logs), otherwise chi's RequestID
+// context value. It groups every security decision made for one request
+// (e.g. DS's base "get" and route-level "create" grant lines). It is empty
+// only when the caller is not behind a request-ID middleware and sent no
+// header.
+func requestID(r *http.Request) string {
 	// The request header is authoritative when a service's request-ID
 	// middleware has set it (Gateway's RequestIDMiddleware overwrites it with the
 	// canonical ID it returns and logs). chi's RequestID reads an incoming header
