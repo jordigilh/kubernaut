@@ -110,6 +110,13 @@ func doGet(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 	return w
 }
 
+func doGetCtx(mux *http.ServeMux, path string, ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	return w
+}
+
 func doPost(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, nil)
 	w := httptest.NewRecorder()
@@ -170,6 +177,24 @@ var _ = Describe("FMC HTTP Handler (BR-INTEGRATION-065, ADR-068)", func() {
 			Expect(deadline).To(BeTemporally("<=", before.Add(fmc.ScopeCheckRetryCeilingForTest)), "bounded by the upstream client ceiling")
 			Expect(deadline).To(BeTemporally(">=", before.Add(fmc.ScopeCheckRetryCeilingForTest-300*time.Millisecond)), "with response headroom, not degenerate")
 			Expect(deadline).To(BeTemporally("<=", time.Now().Add(fmc.ScopeCheckRetryCeilingForTest)), "measured from request receipt")
+
+			By("a caller-propagated deadline earlier than the budget is honored")
+			// A retried HTTP request can arrive with less remaining time on
+			// the caller's shared 2s ceiling than the server budget allows.
+			// Go's net/http does not propagate the client context deadline,
+			// but a caller (or intermediary) that does must be honored:
+			// context.WithTimeout takes the minimum of the parent deadline
+			// and the server budget, so recovery is still bounded by the
+			// caller's original deadline.
+			earlier := time.Now().Add(100 * time.Millisecond)
+			incoming, cancelIncoming := context.WithDeadline(context.Background(), earlier)
+			defer cancelIncoming()
+			w = doGetCtx(mux, "/api/v1/scope/check?cluster=prod-east&group=apps&version=v1&kind=Deployment&namespace=default&name=nginx", incoming)
+			Expect(w.Code).To(Equal(http.StatusOK))
+			propagated, ok := checker.checkCtx.Deadline()
+			Expect(ok).To(BeTrue())
+			Expect(propagated).To(BeTemporally("<=", earlier.Add(5*time.Millisecond)), "the caller's earlier deadline binds, not the server budget")
+			Expect(propagated).To(BeTemporally("<", before.Add(fmc.ScopeCheckRetryCeilingForTest)), "never exceeds the server budget either")
 		})
 
 		It("UT-FMC-API-002 [AC-4, SC-7]: scope check returns managed=false for out-of-scope resource", func() {
