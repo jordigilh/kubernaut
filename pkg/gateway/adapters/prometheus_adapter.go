@@ -34,6 +34,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/gateway/middleware"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/k8s/ownerchain"
+	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
 // rfc1123LabelRegexp validates a K8s name/namespace against RFC 1123 label rules.
@@ -80,10 +81,11 @@ var PrometheusReservedLabels = map[string]bool{
 // - OwnerResolver resolves Pod→Deployment for consistent fingerprinting across pod restarts
 // - Fallback to resource-level fingerprint (without alertname) when resolution fails
 type PrometheusAdapter struct {
-	ownerResolver types.OwnerResolver
-	registry      *APIResourceRegistry
-	readerFactory readerFactory // BR-INTEGRATION-065: optional, for remote owner chain resolution
-	logger        logr.Logger
+	ownerResolver  types.OwnerResolver
+	registry       *APIResourceRegistry
+	readerFactory  readerFactory // BR-INTEGRATION-065: optional, for remote owner chain resolution
+	scopePrefilter scope.ScopeChecker
+	logger         logr.Logger
 
 	ownerResolutionMetric *prometheus.CounterVec // {kind, outcome} — optional (#1029)
 	parseDroppedMetric    *prometheus.CounterVec // {reason} — optional (#1032)
@@ -129,6 +131,63 @@ func (a *PrometheusAdapter) SetParseDroppedMetric(c *prometheus.CounterVec) {
 // a remote ownerchain.K8sOwnerResolver backed by the reader for that cluster.
 func (a *PrometheusAdapter) SetReaderFactory(rf readerFactory) {
 	a.readerFactory = rf
+}
+
+// SetScopePrefilter injects the scope checker consulted BEFORE owner-chain
+// resolution (#2863, BR-SCOPE-002). When the prefilter verifies the alert's
+// target as unmanaged, Parse/ParseBatch skip the owner-chain traversal — and
+// its CRD-gate existence read (#2649) — entirely and emit the signal with the
+// target-level fallback fingerprint and ScopePrecheckUnmanaged=true; the
+// server's authoritative scope check (validateScope) then produces the
+// actionable unmanaged_resource rejection. nil (default) keeps the
+// pre-#2863 behavior: every alert pays owner resolution before any scope
+// decision. Managed, unavailable or erroring prefilter results fall through
+// to owner resolution (fail closed, #2649 semantics).
+func (a *PrometheusAdapter) SetScopePrefilter(checker scope.ScopeChecker) {
+	a.scopePrefilter = checker
+}
+
+// prefilterUnmanaged reports whether the scope prefilter VERIFIED the target
+// resource as unmanaged (#2863). It returns false on every non-verified
+// outcome — managed, unavailable, invalid, backend error, or an identity it
+// cannot build (missing apiVersion the registry cannot determine) — so the
+// caller falls through to fail-closed owner resolution.
+func (a *PrometheusAdapter) prefilterUnmanaged(ctx context.Context, resource types.ResourceIdentifier, clusterID string) bool {
+	if a.scopePrefilter == nil {
+		return false
+	}
+
+	apiVersion := resource.APIVersion
+	if apiVersion == "" && a.registry != nil {
+		// Mirror the #2592 determination validateScope performs server-side so
+		// the precheck identity matches the authoritative identity.
+		apiVersion = a.registry.DetermineKindAPIVersion(resource.Kind)
+	}
+	if apiVersion == "" {
+		return false
+	}
+
+	identity, err := scope.ApplyAPIVersion(scope.ResourceIdentity{
+		ClusterID: clusterID,
+		Kind:      resource.Kind,
+		Namespace: resource.Namespace,
+		Name:      resource.Name,
+	}, apiVersion)
+	if err != nil {
+		return false
+	}
+	if _, err := scope.GVKForIdentity(identity); err != nil {
+		return false
+	}
+
+	result, err := a.scopePrefilter.Check(ctx, identity)
+	if err != nil {
+		return false
+	}
+	if err := result.Validate(); err != nil {
+		return false
+	}
+	return result.State == scope.ScopeVerifiedUnmanaged
 }
 
 // resolverForCluster returns the appropriate owner resolver for the given clusterID.
@@ -276,12 +335,19 @@ func (a *PrometheusAdapter) Parse(ctx context.Context, rawData []byte) (*types.N
 		if alertClusterID == "" {
 			alertClusterID = alert.Labels[types.ClusterLabelKey]
 		}
+		clusterID := a.effectiveClusterID(alertClusterID)
+
+		// #2863 (BR-SCOPE-002): reject prefilter-verified unmanaged targets
+		// before the owner-chain traversal (see parseOneAlertInBatch).
+		if a.prefilterUnmanaged(ctx, resource, clusterID) {
+			return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), nil
+		}
+
 		resolver, resolverErr := a.resolverForCluster(ctx, alertClusterID)
 		if resolverErr != nil {
 			lastErr = resolverErr
 			continue
 		}
-		clusterID := a.effectiveClusterID(alertClusterID)
 
 		fingerprint, resolvedResource, err := a.resolveAlertForParse(ctx, i, resource, clusterID, resolver)
 		if err != nil {
@@ -392,6 +458,48 @@ func (a *PrometheusAdapter) extractAlertResource(ctx context.Context, alert Aler
 	}
 }
 
+// unmanagedPrecheckSignal builds the signal for an alert whose target the
+// scope prefilter verified as unmanaged (#2863, BR-SCOPE-002). Owner-chain
+// resolution is deliberately skipped; the Fingerprint is the target-level
+// fallback and ScopePrecheckUnmanaged makes the server's authoritative
+// validateScope the final decision — a managed disagreement fails closed
+// (BR-GATEWAY-004) instead of creating an RR from a fallback fingerprint.
+func (a *PrometheusAdapter) unmanagedPrecheckSignal(
+	alert AlertManagerAlert,
+	webhook AlertManagerWebhook,
+	resource types.ResourceIdentifier,
+	clusterID string,
+	rawData []byte,
+) *types.NormalizedSignal {
+	labels := MergeLabels(alert.Labels, webhook.CommonLabels)
+	annotations := MergeAnnotations(alert.Annotations, webhook.CommonAnnotations)
+
+	severity := alert.Labels["severity"]
+	if severity == "" {
+		severity = severityUnknown
+	}
+
+	a.logger.Info("Alert target verified unmanaged by scope prefilter; skipping owner resolution",
+		"resource", resource.String(), "cluster", clusterID)
+
+	return &types.NormalizedSignal{
+		Fingerprint:            types.CalculateClusterAwareFingerprint(clusterID, resource),
+		ClusterID:              clusterID,
+		SignalName:             alert.Labels["alertname"],
+		Severity:               severity,
+		Namespace:              resource.Namespace,
+		Resource:               resource,
+		Labels:                 labels,
+		Annotations:            annotations,
+		FiringTime:             alert.StartsAt,
+		ReceivedTime:           time.Now(),
+		SourceType:             SourceTypePrometheusAlert,
+		Source:                 a.GetSourceService(),
+		RawPayload:             rawData,
+		ScopePrecheckUnmanaged: true,
+	}
+}
+
 // resolveAlertForParse resolves the owner-chain fingerprint for a single
 // alert during Parse's "first successfully-resolved alert wins" scan (#451).
 // A non-nil error means the caller should skip this alert (e.g., stale alert
@@ -464,11 +572,22 @@ func (a *PrometheusAdapter) parseOneAlertInBatch(
 	if alertClusterID == "" {
 		alertClusterID = alert.Labels[types.ClusterLabelKey]
 	}
+	clusterID := a.effectiveClusterID(alertClusterID)
+
+	// #2863 (BR-SCOPE-002): a prefilter-verified unmanaged target is rejected
+	// without ever paying the owner-chain traversal — including the #2649
+	// CRD-gate existence read — preserving batch independence for the managed
+	// alerts sharing this webhook. The server's validateScope re-checks and
+	// emits the actionable rejection; ScopePrecheckUnmanaged makes any
+	// precheck/full-check disagreement fail closed (BR-GATEWAY-004).
+	if a.prefilterUnmanaged(ctx, resource, clusterID) {
+		return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), true, nil
+	}
+
 	resolver, resolverErr := a.resolverForCluster(ctx, alertClusterID)
 	if resolverErr != nil {
 		return nil, false, resolverErr
 	}
-	clusterID := a.effectiveClusterID(alertClusterID)
 
 	fingerprint, resolvedResource, ok := a.resolveAlertFingerprint(ctx, alertIndex, resource, clusterID, resolver)
 	if !ok {
