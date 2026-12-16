@@ -355,7 +355,7 @@ logger.Info(fmt.Sprintf("User %s logged in", username))
 
 ### Line Schema (DD-METRICS-002)
 
-Written by the logger on every line. These keys are reserved: a call site must not pass them as its own key/value pair, since zap doesn't deduplicate keys and DuckDB's `read_json` rejects a whole file on one object with a repeated key.
+Written on every JSON line by migrated `pkg/log` loggers (`service` only when `Options.ServiceName` is set). These keys are reserved: a call site must not pass them as its own key/value pair, since zap doesn't deduplicate keys and DuckDB's `read_json` rejects a whole file on one object with a repeated key.
 
 | Field Name | Type | Description | Example |
 |------------|------|-------------|---------|
@@ -366,7 +366,7 @@ Written by the logger on every line. These keys are reserved: a call site must n
 | `schema_version` | string | line schema version | `"1"` |
 | `logger` | string | `WithName` chain (present on named loggers) | `gateway.server` |
 
-`service` is written only when `Options.ServiceName` is set. A logger built with an empty name (e.g. `NewLogger(Options{})`) has no `service` key and fails the mandatory-field check, so every binary passes its `pkg/log` `Service*` constant.
+Migrated `pkg/log` loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent and the `security_event` logger) set `Options.ServiceName` to the binary's `Service*` constant because an empty name omits `service` and fails the mandatory-field check. Controller-runtime mains such as `aianalysis` won't write `service` until #2820 PR 2a, and the standalone zap loggers for audit stores, the FleetMetadataCache host and apifrontend follow in PR 2b.
 
 Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already writes it), or a key a logger already carries (e.g. `correlation_id` on a logger that has it).
 

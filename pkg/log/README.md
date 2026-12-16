@@ -58,7 +58,7 @@ The `zap` backend is hidden inside `pkg/log`. Your code only sees `logr.Logger`.
 | **controller-runtime Native** | CRD controllers use `logr` natively |
 | **zap Performance** | High performance (zero-allocation) via `zapr` adapter |
 | **Shared Library Consistency** | All `pkg/*` libraries accept `logr.Logger` |
-| **Structured JSON Output** | Consistent format across all services |
+| **Structured JSON Output** | Consistent format across migrated `pkg/log` loggers |
 | **Industry Standard** | `logr` is the Kubernetes ecosystem standard |
 
 ## Usage
@@ -85,10 +85,10 @@ func main() {
 
 ### Line schema (DD-METRICS-002)
 
-Every JSON line carries `timestamp` (UTC RFC 3339, fixed 9 fractional
-digits), `level` (lowercase), `service` (the `Options.ServiceName`
-constant, one of `log.CanonicalServiceNames()`), `message` and
-`schema_version` (`"1"`), plus `logger` for the `WithName` chain:
+Every `pkg/log` JSON line carries `timestamp` (UTC RFC 3339, fixed 9 fractional
+digits), `level` (lowercase), `message` and `schema_version` (`"1"`), plus
+`service` when `Options.ServiceName` is set (one of `log.CanonicalServiceNames()`)
+and `logger` for the `WithName` chain:
 
 ```json
 {"level":"info","timestamp":"2026-12-10T09:00:00.120000000Z","logger":"datastorage.server","caller":"server/server.go:42","message":"Server started","schema_version":"1","service":"datastorage","port":8080}

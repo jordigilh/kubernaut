@@ -324,10 +324,18 @@ kubectl logs -n kubernaut deployment/data-storage-service | \
 #### 4. Correlation ID Tracing
 
 ```bash
-# Trace a specific request across logs
+# Trace records by correlation ID
 CORRELATION_ID="abc-123-def"
 kubectl logs -n kubernaut deployment/data-storage-service | \
   jq --arg cid "$CORRELATION_ID" 'select(.correlation_id == $cid)'
+```
+
+To trace an HTTP request, fall back to `correlation_id` only on legacy `security_event` records. Other records can carry a remediation ID in `correlation_id`.
+
+```bash
+REQUEST_ID="abc-123-def"
+kubectl logs -n kubernaut deployment/data-storage-service | \
+  jq --arg id "$REQUEST_ID" 'select((.message // .msg) == "security_event" and (.request_id // .correlation_id) == $id)'
 ```
 
 ### Log Analysis Commands
@@ -337,9 +345,9 @@ kubectl logs -n kubernaut deployment/data-storage-service | \
 kubectl logs -n kubernaut deployment/data-storage-service --since=5m | \
   jq 'select(.level == "error")' | wc -l
 
-# Top error messages
+# Top error messages (new records use message, older records use msg)
 kubectl logs -n kubernaut deployment/data-storage-service --since=1h | \
-  jq 'select(.level == "error") | .msg' | sort | uniq -c | sort -rn | head -10
+  jq 'select(.level == "error") | (.message // .msg)' | sort | uniq -c | sort -rn | head -10
 
 # Write operations by table
 kubectl logs -n kubernaut deployment/data-storage-service --since=1h | \
