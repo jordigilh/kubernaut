@@ -72,9 +72,8 @@ var _ = Describe("BR-SCOPE-002/#2863: precheck marker handling in ProcessSignal"
 	})
 
 	// Test IDs UT-SC-2863-001..008 live in the adapters package
-	// (scope_prefilter_test.go); UT-GW-2863-009 is intentionally reserved for
-	// that suite's mixed-batch Parse spec and not used here (#2863 review
-	// pass 2).
+	// (scope_prefilter_test.go); UT-GW-2863-009 is intentionally unused
+	// (numbering gap, #2863 review pass 2).
 	It("UT-GW-2863-010 [BR-GATEWAY-004]: precheck-unmanaged signal that the full check authorizes fails closed (no RR)", func() {
 		mockScope := &mockScopeChecker{managed: true}
 		gwServer, err := newTestGatewayServer(k8sClient, metricsIns, mockScope)
