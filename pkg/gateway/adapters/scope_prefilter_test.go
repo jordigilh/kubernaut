@@ -27,8 +27,9 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/gateway/adapters"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
-	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
+	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // countingOwnerResolver wraps a fixed owner resolution result and counts how
@@ -50,6 +51,14 @@ func (s *countingOwnerResolver) ResolveTopLevelOwnerIdentity(_ context.Context, 
 }
 
 var _ types.OwnerResolver = (*countingOwnerResolver)(nil)
+
+// noReaderFactory is a fleet-mode readerFactory with no registered clusters,
+// so every ReaderFor fails closed (#2792 semantics for fleet mode).
+type noReaderFactory struct{}
+
+func (n *noReaderFactory) ReaderFor(_ context.Context, _ string) (client.Reader, error) {
+	return nil, errors.New("no reader registered")
+}
 
 // stubScopeChecker returns a fixed scope result per resource name, and counts
 // Check invocations. A MISSING key defaults to managed (fall through to owner
@@ -257,6 +266,44 @@ var _ = Describe("Scope prefilter before owner resolution (#2863, BR-SCOPE-002)"
 			Expect(resolver.calls).To(Equal(1),
 				"without a registry the prefilter cannot build an identity; owner resolution must run (fail closed)")
 			Expect(signals[0].ScopePrecheckUnmanaged).To(BeFalse())
+		})
+	})
+
+	Context("Cluster-attribution admissibility (CodeRabbit F1, #2792)", func() {
+		It("UT-SC-2863-009: local mode with a fleet-attributed alert never produces a precheck verdict — it fails closed at resolver selection", func() {
+			checker := &stubScopeChecker{states: map[string]scope.ScopeState{
+				// The hub target WOULD be verified unmanaged; the precheck
+				// must never reach that verdict for an inadmissible
+				// attribution.
+				"kubernaut-agent-abc": scope.ScopeVerifiedUnmanaged,
+			}}
+			adapter := adapters.NewPrometheusAdapter(resolver, registry)
+			adapter.SetScopePrefilter(checker)
+
+			alert := buildAlert("KubePodCrashLooping", "kubernaut-agent-abc", "kubernaut-system")
+			alert["labels"].(map[string]any)["cluster"] = "fleet-cluster-1"
+			payload := buildBatchPayload(alert)
+
+			_, err := adapter.ParseBatch(ctx, payload)
+			Expect(err).To(HaveOccurred(),
+				"local mode refuses hub owner resolution for a fleet-attributed alert (#2792); the precheck must not soften that into a hub-derived rejection")
+			Expect(err.Error()).To(ContainSubstring("fleet-cluster-1"))
+			Expect(checker.checks).To(Equal(0),
+				"the prefilter must not evaluate a hub identity for an inadmissible attribution")
+		})
+
+		It("UT-SC-2863-010: fleet mode with an unattributed alert also skips the precheck and fails closed", func() {
+			checker := &stubScopeChecker{states: map[string]scope.ScopeState{
+				"kubernaut-agent-abc": scope.ScopeVerifiedUnmanaged,
+			}}
+			adapter := adapters.NewPrometheusAdapter(resolver, registry)
+			adapter.SetScopePrefilter(checker)
+			adapter.SetReaderFactory(&noReaderFactory{})
+
+			_, err := adapter.ParseBatch(ctx, buildBatchPayload(unmanagedPlatformAlert()))
+			Expect(err).To(HaveOccurred(),
+				"fleet mode requires an explicit cluster ID; an unattributed alert must fail closed without a precheck verdict")
+			Expect(checker.checks).To(Equal(0))
 		})
 	})
 

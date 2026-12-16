@@ -79,10 +79,15 @@ type BatchProcessingResponse struct {
 
 // ProcessingResult represents the outcome of processing a single signal within a batch.
 type ProcessingResult struct {
-	Status      string `json:"status"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	Message     string `json:"message,omitempty"`
-	Error       string `json:"error,omitempty"`
+	Status      string            `json:"status"`
+	Fingerprint string            `json:"fingerprint,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	Error       string            `json:"error,omitempty"`
+	// Rejection carries the actionable BR-SCOPE-002/AC-4 rejection details
+	// (reason + kubectl label instructions) for rejected per-alert results,
+	// so a caller reading a multi-signal 207 response can act on them
+	// (#2863, CodeRabbit F5).
+	Rejection *RejectionResponse `json:"rejection,omitempty"`
 }
 
 // BatchSummary provides aggregate counts for a batch processing response.

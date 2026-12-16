@@ -153,6 +153,14 @@ func (a *PrometheusAdapter) SetScopePrefilter(checker scope.ScopeChecker) {
 // identity it cannot build (missing apiVersion the registry cannot
 // determine) — so the caller falls through to fail-closed owner resolution.
 //
+// Cluster-attribution admissibility (#2792, DD-AF-022 v2, CodeRabbit F1):
+// the precheck must never make a scope decision for an alert whose cluster
+// attribution resolverForCluster would refuse. In local mode only the empty
+// hub identity is admissible; in Fleet mode an explicit non-empty cluster ID
+// is required. An inadmissible attribution falls through to owner
+// resolution, which fails closed exactly as before #2863 — the precheck
+// must not turn that refusal into a hub-derived scope verdict.
+//
 // Semantics note (#2863 review finding 1): the precheck evaluates the
 // alert's TARGET (pre-resolution) plus its namespace — the BR-SCOPE-001
 // 2-level hierarchy — because evaluating the resolved owner would require
@@ -163,8 +171,15 @@ func (a *PrometheusAdapter) SetScopePrefilter(checker scope.ScopeChecker) {
 // check" contract. A labeled owner no longer rescues an unlabeled target in
 // an unlabeled namespace: the signal is rejected with instructions to label
 // the target or its namespace.
-func (a *PrometheusAdapter) prefilterUnmanaged(ctx context.Context, resource types.ResourceIdentifier, clusterID string) bool {
+func (a *PrometheusAdapter) prefilterUnmanaged(ctx context.Context, resource types.ResourceIdentifier, alertClusterID, clusterID string) bool {
 	if a.scopePrefilter == nil {
+		return false
+	}
+
+	// Admissibility mirrors resolverForCluster's accept set: local mode
+	// accepts only the empty hub identity, Fleet mode requires a non-empty
+	// registered cluster ID. Everything else fails closed downstream.
+	if (a.readerFactory == nil) != (alertClusterID == "") {
 		return false
 	}
 
@@ -352,7 +367,7 @@ func (a *PrometheusAdapter) Parse(ctx context.Context, rawData []byte) (*types.N
 
 		// #2863 (BR-SCOPE-002): reject prefilter-verified unmanaged targets
 		// before the owner-chain traversal (see parseOneAlertInBatch).
-		if a.prefilterUnmanaged(ctx, resource, clusterID) {
+		if a.prefilterUnmanaged(ctx, resource, alertClusterID, clusterID) {
 			return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), nil
 		}
 
@@ -598,7 +613,7 @@ func (a *PrometheusAdapter) parseOneAlertInBatch(
 	// alerts sharing this webhook. The server's validateScope re-checks and
 	// emits the actionable rejection; ScopePrecheckUnmanaged makes any
 	// precheck/full-check disagreement fail closed (BR-GATEWAY-004).
-	if a.prefilterUnmanaged(ctx, resource, clusterID) {
+	if a.prefilterUnmanaged(ctx, resource, alertClusterID, clusterID) {
 		return a.unmanagedPrecheckSignal(alert, webhook, resource, clusterID, rawData), true, nil
 	}
 

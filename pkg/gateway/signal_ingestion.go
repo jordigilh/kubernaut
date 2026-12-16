@@ -199,8 +199,27 @@ func (s *Server) handleBatchRequest(
 		return
 	}
 
+	// BR-GATEWAY-102 + #2863 (CodeRabbit F4): enforce the per-handler K8s
+	// timeout across the WHOLE batch delivery — parse-time work (the scope
+	// prefilter's Check and owner resolution) shares one budget with
+	// processing, so a slow remote lookup cannot silently consume
+	// AlertManager's notify deadline. Deadline expiry during parsing is a
+	// 504, not a 400 parse error.
+	k8sTimeout := s.config.Server.K8sRequestTimeout
+	if k8sTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
+		defer cancel()
+	}
+
 	signals, err := batchAdapter.ParseBatch(ctx, body)
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			logger.Error(err, "K8s request timeout exceeded during batch parse",
+				"adapter", adapter.Name(), "timeout", k8sTimeout)
+			s.writeJSONError(w, r, "Request processing timed out", http.StatusGatewayTimeout)
+			return
+		}
 		logger.Info("Batch parse failed", "adapter", adapter.Name(), "error", err)
 		s.writeJSONError(w, r, "Failed to parse batch payload", http.StatusBadRequest)
 		return
@@ -246,12 +265,10 @@ func (s *Server) processSingleSignal(
 		return
 	}
 
+	// NOTE (#2863): the K8s timeout is applied once by handleBatchRequest so
+	// parse-time work (prefilter Check, owner resolution) and processing
+	// share a single budget; do not reset it here.
 	k8sTimeout := s.config.Server.K8sRequestTimeout
-	if k8sTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
-		defer cancel()
-	}
 
 	response, procErr := s.ProcessSignal(ctx, signal)
 	if procErr != nil {
@@ -280,13 +297,9 @@ func (s *Server) processMultiSignalBatch(
 	signals []*types.NormalizedSignal,
 	logger logr.Logger,
 ) {
-	k8sTimeout := s.config.Server.K8sRequestTimeout
-	if k8sTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, k8sTimeout)
-		defer cancel()
-	}
-
+	// NOTE (#2863): the K8s timeout is applied once by handleBatchRequest so
+	// parse-time work (prefilter Check, owner resolution) and processing
+	// share a single budget; do not reset it here.
 	results := make([]ProcessingResult, 0, len(signals))
 	var summary BatchSummary
 	summary.Total = len(signals)
@@ -352,6 +365,7 @@ func (s *Server) processOneSignalInBatch(
 		Status:      response.Status,
 		Fingerprint: response.Fingerprint,
 		Message:     response.Message,
+		Rejection:   response.Rejection,
 	}
 
 	switch response.Status {

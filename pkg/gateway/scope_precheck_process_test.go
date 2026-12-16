@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,11 +33,13 @@ import (
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	gatewaypkg "github.com/jordigilh/kubernaut/pkg/gateway"
 	"github.com/jordigilh/kubernaut/pkg/gateway/adapters"
+	"github.com/jordigilh/kubernaut/pkg/gateway/config"
 	"github.com/jordigilh/kubernaut/pkg/gateway/metrics"
 	"github.com/jordigilh/kubernaut/pkg/gateway/types"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 	"github.com/prometheus/client_golang/prometheus"
+	"os"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -163,8 +166,7 @@ func (s *laneFailingOwnerResolver) ResolveTopLevelOwnerIdentity(_ context.Contex
 var _ types.OwnerResolver = (*laneFailingOwnerResolver)(nil)
 
 var _ = Describe("IT-GW-2863-002 [#1036/#2863]: mixed AlertManager batch through the HTTP handler", func() {
-	It("rejects the unmanaged platform alert cheaply and still creates the RR for the managed fixture alert", func() {
-		ctx := context.Background()
+	It("rejects the unmanaged platform alert cheaply and still creates the RR for the managed fixture alert", func() {		ctx := context.Background()
 		k8sClient := newTestK8sClient("test-scope-precheck-http")
 		metricsInstance := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
 
@@ -230,10 +232,16 @@ var _ = Describe("IT-GW-2863-002 [#1036/#2863]: mixed AlertManager batch through
 			"the unmanaged platform alert must surface as a rejection, not vanish")
 
 		statuses := map[string]int{}
+		var rejectionAction string
 		for _, r := range batchResp.Results {
 			statuses[r.Status]++
+			if r.Rejection != nil {
+				rejectionAction = r.Rejection.Action
+			}
 		}
 		Expect(statuses).To(Equal(map[string]int{"rejected": 1, "created": 1}))
+		Expect(rejectionAction).To(ContainSubstring("kubectl label"),
+			"BR-SCOPE-002/AC-4: the 207 per-alert result must carry the actionable opt-in instructions (CodeRabbit F5)")
 
 		var rrList remediationv1alpha1.RemediationRequestList
 		Expect(k8sClient.List(ctx, &rrList)).To(Succeed())
@@ -242,5 +250,94 @@ var _ = Describe("IT-GW-2863-002 [#1036/#2863]: mixed AlertManager batch through
 
 		Expect(resolver.calls).To(Equal(1),
 			"only the managed alert traversed the owner chain; the unmanaged alert never paid for it")
+	})
+})
+
+// newTestGatewayServerWithK8sTimeout mirrors newTestGatewayServer but sets
+// the per-handler K8s request timeout, so the #2863 budget-sharing contract
+// (CodeRabbit F4) can be exercised through the HTTP handler.
+func newTestGatewayServerWithK8sTimeout(k8sClient client.Client, metricsInstance *metrics.Metrics, scopeChecker scope.ScopeChecker, timeout time.Duration) (*gatewaypkg.Server, error) {
+	Expect(os.Setenv("KUBERNAUT_CONTROLLER_NAMESPACE", "kubernaut-system")).To(Succeed())
+	cfg := &config.ServerConfig{
+		Server: config.ServerSettings{
+			ListenAddr:   "127.0.0.1:0",
+			ReadTimeout:  30 * time.Second,
+			WriteTimeout: 30 * time.Second,
+			IdleTimeout:  120 * time.Second,
+		},
+		Processing: config.ProcessingSettings{
+			Deduplication: config.DeduplicationSettings{CooldownPeriod: 300 * time.Second},
+			CRD:           config.CRDSettings{},
+			Retry:         config.RetrySettings{MaxAttempts: 3, InitialBackoff: 100 * time.Millisecond, MaxBackoff: 1 * time.Second},
+		},
+	}
+	cfg.Server.K8sRequestTimeout = timeout
+	cfg.Server.TLS.CertDir = gatewayTestCertDir()
+	return gatewaypkg.NewServerForTesting(gatewaypkg.ServerTestDeps{
+		Config: cfg, Logger: logr.Discard(), MetricsInstance: metricsInstance,
+		CtrlClient: k8sClient, ScopeChecker: scopeChecker,
+	})
+}
+
+// slowScopeChecker stalls every Check past the K8sRequestTimeout budget.
+type slowScopeChecker struct{}
+
+func (s *slowScopeChecker) Check(ctx context.Context, _ scope.ResourceIdentity) (scope.ScopeResult, error) {
+	select {
+	case <-time.After(5 * time.Second):
+		return scope.ScopeResult{State: scope.ScopeVerifiedManaged, Provenance: scope.ScopeSourceResourceLabel}, nil
+	case <-ctx.Done():
+		return scope.ScopeResult{}, ctx.Err()
+	}
+}
+
+var _ = Describe("IT-GW-2863-003 [#2863/CodeRabbit F4]: the scope prefilter shares the K8sRequestTimeout budget", func() {
+	It("returns 504, not 400, when the precheck exceeds the per-handler timeout during batch parse", func() {
+		k8sClient := newTestK8sClient("test-scope-precheck-timeout")
+		metricsInstance := metrics.NewMetricsWithRegistry(prometheus.NewRegistry())
+
+		gwServer, err := newTestGatewayServerWithK8sTimeout(k8sClient, metricsInstance, &slowScopeChecker{}, 100*time.Millisecond)
+		Expect(err).ToNot(HaveOccurred())
+
+		resolver := &laneFailingOwnerResolver{}
+		adapter := adapters.NewPrometheusAdapter(resolver, adapters.NewTestAPIResourceRegistry(), logr.Discard())
+		adapter.SetScopePrefilter(&slowScopeChecker{})
+		Expect(gwServer.RegisterAdapter(adapter)).To(Succeed())
+
+		now := time.Now().UTC().Format(time.RFC3339)
+		payload := fmt.Sprintf(`{
+			"status": "firing",
+			"commonLabels": {},
+			"alerts": [
+				{
+					"status": "firing",
+					"labels": {
+						"alertname": "KubePodCrashLooping",
+						"severity": "critical",
+						"namespace": "kubernaut-system",
+						"pod": "kubernaut-agent-abc"
+					},
+					"startsAt": "%s"
+				},
+				{
+					"status": "firing",
+					"labels": {
+						"alertname": "HighMemoryUsage",
+						"severity": "warning",
+						"namespace": "console-e2e-ns",
+						"pod": "console-e2e-worker"
+					},
+					"startsAt": "%s"
+				}
+			]
+		}`, now, now)
+
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/signals/prometheus", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gwServer.Handler().ServeHTTP(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusGatewayTimeout),
+			"a precheck that exceeds the K8sRequestTimeout during batch parse must surface as 504, not a 400 parse error")
 	})
 })
