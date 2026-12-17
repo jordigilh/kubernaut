@@ -35,16 +35,17 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
+	"io"
+
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 
 	// Standard Kubernetes imports
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/dynamic"
@@ -53,7 +54,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
@@ -556,7 +556,7 @@ func setupSignalProcessingReconciler(
 // fails to start, matching main()'s original fail-fast behavior. Returns a
 // cleanup function that stops any watchers that were successfully started;
 // callers should defer the returned function.
-func configureSignalProcessingTLSAndHotReload(ctx context.Context, cfg *config.Config, configFile string, atomicLevel zaplog.AtomicLevel, auditClient *spaudit.AuditClient) func() {
+func configureSignalProcessingTLSAndHotReload(ctx context.Context, cfg *config.Config, configFile string, reloadLevel func(string) error, auditClient *spaudit.AuditClient) func() {
 	if err := sharedtls.SetDefaultSecurityProfileFromConfig(cfg.TLSProfile); err != nil {
 		setupLog.Error(err, "Invalid TLS security profile in config, using default TLS 1.2")
 	} else if cfg.TLSProfile != "" {
@@ -579,15 +579,7 @@ func configureSignalProcessingTLSAndHotReload(ctx context.Context, cfg *config.C
 
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configFile,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		setupLog.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -626,7 +618,7 @@ func run() int {
 
 	// Issue #875: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
 	cfg, controllerNS := loadSignalProcessingConfig(configFile, atomicLevel)
 
@@ -666,7 +658,7 @@ func run() int {
 
 	setupSignalProcessingReconciler(mgr, auditClient, policyEvaluator, signalModeClassifier, enrichment, fleetGate, dsGate)
 
-	cleanupHotReload := configureSignalProcessingTLSAndHotReload(ctx, cfg, configFile, atomicLevel, auditClient)
+	cleanupHotReload := configureSignalProcessingTLSAndHotReload(ctx, cfg, configFile, reloadLevel, auditClient)
 	defer cleanupHotReload()
 
 	// BR-INTEGRATION-054: Graceful shutdown for fleet MCP client
@@ -703,4 +695,10 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceSignalProcessing, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
+	"io"
+
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
 	zap2 "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 
 	actiontypev1 "github.com/jordigilh/kubernaut/api/actiontype/v1alpha1"
 	agentsessionv1alpha1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
@@ -28,12 +28,12 @@ import (
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 	"github.com/jordigilh/kubernaut/pkg/shared/workflowidentity"
 
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -427,7 +427,7 @@ func registerAuthWebhookWorkflowHandlers(mgr ctrl.Manager, cfg *awconfig.Config,
 // matching main()'s original fail-fast behavior. Returns a cleanup function
 // that stops any watchers that were successfully started; callers should
 // defer the returned function.
-func configureAuthWebhookTLSAndHotReload(ctx context.Context, cfg *awconfig.Config, configPath string, atomicLevel zap2.AtomicLevel, auditStore audit.AuditStore) func() {
+func configureAuthWebhookTLSAndHotReload(ctx context.Context, cfg *awconfig.Config, configPath string, reloadLevel func(string) error, auditStore audit.AuditStore) func() {
 	if err := sharedtls.SetDefaultSecurityProfileFromConfig(cfg.TLSProfile); err != nil {
 		setupLog.Error(err, "Invalid TLS security profile in config, using default TLS 1.2")
 	} else if cfg.TLSProfile != "" {
@@ -450,15 +450,7 @@ func configureAuthWebhookTLSAndHotReload(ctx context.Context, cfg *awconfig.Conf
 
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		setupLog.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -491,7 +483,7 @@ func run() int {
 
 	// Issue #876: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
 	cfg := loadAuthWebhookConfig(configPath, atomicLevel)
 
@@ -516,7 +508,7 @@ func run() int {
 
 	registerAuthWebhookHandlers(mgr, cfg, auditStore, dsGate)
 
-	cleanupHotReload := configureAuthWebhookTLSAndHotReload(ctx, cfg, configPath, atomicLevel, auditStore)
+	cleanupHotReload := configureAuthWebhookTLSAndHotReload(ctx, cfg, configPath, reloadLevel, auditStore)
 	defer cleanupHotReload()
 
 	setupLog.Info("Starting webhook server", "port", cfg.Webhook.Port)
@@ -525,4 +517,10 @@ func run() int {
 		return 1
 	}
 	return 0
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zap2.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceAuthWebhook, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

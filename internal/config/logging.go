@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"gopkg.in/yaml.v3"
 	"strings"
 
 	"go.uber.org/zap"
@@ -92,4 +93,17 @@ func ParseAndSetLevel(atomicLvl zap.AtomicLevel, level string) error {
 	cfg := LoggingConfig{Level: normalized}
 	atomicLvl.SetLevel(cfg.ZapLevel())
 	return nil
+}
+
+// LogLevelReload updates the same level used by the running controller.
+func LogLevelReload(level zap.AtomicLevel) func(string) error {
+	return func(content string) error {
+		var partial struct {
+			Logging LoggingConfig `yaml:"logging"`
+		}
+		if err := yaml.Unmarshal([]byte(content), &partial); err != nil {
+			return fmt.Errorf("failed to parse config for log level reload: %w", err)
+		}
+		return ParseAndSetLevel(level, partial.Logging.Level)
+	}
 }

@@ -20,14 +20,15 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	tektonv1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -40,7 +41,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
@@ -97,9 +97,9 @@ func tektonCRDsAvailable(mapper meta.RESTMapper) bool {
 // config (ADR-030), applies the config-driven log level (Issue #875),
 // discovers the controller namespace for CRD watch restriction (ADR-057;
 // PipelineRun and Job are watched in kubernaut-workflows and are not
-// restricted), and builds the controller manager. Exits the process on any
+// restricted). Exits the process on any
 // failure, matching main()'s original fail-fast behavior.
-func setupWorkflowExecutionConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*weconfig.Config, ctrl.Manager, string) {
+func setupWorkflowExecutionConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*weconfig.Config, string) {
 	setupLog.Info("Starting WorkflowExecution Controller",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
@@ -131,12 +131,6 @@ func setupWorkflowExecutionConfig(configPath string, atomicLevel zaplog.AtomicLe
 		os.Exit(1)
 	}
 
-	mgr, err := buildManager(cfg, controllerNS)
-	if err != nil {
-		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
-	}
-
 	// Log configuration
 	setupLog.Info("WorkflowExecution controller configuration",
 		"executionNamespace", cfg.Execution.Namespace,
@@ -148,7 +142,7 @@ func setupWorkflowExecutionConfig(configPath string, atomicLevel zaplog.AtomicLe
 		"dataStorageURL", cfg.DataStorage.URL,
 	)
 
-	return cfg, mgr, controllerNS
+	return cfg, controllerNS
 }
 
 // bootstrapAmbientCATrust injects the ambient CA trust bundle (Issue #2276)
@@ -228,9 +222,14 @@ func run() int {
 
 	// Issue #875: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
-	cfg, mgr, controllerNS := setupWorkflowExecutionConfig(configPath, atomicLevel)
+	cfg, controllerNS := setupWorkflowExecutionConfig(configPath, atomicLevel)
+	mgr, err := buildManager(cfg, controllerNS)
+	if err != nil {
+		setupLog.Error(err, "unable to start manager")
+		os.Exit(1)
+	}
 
 	// Issue #2276: inject ambient CA trust before
 	// initWorkflowExecutionServices' DataStorage-backed audit store client
@@ -324,7 +323,7 @@ func run() int {
 	}
 
 	// Issue #875: Log level hot-reload via FileWatcher
-	stopLogLevelWatcher := wireLogLevelHotReload(ctx, configPath, atomicLevel, setupLog)
+	stopLogLevelWatcher := wireLogLevelHotReload(ctx, configPath, reloadLevel, setupLog)
 	defer stopLogLevelWatcher()
 
 	setupLog.Info("starting manager")
@@ -701,18 +700,10 @@ func wireShutdownHooks(auditStore audit.AuditStore, fleetResilientClient *fleetc
 // config-driven log level changes to atomicLevel without a restart. The
 // returned stop function is safe to call even if the watcher failed to
 // start.
-func wireLogLevelHotReload(ctx context.Context, configPath string, atomicLevel zaplog.AtomicLevel, logger logr.Logger) func() {
+func wireLogLevelHotReload(ctx context.Context, configPath string, reloadLevel func(string) error, logger logr.Logger) func() {
 	logLevelWatcher, err := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		logger.WithName("log-level-watcher"),
 	)
 	if err != nil {
@@ -725,4 +716,10 @@ func wireLogLevelHotReload(ctx context.Context, configPath string, atomicLevel z
 	}
 	logger.Info("Log level hot-reload watcher started", "path", configPath)
 	return logLevelWatcher.Stop
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceWorkflowExecution, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }
