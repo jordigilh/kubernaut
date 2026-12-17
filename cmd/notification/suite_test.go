@@ -39,6 +39,7 @@ var (
 	notificationLogs = &notificationLogBuffer{}
 	// notificationStartupOutput is what loadNotificationConfig itself wrote.
 	notificationStartupOutput string
+	notificationReload        func(string) error
 )
 
 type notificationLogBuffer struct {
@@ -91,7 +92,7 @@ logging:
 	// The bootstrap logger writes to stderr (as in production) so a loader
 	// exit shows its reason; only the configured logger's lines are asserted.
 	bootstrap := kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceNotification})
-	_, _, _, _ = loadNotificationConfig(configPath, bootstrap, notificationLogs)
+	_, _, _, notificationReload = loadNotificationConfig(configPath, bootstrap, notificationLogs)
 	notificationStartupOutput = notificationLogs.String()
 
 	code := m.Run()

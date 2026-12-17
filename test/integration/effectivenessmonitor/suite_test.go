@@ -54,9 +54,11 @@ import (
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	// Import CRD types that EM interacts with
@@ -130,7 +132,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// Does NOT start controllers (moved to Phase 2 for per-process isolation)
 	// ======================================================================
 
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceEffectivenessMonitor)
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	GinkgoWriter.Println("PHASE 1: Infrastructure Setup (DD-TEST-010 + DD-AUTH-014)")
@@ -216,7 +218,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// - Controller reconciler (isolated event handlers)
 	// ======================================================================
 
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceEffectivenessMonitor)
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	GinkgoWriter.Println("PHASE 2: Per-Process Controller Setup (DD-TEST-010)")
@@ -312,6 +314,13 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 
 	By("Setting up the controller manager")
 	k8sManager, err = ctrl.NewManager(cfg, ctrl.Options{
+		NewClient: func(config *rest.Config, options client.Options) (client.Client, error) {
+			base, clientErr := client.NewWithWatch(config, options)
+			if clientErr != nil {
+				return nil, clientErr
+			}
+			return interceptor.NewClient(base, cancellationFault), nil
+		},
 		Scheme: scheme.Scheme,
 		Metrics: metricsserver.Options{
 			BindAddress: ":0", // Dynamic port allocation
@@ -575,3 +584,5 @@ func createExpiredEffectivenessAssessment(namespace, name, correlationID string)
 	}, 30*time.Second, 250*time.Millisecond).Should(Succeed())
 	GinkgoWriter.Printf("✅ Created expired EffectivenessAssessment: %s/%s\n", namespace, name)
 }
+
+var controllerOutput controllerlogs.ControllerOutput
