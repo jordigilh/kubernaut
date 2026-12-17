@@ -48,6 +48,17 @@ const DefaultAuditWriteBound = 5 * time.Second
 // AU-9), including for KA request goroutines that hold the per-RR
 // interactive session mutex. The caller's own context cancellation is
 // honored first.
+//
+// VERIFICATION WARNING (issue #2861): this wrapper CANNOT be passed to
+// pkg/audit.StoreAuditVerified — it satisfies the KA-side AuditStore
+// (*AuditEvent), not pkg/audit.AuditStore
+// (*ogenclient.AuditEventRequest) — so verified writes cannot silently
+// degrade through it today. If KA ever adopts the wire-type store
+// interface, any wrapper around pkg/audit.BufferedAuditStore passed to
+// StoreAuditVerified MUST implement pkg/audit.VerificationStoreResolver
+// (forwarding the event pointer unchanged); otherwise verification
+// degrades to the raw Store+Flush sequence — the false-nil hole
+// StoreAuditVerified exists to close.
 type BoundedDSAuditStore struct {
 	inner AuditStore
 	bound time.Duration
