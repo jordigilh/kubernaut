@@ -196,25 +196,7 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 // writes it to the client. It returns false when the connection must be
 // closed (armed drop, context done, closed proxy, or write failure).
 func (p *Proxy) deliver(ctx context.Context, client net.Conn, verb, reply string) bool {
-	p.mu.Lock()
-	drop := verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-")
-	if drop {
-		p.armed = ""
-	}
-	var holdRelease chan struct{}
-	if !drop && verb != "" && p.holdVerb == verb && !strings.HasPrefix(reply, "-") {
-		p.holdSeen++
-		if p.holdSeen == p.holdNth {
-			holdRelease = make(chan struct{})
-			p.holdRel = holdRelease
-			p.holdVerb = ""
-			if p.holdCap != nil {
-				close(p.holdCap)
-				p.holdCap = nil
-			}
-		}
-	}
-	p.mu.Unlock()
+	drop, holdRelease := p.applyPolicies(verb, reply)
 	if drop {
 		return false
 	}
@@ -231,6 +213,33 @@ func (p *Proxy) deliver(ctx context.Context, client net.Conn, verb, reply string
 		return false
 	}
 	return true
+}
+
+// applyPolicies consumes the armed drop and hold policies for a received
+// reply: drop reports an armed one-shot drop, and holdRelease is non-nil when
+// this reply's delivery must pause until released.
+func (p *Proxy) applyPolicies(verb, reply string) (drop bool, holdRelease chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-") {
+		p.armed = ""
+		return true, nil
+	}
+	if verb == "" || p.holdVerb != verb || strings.HasPrefix(reply, "-") {
+		return false, nil
+	}
+	p.holdSeen++
+	if p.holdSeen != p.holdNth {
+		return false, nil
+	}
+	holdRelease = make(chan struct{})
+	p.holdRel = holdRelease
+	p.holdVerb = ""
+	if p.holdCap != nil {
+		close(p.holdCap)
+		p.holdCap = nil
+	}
+	return false, holdRelease
 }
 
 func scriptVerb(request string) string {
