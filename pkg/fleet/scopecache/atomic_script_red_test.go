@@ -174,9 +174,13 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 
 		var holderDone chan error
 		release := func() {}
+		sacrificialErrs := make(chan error, 1)
 		guard := &rotatingRegistrationGuard{failFirst: 1}
 		info := registry.ClusterInfo{ID: "cluster-a", RegistrationUID: "registration-a", ToolPrefix: "cluster-a__"}
 		guard.snapshot = registry.RegistrationSnapshot{Info: info, Revision: 1}
+		// The hook runs INSIDE the Check goroutine (attempt 1's guard call),
+		// so it performs only plain-Go choreography and signals results over
+		// channels — no Ginkgo assertions run off the spec goroutine.
 		guard.onGuardCall = func() {
 			if guard.calls != 1 {
 				return
@@ -194,7 +198,10 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 			// reload is not constructible at this wire. The forced path
 			// shares acquireGate with the bootstrap path, whose queue
 			// admission 002a/003/IT-001 prove.
-			Expect(f.admin.ScriptFlush(setupCtx).Err()).To(Succeed())
+			if err := f.admin.ScriptFlush(setupCtx).Err(); err != nil {
+				sacrificialErrs <- err
+				return
+			}
 			// Sacrificial recovery: hold its SCRIPT LOAD reply until its own
 			// short deadline aborts the read, so loadLocked fails and resets
 			// the in-memory loaded flag (a dropped reply would be retried by
@@ -203,16 +210,29 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 			sacCtx, sacCancel := context.WithTimeout(setupCtx, 150*time.Millisecond)
 			_, sacrificialErr := f.store.ReadVerified(sacCtx, gatedProbeRequest())
 			sacCancel()
-			Expect(sacrificialErr).To(HaveOccurred(), "the sacrificial recovery must fail and reset the loaded flag")
+			sacrificialErrs <- sacrificialErr
 			sacRelease()
 			// First holder: a bootstrap load stalled on the held reply.
 			var captured <-chan struct{}
 			release, captured = f.proxy.HoldReply("script:load")
 			holderDone = make(chan error, 1)
 			go func() { holderDone <- f.store.LoadScript(context.Background()) }()
-			Eventually(captured, 5*time.Second).Should(BeClosed(), "the holder must stall on the held bootstrap load")
+			select {
+			case <-captured:
+			case <-time.After(5 * time.Second):
+			}
 		}
-		DeferCleanup(func() { release() })
+		// The closure reads `release` at cleanup time, so the holder's hold
+		// is released even though the hook reassigns it later (TP-2870 R5).
+		DeferCleanup(func() {
+			release()
+			if holderDone != nil {
+				select {
+				case <-holderDone:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		})
 
 		partition := scopecache.PartitionStateKey{ClusterID: info.ID, RegistrationUID: info.RegistrationUID}
 		fence := scopecache.WriterFence{HolderPodUID: "pod-a", HolderSessionUID: "session-a", LeaseEpoch: 1, Fence: 1}
@@ -229,6 +249,7 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 		}
 		done := make(chan checkOutcome, 1)
 		go func() {
+			defer GinkgoRecover()
 			result, err := client.Check(context.Background(), scope.ResourceIdentity{
 				ClusterID: info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
 			})
@@ -238,6 +259,7 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 		var outcome checkOutcome
 		Eventually(done, 4*time.Second).Should(Receive(&outcome),
 			"the budget expiry must consume the queued admission rejection within the bounded re-read window")
+		Expect(<-sacrificialErrs).To(HaveOccurred(), "the sacrificial recovery must fail and reset the loaded flag")
 		Expect(errors.Is(outcome.err, registry.ErrRegistrationChanged)).To(BeTrue(),
 			"the budget expiry consumes the admission rejection; attempt 1's retryable outcome stands")
 		Expect(outcome.result.State).To(Equal(scope.ScopeUnavailable))

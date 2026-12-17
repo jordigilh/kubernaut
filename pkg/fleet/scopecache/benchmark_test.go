@@ -340,6 +340,9 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 	case <-time.After(5 * time.Second):
 		b.Fatalf("east's namespace read never reached the wire")
 	}
+	// west's wait is measured from BEFORE its goroutine is launched, so
+	// scheduler launch lag counts toward the wait (a blocked west returns
+	// at release time or later; a non-blocking west returns in ~0.3ms).
 	westDone := make(chan struct {
 		result scope.ScopeResult
 		err    error
@@ -353,6 +356,15 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 		}{result: result, err: err}
 	}()
 	time.Sleep(hold)
+	// Contention gate: while the hold is still active, west must NOT have
+	// completed — a west that finished early never contended for the
+	// registry lock, and reporting a wait from such a run would be an
+	// artifact. This is the check that makes the measurement real.
+	select {
+	case <-westDone:
+		b.Fatalf("invalid measurement: west completed before the hold was released — no contention to measure")
+	default:
+	}
 	release()
 	westOutcome := <-westDone
 	eastOutcome := <-eastDone
@@ -381,9 +393,7 @@ func BenchmarkFencedReadRegistryLockContention(b *testing.B) {
 	b.ResetTimer()
 	totalWestWait := time.Duration(0)
 	for i := 0; i < b.N; i++ {
-		b.StopTimer()
 		westWait, eastResult, eastErr, westResult, westErr = w.runContentionCycle(b, benchHoldDuration)
-		b.StartTimer()
 		if eastErr != nil || eastResult.State != scope.ScopeVerifiedManaged {
 			b.Fatalf("iteration %d: east check failed: state=%s err=%v", i, eastResult.State, eastErr)
 		}
@@ -395,7 +405,6 @@ func BenchmarkFencedReadRegistryLockContention(b *testing.B) {
 		}
 		totalWestWait += westWait
 	}
-	b.StopTimer()
 	b.ReportMetric(float64(totalWestWait)/float64(b.N)/float64(time.Millisecond), "west-wait-ms/op")
 	b.ReportMetric(float64(benchHoldDuration)/float64(time.Millisecond), "hold-ms")
 }

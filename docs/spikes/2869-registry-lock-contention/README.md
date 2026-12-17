@@ -32,16 +32,18 @@ miniredis + the `redisfault` proxy on the real wire, a real
 resource → single-read check), and a real `scopecache.Client` wired to the
 real registry guard. Per iteration, east's namespace reply is held at the
 wire for 50 ms inside the guard; the benchmark measures west's end-to-end
-`Check` wait and hard-fails if west did not actually contend.
+`Check` wait and hard-fails on two contention gates: west must NOT have
+completed while the hold was still active (a non-contending west is caught,
+not measured), and west's wait must be ≥ hold − slack.
 
 **Results** (Apple M2 Pro, `go test -bench=BenchmarkFencedReadRegistryLock
--benchtime=100x`, 2026-12-17):
+-benchtime=100x -count=3`, 2026-12-17; stable across runs):
 
 | Metric | Value |
 |---|---|
-| West check latency, baseline (no contention) | 311,803 ns/op ≈ **0.31 ms** |
-| West check latency, east's namespace reply held 50 ms | **52.38 ms** (`west-wait-ms/op`) |
-| Blocked-assertion | passed every iteration (wait ≥ hold − 10 ms) |
+| West check latency, baseline (no contention) | 312,258 ns/op ≈ **0.31 ms** |
+| West check latency, east's namespace reply held 50 ms | **52.30–52.50 ms** (`west-wait-ms/op`) |
+| Contention gates | both passed every iteration |
 
 **Interpretation**: the contention is observable at essentially full
 strength. An unrelated cluster's scope-check waits for the *entire* duration

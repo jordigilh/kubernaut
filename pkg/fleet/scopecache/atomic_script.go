@@ -128,6 +128,11 @@ func (m *ScriptManager) acquireGate(ctx context.Context) error {
 	case m.gate <- struct{}{}:
 		return nil
 	case <-ctx.Done():
+		// The context can also expire between the entry check and this
+		// select with the gate slot free — the send branch may then win.
+		// Benign: the bootstrap path's post-acquire check catches it, the
+		// skip-if-loaded path returns honest nil, and the forced path fails
+		// fast through loadLocked. Do not add a second check here.
 		return fmt.Errorf("%w: script load admission rejected: %w", ErrScriptUnavailable, ctx.Err())
 	}
 }
@@ -162,7 +167,12 @@ func (m *ScriptManager) Load(ctx context.Context) error {
 // unconditional: after a server-side SCRIPT FLUSH the in-memory loaded flag
 // is stale-true, and only a forced reload restores the script (#2660: the
 // reload reissues because the NOSCRIPT reply was definitive, never because a
-// reply was lost).
+// reply was lost). Unlike the bootstrap path there is deliberately no
+// post-acquire context check: a caller whose deadline expires after being
+// admitted fails through loadLocked's own "script load failed" wrapping
+// (still ErrScriptUnavailable-typed, with the context cause preserved by
+// go-redis), and adding a rejection here would double-check a caller that
+// already holds the gate slot.
 func (m *ScriptManager) reload(ctx context.Context) error {
 	if err := m.acquireGate(ctx); err != nil {
 		return err
