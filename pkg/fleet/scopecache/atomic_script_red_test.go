@@ -264,7 +264,10 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 		var outcome checkOutcome
 		Eventually(done, 4*time.Second).Should(Receive(&outcome),
 			"the budget expiry must consume the queued admission rejection within the bounded re-read window")
-		Expect(<-sacrificialErrs).To(HaveOccurred(), "the sacrificial recovery must fail and reset the loaded flag")
+		var sacrificialErr error
+		Eventually(sacrificialErrs, 4*time.Second).Should(Receive(&sacrificialErr),
+			"the sacrificial recovery must fail and reset the loaded flag")
+		Expect(sacrificialErr).To(HaveOccurred())
 		Expect(errors.Is(outcome.err, registry.ErrRegistrationChanged)).To(BeTrue(),
 			"the budget expiry consumes the admission rejection; attempt 1's retryable outcome stands")
 		Expect(outcome.result.State).To(Equal(scope.ScopeUnavailable))

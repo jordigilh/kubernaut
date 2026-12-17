@@ -108,7 +108,8 @@ func (m *ScriptManager) Digest() string { return m.digest }
 // loadedState reports whether the embedded script was verified loaded. #2870
 // semantics change: this no longer blocks behind an in-flight load — the
 // pre-load value is returned immediately (a startup/recovery readiness poll
-// observes the last completed load instead of waiting on a stalled one).
+// observes the last completed load instead of waiting on a stalled one; the
+// readiness residual is receipted on ValkeyStatusStore.ScriptReady).
 func (m *ScriptManager) loadedState() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -149,7 +150,10 @@ func (m *ScriptManager) releaseGate() { <-m.gate }
 // typed admission rejection rather than a cached success (CodeRabbit review,
 // PR #2872) — fail-closed admission keeps the rejection identity uniform.
 // The store's explicit recovery entry (LoadScript) does NOT use this path;
-// it forces a reload via reload.
+// it forces a reload via reload. A successful Load on an already-loaded
+// manager proves only PRIOR verification, not current server state — a
+// direct caller must not treat repeated Load success as evidence that
+// Valkey currently has the script (CodeRabbit review, PR #2872).
 func (m *ScriptManager) Load(ctx context.Context) error {
 	if err := m.acquireGate(ctx); err != nil {
 		return err
@@ -177,7 +181,10 @@ func (m *ScriptManager) Load(ctx context.Context) error {
 // through loadLocked's own "script load failed" wrapping (still
 // ErrScriptUnavailable-typed, with the context cause preserved by
 // go-redis), and adding a rejection here would double-check a caller that
-// already holds the gate slot.
+// already holds the gate slot. Note an availability-only side effect: a
+// load that fails this way clears the in-memory loaded flag, so readiness
+// flaps false even though Valkey may still hold the script — the next eval
+// re-bootstraps and fails closed meanwhile.
 func (m *ScriptManager) reload(ctx context.Context) error {
 	if err := m.acquireGate(ctx); err != nil {
 		return err

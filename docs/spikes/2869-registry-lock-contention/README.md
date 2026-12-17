@@ -109,28 +109,19 @@ The gap is the **double-rotation window** the issue names. Under the current
 design the namespace record is read *under* the guard's revision barrier:
 the revision the record was proven against is still current at the moment
 the decision is derived, because the barrier cannot rotate while the
-callback runs. Under the alternative, the namespace record is proven against
-proof P at time t2, and validated against the *current* proof P′ at t4 —
-but P′ can itself be stale by the time the result is used, and, more
-importantly, the guard's revision check only proves that *some* consistent
-pair (P′-proven records) exists at validation time. To close this the
-implementation must add:
-
-1. revalidation of the registration AND both proofs after the read (two
-   `readMatchesProof` calls plus the readiness re-derivation inside the
-   guard — the guard is still held across the validation, so the lock
-   critical section shrinks from "one wire read" to "in-memory checks only");
-2. accounting for a further rotation between validation and use — the
-   validation result is computed under revision R, released, and used
-   afterward. Today that same window exists but contains no wire read, so
-   its length is one map lookup; the alternative stretches it by nothing
-   new either — *but* the failure mode when it hits changes character:
-   today a rotation in that window can only produce a decision computed
-   against a superseded revision *that the guard already excluded*; under
-   the alternative, both records' provenance fields must be re-checked
-   against the fresh proof, and any mismatch must be mapped to the same
-   retryable proof-change family (a new mapping surface in
-   `recheckFencedRead`).
+callback runs. Under the alternative there is an **added interval before
+guarded validation** — the unguarded namespace read may return a record
+proven against proof P at t2, while the guard re-derives the fresh proof P′
+at t4; within that added interval BOTH records' provenance must be
+validated against P′, with mismatches mapping to the *existing* retryable
+proof-change family (`recheckFencedRead` already maps the resource-record
+mismatch, and the namespace mismatch mapping already exists — so no new
+mapping surface is added, only a widened validation window). Separately,
+the interval *after* the guard releases is shared by both designs
+(`attemptFencedRead` already returns its result after `WithCurrent`
+releases the lock), so a rotation there can return a decision computed
+under a superseded revision in EITHER design — it is not a new
+alternative-specific failure mode.
 
 DD-FLEET-017's mandate — namespace inheritance evaluated under the SAME
 registration proof as the resource read — is what the guard's revision
@@ -163,8 +154,10 @@ The contention the alternative removes is real but bounded:
 **Keep the guarded design.** The measured contention is a bounded,
 deadline-capped availability cost concentrated in already-unstable rotation
 windows, while the alternative trades a structural correctness guarantee
-(DD-FLEET-017 same-proof exclusion) for a validation-based one and adds a
-double-rotation mapping surface in `recheckFencedRead`. With #2870's
+(DD-FLEET-017 same-proof exclusion) for a validation-based one — reusing the
+existing proof-change mapping (`recheckFencedRead` plus the namespace
+mismatch mapping) but over a widened validation window whose added
+pre-guard interval must be reasoned about on every future change. With #2870's
 deadline-aware script admission landed, the remaining lock wait is exactly
 the namespace read's own bounded duration. Revisit only if fleet-scale
 rotation storms (a la #2787) show cross-cluster scope-check tails exceeding

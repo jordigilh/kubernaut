@@ -250,7 +250,10 @@ func scriptVerb(request string) string {
 	// SCRIPT LOAD is a 3-element RESP array ("script", "load", body): the
 	// bulk-string body can contain anything, so match on the command words
 	// alone (#2870: holds on a SCRIPT LOAD reply prove admission
-	// deadline-awareness while a loader is stalled at the wire).
+	// deadline-awareness while a loader is stalled at the wire). Exact-shape
+	// match: a future variant (extra args, pipelining) would silently fall
+	// out of this classification — holds would stop capturing, which the
+	// UT-FMC-2870-007 fidelity spec would catch.
 	if len(args) == 3 && strings.EqualFold(args[0], "script") && strings.EqualFold(args[1], "load") {
 		return "script:load"
 	}

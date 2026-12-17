@@ -63,7 +63,18 @@ func NewValkeyStatusStoreAt(addr string, opts ...func(*redis.Options)) (*ValkeyS
 	return NewValkeyStatusStore(redis.NewClient(redisOpts))
 }
 
-// ScriptReady reports whether bootstrap has loaded the embedded script.
+// ScriptReady reports whether the embedded script was verified loaded.
+//
+// #2870 semantics change (receipted, CodeRabbit review PR #2872): the
+// snapshot is non-blocking — it returns the last COMPLETED load's value
+// immediately and does not wait out an in-flight reload. Readiness may
+// therefore briefly report a stale-true value while a reload is in flight
+// (a Valkey PING does not establish script presence). Backstops: a fenced
+// operation that hits the missing script gets a definitive NOSCRIPT and
+// fails closed through the forced reload (typed unavailable, never an
+// unverified decision), a failed load clears the flag for subsequent
+// polls, and #2870's deadline-aware admission bounds the reload wait. See
+// loadedState for the underlying flag semantics.
 func (s *ValkeyStatusStore) ScriptReady() bool {
 	if s == nil || s.scripts == nil {
 		return false

@@ -180,4 +180,4 @@ target 100%. Two regression families protect the preserved semantics.
 
 | Component | Production Entry Point | Wiring Code Location | IT Test ID |
 |-----------|----------------------|---------------------|-----------|
-| `ScriptManager` load gate (via `Load`/`eval`) | `ValkeyStatusStore.LoadScript` / all store ops via `evalMutation` | `cmd/fleetmetadatacache/main.go:277-278`; `pkg/fleet/scopecache/status_store.go:502-506` | IT-FMC-2870-001 |
+| `ScriptManager` load gate (via `Load`/`reload`/`eval`) | `ValkeyStatusStore.LoadScript` (forced recovery) / all store ops via `evalMutation` | `cmd/fleetmetadatacache/main.go` (startup `LoadScript` call); `pkg/fleet/scopecache/status_store.go` (`LoadScript`, `evalMutation`) | IT-FMC-2870-001 |
