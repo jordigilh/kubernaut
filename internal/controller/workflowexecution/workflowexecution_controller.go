@@ -296,8 +296,8 @@ func (r *WorkflowExecutionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	}
 
 	logger.Info("Reconciling WorkflowExecution",
-		"workflow_name", wfe.Name,
-		"workflow_namespace", wfe.Namespace,
+		"workflow_execution_name", wfe.Name,
+		"workflow_execution_namespace", wfe.Namespace,
 		"phase", wfe.Status.Phase,
 	)
 

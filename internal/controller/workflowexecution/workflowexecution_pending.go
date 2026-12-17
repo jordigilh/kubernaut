@@ -318,8 +318,8 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 		resolvedName, resolveErr := weexecutor.ResolveJobExecutionResourceName(wfe)
 		if resolveErr != nil {
 			logger.Error(resolveErr, "Failed to resolve Job execution identity",
-				"workflow_name", wfe.Name,
-				"workflow_namespace", wfe.Namespace,
+				"workflow_execution_name", wfe.Name,
+				"workflow_execution_namespace", wfe.Namespace,
 			)
 			return resourceName, ctrl.Result{}, fmt.Errorf("resolve Job execution identity: %w", resolveErr), true
 		}

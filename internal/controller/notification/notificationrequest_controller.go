@@ -200,7 +200,7 @@ func (r *NotificationRequestReconciler) fetchAndCheckDuplicateReconcile(ctx cont
 	if err := r.Get(ctx, req.NamespacedName, notification); err != nil {
 		if errors.IsNotFound(err) {
 			// Category A: NotificationRequest Not Found (normal cleanup)
-			result, notFoundErr := r.handleNotFound(ctx, req.String())
+			result, notFoundErr := r.handleNotFound(ctx, req)
 			return nil, result, true, notFoundErr
 		}
 		log.Error(err, "Failed to fetch NotificationRequest")
@@ -433,13 +433,13 @@ func (r *NotificationRequestReconciler) refreshAndGuardBeforeDelivery(ctx contex
 // Recovery: Normal (no action needed)
 //
 //nolint:unparam // ctrl.Result is always the zero value here; signature matches Reconcile's (ctrl.Result, error) return contract for its sole call site (Issue #1546 Tier 4)
-func (r *NotificationRequestReconciler) handleNotFound(ctx context.Context, name string) (ctrl.Result, error) {
+func (r *NotificationRequestReconciler) handleNotFound(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
-	log.Info("NotificationRequest not found, likely deleted", "notification_name", name)
+	log.Info("NotificationRequest not found, likely deleted", "notification_name", req.Name)
 
 	// NT-BUG-001 Fix: Cleanup audit event tracking to prevent memory leaks
-	r.cleanupAuditEventTracking(name)
-	log.V(1).Info("Cleaned up audit event tracking for deleted notification", "notification_name", name)
+	r.cleanupAuditEventTracking(req.String())
+	log.V(1).Info("Cleaned up audit event tracking for deleted notification", "notification_name", req.Name)
 
 	// Remove from retry queue if applicable (controller-runtime handles this automatically)
 	return ctrl.Result{}, nil
