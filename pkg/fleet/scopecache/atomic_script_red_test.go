@@ -219,7 +219,12 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 			go func() { holderDone <- f.store.LoadScript(context.Background()) }()
 			select {
 			case <-captured:
-			case <-time.After(5 * time.Second):
+			case <-time.After(2 * time.Second):
+				// Deliberately below the spec's 4s Eventually window: if
+				// the holder never stalls, the Check goroutine exits the
+				// hook and fails the spec through its outcome assertions
+				// before cleanup reads this hook's writes (no unsynchronized
+				// failure-path race).
 			}
 		}
 		// The closure reads `release` at cleanup time, so the holder's hold

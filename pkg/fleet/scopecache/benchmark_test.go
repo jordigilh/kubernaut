@@ -343,6 +343,11 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 	// west's wait is measured from BEFORE its goroutine is launched, so
 	// scheduler launch lag counts toward the wait (a blocked west returns
 	// at release time or later; a non-blocking west returns in ~0.3ms).
+	// The gates therefore assume launch lag stays far below the hold —
+	// a west launched more than hold-slack late could clear both gates
+	// without contending; that requires >150x the measured baseline
+	// scheduler delay on the same machine, acceptable for a manual-only
+	// benchmark.
 	westDone := make(chan struct {
 		result scope.ScopeResult
 		err    error
