@@ -108,6 +108,14 @@ func NewRejectedResponse(clusterID, namespace, kind, name, apiVersion string) *P
 			kubectlContext, namespace, kubectlResource, name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 		)
 	}
+	if clusterID != "" {
+		// CodeRabbit round-4 architecture triage: Gateway validates the
+		// service route to the verified cluster, not the operator's local
+		// kubeconfig. A same-named context pointing elsewhere would label an
+		// identical object there; make verifying the mapping a prerequisite
+		// of the suggested write.
+		action += fmt.Sprintf(". Verify that a kubeconfig context named %q exists and maps to cluster %q before applying", clusterID, clusterID)
+	}
 
 	return &ProcessingResponse{
 		Status:  StatusRejected,
