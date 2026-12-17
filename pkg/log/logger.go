@@ -289,8 +289,7 @@ func newZapLoggerWithLevel(opts Options, level zap.AtomicLevel) *zap.Logger {
 // one line schema (DD-METRICS-002). The security-event logger is built from
 // caller-supplied Options (not the host's), so a service running
 // Development-mode console logging still gets JSON security_event records --
-// a deliberate, audit-friendly difference (FMC's zap.NewProduction host in
-// particular uses epoch timestamps on its own lines until #2820 PR 2b).
+// a deliberate, audit-friendly difference.
 func baseZapConfig(opts Options, level zap.AtomicLevel) zap.Config {
 	var config zap.Config
 
@@ -332,8 +331,7 @@ func buildZapLogger(config zap.Config) *zap.Logger {
 // (Issue #2694, BR-SECURITY-016, FedRAMP AU-2) that is not sampled and not
 // gated by the host service's configured log level.
 //
-// When host is zap-backed (every production service logger built by this
-// package, and FleetMetadataCache's zapr-wrapped zap.NewProduction), the
+// When host is zap-backed (including FleetMetadataCache), the
 // returned logger is a fresh zap logger using the same production JSON
 // envelope as NewLogger but with zap's sampler disabled and a fixed Info
 // level. It is deliberately NOT tied to the host's AtomicLevel: hot-reloading

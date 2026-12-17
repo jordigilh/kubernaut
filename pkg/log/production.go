@@ -24,11 +24,7 @@ import (
 // NewProductionZap builds a fixed-level production logger for callers that
 // need the underlying zap logger or must propagate sink setup errors.
 func NewProductionZap(opts Options, level zapcore.Level) (*zap.Logger, error) {
-	cfg := zap.NewProductionConfig()
-	cfg.Level = zap.NewAtomicLevelAt(level)
-	if opts.ServiceName == ServiceAPIFrontend {
-		cfg.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	}
+	cfg := baseZapConfig(Options{ServiceName: opts.ServiceName}, zap.NewAtomicLevelAt(level))
 	if opts.Output != nil {
 		cfg.OutputPaths = []string{writerOutputPath(opts.Output)}
 	}

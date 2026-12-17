@@ -36,11 +36,11 @@ import (
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/go-logr/logr"
-	"github.com/go-logr/zapr"
+
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
-	"go.uber.org/zap"
+
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -513,7 +513,7 @@ func buildFMCServers(cfg *fmcconfig.ServiceConfig, deps *fmcDeps, logger logr.Lo
 		Verb:         "get",
 		// Issue #2694 (BR-SECURITY-016, FedRAMP AU-2): security_event
 		// records bypass the host logger's zap sampling (FMC's host is
-		// zapr around zap.NewProduction, which samples 100/100) and level
+		// a pkg/log production logger, which samples 100/100) and level
 		// gate.
 		SecurityEventLogger: kubelog.NewSecurityEventLogger(logger, kubelog.Options{ServiceName: kubelog.ServiceFleetMetadataCache}),
 	}, logger)
@@ -721,7 +721,7 @@ func runFMCServers(ctx context.Context, cancel context.CancelFunc, deps *fmcDeps
 
 func main() {
 	// gocritic:exitAfterDefer — run() returns an exit code instead of calling
-	// os.Exit directly so deferred cleanup (zapLogger.Sync, cancel, deps.close)
+	// os.Exit directly so deferred cleanup (kubelog.Sync, cancel, deps.close)
 	// always runs.
 	os.Exit(run())
 }
@@ -806,6 +806,5 @@ func run() int {
 }
 
 func newHostLogger(output io.Writer) logr.Logger {
-	z, _ := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceFleetMetadataCache, Output: output}, zap.InfoLevel)
-	return zapr.NewLogger(z)
+	return kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceFleetMetadataCache, Output: output})
 }

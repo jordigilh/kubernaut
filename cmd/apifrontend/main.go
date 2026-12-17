@@ -396,15 +396,13 @@ func bootstrapAmbientCATrust(logger logr.Logger, cfg *config.Config) error {
 func setupConfigAndLogger(path string, output io.Writer) (*config.Config, logr.Logger, *zap.Logger, error) {
 	cfg, err := loadConfig(path)
 	if err != nil {
-		z, _ := kubelog.NewProductionZap(kubelog.Options{Output: output}, zap.InfoLevel)
-		z.Error("failed to load config", zap.Error(err))
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "failed to load config")
 		return nil, logr.Logger{}, nil, err
 	}
 	origPort := cfg.Server.Port
 	config.ApplyPortEnvOverride(cfg)
 	if err := cfg.ResolveDefaults(); err != nil {
-		z, _ := kubelog.NewProductionZap(kubelog.Options{Output: output}, zap.InfoLevel)
-		z.Error("failed to resolve config defaults", zap.Error(err))
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "failed to resolve config defaults")
 		return nil, logr.Logger{}, nil, err
 	}
 
