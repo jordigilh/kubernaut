@@ -663,7 +663,17 @@ func (s *Server) validateScope(ctx context.Context, signal *types.NormalizedSign
 		"reason", RejectionReasonUnmanagedResource,
 		"fingerprint", signal.Fingerprint)
 
-	return NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name, apiVersion), nil
+	rejection := NewRejectedResponse(signal.ClusterID, signal.Namespace, signal.Resource.Kind, signal.Resource.Name, apiVersion)
+	if signal.ScopePrecheckUnmanaged {
+		// CodeRabbit round-4: a precheck-skipped signal never had its owner
+		// chain resolved, so this rejection was decided on the TARGET alone.
+		// The two-gate policy is intentional (acceptance also requires the
+		// resolved owner to pass scope): the advice must distinguish clearing
+		// THIS rejection from authorizing remediation, without paying the
+		// owner-chain traversal on the rejection path.
+		rejection.Rejection.Action += ". Note: labeling the target clears this rejection; its resolved owner (if any) and namespace must also be in scope before a RemediationRequest is created"
+	}
+	return rejection, nil
 }
 
 // Note: ProcessSignal and its per-signal pipeline helpers

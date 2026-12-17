@@ -121,6 +121,8 @@ var _ = Describe("BR-SCOPE-002/#2863: precheck marker handling in ProcessSignal"
 		Expect(response.Rejection.Reason).To(Equal(gatewaypkg.RejectionReasonUnmanagedResource))
 		Expect(response.Rejection.Action).To(ContainSubstring("kubectl label"),
 			"BR-SCOPE-002/AC-4: the rejection carries actionable label instructions")
+		Expect(response.Rejection.Action).To(ContainSubstring("resolved owner"),
+			"CodeRabbit round-4: the precheck rejection explains the two-gate policy — labeling the target clears the rejection, but the owner must also pass scope")
 
 		var rrList remediationv1alpha1.RemediationRequestList
 		Expect(k8sClient.List(ctx, &rrList)).To(Succeed())
