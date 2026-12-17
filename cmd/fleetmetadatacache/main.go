@@ -26,6 +26,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -730,9 +731,8 @@ func run() int {
 	flag.StringVar(&configPath, "config", fmcconfig.DefaultConfigPath, "Path to YAML config file (ADR-030)")
 	flag.Parse()
 
-	zapLogger, _ := zap.NewProduction()
-	defer func() { _ = zapLogger.Sync() }()
-	logger := zapr.NewLogger(zapLogger)
+	logger := newHostLogger(nil)
+	defer kubelog.Sync(logger)
 
 	cfg, err := fmcconfig.LoadFromFile(configPath)
 	if err != nil {
@@ -803,4 +803,9 @@ func run() int {
 
 	runFMCServers(ctx, cancel, deps, servers, logger)
 	return 0
+}
+
+func newHostLogger(output io.Writer) logr.Logger {
+	z, _ := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceFleetMetadataCache, Output: output}, zap.InfoLevel)
+	return zapr.NewLogger(z)
 }

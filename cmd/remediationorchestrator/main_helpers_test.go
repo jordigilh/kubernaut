@@ -31,7 +31,7 @@ import (
 func TestBuildAuditStore_ValidConfig(t *testing.T) {
 	cfg := config.DefaultConfig()
 
-	store, err := buildAuditStore(cfg)
+	store, err := buildAuditStore(cfg, nil)
 	if err != nil {
 		t.Fatalf("buildAuditStore returned unexpected error: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestBuildAuditStore_EmptyDataStorageURL(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.DataStorage.URL = ""
 
-	store, err := buildAuditStore(cfg)
+	store, err := buildAuditStore(cfg, nil)
 	if err == nil {
 		if store != nil {
 			_ = store.Close()
