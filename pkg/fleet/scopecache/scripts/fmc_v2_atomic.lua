@@ -760,21 +760,26 @@ if op == 'read_verified' then
   local public_id = ARGV[9]
   local status = KEYS[1]
   if key_type(status) == 'none' then
-    return {'missing'}
+    -- #2858: no servable committed status is rotation-shaped (a re-commit
+    -- dropped or replaced it), not an assertion that the identity is absent.
+    return {'missing', 'partition'}
   end
   if key_type(status) ~= 'hash' then
     return redis.error_reply('WRONG_TYPE_HASH')
   end
   if redis.call('HGET', status, 'state') ~= 'clean' or redis.call('HGET', status, 'clean_commit') ~= '1' then
-    return {'missing'}
+    return {'missing', 'partition'}
   end
   if not read_matches(status, registration_uid, revision, holder_pod_uid, holder_session_uid, lease_epoch, fence, generation) then
-    return {'missing'}
+    return {'missing', 'partition'}
   end
   local record = KEYS[3]
   local index = KEYS[2]
   if key_type(record) == 'none' or key_type(index) == 'none' then
-    return {'missing'}
+    -- #2858: the partition proof is servable and matching, so an absent
+    -- record/index is a genuine cache miss for this identity, never a proof
+    -- change to retry.
+    return {'missing', 'record_missing'}
   end
   if key_type(record) ~= 'hash' or key_type(index) ~= 'zset' then
     return redis.error_reply('WRONG_TYPE')
@@ -787,7 +792,9 @@ if op == 'read_verified' then
      redis.call('HGET', record, 'lease_epoch') ~= lease_epoch or
      redis.call('HGET', record, 'fence') ~= fence or
      redis.call('HGET', record, 'public_id') ~= public_id then
-    return {'missing'}
+    -- #2858: a record surviving from another fence/generation is a genuine
+    -- proof mismatch, retryable against the fresh partition state.
+    return {'missing', 'record_proof'}
   end
   local label_state = redis.call('HGET', record, 'label_state')
   -- #2686: 'invalid' is a committed, decisive observation (fail closed on the
@@ -804,7 +811,8 @@ if op == 'read_verified' then
   local index_pttl = redis.call('PTTL', index)
   local score = redis.call('ZSCORE', index, public_id)
   if score == false or tostring(score) ~= tostring(expires) then
-    return {'missing'}
+    -- #2858: index/record inconsistency is rotation-shaped, retryable.
+    return {'missing', 'index_mismatch'}
   end
   if not valid_ttl(now, expires, record_pttl) or not valid_ttl(now, status_expires, status_pttl) or not valid_ttl(now, index_expires, index_pttl) then
     return redis.error_reply('TTL_MISMATCH')

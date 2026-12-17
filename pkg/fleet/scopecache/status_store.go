@@ -398,6 +398,13 @@ func (s *ValkeyStatusStore) ReadVerified(ctx context.Context, request FencedRead
 	}
 	if len(items) == 0 || scriptString(items, 0) == scriptMissing {
 		result.State = ReadMissing
+		// #2858: the script reports the 'missing' cause so the client can
+		// separate a genuine cache miss from a rotation-shaped proof mismatch.
+		// A legacy bare 'missing' reply carries no reason and keeps the
+		// caller's existing (mismatch) treatment.
+		if len(items) > 1 {
+			result.MissingReason = scriptString(items, 1)
+		}
 		return result, nil
 	}
 	return parseReadVerified(items, request)

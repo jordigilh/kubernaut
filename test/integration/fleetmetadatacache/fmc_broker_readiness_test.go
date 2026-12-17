@@ -539,19 +539,20 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		Expect(partition.EmptyPartitionVerified).To(BeTrue())
 		Expect(partition.RecordTTLValid).To(BeFalse())
 		Expect(partition.IndexTTLValid).To(BeFalse())
-		// #2858: the persistently stale record exercises the bounded re-read
-		// loop end to end; the attempt cap still fails closed with the
-		// retryable registration_changed result.
+		// #2858 review: an empty partition's clean proof is servable and
+		// matching, so the absent record is a genuine cache miss — the
+		// fail-closed cache_miss outcome — not a proof change. The script's
+		// 'record_missing' reason makes the distinction explicit; no re-read
+		// attempts or backoff are consumed.
 		counting := &countingRegistrationGuard{inner: clusterReg}
 		localChecker, err := scopecache.NewClientWithStatusStore(store, counting, readiness)
 		Expect(err).ToNot(HaveOccurred())
 		result, err := localChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
-		Expect(err).To(HaveOccurred())
-		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
+		Expect(err).ToNot(HaveOccurred(), "an absent record is an expected operational state")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
-		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Reason).To(Equal(scopecache.ReasonCacheMiss))
 		Expect(result.Retryable).To(BeTrue())
-		Expect(counting.calls).To(Equal(3), "persistent instability is bounded by the fenced-read attempt cap")
+		Expect(counting.calls).To(Equal(1), "an absent record is mapped once by the guarded recheck without proof-change retries")
 	})
 
 	It("IT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a real registration transition between the fenced read and its guard is absorbed by the bounded re-read", func() {

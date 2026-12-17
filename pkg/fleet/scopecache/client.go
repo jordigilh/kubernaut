@@ -277,7 +277,7 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 			break
 		}
 		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)
-		if nextErr != nil && internalBudgetExpired(nextErr, budgetBound) {
+		if nextErr != nil && internalBudgetExpired(nextErr, attemptCtx, budgetBound) {
 			// The in-flight read failed because the internal deadline fired;
 			// the previous retryable outcome is the honest fail-closed result
 			// for persistent instability, not a cache_error.
@@ -310,15 +310,18 @@ func settleFencedReread(ctx context.Context, result scope.ScopeResult, err error
 }
 
 // internalBudgetExpired reports that a retry attempt failed because the
-// per-check retry deadline fired: the attempt's error carries the deadline
-// cancellation through the store path (#2858). RepairFailureError preserves
-// the underlying cause, so only budget-CAUSED failures match — an
-// independent protocol error that lands coincident with the deadline keeps
-// its terminal identity. budgetBound is false when the caller's deadline was
-// clamped to be the binding one, so its expiry is classified caller-side
-// regardless of which timer fires first.
-func internalBudgetExpired(err error, budgetBound bool) bool {
-	return budgetBound && errors.Is(err, context.DeadlineExceeded)
+// per-check retry deadline fired: BOTH the attempt's error carries the
+// deadline cancellation through the store path AND the derived attempt
+// context itself has expired (#2858 review: a go-redis DialTimeout also
+// surfaces as context.DeadlineExceeded while the recovery deadline is still
+// live — that independent dial failure keeps its cache_error identity
+// instead of being mistaken for budget expiry). budgetBound is false when
+// the caller's deadline was clamped to be the binding one, so its expiry is
+// classified caller-side regardless of which timer fires first.
+func internalBudgetExpired(err error, attemptCtx context.Context, budgetBound bool) bool {
+	return budgetBound &&
+		errors.Is(err, context.DeadlineExceeded) &&
+		errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
 }
 
 // callerInterrupted reports that an attempt failed because the CALLER'S
@@ -435,6 +438,14 @@ func (c *Client) recheckFencedRead(
 		// erroring; the guard-error mapping below fails closed with the
 		// retryable registration_changed result on persistent rotation.
 		return unavailableResult("registration_changed"), fmt.Errorf("%w: %w", ErrFencedProofRotated, proofErr)
+	}
+	if record.State == ReadMissing && record.MissingReason == MissingReasonRecordAbsent {
+		// #2858 review: an absent record under a servable, matching clean
+		// partition proof is an expected fail-closed cache miss, not a proof
+		// change — it must not consume re-read attempts or backoff. Genuine
+		// mismatches (partition, record-proof, index) keep their retryable
+		// proof-change identity and fall through to the checks below.
+		return c.mapFencedRecord(ctx, request, record, currentProof)
 	}
 	if !readMatchesProof(record, currentProof) {
 		return unavailableResult("registration_changed"), ErrFencedProofChanged

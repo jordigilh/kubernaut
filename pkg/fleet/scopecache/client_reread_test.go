@@ -58,6 +58,13 @@ type rereadStatusStore struct {
 	mismatchNamespaceAlways bool
 	blockReadsFrom          int
 	independentError        string
+	// absentReason, when set, makes every resource read return a missing
+	// record carrying that #2858 reason instead of an echo record.
+	absentReason string
+	// deadlineErrFrom makes resource reads from this 1-based count return a
+	// DeadlineExceeded-wrapped error immediately (dial-timeout shaped) rather
+	// than blocking until the context expires.
+	deadlineErrFrom int
 	onBlockedReadEntry      func()
 }
 
@@ -86,6 +93,17 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 			return scopecache.FencedReadResult{}, errors.New(s.independentError)
 		}
 		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified transport failed: %w", ctx.Err())
+	}
+	if s.deadlineErrFrom > 0 && s.resourceReads+1 >= s.deadlineErrFrom {
+		// #2858 dial-timeout probe: go-redis surfaces a DialTimeout expiry as
+		// context.DeadlineExceeded while the recovery deadline is still live.
+		// Immediate return — the attempt context never expires.
+		s.resourceReads++
+		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified dial timeout: %w", context.DeadlineExceeded)
+	}
+	if s.absentReason != "" {
+		s.resourceReads++
+		return scopecache.FencedReadResult{State: scopecache.ReadMissing, MissingReason: s.absentReason}, nil
 	}
 	if request.Identity.Kind == "Namespace" {
 		s.namespaceReads++
@@ -592,5 +610,73 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.Reason).To(Equal("cache_error"))
 		Expect(result.Retryable).To(BeTrue())
 		Expect(firstFixture.store.resourceReads).To(Equal(1))
+	})
+
+	It("UT-FMC-2858-018 [BR-SCOPE-001, AC-4]: an absent record is a fail-closed cache miss, never a proof-change retry", func() {
+		// CodeRabbit absence probe (discussion 4956068227): the script's
+		// 'missing' reply for genuinely absent record/index keys is
+		// distinguished from rotation-shaped mismatches. An ordinary miss must
+		// return the existing fail-closed cache_miss outcome without
+		// consuming re-read attempts or backoff.
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{absentReason: scopecache.MissingReasonRecordAbsent},
+			&rotatingRegistrationGuard{},
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "unobserved",
+		})
+
+		Expect(err).ToNot(HaveOccurred(), "a missing record is an expected operational state, not an error")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal(scopecache.ReasonCacheMiss))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(1), "an absent record must not be re-read")
+		Expect(fixture.guard.calls).To(Equal(1), "the single guarded recheck maps the miss without retrying")
+	})
+
+	It("UT-FMC-2858-019 [BR-SCOPE-001, AC-4]: a partition-level missing read stays a retryable proof change", func() {
+		// The discriminating sibling of UT-018: a 'missing' caused by a
+		// partition-level proof mismatch (mid-window rotation re-committed the
+		// status under a new fence/generation) keeps the retryable
+		// registration_changed identity and the bounded re-read.
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{absentReason: scopecache.MissingReasonPartition},
+			&rotatingRegistrationGuard{},
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(3), "genuine proof mismatches still re-read up to the attempt cap")
+	})
+
+	It("UT-FMC-2858-020 [BR-SCOPE-001, SI-10]: a dial timeout with a live recovery deadline keeps its cache_error identity", func() {
+		// CodeRabbit dial-timeout probe (discussion 4956068221): go-redis
+		// surfaces a DialTimeout expiry as context.DeadlineExceeded while the
+		// recovery context is still live. Only a deadline the recovery budget
+		// itself caused may reuse the previous retryable outcome; an
+		// independent dial failure keeps the attempt's cache_error identity.
+		fixture := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateTrue, deadlineErrFrom: 2},
+			&rotatingRegistrationGuard{failFirst: 1},
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, context.DeadlineExceeded)).To(BeTrue(), "the dial timeout's deadline cause is preserved in the chain")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("cache_error"), "a dial timeout is not budget expiry; the cache_error identity is kept")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(2))
 	})
 })

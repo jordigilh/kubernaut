@@ -153,6 +153,10 @@ var _ = Describe("Valkey repair lifecycle (BR-SCOPE-001, BR-SECURITY-016)", func
 		})
 		Expect(err).ToNot(HaveOccurred())
 		Expect(read.State).To(Equal(scopecache.ReadMissing))
+		// #2858 review: the script reports the 'missing' cause; an absent
+		// record under a servable, matching clean proof is a genuine cache
+		// miss, distinguishable from rotation-shaped mismatches.
+		Expect(read.MissingReason).To(Equal(scopecache.MissingReasonRecordAbsent))
 	})
 	It("IT-FMC-CACHE-004: preserves repair token, full fence, generation, and TTL proof through clean read", func() {
 		server, err := miniredis.Run()

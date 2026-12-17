@@ -406,4 +406,10 @@ type FencedReadResult struct {
 	// validations use (DD-FLEET-017 D3.2a). It is additive: readers that do not
 	// consult it keep their existing behaviour.
 	RemainingProofTTL time.Duration
+	// MissingReason carries the read_verified script's 'missing' cause
+	// (#2858): a genuinely absent record (MissingReasonRecordAbsent) is an
+	// expected fail-closed cache miss, while partition/record-proof/index
+	// mismatches are rotation-shaped and retryable. Empty for replies that
+	// carry no reason (verified reads, legacy bare 'missing' replies).
+	MissingReason string
 }
