@@ -2,7 +2,7 @@
 
 **Status**: ✅ Approved (2026-12-10, project owner)
 **Decision Date**: 2026-12-10
-**Version**: 1.8
+**Version**: 1.9a
 **Confidence**: 88%
 **Deciders**: Kubernaut Architecture Team / project owner
 **Applies To**: All Kubernaut services' logging output; shared logging configuration (`pkg/log/logger.go`, `internal/config/logging.go`); operations/forensics tooling
@@ -39,6 +39,7 @@
 | 1.6 | 2026-12-10 | Kubernaut agent (CodeRabbit PR #2819 review) | Resolves 5 review threads: (1) Deciders metadata stale "pending final approval" dropped; (2) mandatory-field conformance pre-query added to recipes/Validation §2 — pinned `read_json` columns silently NULL missing keys (CodeRabbit DuckDB 1.1.3 probe), fails on the five always-mandatory fields, `correlation_id` reported-only; (3) **correction of the v1.4 owner-approved "service via zap NameKey" mechanism — infeasible: controller-runtime loggers chain `WithName` (`cmd/aianalysis/main.go:296`), yielding dotted names; `service` is now an explicit construction-time constant across all four mechanisms, `NameKey` stays `logger`** (schema row + Wiring Manifest row 1; owner sign-off via this PR's review); (4) Compliance table statuses ✅→📋 Planned for deferred behavior (AU-9/AU-11 non-applicability stays ✅, true today); (5) Validation §4 tightened: excluding `security_event` lines requires a demonstrated alternate retained destination (log-only records, `pkg/log/logger.go:309-364`) |
 | 1.7 | 2026-12-14 | VfourTwenty (#2820 PR 0) | Implementation findings against `main` @ `4a591857b` folded in, plus the owner's answers to the four PR 0 questions on #2820 (issuecomment-7675549887; owner sign-off via the PR 0 review): (1) new Implementation Findings section (3 audit-store zap sites, dead apifrontend constructor, three timestamp precisions → one fixed-width UTC RFC 3339 nanosecond encoder, `request_id` definition, canonical `service` names, duplicate-key rules incl. DuckDB failing the whole file, plain-text stderr lines, must-gather format + sanitizer gap, fullpipeline collection only on failure, blast-radius accuracy); (2) Q1: `correlation_id` required on lines running on behalf of an RR, background lines NULL, conformance pre-query wording aligned; (2b) contributor decision: lines that log one specific audit event keep that event's audit `correlation_id` verbatim (not always an RR name), and DataStorage's write-path echo lines carry the event categories so the join counts DataStorage exactly, and must-gather keeps `security_event` lines in its collected set (checked by the #2820 test plan); (3) Q2: `security_event` logs the request id as `request_id`, log projection only (the Go field + tag rename is a contributor implementation choice); (4) Q3: Validation §2 placed as per-hop ITs + fullpipeline E2E join + attached DuckDB run, §3 gains the log-channel CC7.2 reconstruction; (5) Q4: must-gather is a forensic snapshot outside Validation §4, BR-LOG-007/AU-2 rows, Collection, §4, Negative Consequences item 4 and the retention Risks row scoped to retention-based recipes; (6) logger construction site table (31 production sites + 1 dead constructor) replaces the "exhaustive" four-mechanism claim, Wiring Manifest points at the #2820 test plan IDs; (7) DS per-correlation batch line |
 | 1.8 | 2026-12-15 | VfourTwenty (#2820 PR 1) | Status after #2820 PR 1, no design change: mechanism 1 (pkg/log: Gateway, DataStorage, Notification service lines, Kubernaut Agent, the `security_event` envelope) writes the schema, noted in Current Output Divergence and the BR-LOG-001/BR-LOG-004 Compliance rows; both standards carry the key amendments (LOG_CORRELATION_ID_STANDARD v1.1, LOGGING_STANDARD v2.1), value semantics still PR 3a; the JSON-key password sanitizer rule moved to #2839 (owner ruling on the PR 0 review, still open), Collection and the must-gather finding point there; code citations changed by PR 1 give the symbol plus its line on PR 1's head (owner nit on `logFields()`); WorkflowExecution abbreviated WE, as in the test plan |
+| 1.9a | 2026-12-17 | VfourTwenty (#2820 PR 2a) | Controller schema, production loaders and reload callbacks. Manager specs need the full infrastructure. |
 
 ---
 
@@ -63,6 +64,8 @@ Today's zap output does not yet match the schema this DD mandates:
 - There is no `schema_version` field today. `service`/`logger` is present only where a service name is set via `Options.ServiceName` (`WithName`, `pkg/log/logger.go:146-147`).
 
 Consequently, schema conformance **is a code change** — see Implementation Details for the four distinct logger-construction mechanisms.
+
+PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. The independent audit loggers remain in 2b.
 
 ### Implementation Findings (v1.7)
 
@@ -218,7 +221,7 @@ All four mechanisms are key-name configuration changes (`zapcore.EncoderConfig` 
 
 | Sites | Mechanism | Keys flip in #2820 PR | `correlation_id` in PR |
 |---|---|---|---|
-| 7 `ctrl.SetLogger(zap.New(...))` mains: aianalysis `:459`, remediationorchestrator `:287`, notification `:167`, workflowexecution `:231`, effectivenessmonitor `:97`, authwebhook `:464`, signalprocessing `:629` | 3 (controller-runtime zap) | 2a | 3a (AA, RO, SP, AW), 3b (NT, WE, EM) |
+| 7 original `ctrl.SetLogger(zap.New(...))` mains: aianalysis `:459`, remediationorchestrator `:287`, notification `:167`, workflowexecution `:231`, effectivenessmonitor `:97`, authwebhook `:464`, signalprocessing `:629` | 3 (controller-runtime zap) | 2a implemented | 3a (AA, RO, SP, AW), 3b (NT, WE, EM) |
 | Gateway `cmd/gateway/main.go:82`, `:133` + `ctrl.SetLogger` `:85`, `:136` | 1 (pkg/log) | 1 | 3c (`:133`/`:136` bootstrap: NULL) |
 | DataStorage `cmd/datastorage/main.go:107`, `:147` | 1 | 1 | 3c (`:147` bootstrap: NULL) |
 | Kubernaut Agent `cmd/kubernautagent/main.go:287`, `:463` + `ctrl.SetLogger` `:482`; MCP SDK slog adapter `internal/kubernautagent/mcp/server.go:49` (wired via `cmd/kubernautagent/routes.go:531`) | 1 (+4 for `format: console`) | 1 | 3c (`:287` bootstrap and SDK lines: NULL) |
@@ -330,5 +333,5 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 
 ---
 
-**Document Version**: 1.8
-**Last Updated**: 2026-12-15
+**Document Version**: 1.9a
+**Last Updated**: 2026-12-17

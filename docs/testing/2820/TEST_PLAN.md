@@ -5,11 +5,11 @@
 
 **Test Plan Identifier**: TP-2820-v1.0
 **Feature**: Every Kubernaut service writes one flat JSONL schema (`timestamp`, `level`, `service`, `message`, `schema_version`, plus `correlation_id` = RemediationRequest name on RR-scoped lines), must-gather collects it as per-service `.jsonl`, and one DuckDB query over a fullpipeline run returns an RR's lines from every journey service in time order
-**Version**: 1.1
+**Version**: 1.2a
 **Created**: 2026-12-14
 **Author**: VfourTwenty
-**Status**: Approved (owner review on PR 0, 2026-12-14); updated by each PR of the series, PR 1 in v1.1
-**Branch**: `docs/2820-pr0-test-plan` (v1.0), `feat/2820-pr1-log-schema` (v1.1)
+**Status**: Approved (owner review on PR 0, 2026-12-14); updated by each PR of the series, PR 1 in v1.1 and PR 2a in v1.2a
+**Branch**: `docs/2820-pr0-test-plan` (v1.0), `feat/2820-pr1-log-schema` (v1.1), PR 2a (v1.2a)
 **Code baseline**: `main` @ `4a591857b` (every `file:line` in this plan was checked against it, unless a PR section names its own base)
 
 ---
@@ -264,13 +264,14 @@ Legend: **O11** = in the owner's 11 correlation sites (issue comment) · **K11**
 
 | BR ID | Description | Priority | Tier | Test ID | Status |
 |-------|-------------|----------|------|---------|--------|
-| BR-LOG-001 | JSON structured logging | P0 | Unit | UT-LOG-2820-001, -006, -020, UT-KA-2820-001 | PR 1 IDs pass; -020 Pending (2a) |
-| BR-LOG-001 | JSON structured logging | P0 | Integration | IT-GW/DS/NOT/KA-2820-001, IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002, IT-RO/NOT/EM-2820-003, IT-FMC/AF-2820-001 | IT-GW/DS/NOT/KA-2820-001 pass (PR 1); rest Pending |
-| BR-LOG-002 | configurable levels (hot-reload) | P0 | Unit | UT-LOG-2820-020 (+ existing UT-CFG-875-007) | Pending |
-| BR-LOG-002 | configurable levels (hot-reload) | P0 | Integration | PR 2a IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002 (hot-reload through the extracted reload callback) | Pending |
+| BR-LOG-001 | JSON structured logging | P0 | Unit | UT-LOG-2820-001, -006, -020, UT-KA-2820-001 | PR 1 IDs pass; -020 passes (2a) |
+| BR-LOG-001 | JSON structured logging | P0 | Integration | IT-GW/DS/NOT/KA-2820-001, IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002, IT-RO/NOT/EM-2820-003, IT-FMC/AF-2820-001 | IT-GW/DS/NOT/KA-2820-001 pass (PR 1), seven command tests pass (2a), 2b pending |
+| BR-LOG-002 | configurable levels (hot-reload) | P0 | Unit | UT-LOG-2820-020 (+ existing UT-CFG-875-007) | Pass (2a) |
+| BR-LOG-002 | configurable levels (hot-reload) | P0 | Integration | PR 2a IT-AA/RO/WE/EM/AW/SP-2820-001, IT-NOT-2820-002 (hot-reload through the extracted reload callback) | Pass (2a) |
 | BR-LOG-003 | contextual logging with correlation IDs | P0 | Unit | UT-LOG-2820-060/061, UT-RO/SP/AA/AW/WE/NOT/EM/AF/GW/KA/DS-2820-010 | Pending |
 | BR-LOG-003 | contextual logging with correlation IDs | P0 | Integration | IT-RO/SP/AA/AW/WE/NOT/EM/AF/GW/KA/DS-2820-010 | Pending |
-| BR-LOG-004 | consistent field schema | P0 | Unit | UT-LOG-2820-001..008, -021, UT-KA-2820-002, UT-AF-2820-001 | UT-LOG-2820-001..008, UT-KA-2820-002 pass (PR 1); rest Pending |
+| BR-LOG-004 | consistent field schema | P0 | Unit | UT-LOG-2820-001..008, -021, UT-KA-2820-002, UT-AF-2820-001 | UT-LOG-2820-001..008, UT-KA-2820-002 pass (PR 1), -021 passes (2a), AF pending |
+| BR-LOG-004 | consistent field schema | P0 | Integration | IT-RO-2820-002, IT-EM-2820-002 | Requires envtest and DataStorage |
 | BR-LOG-004 | consistent field schema | P0 | E2E | E2E-FP-2820-002 | Pending |
 | BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Unit | UT-LOG-2820-005 | Pass (PR 1) |
 | BR-LOG-005 | sampling (security_event stays unsampled) | P0 | Integration | IT-KA-2694-001, IT-FMC-2694-001, IT-DS-2694-001 (updated in PR 1): production wiring routes security events off the sampled host logger onto the unsampled one. IT-AUTH-2694-050 is not counted, it captures through a logr sink that bypasses zap sampling | Pass (updated in PR 1) |
@@ -342,6 +343,16 @@ Bootstrap loggers no IT reaches (gateway `:133`, DS `:147`, NT `:215`, KA `:287`
 | IT-EM-2820-002 | IT | 2a | real EM controller: no duplicate `namespace` (`reconciler.go:214`) | "Failed to record EA cancellation request" with the `ea` key | BR-LOG-004 |
 
 authwebhook's `service` pair (`cmd/authwebhook/main.go:183`) sits outside the setup the IT drives; it's dropped in PR 2a and guarded by E2E-FP-2820-002. Harness and setup details (suites, fault injection, env, logger install) are planned in that PR's own test-plan update.
+
+### 8.2.1 PR 2a wiring and status
+
+PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. The independent audit loggers remain in 2b.
+
+UT-LOG-2820-020/021 and all seven command tests passed after failing with legacy keys. The two manager scenarios await a run with DataStorage.
+
+TestMain installs each command logger once before any test can fulfill the controller-runtime root. The command specs load temporary INFO configs with KUBERNAUT_CONTROLLER_NAMESPACE set. Notification reuses IT-NOT-2820-001 and its “Configuration loaded successfully (ADR-030)” line. Each spec checks the INFO probe, suppressed V(1), then V(1) after the real watcher callback parses DEBUG. The shared checker decodes each record and rejects legacy and duplicate keys.
+
+RO and EM replace both synchronized suite installs with a once-per-process production logger. The spec capture runs alongside GinkgoWriter. RO creates an RR and approves a RAR. EM injects one failed status update as the assessment enters Cancelling. Both require the manager's reconcileID and object identity before accepting the target lines. Run the two manager specs with the suites' DataStorage and envtest infrastructure.
 
 ### 8.3 PR 2b — audit stores, FMC, apifrontend
 
@@ -560,6 +571,14 @@ This plan, the Ginkgo UT/IT/E2E specs and bats specs listed in §8, the DuckDB q
 
 Per-PR commands go in each PR's test-plan update (`make test`, `make test-integration-<service>`, `bats cmd/must-gather/test/…`, `make test-e2e-fullpipeline`).
 
+PR 2a
+
+```bash
+go test ./pkg/log ./cmd/aianalysis ./cmd/remediationorchestrator ./cmd/notification ./cmd/workflowexecution ./cmd/effectivenessmonitor ./cmd/authwebhook ./cmd/signalprocessing -ginkgo.focus=2820
+make test-integration-remediationorchestrator
+make test-integration-effectivenessmonitor
+```
+
 PR 1 (no envtest, Postgres or Redis needed: the four ITs drive the config loaders only):
 
 ```bash
@@ -579,7 +598,7 @@ go test ./pkg/log/... ./test/shared/logschema/... ./pkg/shared/auth/... ./cmd/ga
 | Shared encoder config (keys, `service`, `schema_version`, time encoder) | GW, DS, NT, KA mains | `pkg/log/logger.go` `baseZapConfig` | IT-GW-2820-001, IT-DS-2820-001, IT-NOT-2820-001, IT-KA-2820-001 |
 | Security-event envelope | `NewSecurityEventLogger` at the 4 sites (§6.3 #28–#31) | `pkg/log/logger.go` `buildSecurityEventLogger` | IT-DS-2694-001, IT-KA-2694-001, IT-FMC-2694-001 prove the production routing onto the dedicated logger only (they check the host buffer, the dedicated logger writes to stderr). The envelope keys are proven by UT-LOG-2820-005. IT-AUTH-2664-055 is not wiring proof here: its host is a logr capture sink (`pkg/gateway/auth_security_event_wiring_test.go:177`), which `NewSecurityEventLogger` returns unchanged (`pkg/log/logger.go:341-343`) |
 | security_event `request_id` | auth middleware in GW/DS/KA/FMC | `pkg/shared/auth/middleware.go` `SecurityEventRecord`, `logFields` | IT-AUTH-2664-055 |
-| controller-runtime zap options helper | 7 mains (§6.3 #1–#7) | `pkg/log` helper called at each `ctrl.SetLogger` site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
+| Controller logger (2a implemented) | 7 mains (§6.3 #1–#7) | `pkg/log` helper called at each `ctrl.SetLogger` site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
 | Audit-store loggers | RO/NT/EM `buildAuditStore` | `cmd/{remediationorchestrator,notification,effectivenessmonitor}/main.go` (§6.3 #19–#21) | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
 | FMC host logger | `cmd/fleetmetadatacache/main.go` `run()` | replace `zap.NewProduction()` at `:733` | IT-FMC-2820-001 |
 | apifrontend loggers | `cmd/apifrontend/main.go` `setupConfigAndLogger` | `:398`, `:405`, `:1230`, and `:61` (moved from `run()` into `setupConfigAndLogger` in PR 2b) | IT-AF-2820-001 |
@@ -634,3 +653,4 @@ PR 1 applied every §15.1 and §15.2 row in the commit that needed it: §15.1 wi
 |---------|------|---------|
 | 1.0 | 2026-12-14 | Initial test plan (PR 0 of #2820). Per-test harness and setup detail is planned in each later PR's test-plan update |
 | 1.1 | 2026-12-15 | PR 1: owner's PR 0 review nits (§4.3 `logFields()` cited at `:477`, WorkflowExecution is WE throughout, the JSON-key password sanitizer rule left to #2839 so UT-MG-2820-001/-010 no longer claim it); PR 1 duplicate-key renames recorded in §4.3; §8.1 status column and harness/setup (§8.1.1); §9.1 Given/When/Then for PR 1; §13 PR 1 commands; §14 CHECKPOINT W for PR 1; §7 statuses for the PR 1 IDs |
+| 1.2a | 2026-12-17 | PR 2a — Controller schema, production loaders and reload callbacks. Manager specs need the full infrastructure. |
