@@ -40,6 +40,16 @@ type ScriptManager struct {
 	script string
 	digest string
 
+	// gate admits one loader into the SCRIPT LOAD critical section (#2870).
+	// It is a buffered channel rather than a sync.Mutex so a queued caller
+	// whose context has expired can reject fast with the typed unavailable
+	// result instead of waiting for the holder's load to complete — a
+	// deadline-expired fenced-read retry (including #2858's bounded
+	// re-read) must be able to fail closed inside its own budget.
+	gate chan struct{}
+
+	// mu guards loaded. It is never held across a wire call and never held
+	// while acquiring the gate (lock order: gate -> mu only).
 	mu     sync.Mutex
 	loaded bool
 }
@@ -88,45 +98,101 @@ func NewScriptManager(client *redis.Client) (*ScriptManager, error) {
 		client: client,
 		script: string(script),
 		digest: fmt.Sprintf("%x", digestBytes[:]),
+		gate:   make(chan struct{}, 1),
 	}, nil
 }
 
 // Digest returns the embedded SHA-1 identifier used by EVALSHA.
 func (m *ScriptManager) Digest() string { return m.digest }
 
+// loadedState reports whether the embedded script was verified loaded. #2870
+// semantics change: this no longer blocks behind an in-flight load — the
+// pre-load value is returned immediately (a startup/recovery readiness poll
+// observes the last completed load instead of waiting on a stalled one).
 func (m *ScriptManager) loadedState() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.loaded
 }
 
+// acquireGate admits one loader into the SCRIPT LOAD critical section,
+// rejecting fast (#2870) with the typed unavailable result when the caller's
+// context is expired at entry or ends while queued — the caller never joins
+// the load queue, so the server's eventual fail-closed result reaches the
+// HTTP caller inside its own budget.
+func (m *ScriptManager) acquireGate(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: script load admission rejected: %w", ErrScriptUnavailable, err)
+	}
+	select {
+	case m.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: script load admission rejected: %w", ErrScriptUnavailable, ctx.Err())
+	}
+}
+
+// releaseGate releases the load critical section. It must be deferred
+// immediately after a successful acquireGate and is never called on the
+// rejection path.
+func (m *ScriptManager) releaseGate() { <-m.gate }
+
 // Load bootstraps the script and verifies that Valkey returned the embedded
-// digest. This is the only operation that uses SCRIPT LOAD.
+// digest. This is the only operation that uses SCRIPT LOAD on the bootstrap
+// path; a caller admitted after another loader already verified the digest
+// skips the redundant reload (#2870).
 func (m *ScriptManager) Load(ctx context.Context) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	if err := m.acquireGate(ctx); err != nil {
+		return err
+	}
+	defer m.releaseGate()
+	if m.loadedState() {
+		// Another loader verified the digest under this gate; skipping is
+		// honest success even for an expired context — zero wire work and
+		// no unverified claim.
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w: script load admission rejected: %w", ErrScriptUnavailable, err)
+	}
+	return m.loadLocked(ctx)
+}
+
+// reload performs the definitive-NOSCRIPT recovery load. It is
+// unconditional: after a server-side SCRIPT FLUSH the in-memory loaded flag
+// is stale-true, and only a forced reload restores the script (#2660: the
+// reload reissues because the NOSCRIPT reply was definitive, never because a
+// reply was lost).
+func (m *ScriptManager) reload(ctx context.Context) error {
+	if err := m.acquireGate(ctx); err != nil {
+		return err
+	}
+	defer m.releaseGate()
 	return m.loadLocked(ctx)
 }
 
 func (m *ScriptManager) loadLocked(ctx context.Context) error {
 	digest, err := m.client.ScriptLoad(ctx, m.script).Result()
 	if err != nil {
+		m.mu.Lock()
 		m.loaded = false
+		m.mu.Unlock()
 		return fmt.Errorf("%w: script load failed: %w", ErrScriptUnavailable, err)
 	}
 	if digest != m.digest {
+		m.mu.Lock()
 		m.loaded = false
+		m.mu.Unlock()
 		return fmt.Errorf("%w: script digest mismatch: got %s want %s", ErrScriptUnavailable, digest, m.digest)
 	}
+	m.mu.Lock()
 	m.loaded = true
+	m.mu.Unlock()
 	return nil
 }
 
 func (m *ScriptManager) eval(ctx context.Context, keys []string, args ...interface{}) ([]interface{}, error) {
-	m.mu.Lock()
-	loaded := m.loaded
-	m.mu.Unlock()
-	if !loaded {
+	if !m.loadedState() {
 		if err := m.Load(ctx); err != nil {
 			return nil, err
 		}
@@ -135,11 +201,8 @@ func (m *ScriptManager) eval(ctx context.Context, keys []string, args ...interfa
 	if err == nil || !isNoScript(err) {
 		return result, err
 	}
-	m.mu.Lock()
-	loadErr := m.loadLocked(ctx)
-	m.mu.Unlock()
-	if loadErr != nil {
-		return nil, loadErr
+	if err := m.reload(ctx); err != nil {
+		return nil, err
 	}
 	result, err = m.execute(ctx, keys, args...)
 	if isNoScript(err) {
