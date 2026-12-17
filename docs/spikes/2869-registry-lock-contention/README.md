@@ -56,14 +56,21 @@ per check — so the theoretical tail is bounded by those constants and by the
 FMC handler's request budget (1.8 s), never unbounded.
 
 Bounds that keep this an availability (not correctness) issue, per the #2860
-receipt:
+receipt — stated precisely (CodeRabbit review, PR #2872):
 
-- The namespace read itself is deadline-bounded on the socket
-  (`ContextTimeoutEnabled`, UT-FMC-2858-015); the lock wait ends when the
-  holder releases.
-- The FMC handler budget bounds the whole checker call; callers whose
-  deadlines expired get a typed retryable unavailable or a transport error —
-  never a stale authorization (AC-4).
+- The namespace read itself is bounded on the socket by its derived
+  deadline (`ContextTimeoutEnabled`, UT-FMC-2858-015). The registry lock
+  wait is a different quantity: `Snapshot`'s RLock and a queued `WithCurrent`
+  acquisition do NOT observe cancellation, so a waiter's own deadline cannot
+  end its wait — the wait ends when the holder releases, which the holder's
+  read deadline bounds. The #2870 change removes only the script-admission
+  portion of the wait; the registry portion remains by design.
+- The FMC handler budget derives a request deadline that clamps the re-read
+  cycle's admission, but a synchronous `Check` already inside a lock wait can
+  continue past the caller's HTTP deadline: the caller's connection sees a
+  transport error or the typed retryable unavailable when it returns — never
+  a stale authorization (AC-4) — while the server-side check finishes on its
+  own. The handler deadline does not bound registry mutex waits.
 - #2870 (same branch) removes the adjacent wait: script-manager admission is
   now deadline-aware, so a fenced-read retry never queues behind a stalled
   `SCRIPT LOAD` past its own deadline.
@@ -138,14 +145,16 @@ identified as a new correctness surface.
 
 The contention the alternative removes is real but bounded:
 
-- **Duration**: bounded by the namespace read's own deadline (the #2858
-  derived per-check deadline), not by anything the caller cannot wait out;
-  the FMC handler budget (1.8 s) bounds the whole call and the typed
-  unavailable reaches the caller (proven at the wire by UT-FMC-2858-021/027).
-- **Frequency**: only during rotation windows — the same instability storms
-  already failing closed (#2787/#2687 RCAs) — and only for checks whose
-  resource record is verified-present *and label-absent* (the inheritance
-  path).
+- **Duration**: bounded by the namespace read's own socket deadline (the #2858
+  derived per-check deadline), not by anything the waiter cannot wait out;
+  see the precise bounds statement in §2 — the handler deadline does not
+  bound the registry mutex wait.
+- **Frequency**: not confined to rotation windows. ANY steady-state check
+  whose resource record is verified-present *and label-absent* enters
+  `mapNamespaceInheritance` under `WithCurrent`, so any slow
+  namespace-inheritance read — whatever its cause — can delay other
+  clusters; rotation multiplies these guarded windows (up to 3 attempts
+  within the 1 s budget) but is not required for contention to occur.
 - **Multiplied by**: at most 3 guarded windows per check within 1 s, further
   bounded by the shared 2 s HTTP ceiling.
 

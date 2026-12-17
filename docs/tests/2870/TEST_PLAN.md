@@ -78,9 +78,9 @@ assessment analyzes the unguarded-read alternative.
 
 ### 2.2 Cross-References
 
-- [Testing Strategy](../../.cursor/rules/03-testing-strategy.mdc)
+- [Testing Strategy](../../../.cursor/rules/03-testing-strategy.mdc)
 - [Integration/E2E No-Mocks Policy](../../testing/INTEGRATION_E2E_NO_MOCKS_POLICY.md)
-- [Testing Guidelines](../development/business-requirements/TESTING_GUIDELINES.md)
+- [Testing Guidelines](../../development/business-requirements/TESTING_GUIDELINES.md)
 
 ---
 
@@ -136,7 +136,8 @@ registration-guard fakes (`rotatingRegistrationGuard`,
 | UT-FMC-2870-002b | Internal `fencedReadRetryBudget` expiry with live caller | script loaded during attempt 1 (fails with proof change via `failFirst:1` guard); between attempts: admin `ScriptFlush` (direct miniredis client), a sacrificial deadline-aborted recovery resets `loaded=false`, `HoldReply("script:load")` armed, and a first holder parked on a stalled bootstrap load — the re-read queues behind it; internal budget elapses | `internalBudgetExpired` consumes the rejection; loop breaks; caller receives attempt 1's retryable `registration_changed`-shaped outcome. Wire note: a queue behind a *forced* reload is not constructible (the proxy holds replies only after backend execution, so the stalled reload has already restored the script); the forced path shares `acquireGate` with the bootstrap path proven by 002a/003/IT |
 | UT-FMC-2870-003 | Cancellation while queued | first holder stalled; probe caller's ctx canceled while queued | fast typed `ErrScriptUnavailable` wrapping `context.Canceled` |
 | UT-FMC-2870-004 | NOSCRIPT-recovery: stale-true forces the reload; non-blocking ScriptReady; mid-recovery reads complete | **starts loaded==true** (`LoadScript` then `ScriptFlush`); holder goroutine's forced reload stalled on held `script:load`; then a live probe read mid-recovery | the forced reload issues `SCRIPT LOAD` despite `loaded==true`; `ScriptReady()` returns `true` immediately while the reload is stalled; the mid-recovery probe's EVALSHA completes against the already-restored script (no NOSCRIPT-after-recovery, no queue) |
-| UT-FMC-2870-005 | Queued behind a successful load → skips redundant SCRIPT LOAD | first holder completes its load; probe caller queued with live ctx then admitted | probe returns success; total `script:load` count stays 1 |
+| UT-FMC-2870-005 | Queued behind a successful load → skips redundant SCRIPT LOAD | eval admission path: first holder = a fenced read whose bootstrap load stalls on the held reply; probe = a second fenced read queueing with live ctx then admitted | probe's read succeeds; total `script:load` count stays 1. Note: the store's `LoadScript` is the FORCED recovery entry (see UT-2870-008), so the skip is proven on the eval path |
+| UT-FMC-2870-008 | Explicit recovery entry re-verifies despite a stale-true flag | `LoadScript` succeeds, then admin `ScriptFlush`, then `LoadScript` again | the second `LoadScript` re-issues SCRIPT LOAD and re-verifies the digest (Calls goes 1→2); a follow-up read succeeds over the restored script |
 | UT-FMC-2870-006 | `ScriptReady` no longer blocks behind an in-flight load (asserted within UT-2870-004) | `loaded==true` (loaded, then flushed); forced reload stalled on held reply | `ScriptReady()` returns `true` immediately while the reload is stalled |
 | wire fidelity | `script:load` classification + intact digest delivery | proxy hold on `script:load`; release | the held bulk-string digest reply is delivered byte-intact after release; non-`script`/`evalsha` commands unclassified |
 

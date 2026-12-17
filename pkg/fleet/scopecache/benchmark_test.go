@@ -372,8 +372,9 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 	}
 	release()
 	westOutcome := <-westDone
+	westWait = time.Since(westStart) // captured before waiting for east so it measures only west's completion
 	eastOutcome := <-eastDone
-	return time.Since(westStart), eastOutcome.result, eastOutcome.err, westOutcome.result, westOutcome.err
+	return westWait, eastOutcome.result, eastOutcome.err, westOutcome.result, westOutcome.err
 }
 
 // BenchmarkFencedReadRegistryLockContention measures west's scope-check wait

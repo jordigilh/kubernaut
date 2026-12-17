@@ -351,12 +351,24 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 
 	It("UT-FMC-2870-005 [BR-SCOPE-001]: a caller queued behind a successful initial load skips the redundant SCRIPT LOAD", func() {
 		f := newScriptGateFixture()
-		release, captured, holderDone := f.startLoadHolder()
+		// The skip lives on the EVAL admission path (LoadScript is the
+		// forced recovery entry): the holder is a fenced read whose
+		// bootstrap load stalls, and the probe is a second fenced read
+		// queueing behind it.
+		release, captured := f.proxy.HoldReply("script:load")
 		DeferCleanup(release)
-		Eventually(captured, 5*time.Second).Should(BeClosed())
+		holderDone := make(chan error, 1)
+		go func() {
+			_, err := f.store.ReadVerified(context.Background(), gatedProbeRequest())
+			holderDone <- err
+		}()
+		Eventually(captured, 5*time.Second).Should(BeClosed(), "the holder's bootstrap load must stall on the held reply")
 
 		probeDone := make(chan error, 1)
-		go func() { probeDone <- f.store.LoadScript(context.Background()) }()
+		go func() {
+			_, err := f.store.ReadVerified(context.Background(), gatedProbeRequest())
+			probeDone <- err
+		}()
 		release()
 		Eventually(holderDone, 5*time.Second).Should(Receive(BeNil()))
 		Eventually(probeDone, 5*time.Second).Should(Receive(BeNil()),
@@ -379,6 +391,26 @@ var _ = Describe("Script-manager deadline-aware admission (BR-SCOPE-001, #2870)"
 		Expect(f.store.ScriptReady()).To(BeTrue())
 		_, err := f.store.ReadVerified(context.Background(), gatedProbeRequest())
 		Expect(err).ToNot(HaveOccurred(), "a follow-up read works over the delivered script")
+	})
+
+	It("UT-FMC-2870-008 [BR-SCOPE-001, AC-4]: the explicit recovery entry re-verifies the script even when the in-memory flag is stale-true", func() {
+		f := newScriptGateFixture()
+		setupCtx := context.Background()
+		// Start LOADED, then flush server-side: a recovery LoadScript must
+		// not trust the stale-true in-memory flag — it re-issues SCRIPT LOAD
+		// and re-verifies the digest (CodeRabbit review, PR #2872: the
+		// documented explicit recovery path must return a server-verified
+		// result).
+		Expect(f.store.LoadScript(setupCtx)).To(Succeed())
+		Expect(f.admin.ScriptFlush(setupCtx).Err()).To(Succeed())
+		Expect(f.store.ScriptReady()).To(BeTrue(), "the in-memory flag stays true after a server-side flush")
+
+		Expect(f.store.LoadScript(setupCtx)).To(Succeed())
+		Expect(f.proxy.Calls("script:load")).To(Equal(2),
+			"the recovery entry must re-issue SCRIPT LOAD against the flushed server, not skip on the stale flag")
+		// The server-side script is restored and verified.
+		_, err := f.store.ReadVerified(setupCtx, gatedProbeRequest())
+		Expect(err).ToNot(HaveOccurred())
 	})
 
 	It("IT-FMC-2870-001 [BR-SCOPE-001, AC-4]: a deadline-expired caller through the production ReadVerified entry fails closed typed instead of queueing", func() {

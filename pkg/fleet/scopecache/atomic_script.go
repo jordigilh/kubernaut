@@ -142,35 +142,40 @@ func (m *ScriptManager) acquireGate(ctx context.Context) error {
 // rejection path.
 func (m *ScriptManager) releaseGate() { <-m.gate }
 
-// Load bootstraps the script and verifies that Valkey returned the embedded
-// digest. This is the only operation that uses SCRIPT LOAD on the bootstrap
-// path; a caller admitted after another loader already verified the digest
-// skips the redundant reload (#2870).
+// Load bootstraps the script on the eval admission path and verifies that
+// Valkey returned the embedded digest. A caller admitted after another
+// loader already verified the digest skips the redundant reload (#2870);
+// cancellation is checked BEFORE the shortcut so an expired caller gets the
+// typed admission rejection rather than a cached success (CodeRabbit review,
+// PR #2872) — fail-closed admission keeps the rejection identity uniform.
+// The store's explicit recovery entry (LoadScript) does NOT use this path;
+// it forces a reload via reload.
 func (m *ScriptManager) Load(ctx context.Context) error {
 	if err := m.acquireGate(ctx); err != nil {
 		return err
 	}
 	defer m.releaseGate()
-	if m.loadedState() {
-		// Another loader verified the digest under this gate; skipping is
-		// honest success even for an expired context — zero wire work and
-		// no unverified claim.
-		return nil
-	}
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%w: script load admission rejected: %w", ErrScriptUnavailable, err)
+	}
+	if m.loadedState() {
+		// Another loader verified the digest under this gate; skipping is
+		// honest success for a live caller — zero wire work and no
+		// unverified claim.
+		return nil
 	}
 	return m.loadLocked(ctx)
 }
 
-// reload performs the definitive-NOSCRIPT recovery load. It is
-// unconditional: after a server-side SCRIPT FLUSH the in-memory loaded flag
-// is stale-true, and only a forced reload restores the script (#2660: the
-// reload reissues because the NOSCRIPT reply was definitive, never because a
-// reply was lost). Unlike the bootstrap path there is deliberately no
-// post-acquire context check: a caller whose deadline expires after being
-// admitted fails through loadLocked's own "script load failed" wrapping
-// (still ErrScriptUnavailable-typed, with the context cause preserved by
+// reload performs an unconditional server-verified load. It backs the
+// definitive-NOSCRIPT recovery in eval and the store's explicit recovery
+// entry (LoadScript): after a server-side SCRIPT FLUSH the in-memory loaded
+// flag is stale-true, and only a forced reload restores the script (#2660:
+// the eval-path reload reissues because the NOSCRIPT reply was definitive,
+// never because a reply was lost). There is deliberately no post-acquire
+// context check: a caller whose deadline expires after being admitted fails
+// through loadLocked's own "script load failed" wrapping (still
+// ErrScriptUnavailable-typed, with the context cause preserved by
 // go-redis), and adding a rejection here would double-check a caller that
 // already holds the gate slot.
 func (m *ScriptManager) reload(ctx context.Context) error {

@@ -72,12 +72,15 @@ func (s *ValkeyStatusStore) ScriptReady() bool {
 }
 
 // LoadScript is called during FMC startup and recovery before readiness is
-// published.
+// published. It always re-issues SCRIPT LOAD and verifies the returned
+// digest — the explicit recovery path must return a server-verified result
+// even when the in-memory loaded flag is stale-true (CodeRabbit review, PR
+// #2872): a skip here would let a flushed Valkey pass a readiness gate.
 func (s *ValkeyStatusStore) LoadScript(ctx context.Context) error {
 	if s == nil || s.scripts == nil {
 		return ErrScriptUnavailable
 	}
-	return s.scripts.Load(ctx)
+	return s.scripts.reload(ctx)
 }
 
 // Options returns a shallow copy of the underlying Valkey client options
