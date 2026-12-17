@@ -208,6 +208,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines. In short: create a featur
 
 Apache License 2.0 — see [LICENSE](LICENSE).
 
+"Kubernaut" and the Kubernaut logo are unregistered trademarks of Jordi Gil. The
+Apache License 2.0 grants no right to use the name or logo. Forks and derivative
+distributions must use their own name. See [TRADEMARKS.md](TRADEMARKS.md).
+
 ---
 
 **Website**: [kubernaut.ai](https://kubernaut.ai) · **Issues**: [GitHub Issues](https://github.com/jordigilh/kubernaut/issues) · **Discussions**: [GitHub Discussions](https://github.com/jordigilh/kubernaut/discussions)
