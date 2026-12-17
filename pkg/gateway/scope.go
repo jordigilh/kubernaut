@@ -20,6 +20,8 @@ import (
 	"fmt"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
+
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 )
 
@@ -31,6 +33,16 @@ const StatusRejected = "rejected"
 const (
 	RejectionReasonUnmanagedResource          = "unmanaged_resource"
 	RejectionReasonScopeCheckerNotInitialized = "scope_checker_not_initialized"
+	// RejectionReasonScopePrecheckDisagreement marks a signal whose owner
+	// resolution was skipped by the adapter's scope prefilter (unmanaged) but
+	// whose authoritative scope check then authorized it (#2863). The signal
+	// fails closed — no RR — and AlertManager retries; the counter makes this
+	// ultra-rare race observable (GA dimension 12, fail-open safety).
+	// NOTE (#2863 review pass 2): counted here as rejected-for-RR-creation,
+	// but surfaced to callers as a retryable failure (per-alert "failed" in
+	// the 207 batch body, 500 on the single-signal path) — do not reconcile
+	// this reason against the API's rejected counts.
+	RejectionReasonScopePrecheckDisagreement = "scope_precheck_disagreement"
 	// RejectionReasonInvalidTargetIdentity marks a signal whose target resource
 	// identity is missing or malformed (e.g. no apiVersion, #1040/#2066). This
 	// is a permanent signal-quality defect, not a scope-infrastructure failure:
@@ -52,20 +64,48 @@ type RejectionResponse struct {
 //
 // BR-SCOPE-002: Rejection response contains actionable instructions for operators.
 // The response includes the label key and command needed to opt-in the resource.
-func NewRejectedResponse(namespace, kind, name string) *ProcessingResponse {
+// When clusterID is non-empty (federated fleet signal, BR-INTEGRATION-065), the
+// instructions name the cluster explicitly via --context (#2863, CodeRabbit A3):
+// a mixed-cluster batch can carry identically named resources, and running the
+// suggested kubectl command from the wrong context would label the wrong
+// resource.
+// When apiVersion carries an API group, the corrective command uses the
+// fully-qualified resource name (e.g. deployment.apps): an unqualified kind can
+// resolve to a different API group with an identically named object, and the
+// operator could label the wrong resource (CodeRabbit round-3). Core-group
+// kinds stay unqualified (kubectl's fully-qualified form has no group suffix
+// for core).
+func NewRejectedResponse(clusterID, namespace, kind, name, apiVersion string) *ProcessingResponse {
 	resourceRef := fmt.Sprintf("%s:%s:%s", namespace, kind, name)
 	if namespace == "" {
 		resourceRef = fmt.Sprintf("%s:%s", kind, name)
 	}
+	if clusterID != "" {
+		resourceRef = fmt.Sprintf("%s:%s", clusterID, resourceRef)
+	}
+
+	// kubectlResource is the corrective command's resource name: lowercased
+	// kind, qualified with the verified API group when one exists.
+	kubectlResource := kindToKubectlResource(kind)
+	if gv, err := schema.ParseGroupVersion(apiVersion); err == nil && gv.Group != "" {
+		kubectlResource = fmt.Sprintf("%s.%s", kubectlResource, gv.Group)
+	}
+
+	// kubectlContext prefixes the corrective command with the verified source
+	// cluster so the operator cannot apply the label from the wrong context.
+	kubectlContext := ""
+	if clusterID != "" {
+		kubectlContext = fmt.Sprintf("--context %s ", clusterID)
+	}
 
 	action := fmt.Sprintf(
-		"To manage this resource, add the label: kubectl label %s %s %s=%s",
-		kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+		"To manage this resource, add the label: kubectl %slabel %s %s %s=%s",
+		kubectlContext, kubectlResource, name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 	)
 	if namespace != "" {
 		action = fmt.Sprintf(
-			"To manage this resource, add the label: kubectl label -n %s %s %s %s=%s",
-			namespace, kindToKubectlResource(kind), name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
+			"To manage this resource, add the label: kubectl %slabel -n %s %s %s %s=%s",
+			kubectlContext, namespace, kubectlResource, name, scope.ManagedLabelKey, scope.ManagedLabelValueTrue,
 		)
 	}
 

@@ -380,6 +380,12 @@ func registerAdapters(
 	prometheusAdapter := adapters.NewPrometheusAdapter(ownerResolver, apiRegistry, logger)
 	prometheusAdapter.SetOwnerResolutionMetric(srv.GetMetrics().OwnerResolutionTotal)
 	prometheusAdapter.SetParseDroppedMetric(srv.GetMetrics().SignalsParseDroppedTotal)
+	// #2863 (BR-SCOPE-002): reject prefilter-verified unmanaged alerts before
+	// the owner-chain traversal — the gateway SA holds no kubernauts CRD read
+	// (least privilege) and unmanaged chains terminate at the Kubernaut CR,
+	// whose #2649 CRD-gate existence read would fail closed and poison the
+	// whole AlertManager batch. nil checker = pre-#2863 behavior.
+	prometheusAdapter.SetScopePrefilter(srv.ScopeChecker())
 
 	// BR-INTEGRATION-065: Fleet MCP Gateway for remote owner chain resolution.
 	// When mcpGatewayEndpoint is configured, GW constructs a ReaderFactory that
