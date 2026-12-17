@@ -26,9 +26,8 @@ import (
 
 // Issue #2820 (DD-METRICS-002 v1.7, BR-LOG-001, BR-LOG-004): Notification's
 // service lines (delivery services, startup; §6.3 site #17) come from the
-// pkg/log logger loadNotificationConfig builds. Its controller-runtime lines
-// (ctrl.SetLogger(zap.New(...)), site #3) keep the old keys until PR 2a and
-// are not checked here. TestMain ran the real loader once (suite_test.go).
+// pkg/log logger loadNotificationConfig builds. IT-NOT-2820-002 covers the controller logger.
+// TestMain ran the real loader once (suite_test.go).
 var _ = Describe("Notification service-line logger writes the JSONL schema [Issue #2820]", func() {
 	It("IT-NOT-2820-001 [BR-LOG-001, BR-LOG-004]: loadNotificationConfig lines carry the schema with service notification", func() {
 		lines := logschema.Lines(notificationStartupOutput)

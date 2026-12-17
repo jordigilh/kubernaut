@@ -286,11 +286,11 @@ func (r *Reconciler) initializeNewRemediationRequest(ctx context.Context, rr *re
 		// Cache was stale — another reconcile already initialized this RR.
 		// Requeue to proceed with the now-initialized phase.
 		logger.V(1).Info("Skipped duplicate initialization (stale cache)",
-			"name", rr.Name, "phase", rr.Status.OverallPhase)
+			"phase", rr.Status.OverallPhase)
 		return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 	}
 
-	logger.Info("Initializing new RemediationRequest", "name", rr.Name)
+	logger.Info("Initializing new RemediationRequest")
 
 	// ========================================
 	// DD-PERF-001: ATOMIC STATUS UPDATE
@@ -317,7 +317,7 @@ func (r *Reconciler) initializeNewRemediationRequest(ctx context.Context, rr *re
 	}); err != nil {
 		if errors.Is(err, errPhaseAlreadySet) {
 			logger.V(1).Info("Initialization aborted (phase set during TOCTOU window)",
-				"name", rr.Name, "phase", rr.Status.OverallPhase)
+				"phase", rr.Status.OverallPhase)
 			return ctrl.Result{RequeueAfter: 100 * time.Millisecond}, nil
 		}
 		logger.Error(err, "Failed to initialize RemediationRequest status")

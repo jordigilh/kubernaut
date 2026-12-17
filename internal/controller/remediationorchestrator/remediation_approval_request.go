@@ -171,8 +171,7 @@ func (r *RARReconciler) buildAndStoreApprovalAudit(ctx context.Context, rar *rem
 		"rar", rar.Name,
 		"decision", decision,
 		"decidedBy", decidedBy,
-		"correlationID", parentRRName,
-		"namespace", rar.Namespace)
+		"correlationID", parentRRName)
 
 	eventContext := roaudit.ApprovalEventContext{
 		CorrelationID:      parentRRName, // correlation_id = parent RR name
@@ -213,8 +212,7 @@ func (r *RARReconciler) buildAndStoreApprovalAudit(ctx context.Context, rar *rem
 	if auditErr != nil {
 		logger.Error(auditErr, "Failed to store approval audit event",
 			"rar", rar.Name,
-			"decision", decision,
-			"namespace", rar.Namespace)
+			"decision", decision)
 	} else {
 		logger.Info("Approval audit event accepted by audit buffer",
 			"rar", rar.Name,
@@ -222,8 +220,7 @@ func (r *RARReconciler) buildAndStoreApprovalAudit(ctx context.Context, rar *rem
 			"eventType", event.EventType,
 			"decision", decision,
 			"decidedBy", decidedBy,
-			"correlationID", parentRRName,
-			"namespace", rar.Namespace)
+			"correlationID", parentRRName)
 	}
 
 	return event, auditErr, true

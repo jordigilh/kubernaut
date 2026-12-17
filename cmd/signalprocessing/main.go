@@ -111,7 +111,7 @@ func loadSignalProcessingConfig(configFile string, atomicLevel zaplog.AtomicLeve
 	setupLog.Info("Configuration loaded successfully", "configPath", configFile)
 
 	atomicLevel.SetLevel(cfg.Logging.ZapLevel())
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	if err := cfg.Validate(); err != nil {
 		setupLog.Error(err, "invalid configuration")

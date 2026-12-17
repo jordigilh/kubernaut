@@ -724,7 +724,7 @@ func (r *WorkflowExecutionReconciler) cleanupExecutionResourceForDeleteViaExecut
 
 	logger.Info("Cleaning up execution resource",
 		"engine", exec.Engine(),
-		"namespace", r.ExecutionNamespace,
+		"execution_namespace", r.ExecutionNamespace,
 	)
 	if err := exec.Cleanup(ctx, wfe, r.ExecutionNamespace); err != nil {
 		logger.Error(err, "Failed to cleanup execution resource during finalization",

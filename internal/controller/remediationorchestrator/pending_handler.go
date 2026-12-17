@@ -91,7 +91,7 @@ func (h *PendingHandler) Handle(ctx context.Context, rr *remediationv1.Remediati
 	if blocked != nil {
 		logger.Info("Routing blocked - will not create SignalProcessing",
 			"reason", blocked.Reason,
-			"message", blocked.Message,
+			"block_message", blocked.Message,
 			"requeueAfter", blocked.RequeueAfter)
 		return phase.Block(&phase.BlockMeta{
 			FromPhase:                 phase.Pending,
@@ -135,7 +135,7 @@ func (h *PendingHandler) Handle(ctx context.Context, rr *remediationv1.Remediati
 func (h *PendingHandler) handleSignalProcessingCreationError(ctx context.Context, rr *remediationv1.RemediationRequest, err error, logger logr.Logger) (phase.TransitionIntent, error) {
 	if k8serrors.IsNamespaceTerminating(err) {
 		logger.V(1).Info("Namespace is terminating, skipping reconciliation",
-			"namespace", rr.Namespace, "reason", "async_cleanup")
+			"rr_namespace", rr.Namespace, "reason", "async_cleanup")
 		return phase.NoOp("namespace terminating"), nil
 	}
 

@@ -96,7 +96,7 @@ func (r *AIAnalysisReconciler) reconcilePending(ctx context.Context, analysis *a
 //   - BR-AI-023: KA integration
 //   - BR-AI-017: Track phase timing
 func (r *AIAnalysisReconciler) reconcileInvestigating(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	log := r.Log.WithValues("phase", "Investigating", "name", analysis.Name)
+	log := r.Log.WithValues("phase", "Investigating", "analysis_name", analysis.Name)
 	log.Info("Processing Investigating phase")
 
 	invHandler := r.InvestigatingHandler.Load()
@@ -190,8 +190,7 @@ func (r *AIAnalysisReconciler) runInvestigatingHandler(ctx context.Context, anal
 		hasActiveSession := analysis.Status.KASession != nil && analysis.Status.KASession.ID != ""
 		if !hasActiveSession {
 			log.Info("AA-KA-001: Handler already executed, skipping duplicate call",
-				"investigationTime", analysis.Status.InvestigationMetadata.InvestigationTime,
-				"phase", outcome.phaseBefore)
+				"investigationTime", analysis.Status.InvestigationMetadata.InvestigationTime)
 			outcome.handlerExecuted = false
 			return nil
 		}

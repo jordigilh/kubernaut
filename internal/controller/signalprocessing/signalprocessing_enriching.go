@@ -183,7 +183,7 @@ func (r *SignalProcessingReconciler) performK8sEnrichment(ctx context.Context, s
 	if r.AuditManager != nil {
 		if auditErr := r.AuditManager.RecordError(ctx, sp, "Enriching", err); auditErr != nil {
 			logger.Error(auditErr, "Failed to record enrichment error audit event",
-				"name", sp.Name, "namespace", sp.Namespace, "phase", "Enriching")
+				"signal_name", sp.Name, "signal_namespace", sp.Namespace, "phase", "Enriching")
 		}
 	}
 

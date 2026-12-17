@@ -318,8 +318,8 @@ func (r *WorkflowExecutionReconciler) recordPendingSelectionAudit(ctx context.Co
 		resolvedName, resolveErr := weexecutor.ResolveJobExecutionResourceName(wfe)
 		if resolveErr != nil {
 			logger.Error(resolveErr, "Failed to resolve Job execution identity",
-				"name", wfe.Name,
-				"namespace", wfe.Namespace,
+				"workflow_name", wfe.Name,
+				"workflow_namespace", wfe.Namespace,
 			)
 			return resourceName, ctrl.Result{}, fmt.Errorf("resolve Job execution identity: %w", resolveErr), true
 		}
@@ -882,8 +882,8 @@ func (r *WorkflowExecutionReconciler) checkPendingJobResource(ctx context.Contex
 		}
 	default:
 		logger.Error(err, "Failed to check existing Job",
-			"namespace", r.ExecutionNamespace,
-			"name", resourceName,
+			"execution_namespace", r.ExecutionNamespace,
+			"execution_name", resourceName,
 		)
 		return false, ctrl.Result{}, fmt.Errorf("check existing Job %s/%s: %w", r.ExecutionNamespace, resourceName, err), true
 	}
@@ -934,7 +934,7 @@ func (r *WorkflowExecutionReconciler) createPendingExecutionResource(ctx context
 	logger.Info("Creating execution resource",
 		"engine", wfe.Spec.WorkflowRef.ExecutionEngine,
 		"resource", resourceName,
-		"namespace", r.ExecutionNamespace,
+		"execution_namespace", r.ExecutionNamespace,
 	)
 
 	// DD-WE-006 / F6: Dependencies, parameter names, and dependency validation

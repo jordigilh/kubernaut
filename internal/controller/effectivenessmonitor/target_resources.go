@@ -60,7 +60,7 @@ func (r *Reconciler) getTargetHealthStatus(ctx context.Context, reader client.Re
 		)
 		if err != nil {
 			logger.Error(err, "Failed to list pods for target resource",
-				"kind", targetKind, "name", targetName)
+				"kind", targetKind, "target_name", targetName)
 			return health.TargetStatus{TargetExists: false}
 		}
 
@@ -68,14 +68,14 @@ func (r *Reconciler) getTargetHealthStatus(ctx context.Context, reader client.Re
 		pod := &corev1.Pod{}
 		err := reader.Get(ctx, client.ObjectKey{Name: targetName, Namespace: targetNs}, pod)
 		if err != nil {
-			logger.V(1).Info("Target pod not found", "name", targetName, "error", err)
+			logger.V(1).Info("Target pod not found", "target_name", targetName, "error", err)
 			return health.TargetStatus{TargetExists: false}
 		}
 		podList = &corev1.PodList{Items: []corev1.Pod{*pod}}
 
 	default:
 		logger.V(1).Info("Target resource kind has no pod health to assess",
-			"kind", targetKind, "name", targetName)
+			"kind", targetKind, "target_name", targetName)
 		return health.TargetStatus{
 			TargetExists:        true,
 			HealthNotApplicable: true,
@@ -106,7 +106,7 @@ func (r *Reconciler) listActivePodNames(ctx context.Context, reader client.Reade
 		client.MatchingLabels{"app": target.Name},
 	); err != nil {
 		log.FromContext(ctx).V(1).Info("Failed to list pods for alert correlation, skipping filter",
-			"kind", target.Kind, "name", target.Name, "error", err)
+			"kind", target.Kind, "target_name", target.Name, "error", err)
 		return nil
 	}
 
@@ -165,7 +165,7 @@ func (r *Reconciler) getTargetFunctionalState(ctx context.Context, reader client
 		if apierrors.IsNotFound(err) {
 			logger.Info("Target resource not found, computing hash from empty spec",
 				"kind", target.Kind,
-				"name", target.Name)
+				"target_name", target.Name)
 			return map[string]interface{}{}, map[string]interface{}{}, ""
 		}
 		logger.Error(err, "Failed to fetch target resource")
@@ -179,7 +179,7 @@ func (r *Reconciler) getTargetFunctionalState(ctx context.Context, reader client
 
 	logger.V(2).Info("Target functional state retrieved",
 		"kind", target.Kind,
-		"name", target.Name)
+		"target_name", target.Name)
 	return obj.Object, spec, ""
 }
 
@@ -286,10 +286,10 @@ func (r *Reconciler) resolveConfigMapHashes(
 			configMapHashes[cmName] = sentinelHash
 			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 				logger.V(1).Info("ConfigMap not accessible, using sentinel hash",
-					"configMap", cmName, "namespace", target.Namespace, "reason", err.Error())
+					"configMap", cmName, "target_namespace", target.Namespace, "reason", err.Error())
 			} else {
 				logger.Error(err, "Transient ConfigMap fetch error, using sentinel hash",
-					"configMap", cmName, "namespace", target.Namespace)
+					"configMap", cmName, "target_namespace", target.Namespace)
 			}
 			continue
 		}

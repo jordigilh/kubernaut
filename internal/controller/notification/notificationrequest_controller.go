@@ -213,7 +213,7 @@ func (r *NotificationRequestReconciler) fetchAndCheckDuplicateReconcile(ctx cont
 
 	// DEBUG: Log reconcile start with current state
 	log.Info("🔍 RECONCILE START DEBUG",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"generation", notification.Generation,
 		"observedGeneration", notification.Status.ObservedGeneration,
 		"phase", notification.Status.Phase,
@@ -435,11 +435,11 @@ func (r *NotificationRequestReconciler) refreshAndGuardBeforeDelivery(ctx contex
 //nolint:unparam // ctrl.Result is always the zero value here; signature matches Reconcile's (ctrl.Result, error) return contract for its sole call site (Issue #1546 Tier 4)
 func (r *NotificationRequestReconciler) handleNotFound(ctx context.Context, name string) (ctrl.Result, error) {
 	log := log.FromContext(ctx)
-	log.Info("NotificationRequest not found, likely deleted", "name", name)
+	log.Info("NotificationRequest not found, likely deleted", "notification_name", name)
 
 	// NT-BUG-001 Fix: Cleanup audit event tracking to prevent memory leaks
 	r.cleanupAuditEventTracking(name)
-	log.V(1).Info("Cleaned up audit event tracking for deleted notification", "name", name)
+	log.V(1).Info("Cleaned up audit event tracking for deleted notification", "notification_name", name)
 
 	// Remove from retry queue if applicable (controller-runtime handles this automatically)
 	return ctrl.Result{}, nil
@@ -801,7 +801,7 @@ func (r *NotificationRequestReconciler) handleInitialization(
 		// that and the transition is rejected as Pending → Pending. This is benign.
 		if notification.Status.Phase == notificationv1alpha1.NotificationPhasePending {
 			log.V(1).Info("Initialization already completed by concurrent reconcile",
-				"name", notification.Name)
+				"notification_name", notification.Name)
 			return false, nil
 		}
 		log.Error(err, "Failed to initialize status")
@@ -812,7 +812,7 @@ func (r *NotificationRequestReconciler) handleInitialization(
 	// DD-METRICS-001: Use injected metrics recorder
 	r.Metrics.UpdatePhaseCount(notification.Namespace, string(notificationv1alpha1.NotificationPhasePending), 1)
 
-	log.Info("NotificationRequest status initialized", "name", notification.Name)
+	log.Info("NotificationRequest status initialized", "notification_name", notification.Name)
 	return true, nil // Requeue to process the initialized notification
 }
 
@@ -1184,7 +1184,7 @@ func (r *NotificationRequestReconciler) transitionToSent(
 	}
 
 	log.Info("NotificationRequest completed successfully (atomic update)",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"successfulDeliveries", notification.Status.SuccessfulDeliveries,
 		"attemptsRecorded", len(attempts))
 
@@ -1241,7 +1241,7 @@ func (r *NotificationRequestReconciler) transitionToRetrying(
 		fmt.Sprintf("Retrying failed channels with backoff %v", backoff))
 
 	log.Info("NotificationRequest entering retry phase (atomic update)",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"successfulDeliveries", notification.Status.SuccessfulDeliveries,
 		"failedDeliveries", notification.Status.FailedDeliveries,
 		"backoff", backoff,
@@ -1308,7 +1308,7 @@ func (r *NotificationRequestReconciler) transitionToPartiallySent(
 		fmt.Sprintf("Delivered to %d/%d channel(s), others failed", totalSuccessful, len(resolvedChannels)))
 
 	log.Info("NotificationRequest partially completed (atomic update)",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"successfulDeliveries", notification.Status.SuccessfulDeliveries,
 		"failedDeliveries", notification.Status.FailedDeliveries,
 		"attemptsRecorded", len(attempts))
@@ -1387,7 +1387,7 @@ func (r *NotificationRequestReconciler) transitionToFailedPermanent(
 	}
 
 	log.Info("NotificationRequest permanently failed (atomic update)",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"failedDeliveries", notification.Status.FailedDeliveries,
 		"attemptsRecorded", len(attempts))
 
@@ -1440,7 +1440,7 @@ func (r *NotificationRequestReconciler) transitionToFailedTemporary(
 	backoff := r.calculateBackoffWithPolicy(notification, maxAttemptCount)
 
 	log.Info("NotificationRequest failed, will retry with backoff (atomic update)",
-		"name", notification.Name,
+		"notification_name", notification.Name,
 		"backoff", backoff,
 		"attemptCount", maxAttemptCount,
 		"attemptsRecorded", len(attempts))

@@ -211,7 +211,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	logger = logger.WithValues(
 		"ea", ea.Name,
-		"namespace", ea.Namespace,
 		"correlationID", ea.Spec.CorrelationID,
 		"phase", ea.Status.Phase,
 	)

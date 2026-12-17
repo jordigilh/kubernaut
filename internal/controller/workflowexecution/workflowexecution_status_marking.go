@@ -415,7 +415,7 @@ func (r *WorkflowExecutionReconciler) MarkFailedWithReason(ctx context.Context, 
 	logger := log.FromContext(ctx)
 	logger.Info("Marking WorkflowExecution as Failed (pre-execution)",
 		"reason", reason,
-		"message", message,
+		"status_message", message,
 	)
 
 	now := metav1.Now()

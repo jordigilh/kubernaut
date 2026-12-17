@@ -117,7 +117,7 @@ func setupWorkflowExecutionConfig(configPath string, atomicLevel zaplog.AtomicLe
 	} else {
 		setupLog.Info("Using default configuration (no config file provided)")
 	}
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	// ADR-057: Discover controller namespace for CRD watch restriction
 	// Note: PipelineRun and Job (Tekton/K8s) are watched in kubernaut-workflows - not restricted

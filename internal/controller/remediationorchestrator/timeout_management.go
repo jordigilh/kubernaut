@@ -43,7 +43,7 @@ import (
 // Returns:
 // - bool: true if TimeoutConfig was populated, false if already initialized
 func (r *Reconciler) populateTimeoutDefaults(ctx context.Context, rr *remediationv1.RemediationRequest) bool {
-	logger := log.FromContext(ctx).WithValues("remediationRequest", rr.Name, "namespace", rr.Namespace)
+	logger := log.FromContext(ctx).WithValues("remediationRequest", rr.Name, "rr_namespace", rr.Namespace)
 
 	// Only initialize if status.timeoutConfig is nil (first reconcile)
 	if rr.Status.TimeoutConfig != nil {

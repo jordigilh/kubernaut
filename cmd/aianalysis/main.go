@@ -113,7 +113,7 @@ func loadAIAnalysisConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*c
 
 	// Issue #875: Apply config-driven log level
 	atomicLevel.SetLevel(cfg.Logging.ZapLevel())
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	// Validate configuration (ADR-030)
 	if err := cfg.Validate(); err != nil {

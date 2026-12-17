@@ -245,7 +245,7 @@ func loadConfigAndNamespace(configPath string, atomicLevel zaplog.AtomicLevel, l
 	} else {
 		logger.Info("No config file specified, using defaults")
 	}
-	logger.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	logger.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	controllerNS, err := scope.GetControllerNamespace()
 	if err != nil {

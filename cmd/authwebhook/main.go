@@ -84,7 +84,7 @@ func loadAuthWebhookConfig(configPath string, atomicLevel zap2.AtomicLevel) *awc
 	}
 
 	atomicLevel.SetLevel(cfg.Logging.ZapLevel())
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	setupLog.Info("Webhook server configuration",
 		"webhook_port", cfg.Webhook.Port,
@@ -210,7 +210,7 @@ func wireAuthWebhookAuditStore(ctx context.Context, cfg *awconfig.Config) audit.
 		setupLog.Error(err, "failed to create audit store")
 		os.Exit(1)
 	}
-	setupLog.Info("Audit store initialized", "service", "authwebhook", "buffer_size", auditConfig.BufferSize)
+	setupLog.Info("Audit store initialized", "buffer_size", auditConfig.BufferSize)
 
 	go func() {
 		<-ctx.Done()

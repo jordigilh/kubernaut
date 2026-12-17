@@ -19,10 +19,19 @@ package log
 import (
 	"github.com/go-logr/logr"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	crzap "sigs.k8s.io/controller-runtime/pkg/log/zap"
 )
 
 // NewControllerLogger keeps controller-runtime's Kubernetes object encoding.
+// Only ServiceName and Output apply. Controller output is always production JSON.
 func NewControllerLogger(opts Options, level zap.AtomicLevel) logr.Logger {
-	return crzap.New(crzap.Level(level), crzap.WriteTo(opts.Output))
+	cfg := baseZapConfig(Options{ServiceName: opts.ServiceName}, level)
+	fields := []zap.Field{zap.String(KeySchemaVersion, SchemaVersion)}
+	if opts.ServiceName != "" {
+		fields = append(fields, zap.String(KeyService, opts.ServiceName))
+	}
+	return crzap.New(crzap.Level(level), crzap.WriteTo(opts.Output),
+		crzap.JSONEncoder(func(enc *zapcore.EncoderConfig) { *enc = cfg.EncoderConfig }),
+		crzap.RawZapOpts(zap.Fields(fields...)))
 }

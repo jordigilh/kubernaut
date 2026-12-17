@@ -114,7 +114,7 @@ func (r *WorkflowExecutionReconciler) HandleAlreadyExists(ctx context.Context, w
 		if apierrors.IsNotFound(getErr) {
 			return r.resolveCacheLagCollision(ctx, wfe, resourceName, getErr, logger)
 		}
-		logger.Error(getErr, "Failed to get existing PipelineRun", "name", resourceName)
+		logger.Error(getErr, "Failed to get existing PipelineRun", "execution_name", resourceName)
 		markErr := r.MarkFailedWithReason(ctx, wfe, "RaceConditionError", fmt.Sprintf("PipelineRun already exists but failed to verify ownership: %v", getErr))
 		return ctrl.Result{}, markErr
 	}
@@ -137,7 +137,7 @@ func (r *WorkflowExecutionReconciler) resolveCacheLagCollision(ctx context.Conte
 			Namespace: r.ExecutionNamespace,
 		}, probe); authErr == nil {
 			logger.Info("Collision PipelineRun NotFound was informer-cache lag; authoritative read found it",
-				"name", resourceName)
+				"execution_name", resourceName)
 			return r.resolveCollidingPipelineRun(ctx, wfe, resourceName, probe, logger)
 		}
 	}
@@ -195,7 +195,7 @@ func pipelineRunOwnedByWFE(pr *tektonv1.PipelineRun, wfe *workflowexecutionv1alp
 }
 
 func (r *WorkflowExecutionReconciler) adoptExistingPipelineRun(ctx context.Context, wfe *workflowexecutionv1alpha1.WorkflowExecution, resourceName string, logger logr.Logger) (ctrl.Result, error) {
-	logger.Info("PipelineRun already exists and is ours, continuing", "name", resourceName)
+	logger.Info("PipelineRun already exists and is ours, continuing", "execution_name", resourceName)
 	if r.AuditManager == nil {
 		return ctrl.Result{}, fmt.Errorf("audit manager is required before adopting existing PipelineRun %s", resourceName)
 	}
@@ -248,7 +248,7 @@ func (r *WorkflowExecutionReconciler) replaceFailedPipelineRun(ctx context.Conte
 		return ctrl.Result{}, false, nil
 	}
 
-	logger.Info("Replacing terminal retained PipelineRun", "name", resourceName, "owner", ownerNamespace+"/"+ownerName)
+	logger.Info("Replacing terminal retained PipelineRun", "execution_name", resourceName, "owner", ownerNamespace+"/"+ownerName)
 	return r.createReplacementPipelineRun(ctx, wfe, existingPR)
 }
 
