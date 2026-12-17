@@ -39,7 +39,14 @@ authorizes acceptance. The rule the code applies:
   owner (or its namespace, per the 2-level hierarchy below) must be in
   scope.
 - **Rejection** additionally fires early when the precheck *verifies* the
-  target (or its namespace) as unmanaged. A managed, unknown, erroring, or
+  target (or its namespace) as unmanaged: owner resolution is skipped and
+  the marked signal flows to the authoritative `validateScope`, which emits
+  the actionable `unmanaged_resource` rejection. If the label flips between
+  the two checks (precheck unmanaged, authoritative managed),
+  `ProcessSignal` fails closed with a retryable error counted as
+  `scope_precheck_disagreement` — never an RR from a fallback fingerprint —
+  surfacing as a per-alert "failed" item in a batch (PR #2864, guard in
+  `signal_ingestion_process.go`). A managed, unknown, erroring, or
   unavailable precheck result falls through to owner resolution — the
   precheck never adds an acceptance requirement it could not verify.
 - The precheck is Prometheus-adapter-only today. The Kubernetes event
@@ -87,14 +94,20 @@ Two reasons, both load-bearing across services:
 
 - Operators opt in workloads by labeling the **namespace** (covers both
   gates: the target precheck inherits from the namespace, and the
-  authoritative check on the owner inherits from it too), or — when the
-  namespace stays unlabeled — by labeling **both the alert target** (clears
-  the precheck rejection) **and its controller** (passes the authoritative
-  gate). Labeling only the controller does not enable an alert whose target
-  sits in an unlabeled namespace: the precheck rejects it before the owner
-  is ever resolved. The rejection advice states the requirement explicitly
-  (PR #2864, `prefilterUnmanaged` doc comment and the two-gate note in the
-  rejection action).
+  authoritative check on the owner inherits from it too) — provided no
+  explicit `kubernaut.ai/managed=false` opt-out sits on the target or owner
+  (resource labels take precedence over the namespace; remove or flip
+  them), or — when the namespace stays unlabeled — by labeling **both the
+  alert target** (clears the precheck rejection) **and its controller**
+  (passes the authoritative gate). Labeling only the controller does not
+  enable an alert whose target the Prometheus precheck *verifies* as
+  unmanaged (unlabeled target in an unlabeled namespace): the precheck
+  rejects it before the owner is ever resolved. Signals from the Kubernetes
+  event adapter, or whose precheck errors or is unavailable, fall through
+  to the owner check and a managed controller authorizes them regardless of
+  the target's labels. The rejection advice states the requirement
+  explicitly (PR #2864, `prefilterUnmanaged` doc comment and the two-gate
+  note in the rejection action).
 - The precheck rejection path stays cheap: no owner-chain traversal is paid
   to decide rejection (the #2863 fix).
 - A future change to this basis remains possible but is a cross-service

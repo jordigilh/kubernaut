@@ -50,10 +50,13 @@ If Gateway only validates signal format but not resource scope:
 
 > **Identity note (DD-SCOPE-2865)**: in the acceptance pipeline, "the signal
 > source resource" below is the **resolved owner** (`spec.targetResource`) —
-> the object the RemediationRequest targets and RO re-checks. The alert's
-> original target is evaluated only by the Prometheus fail-fast precheck,
-> which can reject early but never authorizes acceptance. A label on the
-> alert target alone does not make a signal accepted.
+> the object the RemediationRequest targets and RO re-checks. When the alert
+> target is itself the top-level owner (e.g. a root Deployment alerted on
+> directly), its `kubernaut.ai/managed=true` label authorizes the scope
+> check even in an unlabeled namespace. When the target is **distinct** from
+> its resolved owner (e.g. a Pod), the target's label alone does not
+> authorize acceptance — it is evaluated only by the Prometheus fail-fast
+> precheck, which can reject early but never authorizes acceptance.
 
 ```go
 // Pseudocode
