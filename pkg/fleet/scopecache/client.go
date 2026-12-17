@@ -280,7 +280,7 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 			break
 		}
 		nextResult, nextErr := c.attemptFencedRead(attemptCtx, resource, group, version)
-		if nextErr != nil && internalBudgetExpired(nextErr, attemptCtx, budgetBound) {
+		if nextErr != nil && internalBudgetExpired(nextErr, attemptCtx, budgetBound, !c.now().Before(deadline)) {
 			// The in-flight read failed because the internal deadline fired;
 			// the previous retryable outcome is the honest fail-closed result
 			// for persistent instability, not a cache_error.
@@ -318,13 +318,17 @@ func settleFencedReread(ctx context.Context, result scope.ScopeResult, err error
 // context itself has expired (#2858 review: a go-redis DialTimeout also
 // surfaces as context.DeadlineExceeded while the recovery deadline is still
 // live — that independent dial failure keeps its cache_error identity
-// instead of being mistaken for budget expiry). budgetBound is false when
-// the caller's deadline was clamped to be the binding one, so its expiry is
-// classified caller-side regardless of which timer fires first.
-func internalBudgetExpired(err error, attemptCtx context.Context, budgetBound bool) bool {
+// instead of being mistaken for budget expiry). deadlineElapsed reports,
+// per the injected clock, that the recovery deadline has passed even if the
+// context package's timer has not yet published Err() — go-redis's socket
+// deadline can return a matching error first (#2858 review, discussion
+// 4956587359). budgetBound is false when the caller's deadline was clamped
+// to be the binding one, so its expiry is classified caller-side regardless
+// of which timer fires first.
+func internalBudgetExpired(err error, attemptCtx context.Context, budgetBound, deadlineElapsed bool) bool {
 	return budgetBound &&
 		errors.Is(err, context.DeadlineExceeded) &&
-		errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
+		(errors.Is(attemptCtx.Err(), context.DeadlineExceeded) || deadlineElapsed)
 }
 
 // callerInterrupted reports that an attempt failed because the CALLER'S

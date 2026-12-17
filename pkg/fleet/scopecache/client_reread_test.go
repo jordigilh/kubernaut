@@ -65,6 +65,9 @@ type rereadStatusStore struct {
 	// DeadlineExceeded-wrapped error immediately (dial-timeout shaped) rather
 	// than blocking until the context expires.
 	deadlineErrFrom int
+	// onDeadlineErr fires from the deadline-shaped read branch, before the
+	// error is returned — the hook point for clock-advance probes.
+	onDeadlineErr           func()
 	onBlockedReadEntry      func()
 }
 
@@ -99,6 +102,9 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 		// context.DeadlineExceeded while the recovery deadline is still live.
 		// Immediate return — the attempt context never expires.
 		s.resourceReads++
+		if s.onDeadlineErr != nil {
+			s.onDeadlineErr()
+		}
 		return scopecache.FencedReadResult{}, fmt.Errorf("read_verified dial timeout: %w", context.DeadlineExceeded)
 	}
 	if s.absentReason != "" {
@@ -195,6 +201,21 @@ func (g *rotatingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, 
 		g.onCurrent()
 	}
 	return callback(g.snapshot.Info)
+}
+
+// mutableClock is a test clock the read-entry hooks advance (#2858 review,
+// discussion 4956587359): the recovery deadline can be made to ELAPSE while
+// the real context timer has not yet published Err(), pinning the
+// timer-ordering race deterministically.
+type mutableClock struct {
+	now time.Time
+}
+
+func (m *mutableClock) current() time.Time { return m.now }
+func (m *mutableClock) advanceTo(t time.Time) {
+	if t.After(m.now) {
+		m.now = t
+	}
 }
 
 // gatedDeadlineCtx is a test context whose deadline is a fixed instant
@@ -691,6 +712,38 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.Reason).To(Equal("registration_changed"))
 		Expect(result.Retryable).To(BeTrue())
 		Expect(indexMismatch.store.resourceReads).To(Equal(3), "an index/record inconsistency still re-reads up to the attempt cap")
+	})
+
+	It("UT-FMC-2858-026 [BR-SCOPE-001, AC-4]: a deadline-shaped error after the recovery deadline elapsed preserves the retryable outcome even before Err() publishes", func() {
+		// CodeRabbit timer-ordering probe (discussion 4956587359): go-redis's
+		// socket deadline can return a DeadlineExceeded-matching error BEFORE
+		// the context package's timer publishes attemptCtx.Err(). The expiry
+		// must be classified by the deadline having ELAPSED (per the injected
+		// clock), not by Err() publication — while a deadline-shaped error
+		// BEFORE the deadline (UT-020's dial timeout) keeps its cache_error
+		// identity.
+		start := time.Now()
+		clock := &mutableClock{now: start}
+		fixture := newFencedReReadFixtureWithOpts(
+			&rereadStatusStore{
+				label:           scope.LabelStateTrue,
+				deadlineErrFrom: 2,
+				onDeadlineErr:   func() { clock.advanceTo(start.Add(2 * time.Second)) },
+			},
+			&rotatingRegistrationGuard{failFirst: 1},
+			scopecache.WithNowFn(clock.current),
+		)
+
+		result, err := fixture.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: fixture.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+
+		Expect(errors.Is(err, registry.ErrRegistrationChanged)).To(BeTrue(),
+			"the recovery deadline has elapsed (clock past it), so the previous retryable outcome stands even though Err() never published")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"), "budget expiry is never surfaced as cache_error")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(fixture.store.resourceReads).To(Equal(2))
 	})
 
 	It("UT-FMC-2858-020 [BR-SCOPE-001, SI-10]: a dial timeout with a live recovery deadline keeps its cache_error identity", func() {
