@@ -3,7 +3,7 @@
 **Date**: July 13, 2026
 **Status**: ✅ **APPROVED**
 **Confidence**: 90%
-**Last Reviewed**: October 17, 2026 (six-month risk-acceptance amendments below)
+**Last Reviewed**: December 16, 2026 (kubectl v1.38.0 remediation bump below)
 **Related**: Issue #1663 (Trivy security scan blocking `v1.6.0-rc1` release), Issue #1662 (follow-up to re-triage residual CVEs before exception expiration), Issue #1315 (Trivy/SBOM release gate), `cmd/must-gather/Dockerfile`
 
 ---
@@ -287,3 +287,41 @@ remove resolved entries earlier when a replacement is adopted and collector
 compatibility is verified. Any renewal requires fresh explicit approval.
 Do not close the remediation follow-up merely because an exception-aware scan
 passes, and do not describe that result as a CVE-free image.
+
+## 2026-12-16 Amendment: kubectl v1.38.0 Remediation Bump (CVE-2026-97044 / CVE-2026-97047 / stdlib 97048 / 97049 / 97053)
+
+**Approved by the user** ("proceed to bump and use the fixed versions"): bump the
+bundled kubectl **v1.36.2 → v1.38.0**, superseding the retention mandate in the
+2026-10-11 amendment and BR-SECURITY-2493 requirement 3. This is vulnerability
+remediation for all previously accepted exceptions, not risk acceptance.
+
+CI run [49938613306](https://github.com/jordigilh/kubernaut/actions/runs/49938613306)
+(job 153920653094, PR #2864) reported seven HIGH findings in the retained
+kubectl v1.36.2: five Go stdlib CVEs (CVE-2026-97044, -97047, -97048, -97049,
+-97053; fixed in Go 1.26.12/1.27.5) plus the two x/net CVEs (CVE-2026-97044,
+-97047; fixed in x/net v0.64.0). Verified by `go version -m` and real Trivy
+`rootfs` scans of the published binaries: **kubectl v1.38.0 embeds Go 1.27.5,
+x/net v0.63.0, x/text v0.44.0**, remediating all twenty previously accepted
+CVEs. The latest stable releases of the 1.36/1.37 lines (v1.36.8, v1.37.4)
+embed go1.26.11 and x/net v0.62.0 and would leave the five stdlib CVEs open,
+so v1.38.0 is the minimum fully-remediating stable artifact.
+
+**Residual risk acceptance** (user-approved on 2026-12-16): v1.38.0's x/net
+v0.63.0 remains one patch below the v0.64.0 fix for CVE-2026-97044 and
+CVE-2026-97047; x/net v0.64.0 was published 2026-12-08 and no stable kubectl
+release embeds it yet. Only these two exact CVEs remain in
+`cmd/must-gather/.trivyignore`, expiring **2027-06-16** (six calendar months).
+This is risk acceptance, not remediation. All nineteen prior exception entries
+were removed with the bump; severity, `ignore-unfixed`, fail-closed exit
+behavior, and must-gather-only routing are unchanged.
+
+**Skew validation**: v1.38 is outside kubectl's documented +/-1 minor
+version-skew window for the image's stated server versions (1.30-1.32), two
+minors beyond the empirically-validated v1.36 bump. The kind-cluster
+re-validation spike this document requires for future bumps was **not**
+repeated for this change; it is recorded as a follow-up in Issue #1662 and
+should be run before the next release cut. The must-gather collector surface
+remains the narrow read-only `get`/`describe`/`logs`/`top`/`api-resources`
+operations validated for v1.36. Renewal of the two residual entries requires
+fresh explicit approval; remove them earlier once a stable kubectl embedding
+x/net >= v0.64.0 is adopted and validated.

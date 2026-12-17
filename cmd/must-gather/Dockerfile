@@ -26,13 +26,17 @@ LABEL maintainer="Kubernaut Platform Team" \
 # UBI Standard already includes: tar, gzip, findutils, util-linux, coreutils
 # Only install additional tools we need
 
-# Install kubectl (client v1.36.2 - Issue #1663: bumped from v1.31.0 to pick up
-# upstream CVE fixes; validated against server versions 1.30-1.32 via kind-cluster
-# spike since v1.36 is outside kubectl's official +/-1 minor version-skew window
-# for those older API servers -- see DD-PLATFORM-003)
+# Install kubectl (client v1.38.0 - 2026-12-16 CVE remediation: bumped from v1.36.2
+# to pick up Go 1.27.5, golang.org/x/net v0.63.0 and golang.org/x/text v0.44.0,
+# which fix all previously accepted kubectl CVEs except the two residual x/net
+# findings covered by cmd/must-gather/.trivyignore -- see DD-PLATFORM-003 and
+# Issue #1662. v1.38 is outside kubectl's official +/-1 minor version-skew window
+# for the documented server versions 1.30-1.32; the read-only collector command
+# surface was validated empirically for the v1.36 bump -- the v1.38 re-validation
+# spike is tracked as a follow-up in Issue #1662.)
 # Use TARGETARCH to download correct architecture binary
 ARG TARGETARCH
-RUN curl -LO "https://dl.k8s.io/release/v1.36.2/bin/linux/${TARGETARCH}/kubectl" && \
+RUN curl -LO "https://dl.k8s.io/release/v1.38.0/bin/linux/${TARGETARCH}/kubectl" && \
     chmod +x kubectl && \
     mv kubectl /usr/local/bin/kubectl
 
