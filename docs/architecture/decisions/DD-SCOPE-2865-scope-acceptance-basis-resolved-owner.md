@@ -33,9 +33,27 @@ This is the pre-#2863 behavior, now an explicit, reviewed decision rather
 than an accident of ordering. The #2864 prefilter remains a fail-fast
 **rejection** gate only: it evaluates the alert's target (pre-resolution) so
 that clearly-unmanaged signals never pay the owner-chain traversal; it never
-authorizes acceptance. Effective acceptance therefore requires BOTH the
-target-or-namespace (precheck) AND the resolved-owner-or-namespace
-(authoritative gate) to be in scope — the two-gate policy.
+authorizes acceptance. The rule the code applies:
+
+- **Acceptance** is decided solely by the authoritative gate: the resolved
+  owner (or its namespace, per the 2-level hierarchy below) must be in
+  scope.
+- **Rejection** additionally fires early when the precheck *verifies* the
+  target (or its namespace) as unmanaged. A managed, unknown, erroring, or
+  unavailable precheck result falls through to owner resolution — the
+  precheck never adds an acceptance requirement it could not verify.
+- The precheck is Prometheus-adapter-only today. The Kubernetes event
+  adapter applies no target precheck; its signals reach the owner check
+  directly. This is intended: the precheck exists to avoid the AlertManager
+  batch-poisoning traversal (#2863), a failure mode specific to the
+  Prometheus webhook path. Extending it to the event adapter is an optional
+  follow-up, not a contract gap.
+
+Label precedence within each 2-level check: a resource-level
+`kubernaut.ai/managed` label (`true` or `false`) decides that object's
+scope; the namespace label applies only when the object carries no
+resource label. An explicit opt-out (`managed=false`) on the owner stays
+unmanaged even in a `managed=true` namespace.
 
 Two reasons, both load-bearing across services:
 
@@ -67,10 +85,16 @@ Two reasons, both load-bearing across services:
 
 ## Consequences
 
-- Operators opt in workloads by labeling the **controller or its namespace**;
-  labeling individual pods only clears the precheck rejection and the
-  rejection advice says so explicitly (PR #2864, `prefilterUnmanaged` doc
-  comment and the two-gate note in the rejection action).
+- Operators opt in workloads by labeling the **namespace** (covers both
+  gates: the target precheck inherits from the namespace, and the
+  authoritative check on the owner inherits from it too), or — when the
+  namespace stays unlabeled — by labeling **both the alert target** (clears
+  the precheck rejection) **and its controller** (passes the authoritative
+  gate). Labeling only the controller does not enable an alert whose target
+  sits in an unlabeled namespace: the precheck rejects it before the owner
+  is ever resolved. The rejection advice states the requirement explicitly
+  (PR #2864, `prefilterUnmanaged` doc comment and the two-gate note in the
+  rejection action).
 - The precheck rejection path stays cheap: no owner-chain traversal is paid
   to decide rejection (the #2863 fix).
 - A future change to this basis remains possible but is a cross-service
@@ -88,3 +112,11 @@ Two reasons, both load-bearing across services:
 - `docs/requirements/BR-SCOPE-001` — the 2-level hierarchy (given identity +
   its namespace) is the scope manager's mechanics; the gateway feeds it the
   resolved owner for acceptance, keeping GW and RO aligned.
+- `docs/requirements/BR-SCOPE-002` — its 2-level validation pseudocode reads
+  "the signal source resource" label directly. In the acceptance pipeline
+  that identity is the **resolved owner** (`spec.targetResource`), not the
+  alert target; the alert target is read only by the fail-fast precheck
+  (Prometheus path). This DD is the normative reconciliation: where the
+  pseudocode and the pipeline could be read to diverge, the pipeline's
+  owner-based reading governs, and this DD is referenced from the BR's
+  pseudocode section.

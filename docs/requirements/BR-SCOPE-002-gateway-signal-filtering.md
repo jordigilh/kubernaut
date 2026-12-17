@@ -47,6 +47,14 @@ If Gateway only validates signal format but not resource scope:
 **Requirement**: Gateway MUST validate that the signal source resource is managed by Kubernaut before creating a RemediationRequest CRD.
 
 **Validation Logic** (2-Level Hierarchy):
+
+> **Identity note (DD-SCOPE-2865)**: in the acceptance pipeline, "the signal
+> source resource" below is the **resolved owner** (`spec.targetResource`) —
+> the object the RemediationRequest targets and RO re-checks. The alert's
+> original target is evaluated only by the Prometheus fail-fast precheck,
+> which can reject early but never authorizes acceptance. A label on the
+> alert target alone does not make a signal accepted.
+
 ```go
 // Pseudocode
 func isManaged(signal Signal) bool {
