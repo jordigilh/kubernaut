@@ -54,10 +54,12 @@ import (
 // run-dependent; the decision-relevant quantity is the DELTA between the
 // contention run's west-wait-ms/op metric and the baseline run's ns/op.
 //
-// The rotation-window multiplication (the #2858 bounded re-read running up to
-// fencedReadMaxAttempts guarded windows inside a fencedReadRetryBudget of
-// 1s) is bounded by those constants; this benchmark measures the per-window
-// cost that the rotation window multiplies. Choreography per iteration:
+// The rotation-window multiplication (the #2858 bounded re-read running up
+// to fencedReadMaxAttempts guarded windows inside a fencedReadRetryBudget of
+// 1s, which starts at the first proof change) bounds retry admission and
+// in-flight socket reads — NOT the registry lock wait; this benchmark
+// measures the per-window cost that the rotation window multiplies.
+// Choreography per iteration:
 //
 //  1. arm a hold on east's NAMESPACE read (its 2nd read_verified reply);
 //  2. east's check runs and blocks inside WithCurrent holding the registry
@@ -340,25 +342,25 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 	case <-time.After(5 * time.Second):
 		b.Fatalf("east's namespace read never reached the wire")
 	}
-	// west's wait is measured from BEFORE its goroutine is launched, so
-	// scheduler launch lag counts toward the wait (a blocked west returns
-	// at release time or later; a non-blocking west returns in ~0.3ms).
-	// The gates therefore assume launch lag stays far below the hold —
-	// a west launched more than hold-slack late could clear both gates
-	// without contending; that requires >150x the measured baseline
-	// scheduler delay on the same machine, acceptable for a manual-only
-	// benchmark.
+	// west's elapsed duration is captured INSIDE the west goroutine
+	// immediately after its Check completes, so a delay in the receiving
+	// goroutine cannot inflate the metric (CodeRabbit review, PR #2872).
+	// Measuring inside the goroutine excludes scheduler launch lag, which
+	// the gates' slack covers: a blocked west still waits the full hold
+	// from its own start, and a non-blocking west returns in ~0.3ms.
 	westDone := make(chan struct {
-		result scope.ScopeResult
-		err    error
+		result  scope.ScopeResult
+		err     error
+		elapsed time.Duration
 	}, 1)
-	westStart := time.Now()
 	go func() {
+		start := time.Now()
 		result, err := w.client.Check(context.Background(), w.westIdent)
 		westDone <- struct {
-			result scope.ScopeResult
-			err    error
-		}{result: result, err: err}
+			result  scope.ScopeResult
+			err     error
+			elapsed time.Duration
+		}{result: result, err: err, elapsed: time.Since(start)}
 	}()
 	time.Sleep(hold)
 	// Contention gate: while the hold is still active, west must NOT have
@@ -372,9 +374,8 @@ func (w *benchWorld) runContentionCycle(b *testing.B, hold time.Duration) (westW
 	}
 	release()
 	westOutcome := <-westDone
-	westWait = time.Since(westStart) // captured before waiting for east so it measures only west's completion
 	eastOutcome := <-eastDone
-	return westWait, eastOutcome.result, eastOutcome.err, westOutcome.result, westOutcome.err
+	return westOutcome.elapsed, eastOutcome.result, eastOutcome.err, westOutcome.result, westOutcome.err
 }
 
 // BenchmarkFencedReadRegistryLockContention measures west's scope-check wait

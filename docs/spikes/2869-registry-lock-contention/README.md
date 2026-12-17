@@ -47,13 +47,17 @@ not measured), and west's wait must be ≥ hold − slack.
 
 **Interpretation**: the contention is observable at essentially full
 strength. An unrelated cluster's scope-check waits for the *entire* duration
-of the in-guard namespace read stall (≈163× baseline here) because
+of the in-guard namespace read stall (≈160× baseline here, run-dependent) because
 `WithCurrent` holds the registry write lock across the read and Go's RWMutex
 writer priority blocks west's first `Snapshot` (RLock). During rotation
 windows the #2858 bounded re-read multiplies the guarded read windows — up to
-`fencedReadMaxAttempts` (3) attempts inside a `fencedReadRetryBudget` (1 s)
-per check — so the theoretical tail is bounded by those constants and by the
-FMC handler's request budget (1.8 s), never unbounded.
+`fencedReadMaxAttempts` (3) attempts, with the `fencedReadRetryBudget` (1 s)
+starting only at the first proof change (the first attempt runs under the
+caller's own deadline alone). Those constants bound retry admission and
+in-flight socket reads; they do NOT bound the registry lock wait, which
+continues past any deadline until the holder releases, and the FMC handler's
+request budget bounds only what the caller can observe — never server-side
+completion.
 
 Bounds that keep this an availability (not correctness) issue, per the #2860
 receipt — stated precisely (CodeRabbit review, PR #2872):
@@ -146,22 +150,28 @@ The contention the alternative removes is real but bounded:
   namespace-inheritance read — whatever its cause — can delay other
   clusters; rotation multiplies these guarded windows (up to 3 attempts
   within the 1 s budget) but is not required for contention to occur.
-- **Multiplied by**: at most 3 guarded windows per check within 1 s, further
-  bounded by the shared 2 s HTTP ceiling.
+- **Multiplied by**: at most 3 guarded windows per check within the 1 s
+  `fencedReadRetryBudget` (which starts at the first proof change). The
+  shared 2 s HTTP ceiling bounds what the upstream caller observes, not
+  server-side completion — a synchronous `Check` inside a lock wait finishes
+  on its own after the caller's connection has gone away.
 
 ### 3.4 Recommendation
 
 **Keep the guarded design.** The measured contention is a bounded,
-deadline-capped availability cost concentrated in already-unstable rotation
-windows, while the alternative trades a structural correctness guarantee
+capped-by-the-holder's-socket-deadline availability cost that ANY steady-state namespace-inheritance
+read can impose — the benchmark's own scenario is a stable registry with no
+rotation; rotation multiplies these windows but is not required for
+contention — while the alternative trades a structural correctness guarantee
 (DD-FLEET-017 same-proof exclusion) for a validation-based one — reusing the
 existing proof-change mapping (`recheckFencedRead` plus the namespace
 mismatch mapping) but over a widened validation window whose added
 pre-guard interval must be reasoned about on every future change. With #2870's
 deadline-aware script admission landed, the remaining lock wait is exactly
-the namespace read's own bounded duration. Revisit only if fleet-scale
-rotation storms (a la #2787) show cross-cluster scope-check tails exceeding
-the FMC budget in production telemetry; any such move is a CHECKPOINT DD
+the namespace read's own bounded duration. Revisit only if production
+telemetry — steady-state or storm-driven (a la #2787) — shows cross-cluster
+scope-check tails materially exceeding the namespace read's own budget; any
+such move is a CHECKPOINT DD
 design decision requiring the double-rotation analysis above as its entry
 barrier.
 

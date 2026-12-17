@@ -154,7 +154,7 @@ UT-FMC-2858-015..028.
 
 | TC ID | Scenario | Reported |
 |-------|----------|----------|
-| BENCH-FMC-2869-001 | Real EAIGW registry (httptest LIST/WATCH fixture) + miniredis/proxy + real `Client`; cluster A's namespace reply held inside the guard; cluster B's `Check` measured | west's wait as DELTAS vs no-hold baseline; `PoolSize` pinned; two contention gates: west must not complete before the hold is released, and west's wait must be >= hold − slack. Rotation-window multiplication is bounded by the #2858 constants (≤3 guarded windows within the 1s `fencedReadRetryBudget`) and is argued, not separately measured — the benchmark measures the per-window cost |
+| BENCH-FMC-2869-001 | Real EAIGW registry (httptest LIST/WATCH fixture) + miniredis/proxy + real `Client`; cluster A's namespace reply held inside the guard; cluster B's `Check` measured | west's wait as DELTAS vs no-hold baseline (captured in the west goroutine immediately after its `Check`); `PoolSize` pinned; two contention gates: west must not complete before the hold is released, and west's wait must be >= hold − slack. Rotation-window multiplication is bounded by the #2858 constants (≤3 guarded windows within the 1s `fencedReadRetryBudget`, which starts at the first proof change; the constants bound retry admission and in-flight socket reads, not the registry lock wait) and is argued, not separately measured — the benchmark measures the per-window cost |
 
 ---
 
