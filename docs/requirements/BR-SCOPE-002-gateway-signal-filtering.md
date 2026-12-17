@@ -60,8 +60,14 @@ If Gateway only validates signal format but not resource scope:
 
 ```go
 // Pseudocode
+//
+// IDENTITY (DD-SCOPE-2865): acceptance runs AFTER owner-chain resolution —
+// `signal.Resource` here is the RESOLVED OWNER (spec.targetResource), not
+// the alert's original target. A label on the alert target never reaches
+// this function for acceptance; it is evaluated only by the Prometheus
+// fail-fast precheck, which can reject early but never authorizes.
 func isManaged(signal Signal) bool {
-    // Level 1: Check signal source resource
+    // Level 1: resolved owner's own label decides (overrides the namespace)
     if signal.ResourceLabels["kubernaut.ai/managed"] == "true" {
         return true
     }
@@ -69,7 +75,8 @@ func isManaged(signal Signal) bool {
         return false
     }
 
-    // Level 2: Check namespace (for namespaced resources)
+    // Level 2: Check namespace (for namespaced resources; applies only
+    // when the owner carries no resource-level label)
     if signal.Namespace != "" {
         if ns.Labels["kubernaut.ai/managed"] == "true" {
             return true
@@ -252,6 +259,8 @@ err := cachedClient.Get(ctx, client.ObjectKey{Name: "production"}, ns)
    └─ Invalid? → Reject (HTTP 400)
 
 3. Scope validation (NEW - FR-SCOPE-002-1)
+   (identity = resolved owner per DD-SCOPE-2865; alert-target labels
+    only gate the fail-fast precheck)
    ├─ Check resource label (Level 1)
    │   ├─ kubernaut.ai/managed=true → MANAGED (go to 4)
    │   └─ kubernaut.ai/managed=false → UNMANAGED (go to 5)
