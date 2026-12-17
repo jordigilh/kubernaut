@@ -657,6 +657,42 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(fixture.store.resourceReads).To(Equal(3), "genuine proof mismatches still re-read up to the attempt cap")
 	})
 
+	It("UT-FMC-2858-024 [BR-SCOPE-001, AC-4]: record-proof and index-mismatch missing causes stay retryable proof changes", func() {
+		// CodeRabbit coverage correction (discussion 4956253448): UT-019 pins
+		// the partition reason; a record surviving from another
+		// fence/generation and an index/record inconsistency are the same
+		// rotation-shaped family and must keep the bounded re-read too.
+		By("record_proof: a stale-survivor record keeps the retryable identity")
+		recordProof := newFencedReReadFixture(
+			&rereadStatusStore{absentReason: scopecache.MissingReasonRecordProof},
+			&rotatingRegistrationGuard{},
+		)
+		result, err := recordProof.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: recordProof.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(recordProof.store.resourceReads).To(Equal(3), "a stale-survivor record still re-reads up to the attempt cap")
+
+		By("index_mismatch: a zset score drift keeps the retryable identity")
+		indexMismatch := newFencedReReadFixture(
+			&rereadStatusStore{absentReason: scopecache.MissingReasonIndexMismatch},
+			&rotatingRegistrationGuard{},
+		)
+		result, err = indexMismatch.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: indexMismatch.info.ID, Version: "v1", Kind: "Node", Name: "worker-1",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(indexMismatch.store.resourceReads).To(Equal(3), "an index/record inconsistency still re-reads up to the attempt cap")
+	})
+
 	It("UT-FMC-2858-020 [BR-SCOPE-001, SI-10]: a dial timeout with a live recovery deadline keeps its cache_error identity", func() {
 		// CodeRabbit dial-timeout probe (discussion 4956068221): go-redis
 		// surfaces a DialTimeout expiry as context.DeadlineExceeded while the

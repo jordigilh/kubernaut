@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -55,18 +56,35 @@ func (f *flakyRoundTripper) RoundTrip(req *http.Request) (*http.Response, error)
 // mid-read, exactly the delayed/retried-request scenario of #2858.
 type blockingRoundTripper struct {
 	blockFor    time.Duration
-	aborted     atomic.Bool
-	delegate    http.RoundTripper
-	requests    atomic.Int32
-	firstCtxErr atomic.Value
+	// failFirst makes the first failFirst attempts fail fast with a 503
+	// instead of blocking, so a LATER attempt is the one the shared client
+	// deadline aborts mid-read (the retried-request scenario).
+	failFirst    int
+	aborted      atomic.Bool
+	delegate     http.RoundTripper
+	requests     atomic.Int32
+	firstCtxErr  atomic.Value
+	abortedCount atomic.Int32
 }
 
 func (b *blockingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	b.requests.Add(1)
-	if b.requests.Load() == 1 {
+	n := b.requests.Add(1)
+	if b.failFirst > 0 && int(n) <= b.failFirst {
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Status:     "503 Service Unavailable",
+			Header: http.Header{
+				"Content-Type": []string{"application/json"},
+			},
+			Body: io.NopCloser(strings.NewReader(`{"state":"unavailable","provenance":"unavailable"}`)),
+			Request: req,
+		}, nil
+	}
+	if b.blockFor > 0 {
 		select {
 		case <-req.Context().Done():
 			b.aborted.Store(true)
+			b.abortedCount.Add(1)
 			b.firstCtxErr.Store(req.Context().Err())
 			return nil, req.Context().Err()
 		case <-time.After(b.blockFor):
@@ -152,6 +170,40 @@ var _ = Describe("FMC HTTP Client (BR-INTEGRATION-065, ADR-068)", func() {
 		Expect(blocking.aborted.Load()).To(BeTrue(), "attempt 1 is aborted by the client's shared deadline mid-read")
 		Expect(blocking.firstCtxErr.Load()).To(Equal(context.DeadlineExceeded),
 			"the original client deadline is what bounded the retried request")
+	})
+
+	It("UT-FMC-2858-025 [BR-SCOPE-001, AC-4]: a retried attempt is also bounded by the original client deadline", func() {
+		// CodeRabbit coverage note (discussion 4956124098): UT-017 stalls the
+		// FIRST attempt; the client's ceiling is shared across attempts, so
+		// the discriminating case is a RETRY that stalls — it must be
+		// aborted by the same original deadline, never a fresh window.
+		blocking := &blockingRoundTripper{
+			failFirst: 1,
+			blockFor:  fmc.ScopeCheckRetryCeilingForTest + 2*time.Second,
+			delegate:  http.DefaultTransport,
+		}
+		server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"state":"verified_managed","provenance":"resource-label"}`))
+		}))
+		client = fmc.NewHTTPClient(server.URL, fmc.WithHTTPClient(&http.Client{
+			Transport: blocking,
+		}))
+
+		start := time.Now()
+		result, err := client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: "prod-east", Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "nginx",
+		})
+		elapsed := time.Since(start)
+
+		Expect(err).To(HaveOccurred(), "the stalled retry must surface as a failed check")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(elapsed).To(BeNumerically("<", fmc.ScopeCheckRetryCeilingForTest+500*time.Millisecond),
+			"the shared ceiling bounds the total wait including the retried attempt")
+		Expect(blocking.requests.Load()).To(Equal(int32(2)), "attempt 1 failed fast with 503; the retry is the stalled one")
+		Expect(blocking.aborted.Load()).To(BeTrue(), "the RETRIED attempt is aborted by the client's shared deadline mid-read")
+		Expect(blocking.firstCtxErr.Load()).To(Equal(context.DeadlineExceeded),
+			"the original client deadline — not a fresh per-attempt window — bounded the retry")
 	})
 
 	DescribeTable("UT-FMC-HC-003..005 [SC-7]: surfaces backend errors from the canonical scope check", func(setupServer func() string) {

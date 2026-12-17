@@ -23,6 +23,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
+	"syscall"
 	"time"
 
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
@@ -333,8 +336,26 @@ func internalBudgetExpired(err error, attemptCtx context.Context, budgetBound bo
 // and keeps its terminal identity; an internal-budget expiry is excluded
 // because the caller's context is still live when it fires.
 func callerInterrupted(err error, caller context.Context) bool {
-	return caller.Err() != nil &&
-		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+	if caller.Err() == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	// A wire-blocked go-redis read cannot be interrupted by cancellation
+	// alone (v9 removed asynchronous cancellation), so a caller-canceled
+	// read that dies on the socket surfaces as a transport-class error
+	// (EOF, reset, or net timeout) whose chain carries no context error —
+	// those count as interruption too (#2858 review, discussion 4956124098;
+	// same transport class as fmc.transientScopeTransport). Typed protocol
+	// defects (readiness/script errors) keep their terminal identity.
+	return errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		func() bool {
+			var netErr net.Error
+			return errors.As(err, &netErr) && netErr.Timeout()
+		}()
 }
 
 // fencedProofChanged classifies the transient proof-change signals a bounded
