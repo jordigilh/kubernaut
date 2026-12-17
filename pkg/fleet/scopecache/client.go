@@ -533,37 +533,54 @@ func (c *Client) mapFencedRecord(ctx context.Context, request FencedReadRequest,
 		if request.Identity.Namespace == "" || scope.IsClusterScopedKind(request.Identity.Kind) {
 			return verifiedResult(false, scope.ScopeSourceNone), nil
 		}
-		namespaceRequest := request
-		namespaceRequest.Identity = ResourceIdentity{
-			ClusterID: request.Identity.ClusterID,
-			Version:   "v1",
-			Kind:      "Namespace",
-			Name:      request.Identity.Namespace,
-		}
-		namespaceRecord, err := c.statusStore.ReadVerified(ctx, namespaceRequest)
-		if err != nil {
-			return unavailableResult("namespace_cache_error"), err
-		}
-		if namespaceRecord.State != ReadVerified {
-			return unavailableResult("namespace_cache_miss"), nil
-		}
-		if !readMatchesProof(namespaceRecord, proof) {
-			return unavailableResult("namespace_proof_mismatch"), ErrNamespaceFencedProofChanged
-		}
-		switch namespaceRecord.Record.LabelState {
-		case scope.LabelStateTrue:
-			return verifiedResult(true, scope.ScopeSourceNamespaceLabel), nil
-		case scope.LabelStateFalse:
-			return verifiedResult(false, scope.ScopeSourceNamespaceLabel), nil
-		case scope.LabelStateAbsent:
-			return verifiedResult(false, scope.ScopeSourceNone), nil
-		case scope.LabelStateInvalid:
-			return scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable, Reason: "invalid_namespace_label"}, nil
-		default:
-			return unavailableResult("uncertain_namespace_record"), nil
-		}
+		return c.mapNamespaceInheritance(ctx, request, proof)
 	default:
 		return unavailableResult("uncertain_record"), nil
+	}
+}
+
+// mapNamespaceInheritance resolves an absent resource label through the
+// namespace record under the same partition proof (#2858: the namespace read
+// runs inside the registry guard callback; its missing-cause distinction
+// mirrors the resource path's).
+func (c *Client) mapNamespaceInheritance(ctx context.Context, request FencedReadRequest, proof FencedReadProof) (scope.ScopeResult, error) {
+	namespaceRequest := request
+	namespaceRequest.Identity = ResourceIdentity{
+		ClusterID: request.Identity.ClusterID,
+		Version:   "v1",
+		Kind:      "Namespace",
+		Name:      request.Identity.Namespace,
+	}
+	namespaceRecord, err := c.statusStore.ReadVerified(ctx, namespaceRequest)
+	if err != nil {
+		return unavailableResult("namespace_cache_error"), err
+	}
+	if namespaceRecord.State != ReadVerified {
+		// #2858 review: mirror the resource path's missing-cause
+		// distinction — a 'missing' caused by a partition, record-proof,
+		// or index mismatch (or a legacy bare reply) is a retryable
+		// proof change so the bounded re-read covers namespace
+		// inheritance too; only a genuinely absent namespace record
+		// (record_missing) is the expected fail-closed cache miss.
+		if namespaceRecord.State != ReadMissing || namespaceRecord.MissingReason != MissingReasonRecordAbsent {
+			return unavailableResult("namespace_proof_mismatch"), ErrNamespaceFencedProofChanged
+		}
+		return unavailableResult("namespace_cache_miss"), nil
+	}
+	if !readMatchesProof(namespaceRecord, proof) {
+		return unavailableResult("namespace_proof_mismatch"), ErrNamespaceFencedProofChanged
+	}
+	switch namespaceRecord.Record.LabelState {
+	case scope.LabelStateTrue:
+		return verifiedResult(true, scope.ScopeSourceNamespaceLabel), nil
+	case scope.LabelStateFalse:
+		return verifiedResult(false, scope.ScopeSourceNamespaceLabel), nil
+	case scope.LabelStateAbsent:
+		return verifiedResult(false, scope.ScopeSourceNone), nil
+	case scope.LabelStateInvalid:
+		return scope.ScopeResult{State: scope.ScopeInvalid, Provenance: scope.ScopeSourceUnavailable, Reason: "invalid_namespace_label"}, nil
+	default:
+		return unavailableResult("uncertain_namespace_record"), nil
 	}
 }
 

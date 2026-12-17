@@ -61,6 +61,10 @@ type rereadStatusStore struct {
 	// absentReason, when set, makes every resource read return a missing
 	// record carrying that #2858 reason instead of an echo record.
 	absentReason string
+	// namespaceAbsentReason, when set, makes every NAMESPACE read return a
+	// missing record carrying that #2858 reason (the resource read still
+	// serves echo records, driving the inheritance path).
+	namespaceAbsentReason string
 	// deadlineErrFrom makes resource reads from this 1-based count return a
 	// DeadlineExceeded-wrapped error immediately (dial-timeout shaped) rather
 	// than blocking until the context expires.
@@ -110,6 +114,10 @@ func (s *rereadStatusStore) ReadVerified(ctx context.Context, request scopecache
 	if s.absentReason != "" {
 		s.resourceReads++
 		return scopecache.FencedReadResult{State: scopecache.ReadMissing, MissingReason: s.absentReason}, nil
+	}
+	if s.namespaceAbsentReason != "" && request.Identity.Kind == "Namespace" {
+		s.namespaceReads++
+		return scopecache.FencedReadResult{State: scopecache.ReadMissing, MissingReason: s.namespaceAbsentReason}, nil
 	}
 	if request.Identity.Kind == "Namespace" {
 		s.namespaceReads++
@@ -744,6 +752,44 @@ var _ = Describe("Fenced-read bounded re-read on proof change (BR-SCOPE-001, #28
 		Expect(result.Reason).To(Equal("registration_changed"), "budget expiry is never surfaced as cache_error")
 		Expect(result.Retryable).To(BeTrue())
 		Expect(fixture.store.resourceReads).To(Equal(2))
+	})
+
+	It("UT-FMC-2858-028 [BR-SCOPE-001, AC-4]: a proof-change namespace missing read retries; genuine namespace absence stays a cache miss", func() {
+		// CodeRabbit namespace missing-cause probe (cfdeebb review, inline
+		// comment at client.go:547): the namespace read previously returned
+		// namespace_cache_miss for ANY non-verified state, so a
+		// rotation-shaped 'missing' (partition/record_proof/index_mismatch)
+		// never entered the bounded re-read — the resource path's
+		// missing-cause distinction is now mirrored for namespace
+		// inheritance.
+		By("a partition-level namespace missing read is a retryable proof change")
+		partitionMissing := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateAbsent, namespaceAbsentReason: scopecache.MissingReasonPartition},
+			&rotatingRegistrationGuard{},
+		)
+		result, err := partitionMissing.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: partitionMissing.info.ID, Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "web",
+		})
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, scopecache.ErrNamespaceFencedProofChanged)).To(BeTrue())
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("registration_changed"), "the retryable proof-change family identity, as with the verified namespace mismatch path")
+		Expect(result.Retryable).To(BeTrue())
+		Expect(partitionMissing.store.namespaceReads).To(Equal(3), "proof-change namespace missing reads re-read up to the attempt cap")
+
+		By("a genuinely absent namespace record stays the fail-closed cache miss")
+		genuinelyAbsent := newFencedReReadFixture(
+			&rereadStatusStore{label: scope.LabelStateAbsent, namespaceAbsentReason: scopecache.MissingReasonRecordAbsent},
+			&rotatingRegistrationGuard{},
+		)
+		result, err = genuinelyAbsent.client.Check(context.Background(), scope.ResourceIdentity{
+			ClusterID: genuinelyAbsent.info.ID, Group: "apps", Version: "v1", Kind: "Deployment", Namespace: "default", Name: "web",
+		})
+		Expect(err).ToNot(HaveOccurred(), "a genuinely absent namespace record is an expected operational state")
+		Expect(result.State).To(Equal(scope.ScopeUnavailable))
+		Expect(result.Reason).To(Equal("namespace_cache_miss"))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(genuinelyAbsent.store.namespaceReads).To(Equal(1), "genuine namespace absence must not be re-read")
 	})
 
 	It("UT-FMC-2858-020 [BR-SCOPE-001, SI-10]: a dial timeout with a live recovery deadline keeps its cache_error identity", func() {
