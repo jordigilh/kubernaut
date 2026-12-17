@@ -2,7 +2,7 @@
 
 **Status**: ✅ Approved (2026-12-10, project owner)
 **Decision Date**: 2026-12-10
-**Version**: 1.9a
+**Version**: 1.9b
 **Confidence**: 88%
 **Deciders**: Kubernaut Architecture Team / project owner
 **Applies To**: All Kubernaut services' logging output; shared logging configuration (`pkg/log/logger.go`, `internal/config/logging.go`); operations/forensics tooling
@@ -40,6 +40,7 @@
 | 1.7 | 2026-12-14 | VfourTwenty (#2820 PR 0) | Implementation findings against `main` @ `4a591857b` folded in, plus the owner's answers to the four PR 0 questions on #2820 (issuecomment-7675549887; owner sign-off via the PR 0 review): (1) new Implementation Findings section (3 audit-store zap sites, dead apifrontend constructor, three timestamp precisions → one fixed-width UTC RFC 3339 nanosecond encoder, `request_id` definition, canonical `service` names, duplicate-key rules incl. DuckDB failing the whole file, plain-text stderr lines, must-gather format + sanitizer gap, fullpipeline collection only on failure, blast-radius accuracy); (2) Q1: `correlation_id` required on lines running on behalf of an RR, background lines NULL, conformance pre-query wording aligned; (2b) contributor decision: lines that log one specific audit event keep that event's audit `correlation_id` verbatim (not always an RR name), and DataStorage's write-path echo lines carry the event categories so the join counts DataStorage exactly, and must-gather keeps `security_event` lines in its collected set (checked by the #2820 test plan); (3) Q2: `security_event` logs the request id as `request_id`, log projection only (the Go field + tag rename is a contributor implementation choice); (4) Q3: Validation §2 placed as per-hop ITs + fullpipeline E2E join + attached DuckDB run, §3 gains the log-channel CC7.2 reconstruction; (5) Q4: must-gather is a forensic snapshot outside Validation §4, BR-LOG-007/AU-2 rows, Collection, §4, Negative Consequences item 4 and the retention Risks row scoped to retention-based recipes; (6) logger construction site table (31 production sites + 1 dead constructor) replaces the "exhaustive" four-mechanism claim, Wiring Manifest points at the #2820 test plan IDs; (7) DS per-correlation batch line |
 | 1.8 | 2026-12-15 | VfourTwenty (#2820 PR 1) | Status after #2820 PR 1, no design change: mechanism 1 (pkg/log: Gateway, DataStorage, Notification service lines, Kubernaut Agent, the `security_event` envelope) writes the schema, noted in Current Output Divergence and the BR-LOG-001/BR-LOG-004 Compliance rows; both standards carry the key amendments (LOG_CORRELATION_ID_STANDARD v1.1, LOGGING_STANDARD v2.1), value semantics still PR 3a; the JSON-key password sanitizer rule moved to #2839 (owner ruling on the PR 0 review, still open), Collection and the must-gather finding point there; code citations changed by PR 1 give the symbol plus its line on PR 1's head (owner nit on `logFields()`); WorkflowExecution abbreviated WE, as in the test plan |
 | 1.9a | 2026-12-17 | VfourTwenty (#2820 PR 2a) | Controller schema, production loaders and reload callbacks. Manager specs need the full infrastructure. |
+| 1.9b | 2026-12-18 | VfourTwenty (#2820 PR 2b) | Audit, FMC and AF wiring, MCP event fields and sanitizer regression coverage. |
 
 ---
 
@@ -54,7 +55,7 @@
 
 ### Current Output Divergence
 
-Today's zap output does not yet match the schema this DD mandates:
+The following baseline predates the schema migration in #2820:
 
 - **v1.8 status**: since #2820 PR 1, mechanism 1 (`pkg/log`: Gateway, DataStorage, Notification's service lines, Kubernaut Agent, and the `security_event` envelope at all four sites) writes `timestamp`, `level`, `service`, `message`, `schema_version` with the canonical service names. The bullets below describe the output before PR 1, on `main` @ `4a591857b` (their `pkg/log/logger.go` line refs are to that commit). For mechanisms 2 and 3 (controller-runtime mains, audit stores, FleetMetadataCache host, apifrontend) they still hold until #2820 PR 2a/2b, with one exception: the shared audit store's "Audit store initialized" line (`NewBufferedStore`, `pkg/audit/store.go:175`) names its source `audit_service` instead of `service` for every caller from PR 1 on, so on the not-yet-flipped loggers that line has `ts`/`msg` and no `service` until their PR.
 
@@ -65,7 +66,7 @@ Today's zap output does not yet match the schema this DD mandates:
 
 Consequently, schema conformance **is a code change** — see Implementation Details for the four distinct logger-construction mechanisms.
 
-PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. The independent audit loggers remain in 2b.
+PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. PR 2b covers the independent audit loggers.
 
 ### Implementation Findings (v1.7)
 
@@ -83,6 +84,8 @@ Checked against `main` @ `4a591857b` for #2820 PR 0. The test plan for #2820 is 
 - **Blast radius in practice**: of the seven files in the blast-radius list, only `pkg/log/logger_security_event_test.go` breaks on the rename. Its sampled control logger (`:131`) still writes `msg`, so `ctrlCount < burst` (`:142`) would pass with zero unless the control counts by `message` too. The KA/FMC/DS wiring tests count by `msg` on their own test-local host encoder (`zap.NewProductionEncoderConfig()`), so they keep passing and stay meaningful, but that encoder isn't the production one: they move the host to the shared config and count by `message` in the same commit. The delivery test builds both its host and dedicated loggers test-locally and is unaffected by the rename. The KA mcphandler characterization test logs through `funcr` (always `msg`), and the apifrontend E2E also accepts `"level"`: no change.
 - **Log-level hot-reload**: no integration test proves that a level hot-reload gates log output for any service. The existing coverage is unit-level (listed in the test plan, #2835 criterion 3), the controller-runtime wiring ITs add it.
 - **Count**: `cmd/` holds 12 service binaries plus must-gather. The "14 services" figure in this DD follows DD-AUDIT-003's table.
+
+PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend still fixes its level at startup.
 
 ### Problem Statement
 
@@ -226,10 +229,10 @@ All four mechanisms are key-name configuration changes (`zapcore.EncoderConfig` 
 | DataStorage `cmd/datastorage/main.go:107`, `:147` | 1 | 1 | 3c (`:147` bootstrap: NULL) |
 | Kubernaut Agent `cmd/kubernautagent/main.go:287`, `:463` + `ctrl.SetLogger` `:482`; MCP SDK slog adapter `internal/kubernautagent/mcp/server.go:49` (wired via `cmd/kubernautagent/routes.go:531`) | 1 (+4 for `format: console`) | 1 | 3c (`:287` bootstrap and SDK lines: NULL) |
 | Notification service lines `cmd/notification/main.go:164`, `:215` | 1 | 1 | 3b (`:215` bootstrap: NULL) |
-| Audit stores `cmd/remediationorchestrator/main.go:422`, `cmd/notification/main.go:547`, `cmd/effectivenessmonitor/main.go:361` | 3 (bare zap) | 2b | per-event, unchanged |
-| FleetMetadataCache host `cmd/fleetmetadatacache/main.go:733` | 3 (bare zap) | 2b | NULL (no RR) |
-| apifrontend `cmd/apifrontend/main.go:398`, `:405`, `:1230` + `ctrl.SetLogger` `:61` | 2 | 2b | 3b (bootstrap: NULL) |
-| apifrontend `pkg/apifrontend/logging/logging.go:22-26` (no production caller) | 2 | removed in 2b | — |
+| Audit stores (RO, NT, EM buildAuditStore) | 3 → pkg/log | 2b implemented | per-event, unchanged |
+| FleetMetadataCache newHostLogger | 3 → pkg/log | 2b implemented | NULL (no RR) |
+| apifrontend setupConfigAndLogger and newZapLogger | 2 → pkg/log | 2b implemented | 3b (bootstrap NULL) |
+| apifrontend logging.NewLogger | 2 | removed in 2b | — |
 | `NewSecurityEventLogger`: `pkg/gateway/server_constructors.go:131`, `pkg/datastorage/server/server_routes.go:158`, `cmd/kubernautagent/routes.go:115`, `cmd/fleetmetadatacache/main.go:517` | 1 (security envelope) | 1 | never (`request_id`, Q2) |
 
 The flip is per stream, not per service: between PR 1 and PR 2a, Notification writes new keys on its service lines (`:164`) and old keys on its controller lines (`:167`); between PR 1 and PR 2b, FleetMetadataCache's `security_event` lines are new and its host lines old. Backwards compatibility is waived (Constraints).
@@ -310,10 +313,10 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 | Component | Production Entry Point | Wiring Code Location | IT Test ID |
 |-----------|----------------------|---------------------|-----------|
 | Shared zap encoder config (renamed keys + explicit `service` field) | stateless service mains | `pkg/log/logger.go` (`baseZapConfig`) | IT-GW-2820-001, IT-DS-2820-001, IT-NOT-2820-001, IT-KA-2820-001 |
-| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `newZapLogger` (main.go:1230) + bootstrap loggers at main.go:398,405 + `ctrl.SetLogger` at :61; `pkg/apifrontend/logging/logging.go` `NewLogger` removed (no production caller) | IT-AF-2820-001 |
+| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `setupConfigAndLogger` installs the controller logger and handles both bootstrap errors. `newZapLogger` uses `NewProductionZap` | IT-AF-2820-001 |
 | Controller-runtime encoder conformance | 7 `cmd/` mains (`ctrl.SetLogger` sites listed above) | shared zap option referenced at each site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
-| Audit-store loggers (v1.7) | RO/NT/EM `buildAuditStore` | replace `zaplog.NewProduction()` (RO main.go:422, NT main.go:547, EM main.go:361) | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
-| FleetMetadataCache normalization | `cmd/fleetmetadatacache/main.go` | replace `zap.NewProduction()` (main.go:733) | IT-FMC-2820-001 |
+| Audit-store loggers (v1.7) | RO/NT/EM `buildAuditStore` | `NewProductionZap` with the binary service name and fixed Info level | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
+| FleetMetadataCache normalization | `cmd/fleetmetadatacache/main.go` | `newHostLogger` via pkg/log.NewLogger | IT-FMC-2820-001 |
 | Security-event envelope (inherits renamed keys; `request_id`, v1.7) | auth security-event logger wiring | `pkg/log/logger.go` (`buildSecurityEventLogger`); `pkg/shared/auth/middleware.go` (`SecurityEventRecord`) | routing onto the dedicated logger: IT-DS-2694-001, IT-KA-2694-001, IT-FMC-2694-001 (updated, see blast radius); envelope keys: UT-LOG-2820-005; `request_id`: IT-AUTH-2664-055 (logr capture sink, not envelope proof) |
 | RR correlation (v1.7) | reconciler / handler entry per service | correlation helper in `pkg/log`, per service | per-hop ITs IT-{RO,SP,AA,AW,WE,NOT,EM,AF,GW,KA,DS}-2820-010 |
 | DataStorage per-correlation batch line (v1.7) | audit batch write endpoint | `pkg/datastorage/server/audit_events_batch_handler.go` (`persistAuditEventsBatch`) | IT-DS-2820-010 |
@@ -333,5 +336,5 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 
 ---
 
-**Document Version**: 1.9a
+**Document Version**: 1.9b
 **Last Updated**: 2026-12-17
