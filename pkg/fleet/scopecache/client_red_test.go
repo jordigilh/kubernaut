@@ -76,6 +76,7 @@ type staticRegistrationGuard struct {
 	snapshot  registry.RegistrationSnapshot
 	found     bool
 	onCurrent func()
+	calls     int
 }
 
 func (g *staticRegistrationGuard) Snapshot(string) (registry.RegistrationSnapshot, bool) {
@@ -83,6 +84,7 @@ func (g *staticRegistrationGuard) Snapshot(string) (registry.RegistrationSnapsho
 }
 
 func (g *staticRegistrationGuard) WithCurrent(ctx context.Context, _ string, _ string, _ uint64, callback func(registry.ClusterInfo) error) error {
+	g.calls++
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -324,9 +326,15 @@ var _ = Describe("Status-store scope cache client (BR-SCOPE-001)", func() {
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("partition_invalid"))
 
-		// Site 2: the guarded re-read rotates the readiness view, so the
-		// callback's proof check is Unavailable (not Invalid) and must stay a
-		// nil-error unavailable result with an assigned result value.
+		// Site 2 after #2858: the guarded re-read rotates the readiness view,
+		// so the callback's proof re-derivation is Unavailable (not Invalid).
+		// That mid-guard unavailability is now a retryable proof change
+		// (ErrFencedProofRotated); the single re-read attempt re-derives at
+		// site 1, where the invalidated partition is terminally unavailable
+		// with a nil error — still an expected operational state, never
+		// managed=false, and never retried past the attempt cap. The
+		// terminal observables are deliberately identical to the pre-#2858
+		// behavior; retry-path recovery is covered by UT-FMC-2858-003/006.
 		readiness = cleanReadiness(partition, info, 1, fence, 1)
 		guard = &staticRegistrationGuard{
 			snapshot:  registry.RegistrationSnapshot{Info: info, Revision: 1},
@@ -342,6 +350,7 @@ var _ = Describe("Status-store scope cache client (BR-SCOPE-001)", func() {
 		Expect(checkErr).ToNot(HaveOccurred(), "an unavailable partition is an expected operational state")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
 		Expect(result.Reason).To(Equal("partition_unavailable"))
+		Expect(guard.calls).To(Equal(1), "the re-read attempt terminates at site 1 before re-entering the guard")
 	})
 
 	It("UT-FMC-CACHE-015 [BR-SCOPE-001]: unknown registration returns unavailable without a reader", func() {

@@ -51,8 +51,12 @@ func NewValkeyStatusStore(client *redis.Client) (*ValkeyStatusStore, error) {
 
 // NewValkeyStatusStoreAt creates a status store with a standalone Valkey
 // client. TLS and authentication can be supplied through options.
+// ContextTimeoutEnabled is on (#2858): without it go-redis replaces the
+// caller's context deadline with context.Background() on socket reads, so
+// the fenced read's derived retry budget would not bound in-flight reads
+// and the default socket timeout (5s) would govern instead.
 func NewValkeyStatusStoreAt(addr string, opts ...func(*redis.Options)) (*ValkeyStatusStore, error) {
-	redisOpts := &redis.Options{Addr: addr}
+	redisOpts := &redis.Options{Addr: addr, ContextTimeoutEnabled: true}
 	for _, opt := range opts {
 		opt(redisOpts)
 	}
@@ -74,6 +78,18 @@ func (s *ValkeyStatusStore) LoadScript(ctx context.Context) error {
 		return ErrScriptUnavailable
 	}
 	return s.scripts.Load(ctx)
+}
+
+// Options returns a shallow copy of the underlying Valkey client options
+// (#2858: tests pin the context-timeout wiring the fenced-read budget
+// depends on). Mutating the returned value does not affect the live client
+// configuration.
+func (s *ValkeyStatusStore) Options() *redis.Options {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	copied := *s.client.Options()
+	return &copied
 }
 
 // Close closes the Valkey connection owned by the status store.
@@ -382,9 +398,24 @@ func (s *ValkeyStatusStore) ReadVerified(ctx context.Context, request FencedRead
 	}
 	if len(items) == 0 || scriptString(items, 0) == scriptMissing {
 		result.State = ReadMissing
+		result.MissingReason = readMissingReason(items)
 		return result, nil
 	}
 	return parseReadVerified(items, request)
+}
+
+// readMissingReason returns the read_verified script's 'missing' cause for
+// #2858 classification: the script reports whether the miss is a genuinely
+// absent record (record_missing) or a rotation-shaped proof mismatch. A
+// legacy bare 'missing' reply — a single-element reply from a pre-#2858
+// script shape — carries no reason (""), which is not
+// MissingReasonRecordAbsent, so the client keeps its existing mismatch
+// treatment.
+func readMissingReason(items []interface{}) string {
+	if len(items) > 1 {
+		return scriptString(items, 1)
+	}
+	return ""
 }
 
 type readVerifiedProof struct {
@@ -711,7 +742,7 @@ func repairFailureError(code RepairFailureCode, err error, retryable bool) error
 	if err != nil {
 		message = err.Error()
 	}
-	return RepairFailureError{Failure: RepairFailure{Code: code, Message: message, Retryable: retryable}}
+	return RepairFailureError{Failure: RepairFailure{Code: code, Message: message, Retryable: retryable}, cause: err}
 }
 
 func failRepairResult(result RepairResult, code RepairFailureCode, err error, retryable bool) (RepairResult, error) {

@@ -69,25 +69,45 @@ func (f RepairFailure) Error() string {
 }
 
 // RepairFailureError preserves a typed repair failure as an error return.
+// The private cause retains the underlying error (e.g. the cancellation
+// that aborted a fenced read) without changing the wire shape of Failure:
+// repairFailureError used to flatten it into message text, which severed
+// errors.Is/As for callers classifying budget expiries (#2858).
 type RepairFailureError struct {
 	Failure RepairFailure
+	cause   error
 }
 
 func (e RepairFailureError) Error() string {
 	return fmt.Sprintf("repair failed: %s", e.Failure.Error())
 }
 
-func (e RepairFailureError) Unwrap() error {
+// Unwrap exposes both the code's script sentinel and the underlying cause so
+// errors.Is/As can classify either: the sentinel keeps the #2660 defect
+// discrimination, and the cause carries cancellation through the store path
+// (#2858).
+func (e RepairFailureError) Unwrap() []error {
+	var sentinel error
 	switch e.Failure.Code {
 	case RepairFailureStaleFence, RepairFailureLeaseLost:
-		return ErrStaleFence
+		sentinel = ErrStaleFence
 	case RepairFailureScriptUnavailable:
-		return ErrScriptUnavailable
+		sentinel = ErrScriptUnavailable
 	case RepairFailureAmbiguousWrite:
-		return ErrAmbiguousWrite
+		sentinel = ErrAmbiguousWrite
 	default:
-		return nil
+		sentinel = nil
 	}
+	if e.cause == nil {
+		if sentinel == nil {
+			return nil
+		}
+		return []error{sentinel}
+	}
+	if sentinel == nil {
+		return []error{e.cause}
+	}
+	return []error{sentinel, e.cause}
 }
 
 // RepairToken is an opaque token that binds BeginRepair through commit.
@@ -386,4 +406,10 @@ type FencedReadResult struct {
 	// validations use (DD-FLEET-017 D3.2a). It is additive: readers that do not
 	// consult it keep their existing behaviour.
 	RemainingProofTTL time.Duration
+	// MissingReason carries the read_verified script's 'missing' cause
+	// (#2858): a genuinely absent record (MissingReasonRecordAbsent) is an
+	// expected fail-closed cache miss, while partition/record-proof/index
+	// mismatches are rotation-shaped and retryable. Empty for replies that
+	// carry no reason (verified reads, legacy bare 'missing' replies).
+	MissingReason string
 }

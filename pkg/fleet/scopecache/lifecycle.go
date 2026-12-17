@@ -150,6 +150,29 @@ const (
 	ReadUncertain ReadState = "uncertain"
 )
 
+// MissingReason values distinguish the causes of a read_verified 'missing'
+// reply (#2858 review: an absent record and a fence/generation mismatch must
+// not share one identity, because only the latter is a retryable proof
+// change).
+const (
+	// MissingReasonRecordAbsent marks a genuinely absent record/index under a
+	// servable, matching clean partition proof: an expected fail-closed cache
+	// miss, never retried.
+	MissingReasonRecordAbsent = "record_missing"
+	// MissingReasonPartition marks an absent or non-clean committed status, or
+	// a partition-level fence/generation mismatch: rotation-shaped, retryable
+	// within the #2858 bounded re-read.
+	MissingReasonPartition = "partition"
+	// MissingReasonRecordProof marks a record surviving from another
+	// fence/generation than the request's proof: rotation-shaped, retryable
+	// within the #2858 bounded re-read.
+	MissingReasonRecordProof = "record_proof"
+	// MissingReasonIndexMismatch marks an index/record inconsistency (zset
+	// score drift): rotation-shaped, retryable within the #2858 bounded
+	// re-read.
+	MissingReasonIndexMismatch = "index_mismatch"
+)
+
 // CycleStore is the normal post-repair cycle boundary. A normal cycle cannot
 // establish clean state for an unrepaired partition.
 type CycleStore interface {

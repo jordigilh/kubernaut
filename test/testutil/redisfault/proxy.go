@@ -33,13 +33,21 @@ import (
 
 // Proxy forwards RESP requests to a real or controlled Redis server. It can
 // discard one successful EVALSHA response *after* receiving the entire reply,
-// proving execution before disconnect, while continuing to accept reconnects.
+// proving execution before disconnect, while continuing to accept reconnects,
+// and it can hold one successful reply's delivery (#2858), pausing the
+// client at the wire boundary until released.
 type Proxy struct {
 	listener net.Listener
 	backend  string
 	mu       sync.Mutex
 	armed    string
 	calls    map[string]int
+	holdVerb string
+	holdNth  int
+	holdSeen int
+	holdCap  chan struct{}
+	holdRel  chan struct{}
+	closedCh chan struct{}
 	conns    map[net.Conn]struct{}
 	closed   bool
 	wg       sync.WaitGroup
@@ -51,7 +59,7 @@ func New(ctx context.Context, backend string) (*Proxy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen for redis fault proxy: %w", err)
 	}
-	p := &Proxy{listener: listener, backend: backend, calls: make(map[string]int), conns: make(map[net.Conn]struct{})}
+	p := &Proxy{listener: listener, backend: backend, calls: make(map[string]int), conns: make(map[net.Conn]struct{}), closedCh: make(chan struct{})}
 	p.wg.Add(1)
 	go p.accept(ctx)
 	return p, nil
@@ -65,6 +73,45 @@ func (p *Proxy) Arm(verb string) {
 	p.armed = verb
 }
 
+// HoldReply arms a one-shot reply hold: the next successful reply for the
+// verb is received from the backend but its delivery to the client is
+// paused until the returned release function runs. The captured channel is
+// closed once the reply is in hand, so a test can synchronize work in the
+// window between server-side execution and client-side visibility (#2858:
+// a real registration transition between a fenced read and its guard).
+// While the hold is active the paused connection is head-of-line blocked;
+// pooled clients continue on other connections. Call release exactly once —
+// it is idempotent, and Close unblocks a still-held reply.
+func (p *Proxy) HoldReply(verb string) (release func(), captured <-chan struct{}) {
+	return p.HoldReplyNth(verb, 1)
+}
+
+// HoldReplyNth holds the nth successful reply for the verb (1-based), letting
+// a test pause a LATER read — e.g. the namespace inheritance read that
+// follows a completed resource read (#2858 review, discussion 4956623790).
+func (p *Proxy) HoldReplyNth(verb string, nth int) (release func(), captured <-chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.holdCap != nil {
+		// Defensive: a previous arm never captured; unblock its waiter.
+		close(p.holdCap)
+	}
+	capturedCh := make(chan struct{})
+	p.holdVerb = verb
+	p.holdNth = nth
+	p.holdSeen = 0
+	p.holdCap = capturedCh
+	release = func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.holdRel != nil {
+			close(p.holdRel)
+			p.holdRel = nil
+		}
+	}
+	return release, capturedCh
+}
+
 func (p *Proxy) Calls(verb string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -73,7 +120,10 @@ func (p *Proxy) Calls(verb string) int {
 
 func (p *Proxy) Close() {
 	p.mu.Lock()
-	p.closed = true
+	if !p.closed {
+		p.closed = true
+		close(p.closedCh)
+	}
 	_ = p.listener.Close()
 	for conn := range p.conns {
 		_ = conn.Close()
@@ -136,19 +186,60 @@ func (p *Proxy) forward(ctx context.Context, client net.Conn) {
 		if err != nil {
 			return
 		}
-		p.mu.Lock()
-		drop := verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-")
-		if drop {
-			p.armed = ""
-		}
-		p.mu.Unlock()
-		if drop {
-			return
-		}
-		if _, err := io.WriteString(client, reply); err != nil {
+		if !p.deliver(ctx, client, verb, reply) {
 			return
 		}
 	}
+}
+
+// deliver applies the armed drop and hold policies to a received reply and
+// writes it to the client. It returns false when the connection must be
+// closed (armed drop, context done, closed proxy, or write failure).
+func (p *Proxy) deliver(ctx context.Context, client net.Conn, verb, reply string) bool {
+	drop, holdRelease := p.applyPolicies(verb, reply)
+	if drop {
+		return false
+	}
+	if holdRelease != nil {
+		select {
+		case <-holdRelease:
+		case <-ctx.Done():
+			return false
+		case <-p.closedCh:
+			return false
+		}
+	}
+	if _, err := io.WriteString(client, reply); err != nil {
+		return false
+	}
+	return true
+}
+
+// applyPolicies consumes the armed drop and hold policies for a received
+// reply: drop reports an armed one-shot drop, and holdRelease is non-nil when
+// this reply's delivery must pause until released.
+func (p *Proxy) applyPolicies(verb, reply string) (drop bool, holdRelease chan struct{}) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if verb != "" && p.armed == verb && !strings.HasPrefix(reply, "-") {
+		p.armed = ""
+		return true, nil
+	}
+	if verb == "" || p.holdVerb != verb || strings.HasPrefix(reply, "-") {
+		return false, nil
+	}
+	p.holdSeen++
+	if p.holdSeen != p.holdNth {
+		return false, nil
+	}
+	holdRelease = make(chan struct{})
+	p.holdRel = holdRelease
+	p.holdVerb = ""
+	if p.holdCap != nil {
+		close(p.holdCap)
+		p.holdCap = nil
+	}
+	return false, holdRelease
 }
 
 func scriptVerb(request string) string {
