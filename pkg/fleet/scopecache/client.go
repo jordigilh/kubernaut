@@ -220,6 +220,19 @@ func (c *Client) checkFencedStatus(ctx context.Context, resource scope.ResourceI
 	// fits inside one upstream FMC scope-check request (2s ceiling,
 	// pkg/fleet/fmc/http_client.go).
 	result, err := c.attemptFencedRead(ctx, resource, group, version)
+	if err == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// #2858 review (discussion 4956623790): the namespace
+			// inheritance read runs INSIDE the guard callback, and go-redis
+			// cannot interrupt a wire-blocked read on cancellation — a
+			// caller that canceled while the namespace reply was held could
+			// otherwise receive a COMPLETED positive decision constructed
+			// after it went away. A canceled caller never receives a
+			// positive authorization; fail closed with ctx.Err().
+			return unavailableResult("registration_changed"), ctxErr
+		}
+		return result, nil
+	}
 	if !fencedProofChanged(err) {
 		if callerInterrupted(err, ctx) {
 			// The caller's own cancellation/deadline ended the read: surface
@@ -298,6 +311,20 @@ func (c *Client) rereadFencedStatus(ctx context.Context, resource scope.Resource
 // terminal defects, completed outcomes — returns the last retained
 // result and error unchanged.
 func settleFencedReread(ctx context.Context, result scope.ScopeResult, err error) (scope.ScopeResult, error) {
+	if err == nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			// #2858 review (discussion 4956623790): a COMPLETED outcome
+			// reached after the caller's context ended — e.g. a namespace
+			// reply released at the wire after cancellation, which go-redis
+			// cannot interrupt — must never deliver a positive decision to
+			// a canceled caller. Fail closed with ctx.Err(); the internal
+			// budget deadline is deliberately NOT consulted here, so a
+			// completed decision at budget expiry still reaches a live
+			// caller.
+			return unavailableResult("registration_changed"), ctxErr
+		}
+		return result, nil
+	}
 	if fencedProofChanged(err) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return result, ctxErr

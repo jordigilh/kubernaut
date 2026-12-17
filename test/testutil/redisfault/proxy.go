@@ -43,6 +43,8 @@ type Proxy struct {
 	armed    string
 	calls    map[string]int
 	holdVerb string
+	holdNth  int
+	holdSeen int
 	holdCap  chan struct{}
 	holdRel  chan struct{}
 	closedCh chan struct{}
@@ -81,6 +83,13 @@ func (p *Proxy) Arm(verb string) {
 // pooled clients continue on other connections. Call release exactly once —
 // it is idempotent, and Close unblocks a still-held reply.
 func (p *Proxy) HoldReply(verb string) (release func(), captured <-chan struct{}) {
+	return p.HoldReplyNth(verb, 1)
+}
+
+// HoldReplyNth holds the nth successful reply for the verb (1-based), letting
+// a test pause a LATER read — e.g. the namespace inheritance read that
+// follows a completed resource read (#2858 review, discussion 4956623790).
+func (p *Proxy) HoldReplyNth(verb string, nth int) (release func(), captured <-chan struct{}) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.holdCap != nil {
@@ -89,6 +98,8 @@ func (p *Proxy) HoldReply(verb string) (release func(), captured <-chan struct{}
 	}
 	capturedCh := make(chan struct{})
 	p.holdVerb = verb
+	p.holdNth = nth
+	p.holdSeen = 0
 	p.holdCap = capturedCh
 	release = func() {
 		p.mu.Lock()
@@ -192,12 +203,15 @@ func (p *Proxy) deliver(ctx context.Context, client net.Conn, verb, reply string
 	}
 	var holdRelease chan struct{}
 	if !drop && verb != "" && p.holdVerb == verb && !strings.HasPrefix(reply, "-") {
-		holdRelease = make(chan struct{})
-		p.holdRel = holdRelease
-		p.holdVerb = ""
-		if p.holdCap != nil {
-			close(p.holdCap)
-			p.holdCap = nil
+		p.holdSeen++
+		if p.holdSeen == p.holdNth {
+			holdRelease = make(chan struct{})
+			p.holdRel = holdRelease
+			p.holdVerb = ""
+			if p.holdCap != nil {
+				close(p.holdCap)
+				p.holdCap = nil
+			}
 		}
 	}
 	p.mu.Unlock()
