@@ -421,6 +421,14 @@ func (s *BufferedAuditStore) StoreAudit(ctx context.Context, event *ogenclient.A
 	outcome, err := s.admitEvent(ctx, event)
 	s.bufferMu.RUnlock()
 
+	// Issue #2861 (CI follow-up to the round-4 guard): a successful
+	// admission of a VERIFICATION-TRACKED pointer proves the registry
+	// identity is intact. One atomic load when no verification is in
+	// flight — the ordinary hot path pays nothing more.
+	if err == nil && (outcome == admitEventBuffered || outcome == admitEventBufferedAfterWait) {
+		s.markVerificationAdmitted(event)
+	}
+
 	switch outcome {
 	case admitEventError:
 		// Validation/closed-path failures already logged by their outcome
