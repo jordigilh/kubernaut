@@ -90,6 +90,16 @@ type NormalizedSignal struct {
 	// RawPayload is the original unprocessed signal payload
 	// Stored as []byte in RemediationRequest.Spec.OriginalPayload for audit trail
 	RawPayload json.RawMessage
+
+	// ScopePrecheckUnmanaged marks a signal whose owner-chain resolution was
+	// SKIPPED because the adapter's scope prefilter verified the target as
+	// unmanaged (#2863, BR-SCOPE-002). The Fingerprint of such a signal is the
+	// target-level fallback (CalculateClusterAwareFingerprint), not the
+	// owner-chain fingerprint. ProcessSignal re-runs the authoritative scope
+	// check; if it disagrees and authorizes the signal, the signal must fail
+	// closed (BR-GATEWAY-004) rather than create a RemediationRequest from a
+	// fallback fingerprint.
+	ScopePrecheckUnmanaged bool
 }
 
 // ResourceIdentifier identifies the Kubernetes resource affected by a signal

@@ -68,6 +68,33 @@ func (s *Server) ProcessSignal(ctx context.Context, signal *types.NormalizedSign
 		return rejection, nil
 	}
 
+	// #2863 (BR-GATEWAY-004): a signal whose owner resolution was skipped by
+	// the adapter's scope prefilter carries a target-level fallback
+	// fingerprint. If the authoritative scope check now authorizes it, the
+	// two checks disagreed (label flipped mid-request, or prefilter identity
+	// divergence) — fail closed and let AlertManager retry: the retry's
+	// precheck re-runs against current labels and pays owner resolution when
+	// managed. Never create a RemediationRequest from a fallback fingerprint
+	// where the owner-chain fingerprint was owed.
+	//
+	// Retry semantics (CodeRabbit F2/F3, accepted by design): in a
+	// multi-signal batch this surfaces as a per-alert "failed" item inside
+	// the 207 (#1036 per-alert contract — a transient processing failure of a
+	// sibling alert already produced a 207 failed item pre-#2863), so this
+	// delivery is not retried by AlertManager; recovery is the next
+	// group-interval re-notification, which re-runs the prefilter against
+	// current labels. Fail-closed fingerprint integrity intentionally
+	// outranks delivery convenience here.
+	if signal.ScopePrecheckUnmanaged {
+		logger.Error(nil, "scope precheck/full-check disagreement: owner resolution was skipped by the prefilter but the authoritative check authorizes the signal; failing closed for retry",
+			"namespace", signal.Namespace,
+			"kind", signal.Resource.Kind,
+			"name", signal.Resource.Name,
+			"fingerprint", signal.Fingerprint)
+		s.metricsInstance.SignalsRejectedTotal.WithLabelValues(RejectionReasonScopePrecheckDisagreement).Inc()
+		return nil, fmt.Errorf("owner resolution was skipped by the scope prefilter for %s but the scope check authorizes the signal; failing closed for retry", signal.Resource.String())
+	}
+
 	// BR-GATEWAY-190: Acquire distributed lock for multi-replica safety
 	// DD-GATEWAY-013: K8s Lease-based distributed locking pattern
 	// ADR-052 Addendum 001 (Jan 2026): Exponential backoff with jitter (anti-thundering herd)

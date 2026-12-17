@@ -53,6 +53,24 @@ import (
 	"github.com/jordigilh/kubernaut/test/testutil/redisfault"
 )
 
+// countingRegistrationGuard is a pass-through observer over the real
+// registry guard (#2858): it delegates every call unchanged and only counts
+// WithCurrent invocations. It bypasses no business logic (no-mocks policy,
+// docs/testing/INTEGRATION_E2E_NO_MOCKS_POLICY.md).
+type countingRegistrationGuard struct {
+	inner registry.CurrentRegistrationGuard
+	calls int
+}
+
+func (g *countingRegistrationGuard) Snapshot(clusterID string) (registry.RegistrationSnapshot, bool) {
+	return g.inner.Snapshot(clusterID)
+}
+
+func (g *countingRegistrationGuard) WithCurrent(ctx context.Context, clusterID, registrationUID string, expectedRevision uint64, callback func(registry.ClusterInfo) error) error {
+	g.calls++
+	return g.inner.WithCurrent(ctx, clusterID, registrationUID, expectedRevision, callback)
+}
+
 // Connection/reader construction is NOT partition cleanliness. These tests use
 // actual envtest registry, resilient session provider, MCP observation parser,
 // coordinator, Valkey Lua store, readiness and Client.Check business components.
@@ -154,7 +172,7 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 			}
 			return &mcp.CallToolResult{StructuredContent: map[string]interface{}{"items": []map[string]interface{}{{
 				"apiVersion": "v1", "kind": "Pod",
-				"metadata":   map[string]interface{}{"name": "observed", "namespace": "default", "labels": map[string]interface{}{"kubernaut.ai/managed": managedValue}},
+				"metadata": map[string]interface{}{"name": "observed", "namespace": "default", "labels": map[string]interface{}{"kubernaut.ai/managed": managedValue}},
 			}}}}, nil
 		}))
 		DeferCleanup(gw.Close)
@@ -521,10 +539,71 @@ var _ = Describe("FMC observed repair wiring (BR-SCOPE-001, BR-INTEGRATION-065)"
 		Expect(partition.EmptyPartitionVerified).To(BeTrue())
 		Expect(partition.RecordTTLValid).To(BeFalse())
 		Expect(partition.IndexTTLValid).To(BeFalse())
-		result, err := checker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
-		Expect(err).To(MatchError("scopecache: fenced-read proof changed"))
+		// #2858 review: an empty partition's clean proof is servable and
+		// matching, so the absent record is a genuine cache miss — the
+		// fail-closed cache_miss outcome — not a proof change. The script's
+		// 'record_missing' reason makes the distinction explicit; no re-read
+		// attempts or backoff are consumed.
+		counting := &countingRegistrationGuard{inner: clusterReg}
+		localChecker, err := scopecache.NewClientWithStatusStore(store, counting, readiness)
+		Expect(err).ToNot(HaveOccurred())
+		result, err := localChecker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+		Expect(err).ToNot(HaveOccurred(), "an absent record is an expected operational state")
 		Expect(result.State).To(Equal(scope.ScopeUnavailable))
-		Expect(result.Provenance).To(Equal(scope.ScopeSourceUnavailable))
+		Expect(result.Reason).To(Equal(scopecache.ReasonCacheMiss))
+		Expect(result.Retryable).To(BeTrue())
+		Expect(counting.calls).To(Equal(1), "an absent record is mapped once by the guarded recheck without proof-change retries")
+	})
+
+	It("IT-FMC-2858-001 [BR-SCOPE-001, AC-4, CC7.2]: a real registration transition between the fenced read and its guard is absorbed by the bounded re-read", func() {
+		available.Store(true)
+		info, found := clusterReg.Get(cluster)
+		Expect(found).To(BeTrue())
+		Expect(syncer.SyncCluster(ctx, info)).To(Succeed())
+		oldRevision := func() uint64 { snap, _ := clusterReg.Snapshot(cluster); return snap.Revision }()
+		Expect(proxy.Calls("read_verified")).To(Equal(0), "the syncer never issues fenced reads; attempt counting below is the checker's alone")
+
+		// Hold attempt 1's fenced-read reply at the real Valkey wire: the
+		// read has executed against the committed proof, but the checker
+		// has not seen the reply yet — the #2858 read->guard window, opened
+		// through the external dependency boundary only (no-mocks policy).
+		release, captured := proxy.HoldReply("read_verified")
+		DeferCleanup(release)
+		type checkOutcome struct {
+			result scope.ScopeResult
+			err    error
+		}
+		done := make(chan checkOutcome, 1)
+		go func() {
+			result, err := checker.Check(ctx, scope.ResourceIdentity{ClusterID: cluster, Version: "v1", Kind: "Pod", Namespace: "default", Name: "observed"})
+			done <- checkOutcome{result: result, err: err}
+		}()
+		Eventually(captured, 5*time.Second).Should(BeClosed(), "attempt 1's fenced read must execute before the rotation")
+
+		// Real registration transition: bump the Backend's proof metadata;
+		// the owned WATCH bumps the registration revision...
+		own, err := dynClient.Resource(registry.BackendGVR).Namespace(namespace).Get(ctx, cluster, metav1.GetOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		labels := own.GetLabels()
+		labels["review-version"] = "2858-rotation"
+		own.SetLabels(labels)
+		_, err = dynClient.Resource(registry.BackendGVR).Namespace(namespace).Update(ctx, own, metav1.UpdateOptions{})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() uint64 { snap, _ := clusterReg.Snapshot(cluster); return snap.Revision }, 5*time.Second, 10*time.Millisecond).ShouldNot(Equal(oldRevision))
+		// ...and re-commit the partition under the new registration proof so
+		// the re-read derives a fresh clean partition.
+		info, found = clusterReg.Get(cluster)
+		Expect(found).To(BeTrue())
+		Expect(syncer.SyncCluster(ctx, info)).To(Succeed())
+
+		release()
+		var outcome checkOutcome
+		Eventually(done, 10*time.Second).Should(Receive(&outcome))
+		Expect(outcome.err).ToNot(HaveOccurred(), "if this reports a deadline error, the post-rotation re-read cycle exceeded the 1s fenced-read budget (fencedReadRetryBudget, which starts at the first proof change and does not cover the held reply)")
+		Expect(outcome.result.State).To(Equal(scope.ScopeVerifiedManaged))
+		Expect(outcome.result.Provenance).To(Equal(scope.ScopeSourceResourceLabel))
+		Expect(outcome.result.Validate()).To(Succeed())
+		Expect(proxy.Calls("read_verified")).To(Equal(2), "attempt 1's held reply was delivered and the re-read ran against the fresh proof")
 	})
 
 	It("IT-FMC-STAGED-001 [BR-SCOPE-001, #2660 m2]: a stranded staging expires on the real server and the next cycle reclaims it", func() {

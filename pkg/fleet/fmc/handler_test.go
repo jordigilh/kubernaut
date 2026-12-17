@@ -37,13 +37,17 @@ import (
 
 // mockScopeChecker implements scope.ScopeChecker for testing.
 type mockScopeChecker struct {
-	managed map[string]bool
-	err     error
+	managed   map[string]bool
+	err       error
+	checkCtx  context.Context
+	checkCall int
 }
 
 var _ scope.ScopeChecker = (*mockScopeChecker)(nil)
 
-func (m *mockScopeChecker) Check(_ context.Context, r scope.ResourceIdentity) (scope.ScopeResult, error) {
+func (m *mockScopeChecker) Check(ctx context.Context, r scope.ResourceIdentity) (scope.ScopeResult, error) {
+	m.checkCtx = ctx
+	m.checkCall++
 	if m.err != nil {
 		return scope.ScopeResult{State: scope.ScopeUnavailable, Provenance: scope.ScopeSourceUnavailable}, m.err
 	}
@@ -106,6 +110,13 @@ func doGet(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 	return w
 }
 
+func doGetCtx(mux *http.ServeMux, path string, ctx context.Context) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodGet, path, nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	return w
+}
+
 func doPost(mux *http.ServeMux, path string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(http.MethodPost, path, nil)
 	w := httptest.NewRecorder()
@@ -146,6 +157,44 @@ var _ = Describe("FMC HTTP Handler (BR-INTEGRATION-065, ADR-068)", func() {
 
 			Expect(w.Code).To(Equal(http.StatusOK))
 			Expect(decodeScopeCheck(w).State).To(Equal(scope.ScopeVerifiedManaged))
+		})
+
+		It("UT-FMC-2858-016 [BR-SCOPE-001, AC-4]: the scope check runs under a trusted request deadline with response headroom", func() {
+			// #2858: the upstream 2s ceiling is CLIENT-side; without a
+			// server-side deadline, a late proof change could admit a fresh
+			// recovery window the caller can no longer wait for. The handler
+			// derives the request budget from the ceiling minus headroom, so
+			// the fenced read's re-read cycle clamps to the time the caller
+			// actually has left and the typed response is writable first.
+			checker.managed["prod-east/apps/v1/Deployment/default/nginx"] = true
+
+			before := time.Now()
+			w := doGet(mux, "/api/v1/scope/check?cluster=prod-east&group=apps&version=v1&kind=Deployment&namespace=default&name=nginx")
+
+			Expect(w.Code).To(Equal(http.StatusOK))
+			deadline, ok := checker.checkCtx.Deadline()
+			Expect(ok).To(BeTrue(), "the checker must receive a request context with a deadline")
+			Expect(deadline).To(BeTemporally("<=", before.Add(fmc.ScopeCheckRetryCeilingForTest)), "bounded by the upstream client ceiling")
+			Expect(deadline).To(BeTemporally(">=", before.Add(fmc.ScopeCheckRetryCeilingForTest-300*time.Millisecond)), "with response headroom, not degenerate")
+			Expect(deadline).To(BeTemporally("<=", time.Now().Add(fmc.ScopeCheckRetryCeilingForTest)), "measured from request receipt")
+
+			By("a caller-propagated deadline earlier than the budget is honored")
+			// A retried HTTP request can arrive with less remaining time on
+			// the caller's shared 2s ceiling than the server budget allows.
+			// Go's net/http does not propagate the client context deadline,
+			// but a caller (or intermediary) that does must be honored:
+			// context.WithTimeout takes the minimum of the parent deadline
+			// and the server budget, so recovery is still bounded by the
+			// caller's original deadline.
+			earlier := time.Now().Add(100 * time.Millisecond)
+			incoming, cancelIncoming := context.WithDeadline(context.Background(), earlier)
+			defer cancelIncoming()
+			w = doGetCtx(mux, "/api/v1/scope/check?cluster=prod-east&group=apps&version=v1&kind=Deployment&namespace=default&name=nginx", incoming)
+			Expect(w.Code).To(Equal(http.StatusOK))
+			propagated, ok := checker.checkCtx.Deadline()
+			Expect(ok).To(BeTrue())
+			Expect(propagated).To(BeTemporally("<=", earlier.Add(5*time.Millisecond)), "the caller's earlier deadline binds, not the server budget")
+			Expect(propagated).To(BeTemporally("<", before.Add(fmc.ScopeCheckRetryCeilingForTest)), "never exceeds the server budget either")
 		})
 
 		It("UT-FMC-API-002 [AC-4, SC-7]: scope check returns managed=false for out-of-scope resource", func() {
