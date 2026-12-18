@@ -6,7 +6,7 @@
 **Scope**: All 10 Services
 **Standard**: `go.uber.org/zap` via `pkg/log` (logr.Logger interface)
 **Log Level Source**: Config file only (no CLI flags) -- Issue #875
-**Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher`
+**Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher` except for APIFrontend, which requires a restart
 
 ---
 
@@ -23,10 +23,10 @@ pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut A
 | Aspect | v1.0 (Old) | v2.0 (Current) |
 |--------|-----------|----------------|
 | **Log level source** | CLI flags (`--zap-log-level`) for CRD controllers; hardcoded for HTTP services | Config file (`logging.level` in YAML ConfigMap) for ALL services |
-| **Hot-reload** | Not supported | Supported via `zap.AtomicLevel` + `pkg/shared/hotreload/FileWatcher` |
-| **RBAC impact** | Changing log level required Deployment edit (deployments write access) | Changing log level requires ConfigMap edit only (configmaps write access) |
-| **Restart required** | Yes | No (hot-reload applies level change without pod restart) |
-| **Shared type** | None (each service rolled its own) | `internal/config.LoggingConfig` with `ZapLevel()`, `NewAtomicLevel()`, `ParseAndSetLevel()` |
+| **Hot-reload** | Not supported | Supported via `zap.AtomicLevel` + `pkg/shared/hotreload/FileWatcher` for the services listed with hot-reload below. APIFrontend validates changes only. |
+| **RBAC impact** | Changing log level required Deployment edit (deployments write access) | ConfigMap edit only for hot-reload. APIFrontend also needs a restart. |
+| **Restart required** | Yes | Yes for APIFrontend. No for services with hot-reload. |
+| **Shared type** | None (each service rolled its own) | APIFrontend uses `pkg/apifrontend/config.LoggingConfig`. Services with hot-reload use `internal/config.LoggingConfig` with `ZapLevel()`, `NewAtomicLevel()`, `ParseAndSetLevel()` |
 
 ### Codebase Analysis
 
@@ -37,7 +37,9 @@ pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut A
 
 ### Unified Strategy (v2.0)
 
-All services use the same pattern regardless of service type:
+APIFrontend reads `logging.level` at startup. Its watcher audits a changed level as rejected and continues watching, even if the change arrives before the initial read. Restart APIFrontend to apply the new level.
+
+Services with hot-reload use this pattern:
 
 1. **Config file** (`logging.level`) is the single source of truth
 2. **`zap.AtomicLevel`** enables runtime level changes without logger recreation
@@ -50,7 +52,7 @@ All services use the same pattern regardless of service type:
 
 ### Shared Type: `internal/config.LoggingConfig`
 
-All services embed `internal/config.LoggingConfig` in their config struct:
+Services with hot-reload embed `internal/config.LoggingConfig` in their config struct:
 
 ```go
 type LoggingConfig struct {
@@ -159,9 +161,7 @@ aianalysis:
     level: "INFO"
 ```
 
-The level is rendered into each service's ConfigMap. Changing the value and
-performing `helm upgrade` (or editing the ConfigMap directly) triggers a
-hot-reload -- no pod restart required.
+After a ConfigMap edit or `helm upgrade`, services with hot-reload apply the new level without a restart. Restart APIFrontend to apply a changed level.
 
 Valid values: `DEBUG`, `INFO`, `WARN`, `ERROR`. Default: `INFO`.
 
@@ -408,6 +408,7 @@ logger.Info("Signal processed",
 
 | Service | Logger Type | Config Import | Hot-Reload | Status |
 |---------|------------|--------------|------------|--------|
+| **APIFrontend** | pkg/log (kubelog) | `pkg/apifrontend/config` | Validate only | Restart required |
 | **AI Analysis** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
 | **Effectiveness Monitor** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
 | **Signal Processing** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
@@ -423,7 +424,7 @@ logger.Info("Signal processed",
 
 ## Logging Standard Checklist (v2.0)
 
-### For ALL Services (v2.0 mandatory):
+### For services with hot-reload (v2.0 mandatory):
 
 1. Log level read from config file (`logging.level` in YAML)
 2. No CLI flags for log level (`--zap-log-level` removed)
@@ -461,7 +462,7 @@ logger.Info("Signal processed",
 
 **Rationale**:
 1. RBAC separation: ConfigMap edit (low privilege) vs Deployment edit (high privilege)
-2. No pod restart needed for log level changes
+2. No pod restart needed for log level changes in services with hot-reload. APIFrontend requires a restart.
 3. Single source of truth for all services (`logging.level` in config YAML)
 4. `zap.AtomicLevel` is thread-safe and zero-allocation
 

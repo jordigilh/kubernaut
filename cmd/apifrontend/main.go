@@ -587,7 +587,7 @@ func configReloadCallback(cfg *config.Config) func(newContent []byte) error {
 			return err
 		}
 		if !strings.EqualFold(newCfg.Logging.Level, cfg.Logging.Level) {
-			return fmt.Errorf("logging.level change requires restart (current: %s)", cfg.Logging.Level)
+			return fmt.Errorf("%w (current: %s)", config.ErrLogLevelRestartRequired, cfg.Logging.Level)
 		}
 		return nil
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,10 @@ const debounceDuration = 200 * time.Millisecond
 // maxConfigSize is the maximum allowed config file size (1 MiB).
 // Prevents OOM from rogue ConfigMap mounts.
 const maxConfigSize = 1 << 20
+
+// ErrLogLevelRestartRequired marks a valid snapshot whose level differs
+// from the running process. Reject it without disabling drift detection.
+var ErrLogLevelRestartRequired = errors.New("logging.level change requires restart")
 
 // ReloadCallback is called when ConfigMap content changes.
 // Return error to reject the new configuration (keeps previous).
@@ -101,16 +106,13 @@ func WithAuditor(e audit.Emitter) FileWatcherOption {
 	}
 }
 
-// Start begins watching the file. Loads initial content, then watches for changes.
+// Start registers the directory watch before reading the initial snapshot.
 // Not safe to call after Stop — returns an error in that case.
 func (w *FileWatcher) Start(ctx context.Context) error {
 	select {
 	case <-w.stopCh:
 		return fmt.Errorf("file watcher already stopped — cannot restart")
 	default:
-	}
-	if err := w.loadInitial(); err != nil { //nolint:contextcheck // loadInitial performs the first synchronous load at startup before any watcher/request context exists
-		return fmt.Errorf("initial load: %w", err)
 	}
 
 	var err error
@@ -123,6 +125,12 @@ func (w *FileWatcher) Start(ctx context.Context) error {
 	if err := w.watcher.Add(dir); err != nil {
 		_ = w.watcher.Close()
 		return fmt.Errorf("watch directory %s: %w", dir, err)
+	}
+
+	// Queue edits that arrive while the initial snapshot is being validated.
+	if err := w.loadInitial(ctx); err != nil {
+		_ = w.watcher.Close()
+		return fmt.Errorf("initial load: %w", err)
 	}
 
 	w.started.Store(true)
@@ -173,13 +181,17 @@ func (w *FileWatcher) readFileLimited() ([]byte, error) {
 	return content, nil
 }
 
-func (w *FileWatcher) loadInitial() error {
+func (w *FileWatcher) loadInitial(ctx context.Context) error {
 	content, err := w.readFileLimited()
 	if err != nil {
 		return fmt.Errorf("read file %s: %w", w.path, err)
 	}
 
 	if err := w.callback(content); err != nil {
+		if errors.Is(err, ErrLogLevelRestartRequired) {
+			w.reportRejection(ctx, computeHash(content), err)
+			return nil
+		}
 		return fmt.Errorf("callback rejected initial content: %w", err)
 	}
 
@@ -191,7 +203,7 @@ func (w *FileWatcher) loadInitial() error {
 	w.mu.Unlock()
 
 	if w.auditor != nil {
-		w.auditor.Emit(context.Background(), &audit.Event{
+		w.auditor.Emit(ctx, &audit.Event{
 			Type: audit.EventConfigReloaded,
 			Detail: map[string]string{
 				"path":           w.path,
@@ -273,17 +285,7 @@ func (w *FileWatcher) handleFileChange(ctx context.Context) {
 	}
 
 	if err := w.callback(content); err != nil {
-		w.logger.Info("WARNING: config reload: callback rejected new content", "path", w.path, "error", security.RedactError(err))
-		if w.auditor != nil {
-			w.auditor.Emit(ctx, &audit.Event{
-				Type: audit.EventConfigRejected,
-				Detail: map[string]string{
-					"path":             w.path,
-					"config_version":   newHash,
-					"rejection_reason": security.RedactError(err),
-				},
-			})
-		}
+		w.reportRejection(ctx, newHash, err)
 		return
 	}
 
@@ -303,6 +305,21 @@ func (w *FileWatcher) handleFileChange(ctx context.Context) {
 	w.lastHash = newHash
 	w.lastReload = time.Now()
 	w.mu.Unlock()
+}
+
+func (w *FileWatcher) reportRejection(ctx context.Context, newHash string, err error) {
+	reason := security.RedactError(err)
+	w.logger.Info("WARNING: config reload: callback rejected new content", "path", w.path, "error", reason)
+	if w.auditor != nil {
+		w.auditor.Emit(ctx, &audit.Event{
+			Type: audit.EventConfigRejected,
+			Detail: map[string]string{
+				"path":             w.path,
+				"config_version":   newHash,
+				"rejection_reason": reason,
+			},
+		})
+	}
 }
 
 func computeHash(content []byte) string {

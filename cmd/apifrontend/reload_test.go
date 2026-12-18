@@ -1,10 +1,15 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
+	"github.com/jordigilh/kubernaut/test/shared/logschema"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -65,3 +70,33 @@ func TestReloadCallback_RateLimits(t *testing.T) {
 		}
 	}
 }
+
+var _ = It("IT-AF-2820-002 [BR-LOG-002] audits level drift at watcher startup and keeps watching", func(ctx SpecContext) {
+	path := filepath.Join(GinkgoT().TempDir(), "config.yaml")
+	initial := []byte("logging: {level: INFO}\n")
+	Expect(os.WriteFile(path, initial, 0600)).To(Succeed())
+	var out logschema.Capture
+	cfg, logger, _, err := setupConfigAndLogger(path, &out)
+	Expect(err).NotTo(HaveOccurred())
+
+	// The mounted file changes after AF selects its level but before Start reads it.
+	Expect(os.WriteFile(path, []byte("logging: {level: DEBUG}\n"), 0600)).To(Succeed())
+	auditor := &collectingAuditor{}
+	watcher, err := config.NewFileWatcher(path, configReloadCallback(cfg), config.WithAuditor(auditor), config.WithLogger(logger))
+	Expect(err).NotTo(HaveOccurred())
+	Expect(watcher.Start(ctx)).To(Succeed())
+	defer watcher.Stop()
+
+	events := auditor.Events()
+	Expect(events).To(HaveLen(1))
+	Expect(events[0].Type).To(Equal(audit.EventConfigRejected))
+	Expect(events[0].Detail["rejection_reason"]).To(ContainSubstring("logging.level change requires restart"))
+	Expect(watcher.GetLastHash()).To(BeEmpty())
+	Expect(watcher.GetLastContent()).To(BeEmpty())
+	Expect(logger.V(1).Enabled()).To(BeFalse())
+
+	Expect(os.WriteFile(path, initial, 0600)).To(Succeed())
+	Eventually(watcher.GetLastContent, 5*time.Second).Should(Equal(initial))
+	Expect(auditor.Events()).To(ContainElement(HaveField("Type", audit.EventConfigReloaded)))
+	Expect(cfg.Logging.Level).To(Equal("INFO"))
+})
