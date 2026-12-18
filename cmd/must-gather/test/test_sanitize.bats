@@ -218,6 +218,8 @@ EOF
 {"token": "shorttok123", "TOKEN": "UpperToken789", "token" : "SpacedToken99"}
 {"accessToken": "CamelCase'Secret47"}
 {"automountServiceAccountToken": false}
+{"automountServiceAccountToken": "true"}
+{"refresh_token": 3600, "token_expiration_time": 3600}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -228,6 +230,7 @@ EOF
 password: PlainYamlSecret321!
 password: 'SingleQuotedSecret77!'
 password: "EmbApos'407Secret!"
+passwd: UnquotedApos'407Secret
 aws_secret_key: LowercaseRuleNine99!
 automountServiceAccountToken: false
 automountServiceAccountToken: true
@@ -270,6 +273,7 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "Quoted'AposSecret1"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CamelCase'Secret47"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "EmbApos'407Secret!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "UnquotedApos'407Secret"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Mixed\"407Quote"
 
@@ -320,6 +324,18 @@ EOF
     assert_success
     run grep -Fx '{"automountServiceAccountToken": false}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
+    # Quoted boolean also survives: rule 2's 20-char threshold keeps it out
+    # of the apiKey/token masking (fresh-eyes E2 fix)
+    run grep -Fx '{"automountServiceAccountToken": "true"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    # JSON punctuation survives masking: a short unquoted numeric value ends
+    # at the comma, leaving the document parseable (fresh-eyes E7 fix); the
+    # compound-key over-masking itself is accepted behavior (safe direction)
+    run grep -Fx '{"refresh_token": [REDACTED], "token_expiration_time": 3600}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    # Unquoted values with embedded apostrophes mask whole (fresh-eyes E5 fix)
+    run grep -Fx "passwd: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
 
     # The run actually sanitized (guards the negative-control file below
     # from passing vacuously if the whole run no-ops; CodeRabbit fresh-eyes)
@@ -329,6 +345,8 @@ EOF
     # No false positives on same-shape metric keys (over-sanitization guard)
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "password_validation_failures"
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "42"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "token_expiration_time"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "3600"
 }
 
 @test "UT-MG-2839-002 [BR-PLATFORM-001.9]: sanitized collection contains zero .pre-sanitize or .sanitizing files, even when files changed" {

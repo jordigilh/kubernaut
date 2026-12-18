@@ -93,8 +93,13 @@ sanitize_file() {
     #    single-quoted; unterminated quotes mask to end of token (residual:
     #    a space inside an unterminated quoted value ends the mask --
     #    ambiguous input, pre-existing behavior); unquoted values mask any
-    #    non-space, non-quote run. Empty quoted values ("") are masked too
-    #    (safe direction). The detection gate mirrors the same alternation.
+    #    non-space run. Unquoted values may contain apostrophes (E5: the
+    #    old class stopped at them, leaking "'ret" suffixes) but end at a
+    #    comma/brace so a JSON document's punctuation survives masking
+    #    (residual: an unquoted secret containing a comma or double quote
+    #    is only partially masked -- rare, and quoted forms cover JSON).
+    #    Empty quoted values ("") are masked too (safe direction). The
+    #    detection gate mirrors the same alternation.
     if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         # Match passwords with any non-whitespace, non-quote characters (including special chars)
         sed -i -E \
@@ -102,7 +107,7 @@ sanitize_file() {
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"]+)/\1\2\3********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3********/g" \
             "${temp_file}"
         changes_made=true
     fi
@@ -122,13 +127,17 @@ sanitize_file() {
     #    canonical-class-first ([[:space:]:=], not [:="[:space:]]) -- a
     #    bracket expression starting with `[:` mis-parses, which is why the
     #    pre-#2839 separator silently matched the wrong characters.
-    #    Quoted values keep the 20-char threshold (short quoted token
-    #    forms are rule 4b's job); short quoted apiKey values remain
-    #    unmasked, matching the rule's pre-existing threshold semantics.
+    #    Quoted values enforce the same 20-char threshold as unquoted ones
+    #    (fresh-eyes, PR #2876: without it, one 20+ char value in a file
+    #    could make the sed mask EVERY quoted keyword value in that file,
+    #    including short ones and a quoted automountServiceAccountToken
+    #    boolean). Short quoted token forms are rule 4b's job; short quoted
+    #    apiKey/bearer values remain unmasked, matching the rule's
+    #    pre-existing threshold semantics (tracked in #2878).
     if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"[^\"]{20,}|[A-Za-z0-9_.'-]{20,})" "${temp_file}" 2>/dev/null; then
         sed -i -E \
-            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"]*)\"/\1\2\3\"[REDACTED]\"/g" \
-            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"]{20,})\"/\1\2\3\"[REDACTED]\"/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\1\2\3\"[REDACTED]/g" \
             -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'-]{20,}/\1\2\3[REDACTED]/g" \
             "${temp_file}"
         changes_made=true
@@ -172,7 +181,7 @@ sanitize_file() {
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^']*)'/\1\2\3'[REDACTED]'/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"]+)/\1\2\3[REDACTED]/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -222,7 +231,7 @@ sanitize_file() {
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"]+)/\1\2\3********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3********/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -319,14 +328,17 @@ Sanitization Patterns Applied:
    "password": "x", "password":"x", "password" : "x")
 2. API keys and tokens (apiKey:, token:, Bearer -- including JSON-key
    and space-separated forms)
-3. Secret keys (sk-proj-*, aws-key-*, user-key-*)
-4. Email addresses (PII - preserved domain for analysis)
-5. Database connection strings (credentials redacted)
-6. Kubernetes Secret base64 values (data: fields)
-7. TLS private keys (-----BEGIN PRIVATE KEY-----)
-8. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc. --
+3. token= / Token: log and JSON forms of ANY length, incl. compound keys
+   (csrftoken=, accessToken=, service_token=); automountServiceAccountToken
+   is preserved
+4. Secret keys (sk-proj-*, aws-key-*, user-key-*)
+5. Email addresses (PII - preserved domain for analysis)
+6. Database connection strings (credentials redacted)
+7. Kubernetes Secret base64 values (data: fields)
+8. TLS private keys (-----BEGIN PRIVATE KEY-----)
+9. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc. --
    including JSON-key and lowercase forms)
-9. value: fields in YAML after password/secret parameter names
+10. value: fields in YAML after password/secret parameter names
 
 Unsanitized Originals:
 ----------------------

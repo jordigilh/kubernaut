@@ -288,7 +288,7 @@ ARCHIVE_NAME="${COLLECTION_NAME}.tar.gz"
 # uncompressed content is sanitized. Say so explicitly.
 tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
     echo "Warning: Failed to create archive, leaving uncompressed directory"
-    echo "WARNING: ${COLLECTION_DIR} is the deliverable. Its contents were sanitized and swept for leftovers before this point; the archive-level verification below cannot run."
+    echo "WARNING: ${COLLECTION_DIR} is the deliverable. Leftover .pre-sanitize/.sanitizing files were swept before this point; with sanitization enabled (the default), its contents were sanitized as well. The archive-level verification below cannot run."
 }
 
 # Issue #2839 final gate: the shipped archive must contain zero unsanitized
