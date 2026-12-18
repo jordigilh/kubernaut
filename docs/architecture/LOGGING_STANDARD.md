@@ -368,6 +368,8 @@ Written on every JSON line by migrated `pkg/log` loggers (`service` only when `O
 
 Migrated `pkg/log` loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent and the `security_event` logger) set `Options.ServiceName` to the binary's `Service*` constant because an empty name omits `service` and fails the mandatory-field check. The seven controller-runtime mains pass the same constants to NewControllerLogger in #2820 PR 2a. In #2820 PR 2b the separate audit stores, FleetMetadataCache host and apifrontend pass those constants too.
 
+If the shared host logger cannot initialize, it writes one best-effort JSONL error to stderr and returns a no-op logger. Only this diagnostic uses `service=unknown` when the caller supplied no service name.
+
 Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already writes it), or a key a logger already carries (e.g. `correlation_id` on a logger that has it).
 
 ### **Standard Fields**

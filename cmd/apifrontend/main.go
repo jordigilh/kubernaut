@@ -15,10 +15,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/go-logr/zapr"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 	"gopkg.in/yaml.v3"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -407,8 +405,11 @@ func setupConfigAndLogger(path string, output io.Writer) (*config.Config, logr.L
 	}
 
 	logLevel, _ := parseLogLevel(cfg.Logging.Level)
-	zapLogger := newZapLogger(logLevel, output)
-	logger := zapr.NewLogger(zapLogger).WithName("apifrontend")
+	// Keep the level fixed at startup while sharing the stderr fallback.
+	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
+		ServiceName: kubelog.ServiceAPIFrontend, Output: output,
+	}, zap.NewAtomicLevelAt(logLevel))
+	zapLogger := kubelog.GetZapLogger(logger)
 
 	if cfg.Server.Port != origPort {
 		logger.Info("PORT env override applied", "original", origPort, "effective", cfg.Server.Port)
@@ -1253,14 +1254,6 @@ func recordCAConfigReload(ctx context.Context, auditor audit.Emitter, reloadErr 
 			"changed_keys": "ca_cert",
 		},
 	})
-}
-
-func newZapLogger(level zapcore.Level, output io.Writer) *zap.Logger {
-	zapLogger, err := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}, level)
-	if err != nil {
-		return zap.NewNop()
-	}
-	return zapLogger
 }
 
 func startServer(srv *http.Server, name string, logger logr.Logger) {

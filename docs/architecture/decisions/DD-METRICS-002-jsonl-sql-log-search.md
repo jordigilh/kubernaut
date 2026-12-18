@@ -231,7 +231,7 @@ All four mechanisms are key-name configuration changes (`zapcore.EncoderConfig` 
 | Notification service lines `cmd/notification/main.go:164`, `:215` | 1 | 1 | 3b (`:215` bootstrap: NULL) |
 | Audit stores (RO, NT, EM buildAuditStore) | 3 → pkg/log | 2b implemented | per-event, unchanged |
 | FleetMetadataCache newHostLogger | 3 → pkg/log | 2b implemented | NULL (no RR) |
-| apifrontend setupConfigAndLogger and newZapLogger | 2 → pkg/log | 2b implemented | 3b (bootstrap NULL) |
+| apifrontend setupConfigAndLogger | 2 → pkg/log | 2b implemented | 3b (bootstrap NULL) |
 | apifrontend logging.NewLogger | 2 | removed in 2b | — |
 | `NewSecurityEventLogger`: `pkg/gateway/server_constructors.go:131`, `pkg/datastorage/server/server_routes.go:158`, `cmd/kubernautagent/routes.go:115`, `cmd/fleetmetadatacache/main.go:517` | 1 (security envelope) | 1 | never (`request_id`, Q2) |
 
@@ -313,7 +313,7 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 | Component | Production Entry Point | Wiring Code Location | IT Test ID |
 |-----------|----------------------|---------------------|-----------|
 | Shared zap encoder config (renamed keys + explicit `service` field) | stateless service mains | `pkg/log/logger.go` (`baseZapConfig`) | IT-GW-2820-001, IT-DS-2820-001, IT-NOT-2820-001, IT-KA-2820-001 |
-| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `setupConfigAndLogger` installs the controller logger and handles both bootstrap errors. `newZapLogger` uses `NewProductionZap` | IT-AF-2820-001 |
+| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `setupConfigAndLogger` installs the controller logger and handles both bootstrap errors. `NewLoggerWithAtomicLevel` uses the startup level and reports build failures directly to stderr before returning a no-op logger. | IT-AF-2820-001, UT-LOG-2820-022 |
 | Controller-runtime encoder conformance | 7 `cmd/` mains (`ctrl.SetLogger` sites listed above) | shared zap option referenced at each site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
 | Audit-store loggers (v1.7) | RO/NT/EM `buildAuditStore` | `NewProductionZap` with the binary service name and fixed Info level | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
 | FleetMetadataCache normalization | `cmd/fleetmetadatacache/main.go` | `newHostLogger` via pkg/log.NewLogger | IT-FMC-2820-001 |

@@ -55,9 +55,11 @@ limitations under the License.
 package log
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
@@ -280,7 +282,7 @@ func newZapLoggerWithLevel(opts Options, level zap.AtomicLevel) *zap.Logger {
 	if opts.Output != nil {
 		config.OutputPaths = []string{writerOutputPath(opts.Output)}
 	}
-	return buildZapLogger(config)
+	return buildZapLogger(config, os.Stderr)
 }
 
 // baseZapConfig returns the zap configuration assembled from the given
@@ -318,9 +320,21 @@ func baseZapConfig(opts Options, level zap.AtomicLevel) zap.Config {
 	return config
 }
 
-func buildZapLogger(config zap.Config) *zap.Logger {
+func buildZapLogger(config zap.Config, stderr io.Writer) *zap.Logger {
 	logger, err := config.Build()
 	if err != nil {
+		// The configured sink may be the failure. Write directly to stderr
+		// without constructing another logger or retrying a failed write.
+		service, _ := config.InitialFields[KeyService].(string)
+		if service == "" {
+			service = "unknown"
+		}
+		record := schemaFields(service)
+		record[KeyTimestamp] = time.Now().UTC().Format(timestampLayout)
+		record[KeyLevel] = "error"
+		record[KeyMessage] = "failed to initialize logger"
+		record[KeyError] = err.Error()
+		_ = json.NewEncoder(stderr).Encode(record)
 		return zap.NewNop()
 	}
 
