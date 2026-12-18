@@ -80,9 +80,14 @@ sanitize_file() {
     #    separator covers JSON-key forms ("password": "x", "password":"x",
     #    "password" : "x"), which the previous rule missed because the char
     #    directly after the keyword was a quote, not the separator.
-    if grep -qiE '(password|passwd|pwd)["\047]?[[:space:]]*[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
+    #    Note: a literal '\047' inside a POSIX ERE bracket expression is NOT
+    #    an octal escape -- it matches the characters backslash, 0, 4 and 7,
+    #    silently excluding digits 0/4/7 from value classes and leaking
+    #    secret suffixes (CodeRabbit, PR #2876). Real quote characters are
+    #    used instead, via double-quoted patterns.
+    if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
         # Match passwords with any non-whitespace, non-quote characters (including special chars)
-        sed -i -E 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])(["\047]?)([[:space:]]*[:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/g' "${temp_file}"
+        sed -i -E "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3********/g" "${temp_file}"
         changes_made=true
     fi
 
@@ -107,9 +112,13 @@ sanitize_file() {
     # 4b. Redact token= patterns in logs (Issue #2839: same JSON-key
     # extension as rule 1 -- "token": "x" and "token" : "x" forms must not
     # escape; the I flag aligns the sed with the -i grep so TOKEN= variants
-    # are masked too)
-    if grep -qiE 'token["\047]?[[:space:]]*[=:][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/(token)(["\047]?[[:space:]]*[=:][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2[REDACTED]/gI' "${temp_file}"
+    # are masked too). The (^|[^A-Za-z0-9]) boundary keeps the rule OFF
+    # non-secret Kubernetes field names ending in "Token" -- e.g. a
+    # ServiceAccount's automountServiceAccountToken boolean must survive
+    # sanitization verbatim (CodeRabbit, PR #2876) -- while underscore
+    # prefixes (service_token=) stay masked.
+    if grep -qiE "(^|[^A-Za-z0-9])token[\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
+        sed -i -E "s/(^|[^A-Za-z0-9])(token)([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3[REDACTED]/gI" "${temp_file}"
         changes_made=true
     fi
 
@@ -148,16 +157,17 @@ sanitize_file() {
     #    Issue #2839: same JSON-key extension as rule 1 ("DB_PASSWORD": "x",
     #    "DB_PASSWORD" : "x"); the I flag aligns the sed with the -i grep so
     #    lowercase variants (db_password: x) are masked too, not just detected.
-    if grep -qiE '(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)["\047]?[[:space:]]*[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
+    if grep -qiE "(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
         # Handle both quoted and unquoted values with any non-whitespace characters
-        sed -i -E 's/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)(["\047]?)([[:space:]]*[:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/gI' "${temp_file}"
+        sed -i -E "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3********/gI" "${temp_file}"
         changes_made=true
     fi
 
     # 9b. Redact value: fields in YAML after password/secret parameter names
+    #     (same \047 bracket-expression fix as rule 1 -- see its note)
     if grep -qiE '(PASSWORD|SECRET|KEY|TOKEN)' "${temp_file}" 2>/dev/null; then
         # Match value: "..." or value: ... after password-like parameter names
-        sed -i -E 's/(value:[[:space:]]*["\047])([^"\047]+)(["\047])/\1********\3/g' "${temp_file}"
+        sed -i -E "s/(value:[[:space:]]*[\"'])([^\"']+)([\"'])/\1********\3/g" "${temp_file}"
         changes_made=true
     fi
 
@@ -174,21 +184,41 @@ sanitize_file() {
 # Find and sanitize all YAML, JSON, and log files
 echo "Scanning for files to sanitize..."
 
+# CodeRabbit, PR #2876: a find failure inside a process substitution is
+# silently discarded -- sanitize_file would simply never see the files it
+# could not traverse, and the run would claim success. Fail closed instead:
+# record find's status and abort if the discovery scan did not complete.
+DISCOVERY_STATUS_FILE=$(mktemp)
 while IFS= read -r -d '' file; do
     sanitize_file "$file"
-done < <(find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0)
+done < <(find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0; printf '%s' "$?" > "${DISCOVERY_STATUS_FILE}")
+DISCOVERY_STATUS=$(cat "${DISCOVERY_STATUS_FILE}")
+rm -f "${DISCOVERY_STATUS_FILE}"
+if [ "${DISCOVERY_STATUS}" -ne 0 ]; then
+    echo "ERROR: Failed to scan ${COLLECTION_DIR} for files to sanitize. Refusing to claim the collection is sanitized."
+    exit 1
+fi
 
 # Issue #2839: unsanitized originals must never ship. Sweep any leftover
 # *.pre-sanitize backups (no longer created by this script, but a rerun in a
 # shared directory or an interrupted prior run may have left them) and any
 # orphaned *.sanitizing working copies. This runs BEFORE gather.sh generates
 # checksums and archives, so SHA256SUMS stays consistent with shipped content.
+# CodeRabbit, PR #2876: fail closed if the leftover scan itself cannot
+# complete -- an incomplete sweep must not report a clean collection.
+LEFTOVER_LIST_FILE=$(mktemp)
+if ! find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print0 > "${LEFTOVER_LIST_FILE}"; then
+    rm -f "${LEFTOVER_LIST_FILE}"
+    echo "ERROR: Failed to scan ${COLLECTION_DIR} for unsanitized leftovers. Refusing to claim the collection is clean."
+    exit 1
+fi
 SWEPT_COUNT=0
 while IFS= read -r -d '' leftover; do
     rm -f "${leftover}"
     SWEPT_COUNT=$((SWEPT_COUNT + 1))
     echo "  ✗ Removed unsanitized leftover: ${leftover#"${COLLECTION_DIR}"/}" >> "${REPORT_FILE}"
-done < <(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print0)
+done < "${LEFTOVER_LIST_FILE}"
+rm -f "${LEFTOVER_LIST_FILE}"
 
 if [ "${SWEPT_COUNT}" -gt 0 ]; then
     echo "  WARNING: removed ${SWEPT_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing)"

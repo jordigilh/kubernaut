@@ -219,15 +219,23 @@ EOF
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
 password: PlainYamlSecret321!
+password: 'SingleQuotedSecret77!'
 aws_secret_key: LowercaseRuleNine99!
+automountServiceAccountToken: false
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" <<EOF
 {"password_validation_failures": 42, "token_expiration_time": 3600}
 EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" <<EOF
+2026-01-04T12:00:00Z DEBUG auth token=4070abc
+2026-01-04T12:00:01Z DEBUG auth service_token=under_score123
+EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
 
-    # Every secret form is masked
+    # Every secret form is masked, and masked COMPLETELY -- values containing
+    # the digits 0/4/7 must not stop the mask early (the old \047 bracket
+    # bug left suffixes like "026!" behind; CodeRabbit PR #2876)
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedJsonSecret789!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CompactJsonSecret456!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedColonSecret12!"
@@ -237,9 +245,21 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "UpperToken789"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedToken99"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "PlainYamlSecret321!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "SingleQuotedSecret77!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "LowercaseRuleNine99!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "4070abc"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "under_score123"
+
+    # Complete masked values (no suffix leakage past digits 0/4/7)
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "********"
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "[REDACTED]"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "token=[REDACTED]"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "service_token=[REDACTED]"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "password: ********"
+
+    # Non-secret Kubernetes field names ending in "Token" survive verbatim
+    # (automountServiceAccountToken boolean, CodeRabbit PR #2876)
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "automountServiceAccountToken: false"
 
     # No false positives on same-shape metric keys (over-sanitization guard)
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "password_validation_failures"
