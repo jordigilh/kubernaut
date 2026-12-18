@@ -137,8 +137,8 @@ sanitize_file() {
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/g" \
             "${temp_file}"
         changes_made=true
     fi
@@ -213,8 +213,8 @@ sanitize_file() {
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
             -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"[REDACTED]\"\7/gI" \
-            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"[REDACTED]\"/gI" \
-            -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2[REDACTED]/gI" \
+            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"[REDACTED]\"/gI" \
+            -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -265,8 +265,8 @@ sanitize_file() {
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/gI" \
             "${temp_file}"
         changes_made=true
     fi

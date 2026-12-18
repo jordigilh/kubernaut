@@ -241,6 +241,9 @@ password: Alpha47,RemainingSecret
 password: 'Yaml''Quote47!'
 "password": sample,tail
 config: {password: sample}
+config2: {password: sample, user: bob}
+password: Alpha}RemainingSecret
+pwd: MidBrace}Secret407
 aws_secret_key: LowercaseRuleNine99!
 automountServiceAccountToken: false
 automountServiceAccountToken: true
@@ -373,6 +376,16 @@ EOF
     run grep -Fx '"password": "********"' "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
     run grep -Fx "config: {password: ********}" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Mid-value braces mask whole (no suffix leak: Alpha}RemainingSecret),
+    # while a trailing flow brace survives -- CodeRabbit 4983420012 follow-up
+    run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    run grep -Fx "pwd: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Accepted residual (ERE has no lookahead, #2878): the flow-mapping
+    # member comma is consumed into the mask -- over-mask, not a leak
+    run grep -Fx "config2: {password: ******** user: bob}" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
     # Bearer values mask whole incl. base64 + / = characters
     run grep -Fx "2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
