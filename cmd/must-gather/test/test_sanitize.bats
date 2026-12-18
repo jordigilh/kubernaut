@@ -194,8 +194,83 @@ EOF
     assert_file_exists "${MOCK_COLLECTION_DIR}/sanitization-report.txt"
     assert_file_contains "${MOCK_COLLECTION_DIR}/sanitization-report.txt" "Sanitization Report"
 
-    # Original data preserved for forensics (if needed by security team)
-    assert_file_exists "${MOCK_COLLECTION_DIR}/test/config.yaml.pre-sanitize"
+    # Issue #2839: unsanitized originals MUST NOT survive inside the
+    # collection directory -- they ship in the bundle and defeat sanitization
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.pre-sanitize")" -eq 0 ]
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
+# ========================================
+# Issue #2839: JSON-key secret forms + no unsanitized originals
+# ========================================
+
+@test "UT-MG-2839-001 [BR-PLATFORM-001.9]: JSON-key password/token forms are masked in sanitized files" {
+    # Business Outcome: the closing quote of a JSON key must not let a
+    # secret escape the redaction rule (SOC2 CC6.1 data protection,
+    # FedRAMP AU-9 -- the bundle carries audit-event data).
+    # Edge Case: spaced JSON, unspaced JSON, unquoted YAML -- one fixture
+    # password per form -- plus a same-shape metric key that must NOT match.
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
+{"password": "SpacedJsonSecret789!", "password":"CompactJsonSecret456!"}
+{"DB_PASSWORD": "DbJsonSecret654!"}
+{"token": "shorttok123"}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
+password: PlainYamlSecret321!
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" <<EOF
+{"password_validation_failures": 42, "token_expiration_time": 3600}
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    # Every secret form is masked
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedJsonSecret789!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CompactJsonSecret456!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "DbJsonSecret654!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "shorttok123"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "PlainYamlSecret321!"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "********"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "[REDACTED]"
+
+    # No false positives on same-shape metric keys (over-sanitization guard)
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "password_validation_failures"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "42"
+}
+
+@test "UT-MG-2839-002 [BR-PLATFORM-001.9]: sanitized collection contains zero .pre-sanitize or .sanitizing files, even when files changed" {
+    # Business Outcome: every file the sanitizer changes today leaves an
+    # unsanitized <file>.pre-sanitize original in the collection directory,
+    # which gather.sh tars into the support bundle -- the exact leak #2839
+    # fixes. This asserts the collection directory is clean for changed
+    # files AND for a stale backup seeded before the run.
+    mkdir -p "${MOCK_COLLECTION_DIR}/cluster-scoped"
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" <<EOF
+database:
+  password: CompanySecret2026!
+EOF
+    # Stale backup from a prior sanitize run in the same directory
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml.pre-sanitize" <<EOF
+database:
+  password: StaleBackupSecret123!
+EOF
+    # Leftover in-flight temp file from an interrupted run
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml.sanitizing" <<EOF
+database:
+  password: LeftoverTempSecret456!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    # The live file was sanitized
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" "CompanySecret2026!"
+
+    # No unsanitized original survives anywhere in the collection
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.pre-sanitize")" -eq 0 ]
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+    ! grep -rqF "StaleBackupSecret123!" "${MOCK_COLLECTION_DIR}"
+    ! grep -rqF "LeftoverTempSecret456!" "${MOCK_COLLECTION_DIR}"
 }
 
 # ========================================

@@ -283,9 +283,13 @@ teardown() {
     # Verify sanitization report exists
     assert_file_exists "${collection_dir}/sanitization-report.txt"
 
-    # Verify sanitization was performed
-    local sanitized_count=$(grep -c "pre-sanitize" "${collection_dir}/sanitization-report.txt" || echo "0")
-    [ "$sanitized_count" -ge 0 ]
+    # Issue #2839: the shipped archive must contain zero unsanitized
+    # .pre-sanitize originals of sanitized files
+    local tarball="${collection_dir}.tar.gz"
+    assert_file_exists "${tarball}"
+    local archive_presanitize_count
+    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -c '\.pre-sanitize$' || true)
+    [ "${archive_presanitize_count}" -eq 0 ]
 }
 
 @test "E2E: Must-gather generates collection metadata" {

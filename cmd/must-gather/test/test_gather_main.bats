@@ -245,6 +245,90 @@ teardown() {
 }
 
 # ========================================
+# Issue #2839: no unsanitized originals in the shipped bundle
+# ========================================
+
+@test "IT-MG-2839-004 [BR-PLATFORM-001.9]: archived bundle contains zero .pre-sanitize files and masked secrets" {
+    # Business Outcome: the production entry point (/usr/bin/gather, the
+    # image ENTRYPOINT) must never ship the unsanitized original of any
+    # sanitized file, and secrets collected from pod logs must be masked
+    # inside the archive itself (SOC2 CC6.1, FedRAMP AU-9 -- the bundle
+    # carries audit-event data).
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    # Pod-log fixture with secrets in the exact forms the sanitizer rules
+    # target: JSON-key (the rule this issue extends) and unquoted log form.
+    cat > "${TEST_TEMP_DIR}/mock-pod-log.txt" <<EOF
+2026-01-04T12:00:00Z INFO db config {"password": "BundleJsonSecret789!"}
+2026-01-04T12:00:01Z DEBUG auth token=BundlePlainToken456abc
+EOF
+
+    run timeout 30 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+
+    assert_success
+    local collection_dir
+    collection_dir=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -type d -name "kubernaut-must-gather-*" | head -n 1)
+    local tarball="${collection_dir}.tar.gz"
+    assert_file_exists "${tarball}"
+
+    # No unsanitized original anywhere in the collection directory
+    [ "$(count_files "${collection_dir}" "*.pre-sanitize")" -eq 0 ]
+    [ "$(count_files "${collection_dir}" "*.sanitizing")" -eq 0 ]
+
+    # Belt-and-suspenders: the archive itself lists zero .pre-sanitize entries
+    local archive_presanitize_count
+    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -c '\.pre-sanitize$' || true)
+    [ "${archive_presanitize_count}" -eq 0 ]
+
+    # Secrets are masked inside the archived log, not just on disk
+    run tar -xOf "${tarball}" "${collection_dir##*/}/logs/kubernaut-system/gateway-abc123/current.log"
+    assert_success
+    [[ "$output" != *"BundleJsonSecret789!"* ]]
+    [[ "$output" != *"BundlePlainToken456abc"* ]]
+    [[ "$output" == *"********"* ]]
+    [[ "$output" == *"[REDACTED]"* ]]
+}
+
+@test "IT-MG-2839-005 [BR-PLATFORM-001.9]: sanitizer failure aborts gather without shipping a bundle" {
+    # Business Outcome: a sanitizer failure must be fail-closed -- no
+    # partially-unsanitized archive may be created (previously a warning
+    # and exit 0). Fault injection: a PATH `bash` shim that fails ONLY for
+    # the sanitize-all.sh subprocess, execing the real bash for every other
+    # invocation, so the failure reaches (and only reaches) the sanitize gate.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    mkdir -p "${TEST_TEMP_DIR}/bin"
+    cat > "${TEST_TEMP_DIR}/bin/bash" <<'EOF'
+#!/bin/bash
+for arg in "$@"; do
+    case "${arg}" in
+        *sanitize-all.sh) exit 1 ;;
+    esac
+done
+exec /usr/bin/bash "$@"
+EOF
+    chmod +x "${TEST_TEMP_DIR}/bin/bash"
+    export PATH="${TEST_TEMP_DIR}/bin:${PATH}"
+
+    run timeout 30 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+
+    # Fail-closed: loud error, non-zero exit, and NO archive shipped
+    assert_failure
+    [[ "$output" == *"Sanitization failed"* ]]
+    local tarball
+    tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+    [ -z "${tarball}" ]
+}
+
+# ========================================
 # Business Outcome: Structured Output
 # ========================================
 

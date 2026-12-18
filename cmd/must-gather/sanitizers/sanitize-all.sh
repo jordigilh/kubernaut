@@ -61,12 +61,13 @@ FILES_PROCESSED=0
 sanitize_file() {
     local file="$1"
     local temp_file="${file}.sanitizing"
-    local backup_file="${file}.pre-sanitize"
 
     FILES_PROCESSED=$((FILES_PROCESSED + 1))
 
-    # Create backup
-    cp "${file}" "${backup_file}"
+    # Issue #2839: no ${file}.pre-sanitize backup is created here. The backup
+    # was an unsanitized original of every sanitized file living INSIDE the
+    # collection directory, which gather.sh tars into the support bundle --
+    # shipping exactly the secrets the sanitizer removed (BR-PLATFORM-001.9).
 
     # Track if any changes were made
     local changes_made=false
@@ -74,10 +75,14 @@ sanitize_file() {
     # Apply sanitization patterns
     cp "${file}" "${temp_file}"
 
-    # 1. Redact passwords (various formats including special characters)
-    if grep -qiE '(password|passwd|pwd)[:=]\s*["\047]?[^"\047\s]+' "${temp_file}" 2>/dev/null; then
+    # 1. Redact passwords (various formats including special characters).
+    #    Issue #2839: the optional quote between the keyword and the :/=
+    #    separator covers JSON-key forms ("password": "x", "password":"x"),
+    #    which the previous rule missed because the char directly after the
+    #    keyword was a quote, not the separator.
+    if grep -qiE '(password|passwd|pwd)["\047]?[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
         # Match passwords with any non-whitespace, non-quote characters (including special chars)
-        sed -i -E 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2********/g' "${temp_file}"
+        sed -i -E 's/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])(["\047]?)([:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/g' "${temp_file}"
         changes_made=true
     fi
 
@@ -99,9 +104,10 @@ sanitize_file() {
         changes_made=true
     fi
 
-    # 4b. Redact token= patterns in logs
-    if grep -qE 'token[=:][A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/(token[=:])([A-Za-z0-9_-]+)/\1[REDACTED]/g' "${temp_file}"
+    # 4b. Redact token= patterns in logs (Issue #2839: same JSON-key
+    # extension as rule 1 -- "token": "x" forms must not escape)
+    if grep -qE 'token["\047]?[=:][[:space:]]*["\047]?[A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
+        sed -i -E 's/([Tt][Oo][Kk][Ee][Nn])(["\047]?[=:][[:space:]]*["\047]?)([A-Za-z0-9_-]+)/\1\2[REDACTED]/g' "${temp_file}"
         changes_made=true
     fi
 
@@ -137,9 +143,10 @@ sanitize_file() {
     fi
 
     # 9. Redact environment variable secrets (DB_PASSWORD, etc.)
-    if grep -qiE '(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[:=]\s*["\047]?[^"\047\s]+' "${temp_file}" 2>/dev/null; then
+    #    Issue #2839: same JSON-key extension as rule 1 ("DB_PASSWORD": "x")
+    if grep -qiE '(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)["\047]?[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
         # Handle both quoted and unquoted values with any non-whitespace characters
-        sed -i -E 's/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2********/g' "${temp_file}"
+        sed -i -E 's/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)(["\047]?)([:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/g' "${temp_file}"
         changes_made=true
     fi
 
@@ -153,11 +160,10 @@ sanitize_file() {
     if [[ "$changes_made" == "true" ]]; then
         mv "${temp_file}" "${file}"
         SANITIZED_COUNT=$((SANITIZED_COUNT + 1))
-        echo "  ✓ Sanitized: ${file#${COLLECTION_DIR}/}" >> "${REPORT_FILE}"
+        echo "  ✓ Sanitized: ${file#"${COLLECTION_DIR}"/}" >> "${REPORT_FILE}"
     else
-        # No changes, restore original
+        # No changes, discard the working copy
         rm "${temp_file}"
-        rm "${backup_file}"
     fi
 }
 
@@ -166,7 +172,23 @@ echo "Scanning for files to sanitize..."
 
 while IFS= read -r -d '' file; do
     sanitize_file "$file"
-done < <(find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" ! -name "*.pre-sanitize" -print0)
+done < <(find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0)
+
+# Issue #2839: unsanitized originals must never ship. Sweep any leftover
+# *.pre-sanitize backups (no longer created by this script, but a rerun in a
+# shared directory or an interrupted prior run may have left them) and any
+# orphaned *.sanitizing working copies. This runs BEFORE gather.sh generates
+# checksums and archives, so SHA256SUMS stays consistent with shipped content.
+SWEPT_COUNT=0
+while IFS= read -r -d '' leftover; do
+    rm -f "${leftover}"
+    SWEPT_COUNT=$((SWEPT_COUNT + 1))
+    echo "  ✗ Removed unsanitized leftover: ${leftover#"${COLLECTION_DIR}"/}" >> "${REPORT_FILE}"
+done < <(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print0)
+
+if [ "${SWEPT_COUNT}" -gt 0 ]; then
+    echo "  WARNING: removed ${SWEPT_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing)"
+fi
 
 # Finalize report
 cat >> "${REPORT_FILE}" <<EOF
@@ -188,10 +210,11 @@ Sanitization Patterns Applied:
 7. TLS private keys (-----BEGIN PRIVATE KEY-----)
 8. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc.)
 
-Backup Files:
--------------
-Original files preserved as: <filename>.pre-sanitize
-These backups are for internal forensic use only and should NOT be shared externally.
+Unsanitized Originals:
+----------------------
+No .pre-sanitize backups of sanitized files are retained. Originals are
+overwritten in place; the collection directory (and any archive built from
+it) contains only sanitized content (Issue #2839).
 
 Compliance:
 -----------
@@ -209,5 +232,4 @@ echo "  Files processed: ${FILES_PROCESSED}"
 echo "  Files sanitized: ${SANITIZED_COUNT}"
 echo "  Report: ${REPORT_FILE}"
 echo ""
-echo "⚠️  IMPORTANT: Original files backed up as *.pre-sanitize"
-echo "   These backups contain sensitive data and should be handled securely."
+echo "✓ No unsanitized originals (.pre-sanitize) are retained in the collection."

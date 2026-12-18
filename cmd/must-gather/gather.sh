@@ -224,10 +224,26 @@ echo "Phase 9: Metrics Collection..."
 bash "${COLLECTORS_DIR}/metrics.sh" "${COLLECTION_DIR}" || echo "Warning: Metrics collection had errors"
 
 # Sanitization (if enabled)
+# Issue #2839: fail-closed -- a sanitizer failure must abort the run with no
+# archive. The previous `|| echo Warning` let a failed sanitization phase
+# ship a fully unsanitized bundle (BR-PLATFORM-001.9, SOC2 CC6.1,
+# FedRAMP AU-9: the bundle carries audit-event data).
 if [ "${SANITIZE_ENABLED}" = "true" ]; then
     echo ""
     echo "Phase 10: Sanitizing sensitive data..."
-    bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}" || echo "Warning: Sanitization had errors"
+    if ! bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}"; then
+        echo "ERROR: Sanitization failed. Aborting -- refusing to archive unsanitized diagnostic data."
+        exit 1
+    fi
+fi
+
+# Issue #2839 belt-and-suspenders: even with sanitization disabled, no
+# unsanitized original (*.pre-sanitize) or orphaned working copy
+# (*.sanitizing) may reach the checksums or the archive. sanitize-all.sh
+# sweeps its own leftovers; this catches anything created outside it.
+PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete 2>/dev/null | wc -l || true)
+if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
+    echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
 fi
 
 # Generate collection metadata
@@ -263,6 +279,17 @@ ARCHIVE_NAME="${COLLECTION_NAME}.tar.gz"
 tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
     echo "Warning: Failed to create archive, leaving uncompressed directory"
 }
+
+# Issue #2839 final gate: the shipped archive must contain zero unsanitized
+# .pre-sanitize originals of sanitized files. If any made it into the
+# archive despite the sweeps above, refuse to ship it.
+if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
+    if tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | grep -q '\.pre-sanitize$'; then
+        echo "ERROR: Archive contains unsanitized .pre-sanitize backup files. Refusing to ship; deleting archive."
+        rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
+        exit 1
+    fi
+fi
 
 # Final summary
 ARCHIVE_SIZE=$(du -h "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | cut -f1 || echo "N/A")
