@@ -212,15 +212,20 @@ EOF
     # password per form -- plus a same-shape metric key that must NOT match.
     mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
-{"password": "SpacedJsonSecret789!", "password":"CompactJsonSecret456!"}
+{"password": "SpacedJsonSecret789!", "pwd":"CompactJsonSecret456!"}
 {"password" : "SpacedColonSecret12!"}
-{"DB_PASSWORD": "DbJsonSecret654!", "DB_PASSWORD" : "SpacedDbSecret42!"}
-{"token": "shorttok123", "TOKEN": "UpperToken789", "token" : "SpacedToken99"}
+{"DB_PASSWORD": "DbJsonSecret654!", "REDIS_PASSWORD" : "SpacedDbSecret42!"}
+{"token": "shorttok123", "TOKEN": "UpperToken789", "accessToken" : "SpacedToken99"}
 {"accessToken": "CamelCase'Secret47"}
 {"automountServiceAccountToken": false}
 {"automountServiceAccountToken": "true"}
 {"refresh_token": 3600, "token_expiration_time": 3600}
 {"password":"Esc\"Tail47!"}
+{"password": true,"u":"v"}
+{"password": 3600, "next": "x"}
+{"token":{"kind":"opaque"}}
+{"apiKey":"a\"bcdefghijklmnopqrst"}
+{"Authorization": "Bearer xyz"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -234,6 +239,8 @@ password: "EmbApos'407Secret!"
 passwd: UnquotedApos'407Secret
 password: Alpha47,RemainingSecret
 password: 'Yaml''Quote47!'
+"password": sample,tail
+config: {password: sample}
 aws_secret_key: LowercaseRuleNine99!
 automountServiceAccountToken: false
 automountServiceAccountToken: true
@@ -249,6 +256,8 @@ EOF
 2026-01-04T12:00:04Z DEBUG long token AbCdEfGhIjKlMnOpQrStUv
 2026-01-04T12:00:05Z DEBUG api accessToken=ShortAccessTok9
 2026-01-04T12:00:06Z DEBUG api accessToken: "Quoted'AposSecret1"
+2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer abc+def/ghi==
+2026-01-04T12:00:08Z DEBUG auth bearer AbCdEfGhIjKlMnOpQrSt+uv/wxy==
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -305,20 +314,20 @@ EOF
     # quote -- no suffix leaks (CodeRabbit round 3, Major)
     run grep -Fx "password: \"********\"" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
-    run grep -Fx '{"accessToken": "[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"accessToken":"[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     run grep -Fx 'value: "********"' "${MOCK_COLLECTION_DIR}/datastorage/values.yaml"
     assert_success
     run grep -Fx "value: '********'" "${MOCK_COLLECTION_DIR}/datastorage/values.yaml"
     assert_success
     # Masked JSON-key output shapes are pinned, not just the absence of secrets
-    run grep -Fx '{"password": "********", "password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"password":"********","pwd":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
-    run grep -Fx '{"password" : "********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
-    run grep -Fx '{"DB_PASSWORD": "********", "DB_PASSWORD" : "********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"DB_PASSWORD":"********","REDIS_PASSWORD":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
-    run grep -Fx '{"token": "[REDACTED]", "TOKEN": "[REDACTED]", "token" : "[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"token":"[REDACTED]","TOKEN":"[REDACTED]","accessToken":"[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
 
     # Non-secret Kubernetes field names ending in "Token" survive verbatim,
@@ -328,23 +337,47 @@ EOF
     assert_success
     run grep -Fx "automountServiceAccountToken: true" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
-    run grep -Fx '{"automountServiceAccountToken": false}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"automountServiceAccountToken":false}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     # Quoted boolean also survives: rule 2's 20-char threshold keeps it out
     # of the apiKey/token masking (fresh-eyes E2 fix)
-    run grep -Fx '{"automountServiceAccountToken": "true"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"automountServiceAccountToken":"true"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     # JSON punctuation survives masking in JSON context (quoted key): a short
     # unquoted numeric value ends at the comma AND the mask is a valid quoted
     # JSON string, so the document stays parseable (fresh-eyes E7 + CodeRabbit
     # backstop); the compound-key over-masking itself is accepted behavior
-    run grep -Fx '{"refresh_token": "[REDACTED]", "token_expiration_time": 3600}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    run grep -Fx '{"refresh_token":"[REDACTED]","token_expiration_time":3600}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     # Escape-aware masking: JSON \" inside a double-quoted value and YAML ''
     # inside a single-quoted value do not end the mask (CodeRabbit backstop)
     run grep -Fx '{"password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     run grep -Fx "password: '********'" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # JSON-context scalars: strict grammar (true/false/null/number) keeps the
+    # member delimiter and emits a valid quoted JSON string; quoted keys in
+    # block YAML mask whole scalars; structured values are left intact;
+    # flow-mapping braces survive (CodeRabbit round 5)
+    run grep -Fx '{"password":"********","u":"v"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"password":"********","next":"x"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    # Structured values are replaced COMPLETELY (CodeRabbit r4983420002)
+    run grep -Fx '{"token":"[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"apiKey":"[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"Authorization":"[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '"password": "********"' "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    run grep -Fx "config: {password: ********}" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Bearer values mask whole incl. base64 + / = characters
+    run grep -Fx "2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:08Z DEBUG auth bearer [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
     assert_success
     # Unquoted YAML/log values mask whole, commas included (CodeRabbit backstop)
     run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"

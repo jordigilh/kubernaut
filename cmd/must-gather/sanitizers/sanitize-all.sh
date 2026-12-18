@@ -75,6 +75,30 @@ sanitize_file() {
     # Apply sanitization patterns
     cp "${file}" "${temp_file}"
 
+    # CodeRabbit r4983420002: structural redaction for JSON. jq (already in
+    # the image) walks the PARSED document and replaces the COMPLETE value
+    # under each sensitive key, so document structure, adjacent members and
+    # JSON validity are preserved by construction -- the regex defect class
+    # (half-eaten objects, quoted-key YAML/JSON ambiguity, member-separator
+    # corruption) cannot occur. Masks match the sed rules' masks exactly so
+    # the regex passes below (still needed for string-embedded secrets like
+    # connection strings and for YAML/log text) are idempotent on the jq
+    # output. Files jq cannot parse fall back to the regex rules unchanged;
+    # a file is only rewritten when redaction changed it (semantic compare
+    # against jq-of-identity), so clean files keep their original bytes.
+    # Residual, tracked in #2878: YAML quoted-key ambiguity (regex only).
+    if [[ "${file}" == *.json ]]; then
+        local jq_base jq_out
+        jq_base=$(jq -c . "${temp_file}" 2>/dev/null) || jq_base=""
+        if [ -n "${jq_base}" ]; then
+            jq_out=$(jq -c 'walk(if type == "object" then with_entries(if .key == "automountServiceAccountToken" or (.key | test("(?i)^(password_validation_failures|token_expiration_time)$")) then . elif (.key | test("(?i)passwd|password|pwd|secret")) then .value = "********" elif (.key | test("(?i)token|api[_-]?key|apikey|authorization")) then .value = "[REDACTED]" else . end) else . end)' "${temp_file}" 2>/dev/null) || jq_out=""
+            if [ -n "${jq_out}" ] && [ "${jq_base}" != "${jq_out}" ]; then
+                printf '%s\n' "${jq_out}" > "${temp_file}"
+                changes_made=true
+            fi
+        fi
+    fi
+
     # 1. Redact passwords (various formats including special characters).
     #    Issue #2839: the optional quote between the keyword and the :/=
     #    separator covers JSON-key forms ("password": "x", "password":"x",
@@ -98,6 +122,11 @@ sanitize_file() {
     #    comma/brace so a JSON document's punctuation survives masking
     #    (residual: an unquoted secret containing a comma or double quote
     #    is only partially masked -- rare, and quoted forms cover JSON).
+    #    Residual (fresh-eyes, PR #2876): an INVALID unquoted JSON scalar
+    #    ending in a comma (e.g. {"password": truex,"u":"v"}) masks through
+    #    the comma, breaking the already-invalid document; valid JSON
+    #    scalars are handled by the strict-grammar branch and stay
+    #    parseable. Tracked in #2878 (structural parsing for .json).
     #    Empty quoted values ("") are masked too (safe direction). The
     #    detection gate mirrors the same alternation.
     if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
@@ -107,8 +136,9 @@ sanitize_file() {
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"********\"/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/g" \
             "${temp_file}"
         changes_made=true
     fi
@@ -135,11 +165,11 @@ sanitize_file() {
     #    boolean). Short quoted token forms are rule 4b's job; short quoted
     #    apiKey/bearer values remain unmasked, matching the rule's
     #    pre-existing threshold semantics (tracked in #2878).
-    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"[^\"]{20,}|[A-Za-z0-9_.'-]{20,})" "${temp_file}" 2>/dev/null; then
+    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"(([^\"\\\\]|\\\\.){20,})\"?|[A-Za-z0-9_.'+/=-]{20,})" "${temp_file}" 2>/dev/null; then
         sed -i -E \
             -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"(([^\"\\\\]|\\\\.){20,})\"/\1\2\3\"[REDACTED]\"/g" \
             -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\1\2\3\"[REDACTED]/g" \
-            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'-]{20,}/\1\2\3[REDACTED]/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'+/=-]{20,}/\1\2\3[REDACTED]/g" \
             "${temp_file}"
         changes_made=true
     fi
@@ -149,8 +179,8 @@ sanitize_file() {
     #    class so a bearer value containing one is masked whole, not up to
     #    it. (The class is written in double quotes so the apostrophe is a
     #    real character, not an escape sequence.)
-    if grep -qiE "Authorization:[[:space:]]*Bearer[[:space:]]+[A-Za-z0-9_.'-]+" "${temp_file}" 2>/dev/null; then
-        sed -i -E "s/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9_.'-]+/\1[REDACTED]/g" "${temp_file}"
+    if grep -qiE "Authorization([\"']?[[:space:]]*[:=][[:space:]]*[\"']?)[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[A-Za-z0-9_.'+/=-]+" "${temp_file}" 2>/dev/null; then
+        sed -i -E "s#([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])([\"']?[[:space:]]*[:=][[:space:]]*[\"']?)([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)([A-Za-z0-9_.'+/=-]*[A-Za-z0-9_./+=-])([\"']?)#\1\2\3[REDACTED]\5#g" "${temp_file}"
         changes_made=true
     fi
 
@@ -182,8 +212,9 @@ sanitize_file() {
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'((''|[^'])*)'/\1\2\3'[REDACTED]'/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
-            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"[REDACTED]\"/gI" \
-            -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2[REDACTED]/gI" \
+            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"[REDACTED]\"\7/gI" \
+            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"[REDACTED]\"/gI" \
+            -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -233,8 +264,9 @@ sanitize_file() {
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"********\"/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]}]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -306,9 +338,17 @@ if ! find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sani
 fi
 SWEPT_COUNT=0
 while IFS= read -r -d '' leftover; do
-    rm -f "${leftover}"
-    SWEPT_COUNT=$((SWEPT_COUNT + 1))
-    echo "  ✗ Removed unsanitized leftover: ${leftover#"${COLLECTION_DIR}"/}" >> "${REPORT_FILE}"
+    # CodeRabbit fresh-eyes, PR #2876: fail closed WITH a diagnostic -- an
+    # undeletable leftover must not die silently mid-loop (leaving the report
+    # unfinalized and later leftovers unswept).
+    if rm -f "${leftover}"; then
+        SWEPT_COUNT=$((SWEPT_COUNT + 1))
+        echo "  ✗ Removed unsanitized leftover: ${leftover#"${COLLECTION_DIR}"/}" >> "${REPORT_FILE}"
+    else
+        echo "ERROR: could not remove unsanitized leftover ${leftover}. Refusing to claim the collection is clean."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    fi
 done < "${LEFTOVER_LIST_FILE}"
 rm -f "${LEFTOVER_LIST_FILE}"
 

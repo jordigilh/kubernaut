@@ -242,10 +242,30 @@ fi
 # unsanitized original (*.pre-sanitize) or orphaned working copy
 # (*.sanitizing) may reach the checksums or the archive. sanitize-all.sh
 # sweeps its own leftovers; this catches anything created outside it.
+# CodeRabbit PR #2876: the sweep is fail-closed end to end -- a find or rm
+# failure aborts the run (an unremovable leftover must not let the run
+# proceed and later present the directory as swept), and only successful
+# removals are counted. Runs BEFORE checksum generation so SHA256SUMS
+# stays consistent with shipped content.
 PRESANITIZE_SWEEP_STATUS=0
-PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete | wc -l) || PRESANITIZE_SWEEP_STATUS=$?
+PRESANITIZE_COUNT=0
+PRESANITIZE_LIST_FILE=$(mktemp)
+find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print0 > "${PRESANITIZE_LIST_FILE}" || PRESANITIZE_SWEEP_STATUS=$?
+if [ "${PRESANITIZE_SWEEP_STATUS}" -eq 0 ]; then
+    while IFS= read -r -d '' presan_file; do
+        if rm -f "${presan_file}"; then
+            PRESANITIZE_COUNT=$((PRESANITIZE_COUNT + 1))
+        else
+            echo "ERROR: could not remove unsanitized leftover ${presan_file}."
+            PRESANITIZE_SWEEP_STATUS=1
+        fi
+    done < "${PRESANITIZE_LIST_FILE}"
+fi
+rm -f "${PRESANITIZE_LIST_FILE}"
 if [ "${PRESANITIZE_SWEEP_STATUS}" -ne 0 ]; then
-    echo "WARNING: leftover sweep could not fully scan ${COLLECTION_DIR}; the final archive gate still enforces it"
+    echo "ERROR: Failed to sweep ${COLLECTION_DIR} for unsanitized leftovers; refusing to continue."
+    echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+    exit 1
 fi
 if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
     echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
@@ -286,7 +306,10 @@ ARCHIVE_NAME="${COLLECTION_NAME}.tar.gz"
 # when tar fails. It is safe only because sanitize (fail-closed) and the
 # leftover sweep above have already run over this directory, so the
 # uncompressed content is sanitized. Say so explicitly.
-tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
+# CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS at creation too --
+# an inherited option (e.g. a conflicting quoting-style) can force creation
+# failure into the fail-open fallback below.
+env -u TAR_OPTIONS tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
     echo "Warning: Failed to create archive, leaving uncompressed directory"
     echo "WARNING: ${COLLECTION_DIR} is the deliverable. Leftover .pre-sanitize/.sanitizing files were swept before this point; with sanitization enabled (the default), its contents were sanitized as well. The archive-level verification below cannot run."
 }
@@ -296,8 +319,12 @@ tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/
 # READ the archive -- an unreadable/truncated tar.gz fails closed too (a
 # listing that cannot be produced proves nothing about its contents).
 if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
+    # CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS and pin the
+    # listing format -- an inherited --quoting-style=shell-always makes tar
+    # emit 'name.sanitizing' (quoted), defeating the suffix grep while
+    # still exiting 0.
     ARCHIVE_LISTING_STATUS=0
-    ARCHIVE_LISTING=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
+    ARCHIVE_LISTING=$(env -u TAR_OPTIONS tar --quoting-style=literal -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
     if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
         echo "ERROR: Failed to verify archive contents (archive unreadable -- tar error above). Refusing to ship; deleting archive."
         if [ "${SANITIZE_ENABLED}" = "true" ]; then
