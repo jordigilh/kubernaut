@@ -213,11 +213,13 @@ EOF
     mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
 {"password": "SpacedJsonSecret789!", "password":"CompactJsonSecret456!"}
+{"password" : "SpacedColonSecret12!"}
 {"DB_PASSWORD": "DbJsonSecret654!"}
-{"token": "shorttok123"}
+{"token": "shorttok123", "TOKEN": "UpperToken789"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
 password: PlainYamlSecret321!
+aws_secret_key: LowercaseRuleNine99!
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" <<EOF
 {"password_validation_failures": 42, "token_expiration_time": 3600}
@@ -228,9 +230,12 @@ EOF
     # Every secret form is masked
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedJsonSecret789!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CompactJsonSecret456!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedColonSecret12!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "DbJsonSecret654!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "shorttok123"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "UpperToken789"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "PlainYamlSecret321!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "LowercaseRuleNine99!"
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "********"
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "[REDACTED]"
 

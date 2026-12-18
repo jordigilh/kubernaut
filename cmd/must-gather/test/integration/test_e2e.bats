@@ -288,7 +288,7 @@ teardown() {
     local tarball="${collection_dir}.tar.gz"
     assert_file_exists "${tarball}"
     local archive_presanitize_count
-    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -c '\.pre-sanitize$' || true)
+    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -cE '\.(pre-sanitize|sanitizing)$' || true)
     [ "${archive_presanitize_count}" -eq 0 ]
 }
 

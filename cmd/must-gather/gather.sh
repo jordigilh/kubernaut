@@ -233,6 +233,7 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
     echo "Phase 10: Sanitizing sensitive data..."
     if ! bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}"; then
         echo "ERROR: Sanitization failed. Aborting -- refusing to archive unsanitized diagnostic data."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
         exit 1
     fi
 fi
@@ -241,7 +242,7 @@ fi
 # unsanitized original (*.pre-sanitize) or orphaned working copy
 # (*.sanitizing) may reach the checksums or the archive. sanitize-all.sh
 # sweeps its own leftovers; this catches anything created outside it.
-PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete 2>/dev/null | wc -l || true)
+PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete | wc -l || true)
 if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
     echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
 fi
@@ -281,11 +282,14 @@ tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/
 }
 
 # Issue #2839 final gate: the shipped archive must contain zero unsanitized
-# .pre-sanitize originals of sanitized files. If any made it into the
-# archive despite the sweeps above, refuse to ship it.
+# .pre-sanitize/.sanitizing leftovers. If any made it into the archive
+# despite the sweeps above, refuse to ship it. Note: grep WITHOUT -q, inside
+# a command substitution -- `grep -q` exits on first match and SIGPIPEs tar
+# on large listings, which pipefail would turn into a false "no match".
 if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
-    if tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | grep -q '\.pre-sanitize$'; then
-        echo "ERROR: Archive contains unsanitized .pre-sanitize backup files. Refusing to ship; deleting archive."
+    ARCHIVE_LEFTOVERS=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | grep -E '\.(pre-sanitize|sanitizing)$' || true)
+    if [ -n "${ARCHIVE_LEFTOVERS}" ]; then
+        echo "ERROR: Archive contains unsanitized .pre-sanitize/.sanitizing files. Refusing to ship; deleting archive."
         rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
         exit 1
     fi

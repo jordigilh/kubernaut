@@ -281,7 +281,7 @@ EOF
 
     # Belt-and-suspenders: the archive itself lists zero .pre-sanitize entries
     local archive_presanitize_count
-    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -c '\.pre-sanitize$' || true)
+    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -cE '\.(pre-sanitize|sanitizing)$' || true)
     [ "${archive_presanitize_count}" -eq 0 ]
 
     # Secrets are masked inside the archived log, not just on disk
