@@ -401,8 +401,9 @@ type ExecutionHistoryDetail struct {
 // WorkflowExecutions appear as long as their audit events survive within
 // the effective window. The response echoes the effective window actually
 // served (AU-11) and never implies a total. The per-row effectiveness
-// score is never part of a reconstruction (F3+F4, #4905419870): every row
-// carries the explicit seam marker; an unidentifiable row (no
+// score rides the DS reconstruction row when it carries one (#2842,
+// row-qualified and cluster-qualified by construction); a withheld or
+// absent score carries the per-case marker. An unidentifiable row (no
 // reconstructable execution name) degrades the page to partial instead of
 // silently shrinking it.
 func (s *Service) ListExecutionHistory(ctx context.Context, user *auth.UserIdentity, filters HistoryFilters) (page ExecutionHistoryListPage, err error) {
