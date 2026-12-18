@@ -252,8 +252,8 @@ teardown() {
     # Business Outcome: the production entry point (/usr/bin/gather, the
     # image ENTRYPOINT) must never ship the unsanitized original of any
     # sanitized file, and secrets collected from pod logs must be masked
-    # inside the archive itself (SOC2 CC6.1, FedRAMP AU-9 -- the bundle
-    # carries audit-event data).
+    # inside the archive itself (FedRAMP AU-9 -- the bundle carries
+    # audit-event data).
     create_mock_crd_response
     create_mock_crd_list
     create_mock_pod_names_list
@@ -279,9 +279,13 @@ EOF
     [ "$(count_files "${collection_dir}" "*.pre-sanitize")" -eq 0 ]
     [ "$(count_files "${collection_dir}" "*.sanitizing")" -eq 0 ]
 
-    # Belt-and-suspenders: the archive itself lists zero .pre-sanitize entries
+    # Belt-and-suspenders: the archive itself is readable and lists zero
+    # .pre-sanitize/.sanitizing entries (assert_success on the listing so a
+    # corrupt archive cannot pass vacuously)
+    run tar -tzf "${tarball}"
+    assert_success
     local archive_presanitize_count
-    archive_presanitize_count=$(tar -tzf "${tarball}" | grep -cE '\.(pre-sanitize|sanitizing)$' || true)
+    archive_presanitize_count=$(printf '%s\n' "$output" | grep -cE '\.(pre-sanitize|sanitizing)$' || true)
     [ "${archive_presanitize_count}" -eq 0 ]
 
     # Secrets are masked inside the archived log, not just on disk

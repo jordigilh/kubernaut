@@ -206,16 +206,16 @@ EOF
 
 @test "UT-MG-2839-001 [BR-PLATFORM-001.9]: JSON-key password/token forms are masked in sanitized files" {
     # Business Outcome: the closing quote of a JSON key must not let a
-    # secret escape the redaction rule (SOC2 CC6.1 data protection,
-    # FedRAMP AU-9 -- the bundle carries audit-event data).
+    # secret escape the redaction rule (FedRAMP AU-9 -- the bundle carries
+    # audit-event data).
     # Edge Case: spaced JSON, unspaced JSON, unquoted YAML -- one fixture
     # password per form -- plus a same-shape metric key that must NOT match.
     mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
 {"password": "SpacedJsonSecret789!", "password":"CompactJsonSecret456!"}
 {"password" : "SpacedColonSecret12!"}
-{"DB_PASSWORD": "DbJsonSecret654!"}
-{"token": "shorttok123", "TOKEN": "UpperToken789"}
+{"DB_PASSWORD": "DbJsonSecret654!", "DB_PASSWORD" : "SpacedDbSecret42!"}
+{"token": "shorttok123", "TOKEN": "UpperToken789", "token" : "SpacedToken99"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
 password: PlainYamlSecret321!
@@ -232,8 +232,10 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CompactJsonSecret456!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedColonSecret12!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "DbJsonSecret654!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedDbSecret42!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "shorttok123"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "UpperToken789"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "SpacedToken99"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "PlainYamlSecret321!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "LowercaseRuleNine99!"
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "********"

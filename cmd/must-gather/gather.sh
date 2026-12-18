@@ -226,8 +226,8 @@ bash "${COLLECTORS_DIR}/metrics.sh" "${COLLECTION_DIR}" || echo "Warning: Metric
 # Sanitization (if enabled)
 # Issue #2839: fail-closed -- a sanitizer failure must abort the run with no
 # archive. The previous `|| echo Warning` let a failed sanitization phase
-# ship a fully unsanitized bundle (BR-PLATFORM-001.9, SOC2 CC6.1,
-# FedRAMP AU-9: the bundle carries audit-event data).
+# ship a fully unsanitized bundle (BR-PLATFORM-001.9; FedRAMP AU-9 -- the
+# bundle carries audit-event data).
 if [ "${SANITIZE_ENABLED}" = "true" ]; then
     echo ""
     echo "Phase 10: Sanitizing sensitive data..."
@@ -282,12 +282,20 @@ tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/
 }
 
 # Issue #2839 final gate: the shipped archive must contain zero unsanitized
-# .pre-sanitize/.sanitizing leftovers. If any made it into the archive
-# despite the sweeps above, refuse to ship it. Note: grep WITHOUT -q, inside
-# a command substitution -- `grep -q` exits on first match and SIGPIPEs tar
-# on large listings, which pipefail would turn into a false "no match".
+# .pre-sanitize/.sanitizing leftovers, and the gate itself must be able to
+# READ the archive -- an unreadable/truncated tar.gz fails closed too (a
+# listing that cannot be produced proves nothing about its contents).
 if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
-    ARCHIVE_LEFTOVERS=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | grep -E '\.(pre-sanitize|sanitizing)$' || true)
+    ARCHIVE_LISTING_STATUS=0
+    ARCHIVE_LISTING=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null) || ARCHIVE_LISTING_STATUS=$?
+    if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
+        echo "ERROR: Failed to verify archive contents (archive unreadable). Refusing to ship; deleting archive."
+        rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
+        exit 1
+    fi
+    # Note: no grep -q -- it exits on first match and SIGPIPEs tar on large
+    # listings, which pipefail would turn into a false "no match".
+    ARCHIVE_LEFTOVERS=$(printf '%s\n' "${ARCHIVE_LISTING}" | grep -E '\.(pre-sanitize|sanitizing)$' || true)
     if [ -n "${ARCHIVE_LEFTOVERS}" ]; then
         echo "ERROR: Archive contains unsanitized .pre-sanitize/.sanitizing files. Refusing to ship; deleting archive."
         rm -f "${DEST_DIR}/${ARCHIVE_NAME}"

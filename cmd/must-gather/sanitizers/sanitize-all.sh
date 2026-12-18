@@ -105,10 +105,11 @@ sanitize_file() {
     fi
 
     # 4b. Redact token= patterns in logs (Issue #2839: same JSON-key
-    # extension as rule 1 -- "token": "x" forms must not escape; the I flag
-    # aligns the sed with the -i grep so TOKEN= variants are masked too)
-    if grep -qiE 'token["\047]?[=:][[:space:]]*["\047]?[A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/(token)(["\047]?[=:][[:space:]]*["\047]?)([A-Za-z0-9_-]+)/\1\2[REDACTED]/gI' "${temp_file}"
+    # extension as rule 1 -- "token": "x" and "token" : "x" forms must not
+    # escape; the I flag aligns the sed with the -i grep so TOKEN= variants
+    # are masked too)
+    if grep -qiE 'token["\047]?[[:space:]]*[=:][[:space:]]*["\047]?[A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
+        sed -i -E 's/(token)(["\047]?[[:space:]]*[=:][[:space:]]*["\047]?)([A-Za-z0-9_-]+)/\1\2[REDACTED]/gI' "${temp_file}"
         changes_made=true
     fi
 
@@ -144,12 +145,12 @@ sanitize_file() {
     fi
 
     # 9. Redact environment variable secrets (DB_PASSWORD, etc.)
-    #    Issue #2839: same JSON-key extension as rule 1 ("DB_PASSWORD": "x");
-    #    the I flag aligns the sed with the -i grep so lowercase variants
-    #    (db_password: x) are masked too, not just detected.
-    if grep -qiE '(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)["\047]?[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
+    #    Issue #2839: same JSON-key extension as rule 1 ("DB_PASSWORD": "x",
+    #    "DB_PASSWORD" : "x"); the I flag aligns the sed with the -i grep so
+    #    lowercase variants (db_password: x) are masked too, not just detected.
+    if grep -qiE '(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)["\047]?[[:space:]]*[:=][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
         # Handle both quoted and unquoted values with any non-whitespace characters
-        sed -i -E 's/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)(["\047]?)([:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/gI' "${temp_file}"
+        sed -i -E 's/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)(["\047]?)([[:space:]]*[:=][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2\3********/gI' "${temp_file}"
         changes_made=true
     fi
 
