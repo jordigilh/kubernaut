@@ -130,12 +130,12 @@ func CapturePreRemediationHash(
 	if err := reader.Get(ctx, key, obj); err != nil {
 		if apierrors.IsNotFound(err) {
 			logger.V(1).Info("Target resource not found, skipping pre-remediation hash",
-				"kind", targetKind, "name", targetName, "namespace", targetNamespace)
+				"kind", targetKind, "target_name", targetName, "target_namespace", targetNamespace)
 			return "", "", nil
 		}
 		reason := fmt.Sprintf("failed to fetch target resource %s/%s: %v", targetKind, targetName, err)
 		logger.Info("Pre-remediation hash capture degraded (soft-fail)",
-			"kind", targetKind, "name", targetName, "namespace", targetNamespace, "reason", reason)
+			"kind", targetKind, "target_name", targetName, "target_namespace", targetNamespace, "reason", reason)
 		return "", reason, nil
 	}
 
@@ -154,7 +154,7 @@ func CapturePreRemediationHash(
 
 	if len(configMapHashes) > 0 {
 		logger.V(1).Info("Pre-remediation composite fingerprint computed",
-			"kind", targetKind, "name", targetName,
+			"kind", targetKind, "target_name", targetName,
 			"fingerprint", fingerprint, "configMapCount", len(configMapHashes),
 			"compositeHash", compositeHash)
 	}
@@ -197,10 +197,10 @@ func resolveConfigMapHashes(
 			configMapHashes[cmName] = sentinelHash
 			if apierrors.IsNotFound(err) || apierrors.IsForbidden(err) {
 				logger.V(1).Info("ConfigMap not accessible, using sentinel hash",
-					"configMap", cmName, "namespace", namespace, "reason", err.Error())
+					"configMap", cmName, "target_namespace", namespace, "reason", err.Error())
 			} else {
 				logger.Error(err, "Transient ConfigMap fetch error, using sentinel hash",
-					"configMap", cmName, "namespace", namespace)
+					"configMap", cmName, "target_namespace", namespace)
 			}
 			continue
 		}

@@ -27,7 +27,7 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
+
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	notificationv1alpha1 "github.com/jordigilh/kubernaut/api/notification/v1alpha1"
@@ -128,10 +128,10 @@ func stateToString(state circuitbreaker.State) string {
 // config (ADR-030), discovers the controller namespace for CRD watch
 // restriction (ADR-057), and reconfigures the logger at the config-driven
 // log level (Issue #878). Exits the process on any failure, matching main()'s
-// original fail-fast behavior. logOutput receives the service-line logger's
+// original fail-fast behavior. logOutput receives the service and controller loggers'
 // lines; run() passes nil (stderr), tests pass a buffer to assert what the
 // production logger writes (Issue #2820).
-func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logOutput io.Writer) (*notificationconfig.Config, string, logr.Logger, zaplog.AtomicLevel) {
+func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logOutput io.Writer) (*notificationconfig.Config, string, logr.Logger, func(string) error) {
 	bootstrapLogger.Info("Starting Notification Controller",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
@@ -168,7 +168,7 @@ func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logO
 		ServiceName: kubelog.ServiceNotification,
 		Output:      logOutput,
 	}, atomicLevel)
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, logOutput)
 
 	logger.Info("Configuration loaded successfully (ADR-030)",
 		"log_level", cfg.Logging.Level,
@@ -177,7 +177,7 @@ func loadNotificationConfig(configPath string, bootstrapLogger logr.Logger, logO
 		"data_storage_url", cfg.DataStorage.URL,
 		"credentials_dir", cfg.Delivery.Credentials.Dir)
 
-	return cfg, controllerNS, logger, atomicLevel
+	return cfg, controllerNS, logger, reloadLevel
 }
 
 // bootstrapAmbientCATrust injects the ambient CA trust bundle (Issue #2276)
@@ -328,7 +328,7 @@ func run() int {
 	configPath, bootstrapLogger := parseFlagsAndBootstrapLogger()
 	defer kubelog.Sync(bootstrapLogger)
 
-	cfg, controllerNS, logger, atomicLevel := loadNotificationConfig(configPath, bootstrapLogger, nil)
+	cfg, controllerNS, logger, reloadLevel := loadNotificationConfig(configPath, bootstrapLogger, nil)
 
 	if !bootstrapAmbientCATrustStep(logger, cfg) {
 		return 1
@@ -403,7 +403,7 @@ func run() int {
 	stopHotReload := wireHotReload(ctx, hotReloadParams{
 		cfg:          cfg,
 		configPath:   configPath,
-		atomicLevel:  atomicLevel,
+		reloadLevel:  reloadLevel,
 		credResolver: ds.credResolver,
 		reconciler:   reconciler,
 	}, logger)
@@ -692,7 +692,7 @@ func wireNotificationEnrichment(deliveryOrchestrator *delivery.Orchestrator, log
 type hotReloadParams struct {
 	cfg          *notificationconfig.Config
 	configPath   string
-	atomicLevel  zaplog.AtomicLevel
+	reloadLevel  func(string) error
 	credResolver *credentials.Resolver
 	reconciler   *notification.NotificationRequestReconciler
 }
@@ -713,7 +713,7 @@ func wireHotReload(ctx context.Context, p hotReloadParams, logger logr.Logger) f
 		stopFns = append(stopFns, stop)
 	}
 	stopFns = append(stopFns, startRoutingWatcher(ctx, p.reconciler, logger))
-	if stop, ok := startNotificationLogLevelWatcher(ctx, p.configPath, p.atomicLevel, logger); ok {
+	if stop, ok := startNotificationLogLevelWatcher(ctx, p.configPath, p.reloadLevel, logger); ok {
 		stopFns = append(stopFns, stop)
 	}
 	if stop, ok := startNotificationCAWatcher(ctx, p.cfg, p.reconciler, logger); ok {
@@ -778,18 +778,10 @@ func startRoutingWatcher(ctx context.Context, reconciler *notification.Notificat
 // startNotificationLogLevelWatcher starts the Issue #878 config-file
 // log-level hot-reload watcher. ok is false when the watcher failed to
 // create or start.
-func startNotificationLogLevelWatcher(ctx context.Context, configPath string, atomicLevel zaplog.AtomicLevel, logger logr.Logger) (stop func(), ok bool) {
+func startNotificationLogLevelWatcher(ctx context.Context, configPath string, reloadLevel func(string) error, logger logr.Logger) (stop func(), ok bool) {
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		logger.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -851,4 +843,10 @@ func recordNotificationConfigReload(ctx context.Context, reconciler *notificatio
 	if err := reconciler.AuditStore.StoreAudit(ctx, event); err != nil {
 		logger.Error(err, "Failed to store config reload audit event", "component", "ca_cert")
 	}
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceNotification, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

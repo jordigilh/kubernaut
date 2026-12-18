@@ -96,7 +96,7 @@ func (r *SignalProcessingReconciler) reconcileClassifying(ctx context.Context, s
 		return r.failClassifyingPhase(ctx, sp, classifyingStart,
 			fmt.Sprintf("signal mode classification failed: %v", err),
 			"Failed to transition to PhaseFailed on signal mode classification error",
-		err, logger)
+			err, logger)
 	}
 	logger.V(1).Info("Signal mode classified",
 		"signalMode", signalModeResult.SignalMode,
@@ -164,7 +164,7 @@ func logClassificationInput(k8sCtx *signalprocessingv1alpha1.KubernetesContext, 
 		return
 	}
 	logger.V(1).Info("Classification input",
-		"namespace", k8sCtx.Namespace.Name,
+		"target_namespace", k8sCtx.Namespace.Name,
 		"labels", k8sCtx.Namespace.Labels,
 		"degradedMode", k8sCtx.DegradedMode,
 		"sp", sp.Name)
@@ -235,7 +235,7 @@ func (r *SignalProcessingReconciler) finalizeClassification(ctx context.Context,
 		durationMs := int(time.Since(classifyingStart).Milliseconds())
 		if auditErr := r.AuditManager.RecordClassificationDecision(ctx, sp, durationMs); auditErr != nil {
 			logger.Error(auditErr, "Failed to record classification decision audit event",
-				"name", sp.Name, "namespace", sp.Namespace, "phase", "Classifying")
+				"signal_name", sp.Name, "signal_namespace", sp.Namespace, "phase", "Classifying")
 		}
 	}
 
@@ -408,7 +408,7 @@ func (r *SignalProcessingReconciler) evaluateSeverityOrFail(ctx context.Context,
 	if r.AuditManager != nil {
 		if auditErr := r.AuditManager.RecordError(ctx, sp, "Classifying", err); auditErr != nil {
 			logger.Error(auditErr, "Failed to record classification error audit event",
-				"name", sp.Name, "namespace", sp.Namespace, "phase", "Classifying")
+				"signal_name", sp.Name, "signal_namespace", sp.Namespace, "phase", "Classifying")
 		}
 	}
 

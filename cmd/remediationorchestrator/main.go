@@ -20,13 +20,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -34,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
@@ -84,9 +84,9 @@ func init() {
 // loadRemediationOrchestratorConfig loads and validates the
 // RemediationOrchestrator config (ADR-030), applies the config-driven log
 // level (Issue #875), discovers the controller namespace for CRD watch
-// restriction (ADR-057), and builds the controller manager. Exits the
+// restriction (ADR-057). Exits the
 // process on any failure, matching main()'s original fail-fast behavior.
-func loadRemediationOrchestratorConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*config.Config, ctrl.Manager, string) {
+func loadRemediationOrchestratorConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*config.Config, string) {
 	setupLog.Info("Starting RemediationOrchestrator Controller",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
@@ -110,7 +110,7 @@ func loadRemediationOrchestratorConfig(configPath string, atomicLevel zaplog.Ato
 
 	// Issue #875: Apply config-driven log level
 	atomicLevel.SetLevel(cfg.Logging.ZapLevel())
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	// Validate configuration (ADR-030)
 	if err := cfg.Validate(); err != nil {
@@ -125,13 +125,7 @@ func loadRemediationOrchestratorConfig(configPath string, atomicLevel zaplog.Ato
 		os.Exit(1)
 	}
 
-	mgr, err := buildManager(cfg, controllerNS)
-	if err != nil {
-		setupLog.Error(err, "unable to start manager")
-		os.Exit(1)
-	}
-
-	return cfg, mgr, controllerNS
+	return cfg, controllerNS
 }
 
 // bootstrapAmbientCATrust injects the ambient CA trust bundle (Issue #2276)
@@ -284,9 +278,14 @@ func run() int {
 
 	// Issue #875: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
-	cfg, mgr, controllerNS := loadRemediationOrchestratorConfig(configPath, atomicLevel)
+	cfg, controllerNS := loadRemediationOrchestratorConfig(configPath, atomicLevel)
+	mgr, err := buildManager(cfg, controllerNS)
+	if err != nil {
+		setupLog.Error(err, "unable to start manager")
+		os.Exit(1)
+	}
 
 	// Issue #2276: inject ambient CA trust before
 	// setupRemediationOrchestratorControllers' DataStorage-backed audit
@@ -318,7 +317,7 @@ func run() int {
 	setupLog.Info("starting manager")
 
 	// Issue #748/#756/#875: TLS security profile + CA-cert and log-level hot-reload watchers.
-	stopHotReload := wireTLSHotReload(ctx, cfg, configPath, atomicLevel, setupLog, auditStore)
+	stopHotReload := wireTLSHotReload(ctx, cfg, configPath, reloadLevel, setupLog, auditStore)
 	defer stopHotReload()
 
 	if err := mgr.Start(ctx); err != nil {
@@ -809,7 +808,7 @@ func wireTLSHotReload(
 	ctx context.Context,
 	cfg *config.Config,
 	configPath string,
-	atomicLevel zaplog.AtomicLevel,
+	reloadLevel func(string) error,
 	logger logr.Logger,
 	auditStore audit.AuditStore,
 ) func() {
@@ -839,15 +838,7 @@ func wireTLSHotReload(
 	// Issue #875: Log level hot-reload via FileWatcher
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		logger.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -886,4 +877,10 @@ func recordRemediationOrchestratorConfigReload(ctx context.Context, mgr *roaudit
 	if err := auditStore.StoreAudit(ctx, event); err != nil {
 		logger.Error(err, "Failed to store config reload audit event", "component", "ca_cert")
 	}
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceRemediationOrchestrator, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

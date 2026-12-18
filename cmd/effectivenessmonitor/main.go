@@ -20,14 +20,15 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/zapr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/dynamic"
@@ -36,7 +37,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	eav1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
@@ -84,7 +84,7 @@ func main() {
 // logger at INFO for config loading (Issue #875), and logs the startup
 // banner. Extracted from run() to keep it under the funlen budget after
 // Issue #2276/#2285 wiring -- pure code motion, no behavior change.
-func parseFlagsAndInitLogger() (string, zaplog.AtomicLevel) {
+func parseFlagsAndInitLogger() (string, zaplog.AtomicLevel, func(string) error) {
 	// ADR-030: Configuration via YAML file. Single --config flag; all
 	// functional config lives in the YAML ConfigMap.
 	var configPath string
@@ -94,18 +94,18 @@ func parseFlagsAndInitLogger() (string, zaplog.AtomicLevel) {
 
 	// Issue #875: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
 	setupLog.Info("Starting EffectivenessMonitor Controller",
 		"version", version.Version,
 		"gitCommit", version.GitCommit,
 		"buildDate", version.BuildDate,
 	)
-	return configPath, atomicLevel
+	return configPath, atomicLevel, reloadLevel
 }
 
 func run() int {
-	configPath, atomicLevel := parseFlagsAndInitLogger()
+	configPath, atomicLevel, reloadLevel := parseFlagsAndInitLogger()
 
 	// CONFIGURATION LOADING (ADR-030) + ADR-057 namespace discovery
 	cfg, controllerNS, err := loadConfigAndNamespace(configPath, atomicLevel, setupLog)
@@ -185,7 +185,7 @@ func run() int {
 
 	// Issue #748/#756/#875: TLS security profile, CA file hot-reload, and
 	// log-level hot-reload.
-	stopHotReload := wireHotReload(ctx, cfg, configPath, atomicLevel, setupLog, auditStore)
+	stopHotReload := wireHotReload(ctx, cfg, configPath, reloadLevel, setupLog, auditStore)
 	defer stopHotReload()
 
 	if err := runManagerUntilShutdown(ctx, mgr, auditStore, setupLog); err != nil {
@@ -245,7 +245,7 @@ func loadConfigAndNamespace(configPath string, atomicLevel zaplog.AtomicLevel, l
 	} else {
 		logger.Info("No config file specified, using defaults")
 	}
-	logger.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	logger.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	controllerNS, err := scope.GetControllerNamespace()
 	if err != nil {
@@ -735,7 +735,7 @@ func registerHealthChecks(mgr ctrl.Manager, fleetGate *readiness.Gate, dsGate *r
 // #748), starts the shared CA file watcher (Issue #756), and starts the
 // config-driven log-level watcher (Issue #875). Callers must invoke the
 // returned stop function on shutdown.
-func wireHotReload(ctx context.Context, cfg *config.Config, configPath string, atomicLevel zaplog.AtomicLevel, logger logr.Logger, auditStore audit.AuditStore) func() {
+func wireHotReload(ctx context.Context, cfg *config.Config, configPath string, reloadLevel func(string) error, logger logr.Logger, auditStore audit.AuditStore) func() {
 	stopFns := make([]func(), 0, 2)
 
 	if err := sharedtls.SetDefaultSecurityProfileFromConfig(cfg.TLSProfile); err != nil {
@@ -759,15 +759,7 @@ func wireHotReload(ctx context.Context, cfg *config.Config, configPath string, a
 
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		logger.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -784,4 +776,10 @@ func wireHotReload(ctx context.Context, cfg *config.Config, configPath string, a
 			stop()
 		}
 	}
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceEffectivenessMonitor, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

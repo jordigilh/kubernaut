@@ -88,7 +88,7 @@ func (h *NotificationHandler) HandleNotificationRequestDeletion(
 
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rr_namespace", rr.Namespace,
 		"currentPhase", rr.Status.OverallPhase,
 		"notificationRefsCount", len(rr.Status.EnsureCompletionStatus().NotificationRequestRefs),
 	)

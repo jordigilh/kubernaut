@@ -468,7 +468,7 @@ func (r *WorkflowExecutionReconciler) ensureExecutionStoppedForDelete(
 		return false, fmt.Errorf("verify backend stop before finalizer removal: %w", err)
 	}
 	if verification.State != weexecutor.StopStateStopped {
-		logger.Info("External execution is not yet stopped", "engine", exec.Engine(), "state", verification.State, "message", verification.Message)
+		logger.Info("External execution is not yet stopped", "engine", exec.Engine(), "state", verification.State, "verification_message", verification.Message)
 		return false, nil
 	}
 	return true, nil

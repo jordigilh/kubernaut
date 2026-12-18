@@ -60,8 +60,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	// Import ALL CRD types that RO interacts with
@@ -154,7 +155,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// Authority: docs/architecture/decisions/DD-TEST-010-controller-per-process-architecture.md
 	// ======================================================================
 
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceRemediationOrchestrator)
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	GinkgoWriter.Println("PHASE 1: Infrastructure Setup (DD-TEST-010 + DD-AUTH-014)")
@@ -283,7 +284,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// Authority: docs/architecture/decisions/DD-TEST-010-controller-per-process-architecture.md
 	// ======================================================================
 
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceRemediationOrchestrator)
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	GinkgoWriter.Println("PHASE 2: Per-Process Controller Setup (DD-TEST-010 + DD-AUTH-014)")
@@ -912,3 +913,5 @@ func GenerateTestFingerprint(namespace string, suffix ...string) string {
 	hash := sha256.Sum256([]byte(input))
 	return hex.EncodeToString(hash[:])[:64]
 }
+
+var controllerOutput controllerlogs.ControllerOutput

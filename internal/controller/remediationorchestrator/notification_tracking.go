@@ -53,7 +53,7 @@ func (r *Reconciler) trackNotificationStatus(ctx context.Context, rr *remediatio
 
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rr_namespace", rr.Namespace,
 		"notificationRefsCount", len(rr.Status.EnsureCompletionStatus().NotificationRequestRefs),
 	)
 
@@ -123,7 +123,7 @@ func (r *Reconciler) trackSingleNotificationRef(ctx context.Context, rr *remedia
 		// Other error - log with context and continue
 		logger.Error(err, "Failed to fetch NotificationRequest",
 			"notificationName", ref.Name,
-			"namespace", ref.Namespace,
+			"notification_namespace", ref.Namespace,
 			"uid", ref.UID,
 		)
 		return nil

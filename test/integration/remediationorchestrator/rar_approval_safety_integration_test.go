@@ -829,3 +829,21 @@ func retryUntilRARAvailable(name string, mutate func(*remediationv1.RemediationA
 	}, timeout, interval).Should(BeTrue())
 	return lastErr
 }
+
+var _ = It("IT-RO-2820-002 [BR-LOG-004] keeps framework keys unique on initialization and approval", func() {
+	out := controllerOutput.Start()
+	ns := createTestNamespace(ctx, "ro-logs")
+	DeferCleanup(func() { deleteTestNamespace(ns) })
+	rr := createRemediationRequest(ns, "rr-"+uuid.NewString()[:13])
+	DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, rr))).To(Succeed()) })
+	out.ExpectReconcile("remediationorchestrator", "Initializing new RemediationRequest", rr.Name, rr.Namespace)
+	rar := rarSafetyRequest(rr, time.Now().Add(15*time.Minute), false)
+	Expect(k8sClient.Create(ctx, rar)).To(Succeed())
+	DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, rar))).To(Succeed()) })
+	Expect(approveRAR(rar.Name, func(current *remediationv1.RemediationApprovalRequest) {
+		current.Status.Decision = remediationv1.ApprovalDecisionApproved
+		current.Status.DecidedBy = "schema-reviewer@example.com"
+		current.Status.DecidedAt = &metav1.Time{Time: time.Now()}
+	})).To(Succeed())
+	out.ExpectReconcile("remediationorchestrator", "Emitting approval decision audit event", rar.Name, rar.Namespace)
+})

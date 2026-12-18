@@ -63,7 +63,7 @@ func (r *Reconciler) trackEffectivenessStatus(ctx context.Context, rr *remediati
 
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rr_namespace", rr.Namespace,
 	)
 
 	ref, ok := effectivenessTrackingRef(rr, logger)

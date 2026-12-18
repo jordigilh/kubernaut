@@ -118,7 +118,7 @@ func (b *Builder) build(ctx context.Context, namespace, apiVersion, kind, name s
 	// Traverse ownerReferences (max 5 levels per BR-SP-100)
 	for i := 0; i < MaxOwnerChainDepth; i++ {
 		b.logger.V(1).Info("Traversing owner chain level",
-			"level", i, "kind", currentKind, "name", currentName, "namespace", currentNamespace)
+			"depth", i, "kind", currentKind, "current_name", currentName, "current_namespace", currentNamespace)
 
 		ownerRef, err := b.getControllerOwnerWithGVK(ctx, currentNamespace, currentAPIVersion, currentKind, currentName, requireExplicitGVK)
 		if err != nil {

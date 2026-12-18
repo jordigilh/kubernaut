@@ -121,7 +121,7 @@ type SignalProcessingReconciler struct {
 // Reconcile implements the reconciliation loop for SignalProcessing.
 func (r *SignalProcessingReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
-	logger.V(1).Info("Reconciling SignalProcessing", "name", req.Name, "namespace", req.Namespace)
+	logger.V(1).Info("Reconciling SignalProcessing", "signal_name", req.Name, "signal_namespace", req.Namespace)
 
 	// Fetch the SignalProcessing instance
 	sp := &signalprocessingv1alpha1.SignalProcessing{}

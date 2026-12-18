@@ -124,7 +124,7 @@ func (r *SignalProcessingReconciler) failOnTimeout(ctx context.Context, sp *sign
 	if r.AuditManager != nil {
 		if auditErr := r.AuditManager.RecordError(ctx, sp, phase, timeoutErr); auditErr != nil {
 			logger.Error(auditErr, "Failed to record timeout error audit event",
-				"name", sp.Name, "namespace", sp.Namespace, "phase", phase)
+				"signal_name", sp.Name, "signal_namespace", sp.Namespace, "phase", phase)
 		}
 	}
 

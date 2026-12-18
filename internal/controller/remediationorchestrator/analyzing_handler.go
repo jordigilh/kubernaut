@@ -273,7 +273,7 @@ func (h *AnalyzingHandler) handleDirectExecution(ctx context.Context, rr *remedi
 	}
 	if blocked != nil {
 		logger.Info("Routing blocked - will not create WorkflowExecution",
-			"reason", blocked.Reason, "message", blocked.Message)
+			"reason", blocked.Reason, "block_message", blocked.Message)
 		result, err := h.callbacks.HandleBlocked(ctx, rr, blocked, string(remediationv1.PhaseAnalyzing), hashCtx.workflowID)
 		if err != nil {
 			return phase.TransitionIntent{}, err

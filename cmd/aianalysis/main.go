@@ -25,13 +25,14 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	zaplog "go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -39,7 +40,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
@@ -113,7 +113,7 @@ func loadAIAnalysisConfig(configPath string, atomicLevel zaplog.AtomicLevel) (*c
 
 	// Issue #875: Apply config-driven log level
 	atomicLevel.SetLevel(cfg.Logging.ZapLevel())
-	setupLog.Info("Log level configured from config file", "level", cfg.Logging.Level)
+	setupLog.Info("Log level configured from config file", "log_level", cfg.Logging.Level)
 
 	// Validate configuration (ADR-030)
 	if err := cfg.Validate(); err != nil {
@@ -388,7 +388,7 @@ func wireDataStorageReadinessGate(ctx context.Context, cfg *config.Config, logge
 // matching main()'s original fail-fast behavior. Returns a cleanup function
 // that stops any watchers that were successfully started; callers should
 // defer the returned function.
-func configureAIAnalysisTLSAndHotReload(ctx context.Context, cfg *config.Config, configPath string, atomicLevel zaplog.AtomicLevel, auditClient *audit.AuditClient) func() {
+func configureAIAnalysisTLSAndHotReload(ctx context.Context, cfg *config.Config, configPath string, reloadLevel func(string) error, auditClient *audit.AuditClient) func() {
 	if err := sharedtls.SetDefaultSecurityProfileFromConfig(cfg.TLSProfile); err != nil {
 		setupLog.Error(err, "Invalid TLS security profile in config, using default TLS 1.2")
 	} else if cfg.TLSProfile != "" {
@@ -411,15 +411,7 @@ func configureAIAnalysisTLSAndHotReload(ctx context.Context, cfg *config.Config,
 
 	logLevelWatcher, logWatchErr := hotreload.NewFileWatcher(
 		configPath,
-		func(newContent string) error {
-			var partial struct {
-				Logging internalconfig.LoggingConfig `yaml:"logging"`
-			}
-			if err := yaml.Unmarshal([]byte(newContent), &partial); err != nil {
-				return fmt.Errorf("failed to parse config for log level reload: %w", err)
-			}
-			return internalconfig.ParseAndSetLevel(atomicLevel, partial.Logging.Level)
-		},
+		reloadLevel,
 		setupLog.WithName("log-level-watcher"),
 	)
 	if logWatchErr != nil {
@@ -456,7 +448,7 @@ func run() int {
 
 	// Issue #875: Bootstrap logger at INFO for config loading
 	atomicLevel := internalconfig.DefaultLoggingConfig().NewAtomicLevel()
-	ctrl.SetLogger(zap.New(zap.Level(atomicLevel)))
+	reloadLevel := setupControllerLogger(atomicLevel, nil)
 
 	cfg, controllerNS := loadAIAnalysisConfig(configPath, atomicLevel)
 
@@ -486,7 +478,7 @@ func run() int {
 
 	setupAIAnalysisReconciler(mgr, cfg, clients, dsGate, controllerNS)
 
-	cleanupHotReload := configureAIAnalysisTLSAndHotReload(ctx, cfg, configPath, atomicLevel, clients.auditClient)
+	cleanupHotReload := configureAIAnalysisTLSAndHotReload(ctx, cfg, configPath, reloadLevel, clients.auditClient)
 	defer cleanupHotReload()
 
 	setupLog.Info("starting manager")
@@ -524,4 +516,10 @@ func run() int {
 
 	setupLog.Info("AIAnalysis controller shutdown complete")
 	return 0
+}
+
+// setupControllerLogger installs the process logger and returns its watcher callback.
+func setupControllerLogger(level zaplog.AtomicLevel, output io.Writer) func(string) error {
+	ctrl.SetLogger(kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceAIAnalysis, Output: output}, level))
+	return internalconfig.LogLevelReload(level)
 }

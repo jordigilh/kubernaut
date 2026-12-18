@@ -54,7 +54,7 @@ func (r *Reconciler) emitRemediationCreatedAudit(ctx context.Context, rr *remedi
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "orchestrator.lifecycle.created")
 		// Note: In production, this never happens due to main.go:128 crash check.
 		// If we reach here, it's a programming error (e.g., test misconfiguration).
@@ -212,7 +212,7 @@ func (r *Reconciler) emitLifecycleStartedAudit(ctx context.Context, rr *remediat
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "lifecycle.started")
 		// Note: In production, this never happens due to main.go:128 crash check.
 		// If we reach here, it's a programming error (e.g., test misconfiguration).
@@ -323,7 +323,7 @@ func (r *Reconciler) emitPhaseTransitionAudit(ctx context.Context, rr *remediati
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "phase.transitioned",
 			"fromPhase", fromPhase,
 			"toPhase", toPhase)
@@ -453,7 +453,7 @@ func (r *Reconciler) emitCompletionAudit(ctx context.Context, rr *remediationv1.
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "lifecycle.completed",
 			"outcome", outcome,
 			"durationMs", durationMs)
@@ -495,7 +495,7 @@ func (r *Reconciler) emitFailureAudit(ctx context.Context, rr *remediationv1.Rem
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "lifecycle.failed",
 			"failurePhase", failurePhase,
 			"failureErr", failureErr,
@@ -543,7 +543,7 @@ func (r *Reconciler) emitRoutingBlockedAudit(ctx context.Context, rr *remediatio
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "routing.blocked",
 			"blockReason", blocked.Reason)
 		// Note: In production, this never happens due to main.go:128 crash check.
@@ -625,7 +625,7 @@ func (r *Reconciler) emitApprovalRequestedAudit(ctx context.Context, rr *remedia
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "approval.requested")
 		return
 	}
@@ -673,7 +673,7 @@ func (r *Reconciler) emitTimeoutAudit(ctx context.Context, rr *remediationv1.Rem
 		logger.Error(fmt.Errorf("auditStore is nil"),
 			"CRITICAL: Cannot record audit event - violates ADR-032 §1 mandatory requirement",
 			"remediationRequest", rr.Name,
-			"namespace", rr.Namespace,
+			"rr_namespace", rr.Namespace,
 			"event", "lifecycle.completed.timeout")
 		return
 	}
