@@ -242,7 +242,11 @@ fi
 # unsanitized original (*.pre-sanitize) or orphaned working copy
 # (*.sanitizing) may reach the checksums or the archive. sanitize-all.sh
 # sweeps its own leftovers; this catches anything created outside it.
-PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete | wc -l || true)
+PRESANITIZE_SWEEP_STATUS=0
+PRESANITIZE_COUNT=$(find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print -delete | wc -l) || PRESANITIZE_SWEEP_STATUS=$?
+if [ "${PRESANITIZE_SWEEP_STATUS}" -ne 0 ]; then
+    echo "WARNING: leftover sweep could not fully scan ${COLLECTION_DIR}; the final archive gate still enforces it"
+fi
 if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
     echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
 fi
@@ -287,9 +291,9 @@ tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/
 # listing that cannot be produced proves nothing about its contents).
 if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
     ARCHIVE_LISTING_STATUS=0
-    ARCHIVE_LISTING=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null) || ARCHIVE_LISTING_STATUS=$?
+    ARCHIVE_LISTING=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
     if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
-        echo "ERROR: Failed to verify archive contents (archive unreadable). Refusing to ship; deleting archive."
+        echo "ERROR: Failed to verify archive contents (archive unreadable -- tar error above). Refusing to ship; deleting archive."
         rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
         exit 1
     fi

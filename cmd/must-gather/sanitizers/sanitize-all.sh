@@ -108,8 +108,8 @@ sanitize_file() {
     # extension as rule 1 -- "token": "x" and "token" : "x" forms must not
     # escape; the I flag aligns the sed with the -i grep so TOKEN= variants
     # are masked too)
-    if grep -qiE 'token["\047]?[[:space:]]*[=:][[:space:]]*["\047]?[A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/(token)(["\047]?[[:space:]]*[=:][[:space:]]*["\047]?)([A-Za-z0-9_-]+)/\1\2[REDACTED]/gI' "${temp_file}"
+    if grep -qiE 'token["\047]?[[:space:]]*[=:][[:space:]]*["\047]?[^"\047[:space:]]+' "${temp_file}" 2>/dev/null; then
+        sed -i -E 's/(token)(["\047]?[[:space:]]*[=:][[:space:]]*["\047]?)([^[:space:]"\047]+)/\1\2[REDACTED]/gI' "${temp_file}"
         changes_made=true
     fi
 
