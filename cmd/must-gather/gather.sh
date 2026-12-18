@@ -300,7 +300,11 @@ if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
     ARCHIVE_LISTING=$(tar -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
     if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
         echo "ERROR: Failed to verify archive contents (archive unreadable -- tar error above). Refusing to ship; deleting archive."
-        echo "NOTE: the collection directory ${COLLECTION_DIR} was sanitized and swept before packaging; it remains usable -- re-archive it, do not recollect."
+        if [ "${SANITIZE_ENABLED}" = "true" ]; then
+            echo "NOTE: the collection directory ${COLLECTION_DIR} was sanitized and swept before packaging; it remains usable -- re-archive it, do not recollect."
+        else
+            echo "WARNING: this run used --no-sanitize; ${COLLECTION_DIR} contains UNSANITIZED data. Do NOT share or repackage it without sanitizing."
+        fi
         rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
         exit 1
     fi

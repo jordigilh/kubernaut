@@ -220,6 +220,7 @@ EOF
 {"automountServiceAccountToken": false}
 {"automountServiceAccountToken": "true"}
 {"refresh_token": 3600, "token_expiration_time": 3600}
+{"password":"Esc\"Tail47!"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -231,6 +232,8 @@ password: PlainYamlSecret321!
 password: 'SingleQuotedSecret77!'
 password: "EmbApos'407Secret!"
 passwd: UnquotedApos'407Secret
+password: Alpha47,RemainingSecret
+password: 'Yaml''Quote47!'
 aws_secret_key: LowercaseRuleNine99!
 automountServiceAccountToken: false
 automountServiceAccountToken: true
@@ -274,6 +277,9 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CamelCase'Secret47"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "EmbApos'407Secret!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "UnquotedApos'407Secret"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "Alpha47,RemainingSecret"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "Yaml''Quote47!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "Esc\\\"Tail47!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Mixed\"407Quote"
 
@@ -328,10 +334,23 @@ EOF
     # of the apiKey/token masking (fresh-eyes E2 fix)
     run grep -Fx '{"automountServiceAccountToken": "true"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
-    # JSON punctuation survives masking: a short unquoted numeric value ends
-    # at the comma, leaving the document parseable (fresh-eyes E7 fix); the
-    # compound-key over-masking itself is accepted behavior (safe direction)
-    run grep -Fx '{"refresh_token": [REDACTED], "token_expiration_time": 3600}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    # JSON punctuation survives masking in JSON context (quoted key): a short
+    # unquoted numeric value ends at the comma AND the mask is a valid quoted
+    # JSON string, so the document stays parseable (fresh-eyes E7 + CodeRabbit
+    # backstop); the compound-key over-masking itself is accepted behavior
+    run grep -Fx '{"refresh_token": "[REDACTED]", "token_expiration_time": 3600}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    # Escape-aware masking: JSON \" inside a double-quoted value and YAML ''
+    # inside a single-quoted value do not end the mask (CodeRabbit backstop)
+    run grep -Fx '{"password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx "password: '********'" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Unquoted YAML/log values mask whole, commas included (CodeRabbit backstop)
+    run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # The masked config.json is still parseable JSON (architecture ask)
+    run jq -c '.' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
     # Unquoted values with embedded apostrophes mask whole (fresh-eyes E5 fix)
     run grep -Fx "passwd: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"

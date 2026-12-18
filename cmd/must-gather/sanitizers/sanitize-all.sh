@@ -103,11 +103,12 @@ sanitize_file() {
     if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         # Match passwords with any non-whitespace, non-quote characters (including special chars)
         sed -i -E \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"]*)\"/\1\2\3\"********\"/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"********\"/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"********\"/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2********/g" \
             "${temp_file}"
         changes_made=true
     fi
@@ -136,7 +137,7 @@ sanitize_file() {
     #    pre-existing threshold semantics (tracked in #2878).
     if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"[^\"]{20,}|[A-Za-z0-9_.'-]{20,})" "${temp_file}" 2>/dev/null; then
         sed -i -E \
-            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"]{20,})\"/\1\2\3\"[REDACTED]\"/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"(([^\"\\\\]|\\\\.){20,})\"/\1\2\3\"[REDACTED]\"/g" \
             -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\1\2\3\"[REDACTED]/g" \
             -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'-]{20,}/\1\2\3[REDACTED]/g" \
             "${temp_file}"
@@ -177,11 +178,12 @@ sanitize_file() {
     sed -i -E "s/automountServiceAccountToken/__KUBERNAUT_MG_PROTECTED_AUTOMOUNT_SA__/g" "${temp_file}"
     if grep -qiE "token[\"']?[[:space:]]*[=:][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         sed -i -E \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"]*)\"/\1\2\3\"[REDACTED]\"/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^']*)'/\1\2\3'[REDACTED]'/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"[REDACTED]\"/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'((''|[^'])*)'/\1\2\3'[REDACTED]'/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3[REDACTED]/gI" \
+            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"[REDACTED]\"/gI" \
+            -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -227,11 +229,12 @@ sanitize_file() {
     if grep -qiE "(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         # Handle both quoted and unquoted values with any non-whitespace characters
         sed -i -E \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"]*)\"/\1\2\3\"********\"/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"********\"/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}][^[:space:]\",}]*)/\1\2\3\"********\"/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"][^[:space:]\"]*)/\1\2********/gI" \
             "${temp_file}"
         changes_made=true
     fi
@@ -245,8 +248,8 @@ sanitize_file() {
     if grep -qiE '(PASSWORD|SECRET|KEY|TOKEN)' "${temp_file}" 2>/dev/null; then
         # Match value: "..." or value: '...' after password-like parameter names
         sed -i -E \
-            -e "s/(value:[[:space:]]*\")([^\"]*)(\")/\1********\3/g" \
-            -e "s/(value:[[:space:]]*)'([^']*)'/\1'********'/g" \
+            -e "s/(value:[[:space:]]*\")(([^\"\\\\]|\\\\.)*)(\")/\1********\4/g" \
+            -e "s/(value:[[:space:]]*)'((''|[^'])*)'/\1'********'/g" \
             "${temp_file}"
         changes_made=true
     fi
