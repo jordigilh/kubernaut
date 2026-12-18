@@ -92,7 +92,13 @@ sanitize_file() {
     fi
 
     # 2. Redact API keys and tokens
-    if grep -qiE '(api[_-]?key|apikey|token|bearer)[:="\s]+[A-Za-z0-9_-]{20,}' "${temp_file}" 2>/dev/null; then
+    #    CodeRabbit fresh-eyes, PR #2876: the gate's `[:="\s]` class is broken
+    #    the same way the old `\047` classes were -- `\s` inside a POSIX ERE
+    #    bracket expression is the literal characters backslash and 's', so
+    #    space-separated forms (token LONGVALUE_...) never fired the gate
+    #    even though the sed below would have masked them. The gate now
+    #    mirrors the sed's own character class exactly.
+    if grep -qiE '(api[_-]?key|apikey|token|bearer)([:="[:space:]]+)[A-Za-z0-9_-]{20,}' "${temp_file}" 2>/dev/null; then
         sed -i -E 's/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([:="[:space:]]+)[A-Za-z0-9_-]{20,}/\1\2[REDACTED]/g' "${temp_file}"
         changes_made=true
     fi
@@ -112,13 +118,21 @@ sanitize_file() {
     # 4b. Redact token= patterns in logs (Issue #2839: same JSON-key
     # extension as rule 1 -- "token": "x" and "token" : "x" forms must not
     # escape; the I flag aligns the sed with the -i grep so TOKEN= variants
-    # are masked too). The (^|[^A-Za-z0-9]) boundary keeps the rule OFF
-    # non-secret Kubernetes field names ending in "Token" -- e.g. a
-    # ServiceAccount's automountServiceAccountToken boolean must survive
-    # sanitization verbatim (CodeRabbit, PR #2876) -- while underscore
-    # prefixes (service_token=) stay masked.
-    if grep -qiE "(^|[^A-Za-z0-9])token[\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
-        sed -i -E "s/(^|[^A-Za-z0-9])(token)([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3[REDACTED]/gI" "${temp_file}"
+    # are masked too). Boundary design (CodeRabbit fresh-eyes, PR #2876):
+    # - any-case `Token` must start at a word boundary `(^|[^A-Za-z0-9])` so
+    #   non-secret Kubernetes field names ending in Token (a ServiceAccount's
+    #   automountServiceAccountToken boolean) survive verbatim;
+    # - lowercase `token` may appear EMBEDDED in compound words
+    #   (csrftoken=, accesstoken=, service_token=) -- those carry real
+    #   secrets and must stay masked, so that alternative has NO boundary
+    #   and is case-sensitive (the capital-T camelCase tail is what the
+    #   boundary alternative exists to exclude).
+    if grep -qE "token[\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null \
+       || grep -qE "(^|[^A-Za-z0-9])[Tt][Oo][Kk][Ee][Nn][\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
+        sed -i -E \
+            -e "s/(^|[^A-Za-z0-9])([Tt][Oo][Kk][Ee][Nn])([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3[REDACTED]/g" \
+            -e "s/(token)([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2[REDACTED]/g" \
+            "${temp_file}"
         changes_made=true
     fi
 
@@ -235,14 +249,18 @@ Files unchanged: $((FILES_PROCESSED - SANITIZED_COUNT))
 
 Sanitization Patterns Applied:
 -------------------------------
-1. Passwords (password:, passwd:, pwd:)
-2. API keys and tokens (apiKey:, token:, Bearer)
+1. Passwords (password:, passwd:, pwd: -- including JSON-key forms
+   "password": "x", "password":"x", "password" : "x")
+2. API keys and tokens (apiKey:, token:, Bearer -- including JSON-key
+   and space-separated forms)
 3. Secret keys (sk-proj-*, aws-key-*, user-key-*)
 4. Email addresses (PII - preserved domain for analysis)
 5. Database connection strings (credentials redacted)
 6. Kubernetes Secret base64 values (data: fields)
 7. TLS private keys (-----BEGIN PRIVATE KEY-----)
-8. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc.)
+8. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc. --
+   including JSON-key and lowercase forms)
+9. value: fields in YAML after password/secret parameter names
 
 Unsanitized Originals:
 ----------------------
@@ -254,7 +272,8 @@ Compliance:
 -----------
 ✓ GDPR Article 17 (Right to erasure) - PII redacted
 ✓ CCPA § 1798.100 (Consumer data protection) - Personal data removed
-✓ SOC2 CC6.1 (Data security) - Credentials and secrets sanitized
+✓ FedRAMP AU-9 (Protection of audit information) - Credentials and secrets
+  sanitized before any bundle leaves the cluster
 
 For questions or to report sanitization issues:
 support@kubernaut.ai

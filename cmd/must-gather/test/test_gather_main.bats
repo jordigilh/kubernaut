@@ -288,13 +288,16 @@ EOF
     archive_presanitize_count=$(printf '%s\n' "$output" | grep -cE '\.(pre-sanitize|sanitizing)$' || true)
     [ "${archive_presanitize_count}" -eq 0 ]
 
-    # Secrets are masked inside the archived log, not just on disk
+    # Secrets are masked inside the archived log, not just on disk --
+    # pinned exactly (a partial mask leaving a suffix must fail)
     run tar -xOf "${tarball}" "${collection_dir##*/}/logs/kubernaut-system/gateway-abc123/current.log"
     assert_success
     [[ "$output" != *"BundleJsonSecret789!"* ]]
     [[ "$output" != *"BundlePlainToken456abc"* ]]
-    [[ "$output" == *"********"* ]]
-    [[ "$output" == *"[REDACTED]"* ]]
+    run bash -c "tar -xzf '${tarball}' -O '${collection_dir##*/}/logs/kubernaut-system/gateway-abc123/current.log' | grep -Fx '2026-01-04T12:00:00Z INFO db config {\"password\": \"********\"}'"
+    assert_success
+    run bash -c "tar -xzf '${tarball}' -O '${collection_dir##*/}/logs/kubernaut-system/gateway-abc123/current.log' | grep -Fx '2026-01-04T12:00:01Z DEBUG auth token=[REDACTED]'"
+    assert_success
 }
 
 @test "IT-MG-2839-005 [BR-PLATFORM-001.9]: sanitizer failure aborts gather without shipping a bundle" {

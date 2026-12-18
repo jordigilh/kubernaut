@@ -229,6 +229,9 @@ EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" <<EOF
 2026-01-04T12:00:00Z DEBUG auth token=4070abc
 2026-01-04T12:00:01Z DEBUG auth service_token=under_score123
+2026-01-04T12:00:02Z DEBUG web csrftoken=CsrfSecret99!
+2026-01-04T12:00:03Z DEBUG auth accesstoken=AccessSecret77
+2026-01-04T12:00:04Z DEBUG long token AbCdEfGhIjKlMnOpQrStUv
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -249,17 +252,43 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "LowercaseRuleNine99!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "4070abc"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "under_score123"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "CsrfSecret99!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "AccessSecret77"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "AbCdEfGhIjKlMnOpQrStUv"
 
-    # Complete masked values (no suffix leakage past digits 0/4/7)
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "********"
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "[REDACTED]"
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "token=[REDACTED]"
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "service_token=[REDACTED]"
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "password: ********"
+    # Complete masked values, pinned EXACTLY (grep -Fx): a partial mask that
+    # leaves any suffix behind must fail these lines (CodeRabbit fresh-eyes)
+    run grep -Fx "2026-01-04T12:00:00Z DEBUG auth token=[REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:01Z DEBUG auth service_token=[REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:02Z DEBUG web csrftoken=[REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:03Z DEBUG auth accesstoken=[REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:04Z DEBUG long token [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Masked JSON-key output shapes are pinned, not just the absence of secrets
+    run grep -Fx '{"password": "********", "password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"password" : "********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"DB_PASSWORD": "********", "DB_PASSWORD" : "********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx '{"token": "[REDACTED]", "TOKEN": "[REDACTED]", "token" : "[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
 
     # Non-secret Kubernetes field names ending in "Token" survive verbatim
     # (automountServiceAccountToken boolean, CodeRabbit PR #2876)
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "automountServiceAccountToken: false"
+    run grep -Fx "automountServiceAccountToken: false" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+
+    # The run actually sanitized (guards the negative-control file below
+    # from passing vacuously if the whole run no-ops; CodeRabbit fresh-eyes)
+    assert_file_contains "${MOCK_COLLECTION_DIR}/sanitization-report.txt" "config.json"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/sanitization-report.txt" "secrets.log"
 
     # No false positives on same-shape metric keys (over-sanitization guard)
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" "password_validation_failures"
