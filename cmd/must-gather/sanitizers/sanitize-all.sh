@@ -85,9 +85,25 @@ sanitize_file() {
     #    silently excluding digits 0/4/7 from value classes and leaking
     #    secret suffixes (CodeRabbit, PR #2876). Real quote characters are
     #    used instead, via double-quoted patterns.
-    if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
+    #    CodeRabbit PR #2876 (round 3): a single value class excluding BOTH
+    #    quote types truncates a double-quoted value at an embedded
+    #    apostrophe ("Sec'ret" leaked "'ret"). Values are matched per quote
+    #    type: a double-quoted value masks through its own closing quote
+    #    (an apostrophe inside "..." is part of the secret), same for
+    #    single-quoted; unterminated quotes mask to end of token (residual:
+    #    a space inside an unterminated quoted value ends the mask --
+    #    ambiguous input, pre-existing behavior); unquoted values mask any
+    #    non-space, non-quote run. Empty quoted values ("") are masked too
+    #    (safe direction). The detection gate mirrors the same alternation.
+    if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         # Match passwords with any non-whitespace, non-quote characters (including special chars)
-        sed -i -E "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3********/g" "${temp_file}"
+        sed -i -E \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"]*)\"/\1\2\3\"********\"/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"]+)/\1\2\3********/g" \
+            "${temp_file}"
         changes_made=true
     fi
 
@@ -98,14 +114,33 @@ sanitize_file() {
     #    space-separated forms (token LONGVALUE_...) never fired the gate
     #    even though the sed below would have masked them. The gate now
     #    mirrors the sed's own character class exactly.
-    if grep -qiE '(api[_-]?key|apikey|token|bearer)([:="[:space:]]+)[A-Za-z0-9_-]{20,}' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([:="[:space:]]+)[A-Za-z0-9_-]{20,}/\1\2[REDACTED]/g' "${temp_file}"
+    #    CodeRabbit PR #2876 (round 3): the value gets the same quote-type
+    #    treatment as rule 1 -- a quoted 20+ char value masks through its
+    #    closing quote (apostrophes included), and the unquoted class now
+    #    includes '.' so dotted JWT-form values are masked whole instead of
+    #    only up to the first dot. NOTE: the separator class is written
+    #    canonical-class-first ([[:space:]:=], not [:="[:space:]]) -- a
+    #    bracket expression starting with `[:` mis-parses, which is why the
+    #    pre-#2839 separator silently matched the wrong characters.
+    #    Quoted values keep the 20-char threshold (short quoted token
+    #    forms are rule 4b's job); short quoted apiKey values remain
+    #    unmasked, matching the rule's pre-existing threshold semantics.
+    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"[^\"]{20,}|[A-Za-z0-9_.'-]{20,})" "${temp_file}" 2>/dev/null; then
+        sed -i -E \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"]*)\"/\1\2\3\"[REDACTED]\"/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/g" \
+            -e "s/([Aa][Pp][Ii][_-]?[Kk][Ee][Yy]|[Aa][Pp][Ii][Kk][Ee][Yy]|[Tt][Oo][Kk][Ee][Nn]|[Bb][Ee][Aa][Rr][Ee][Rr])([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'-]{20,}/\1\2\3[REDACTED]/g" \
+            "${temp_file}"
         changes_made=true
     fi
 
     # 3. Redact Bearer tokens in Authorization headers
-    if grep -qiE 'Authorization:\s*Bearer\s+[A-Za-z0-9_.-]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9_.-]+/\1[REDACTED]/g' "${temp_file}"
+    #    CodeRabbit PR #2876 (round 3): apostrophes are part of the value
+    #    class so a bearer value containing one is masked whole, not up to
+    #    it. (The class is written in double quotes so the apostrophe is a
+    #    real character, not an escape sequence.)
+    if grep -qiE "Authorization:[[:space:]]*Bearer[[:space:]]+[A-Za-z0-9_.'-]+" "${temp_file}" 2>/dev/null; then
+        sed -i -E "s/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:[[:space:]]*[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)[A-Za-z0-9_.'-]+/\1[REDACTED]/g" "${temp_file}"
         changes_made=true
     fi
 
@@ -115,26 +150,33 @@ sanitize_file() {
         changes_made=true
     fi
 
-    # 4b. Redact token= patterns in logs (Issue #2839: same JSON-key
-    # extension as rule 1 -- "token": "x" and "token" : "x" forms must not
-    # escape; the I flag aligns the sed with the -i grep so TOKEN= variants
-    # are masked too). Boundary design (CodeRabbit fresh-eyes, PR #2876):
-    # - any-case `Token` must start at a word boundary `(^|[^A-Za-z0-9])` so
-    #   non-secret Kubernetes field names ending in Token (a ServiceAccount's
-    #   automountServiceAccountToken boolean) survive verbatim;
-    # - lowercase `token` may appear EMBEDDED in compound words
-    #   (csrftoken=, accesstoken=, service_token=) -- those carry real
-    #   secrets and must stay masked, so that alternative has NO boundary
-    #   and is case-sensitive (the capital-T camelCase tail is what the
-    #   boundary alternative exists to exclude).
-    if grep -qE "token[\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null \
-       || grep -qE "(^|[^A-Za-z0-9])[Tt][Oo][Kk][Ee][Nn][\"']?[[:space:]]*[=:][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
+    # 4b. Redact token= patterns in logs. Issue #2839: JSON-key forms
+    #    ("token": "x") must not escape. CodeRabbit PR #2876 (rounds 2-3):
+    #    matching is case-insensitive and boundary-free so compound keys
+    #    carrying real secrets are masked regardless of value length --
+    #    csrftoken=, accesstoken=, accessToken=, service_token=, TOKEN=,
+    #    "accessToken": "..." -- while values get the same quote-type
+    #    treatment as rule 1 (a double-quoted value masks through its
+    #    closing quote; an apostrophe inside "..." is part of the secret;
+    #    unterminated quotes mask to end of token).
+    #    The one non-secret field name, automountServiceAccountToken (a
+    #    Kubernetes ServiceAccount boolean), is protected by renaming it to
+    #    an improbable marker around the masking and restoring it after --
+    #    ERE has no lookbehind, and the word-boundary approach this
+    #    replaces left accessToken= unmasked. Residual: collected data
+    #    containing the literal marker string would be renamed on restore.
+    sed -i -E "s/automountServiceAccountToken/__KUBERNAUT_MG_PROTECTED_AUTOMOUNT_SA__/g" "${temp_file}"
+    if grep -qiE "token[\"']?[[:space:]]*[=:][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         sed -i -E \
-            -e "s/(^|[^A-Za-z0-9])([Tt][Oo][Kk][Ee][Nn])([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3[REDACTED]/g" \
-            -e "s/(token)([\"']?[[:space:]]*[=:][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2[REDACTED]/g" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"]*)\"/\1\2\3\"[REDACTED]\"/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^']*)'/\1\2\3'[REDACTED]'/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
+            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"]+)/\1\2\3[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
+    sed -i -E "s/__KUBERNAUT_MG_PROTECTED_AUTOMOUNT_SA__/automountServiceAccountToken/g" "${temp_file}"
 
     # 5. Redact email addresses (PII) - replace entire email with @[REDACTED]
     if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}' "${temp_file}" 2>/dev/null; then
@@ -170,18 +212,33 @@ sanitize_file() {
     # 9. Redact environment variable secrets (DB_PASSWORD, etc.)
     #    Issue #2839: same JSON-key extension as rule 1 ("DB_PASSWORD": "x",
     #    "DB_PASSWORD" : "x"); the I flag aligns the sed with the -i grep so
-    #    lowercase variants (db_password: x) are masked too, not just detected.
-    if grep -qiE "(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[\"']?[[:space:]]*[:=][[:space:]]*[\"']?[^\"'[:space:]]+" "${temp_file}" 2>/dev/null; then
+    #    lowercase variants (db_password: x) are masked too, not just
+    #    detected. CodeRabbit PR #2876 (round 3): same quote-type-aware
+    #    value treatment as rule 1 (embedded apostrophes mask whole).
+    if grep -qiE "(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
         # Handle both quoted and unquoted values with any non-whitespace characters
-        sed -i -E "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*[\"']?)([^[:space:]'\"]+)/\1\2\3********/gI" "${temp_file}"
+        sed -i -E \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"]*)\"/\1\2\3\"********\"/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^']*)'/\1\2\3'********'/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"]+)/\1\2\3********/gI" \
+            "${temp_file}"
         changes_made=true
     fi
 
     # 9b. Redact value: fields in YAML after password/secret parameter names
-    #     (same \047 bracket-expression fix as rule 1 -- see its note)
+    #     CodeRabbit PR #2876 (round 3): quote-type-aware so an apostrophe
+    #     inside a double-quoted value no longer truncates the mask (and a
+    #     double quote inside a single-quoted value no longer ends it);
+    #     still masks only fully-quoted value fields, per its pre-existing
+    #     shape.
     if grep -qiE '(PASSWORD|SECRET|KEY|TOKEN)' "${temp_file}" 2>/dev/null; then
-        # Match value: "..." or value: ... after password-like parameter names
-        sed -i -E "s/(value:[[:space:]]*[\"'])([^\"']+)([\"'])/\1********\3/g" "${temp_file}"
+        # Match value: "..." or value: '...' after password-like parameter names
+        sed -i -E \
+            -e "s/(value:[[:space:]]*\")([^\"]*)(\")/\1********\3/g" \
+            -e "s/(value:[[:space:]]*)'([^']*)'/\1'********'/g" \
+            "${temp_file}"
         changes_made=true
     fi
 
@@ -198,20 +255,29 @@ sanitize_file() {
 # Find and sanitize all YAML, JSON, and log files
 echo "Scanning for files to sanitize..."
 
-# CodeRabbit, PR #2876: a find failure inside a process substitution is
-# silently discarded -- sanitize_file would simply never see the files it
-# could not traverse, and the run would claim success. Fail closed instead:
-# record find's status and abort if the discovery scan did not complete.
-DISCOVERY_STATUS_FILE=$(mktemp)
-while IFS= read -r -d '' file; do
-    sanitize_file "$file"
-done < <(find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0; printf '%s' "$?" > "${DISCOVERY_STATUS_FILE}")
-DISCOVERY_STATUS=$(cat "${DISCOVERY_STATUS_FILE}")
-rm -f "${DISCOVERY_STATUS_FILE}"
-if [ "${DISCOVERY_STATUS}" -ne 0 ]; then
-    echo "ERROR: Failed to scan ${COLLECTION_DIR} for files to sanitize. Refusing to claim the collection is sanitized."
+# CodeRabbit, PR #2876: a find failure inside a process substitution was
+# silently discarded TWICE -- once because the loop never saw the files it
+# could not traverse, and once because `set -e` killed the substitution
+# subshell before the status-capturing printf could run, leaving the status
+# file EMPTY (an empty string slips past a numeric -ne 0 test as a test
+# error, which the if treats as false). Fail closed instead: run find in an
+# explicit conditional over a NUL-delimited temp list (mirroring the
+# leftover-sweep pattern below), and abort on a missing OR nonzero status.
+# The [ -z ] check is belt: DISCOVERY_STATUS is pre-initialized so it cannot
+# actually be empty here, but the review explicitly requires rejecting an
+# empty status, and the belt costs nothing.
+DISCOVERY_LIST_FILE=$(mktemp)
+DISCOVERY_STATUS=0
+find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0 > "${DISCOVERY_LIST_FILE}" || DISCOVERY_STATUS=$?
+if [ -z "${DISCOVERY_STATUS}" ] || [ "${DISCOVERY_STATUS}" -ne 0 ]; then
+    rm -f "${DISCOVERY_LIST_FILE}"
+    echo "ERROR: Failed to scan ${COLLECTION_DIR} for files to sanitize (find status: '${DISCOVERY_STATUS}'). Refusing to claim the collection is sanitized."
     exit 1
 fi
+while IFS= read -r -d '' file; do
+    sanitize_file "$file"
+done < "${DISCOVERY_LIST_FILE}"
+rm -f "${DISCOVERY_LIST_FILE}"
 
 # Issue #2839: unsanitized originals must never ship. Sweep any leftover
 # *.pre-sanitize backups (no longer created by this script, but a rerun in a

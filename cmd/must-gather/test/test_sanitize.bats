@@ -216,12 +216,21 @@ EOF
 {"password" : "SpacedColonSecret12!"}
 {"DB_PASSWORD": "DbJsonSecret654!", "DB_PASSWORD" : "SpacedDbSecret42!"}
 {"token": "shorttok123", "TOKEN": "UpperToken789", "token" : "SpacedToken99"}
+{"accessToken": "CamelCase'Secret47"}
+{"automountServiceAccountToken": false}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
+password_hint: present-anywhere
+value: "Apos'407Val"
+value: 'Mixed"407Quote'
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
 password: PlainYamlSecret321!
 password: 'SingleQuotedSecret77!'
+password: "EmbApos'407Secret!"
 aws_secret_key: LowercaseRuleNine99!
 automountServiceAccountToken: false
+automountServiceAccountToken: true
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/metrics.json" <<EOF
 {"password_validation_failures": 42, "token_expiration_time": 3600}
@@ -232,6 +241,8 @@ EOF
 2026-01-04T12:00:02Z DEBUG web csrftoken=CsrfSecret99!
 2026-01-04T12:00:03Z DEBUG auth accesstoken=AccessSecret77
 2026-01-04T12:00:04Z DEBUG long token AbCdEfGhIjKlMnOpQrStUv
+2026-01-04T12:00:05Z DEBUG api accessToken=ShortAccessTok9
+2026-01-04T12:00:06Z DEBUG api accessToken: "Quoted'AposSecret1"
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -255,6 +266,12 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "CsrfSecret99!"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "AccessSecret77"
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "AbCdEfGhIjKlMnOpQrStUv"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "ShortAccessTok9"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" "Quoted'AposSecret1"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "CamelCase'Secret47"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" "EmbApos'407Secret!"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Mixed\"407Quote"
 
     # Complete masked values, pinned EXACTLY (grep -Fx): a partial mask that
     # leaves any suffix behind must fail these lines (CodeRabbit fresh-eyes)
@@ -268,7 +285,21 @@ EOF
     assert_success
     run grep -Fx "2026-01-04T12:00:04Z DEBUG long token [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
     assert_success
+    run grep -Fx "2026-01-04T12:00:05Z DEBUG api accessToken=[REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:06Z DEBUG api accessToken: \"[REDACTED]\"" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
     run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    # Quoted values with embedded apostrophes mask through the closing
+    # quote -- no suffix leaks (CodeRabbit round 3, Major)
+    run grep -Fx "password: \"********\"" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    run grep -Fx '{"accessToken": "[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    assert_success
+    run grep -Fx 'value: "********"' "${MOCK_COLLECTION_DIR}/datastorage/values.yaml"
+    assert_success
+    run grep -Fx "value: '********'" "${MOCK_COLLECTION_DIR}/datastorage/values.yaml"
     assert_success
     # Masked JSON-key output shapes are pinned, not just the absence of secrets
     run grep -Fx '{"password": "********", "password":"********"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
@@ -280,9 +311,14 @@ EOF
     run grep -Fx '{"token": "[REDACTED]", "TOKEN": "[REDACTED]", "token" : "[REDACTED]"}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
 
-    # Non-secret Kubernetes field names ending in "Token" survive verbatim
-    # (automountServiceAccountToken boolean, CodeRabbit PR #2876)
+    # Non-secret Kubernetes field names ending in "Token" survive verbatim,
+    # in both bare YAML and JSON-key form, for BOTH boolean values
+    # (CodeRabbit PR #2876)
     run grep -Fx "automountServiceAccountToken: false" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    run grep -Fx "automountServiceAccountToken: true" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    assert_success
+    run grep -Fx '{"automountServiceAccountToken": false}' "${MOCK_COLLECTION_DIR}/datastorage/config.json"
     assert_success
 
     # The run actually sanitized (guards the negative-control file below
@@ -327,6 +363,44 @@ EOF
     [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
     ! grep -rqF "StaleBackupSecret123!" "${MOCK_COLLECTION_DIR}"
     ! grep -rqF "LeftoverTempSecret456!" "${MOCK_COLLECTION_DIR}"
+}
+
+@test "UT-MG-2839-006 [BR-PLATFORM-001.9]: sanitization is idempotent -- a second run changes nothing" {
+    # Business Outcome: rerunning the sanitizer on already-sanitized data
+    # must be a byte-identical no-op. This pins the round-3 design's central
+    # claims: the unterminated-quote expressions do not re-mask their own
+    # output, the automountServiceAccountToken marker round-trips, and no
+    # rule churns already-masked values (CodeRabbit PR #2876).
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
+password: "EmbApos'407Secret!"
+automountServiceAccountToken: false
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" <<EOF
+auth token=4070abc
+auth accessToken=ShortAccessTok9
+auth csrftoken=CsrfSecret99!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    # Snapshot after the first run (outside the collection dir so run 2
+    # does not process the copies)
+    cp -R "${MOCK_COLLECTION_DIR}/datastorage" "${TEST_TEMP_DIR}/snapshot"
+
+    # Second run over the already-sanitized tree
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    # Byte-identical (the image has no diff(1); compare md5 manifests -- the
+    # snapshot mirrors datastorage's file names, so identical hashes + names
+    # prove byte identity)
+    run bash -c "cd '${TEST_TEMP_DIR}/snapshot' && find . -type f -exec md5sum {} + | sort"
+    local snapshot_manifest="${output}"
+    run bash -c "cd '${MOCK_COLLECTION_DIR}/datastorage' && find . -type f -exec md5sum {} + | sort"
+    [ "${output}" = "${snapshot_manifest}" ]
+    rm -rf "${TEST_TEMP_DIR}/snapshot"
 }
 
 # ========================================
