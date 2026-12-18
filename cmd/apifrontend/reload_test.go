@@ -3,49 +3,30 @@ package main
 import (
 	"testing"
 
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/config"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
 )
 
-func TestReloadCallback_LogLevel(t *testing.T) {
-	level := zap.NewAtomicLevelAt(zap.InfoLevel)
+var _ = Describe("UT-AF-2820-002 [BR-LOG-002] startup-only logging level", func() {
+	It("rejects a changed level without mutating the running config", func() {
+		cfg := config.DefaultConfig()
+		cfg.Logging.Level = "DEBUG"
+		reload := configReloadCallback(cfg)
 
-	newContent := []byte(`
-server:
-  port: 8443
-agent:
-  kaBaseURL: "http://localhost:8080"
-  kaMCPEndpoint: "http://localhost:8080/api/v1/mcp/"
-  dsBaseURL: "http://localhost:9090"
-logging:
-  level: "DEBUG"
-rateLimit:
-  ipRequestsPerSec: 100
-  userRequestsPerSec: 50
-`)
+		Expect(reload([]byte("logging: {level: INFO}"))).To(MatchError(ContainSubstring("logging.level change requires restart")))
+		Expect(reload([]byte("{}"))).To(MatchError(ContainSubstring("logging.level change requires restart")))
+		Expect(cfg.Logging.Level).To(Equal("DEBUG"))
+		Expect(reload([]byte("logging: {level: debug}"))).To(Succeed())
+	})
 
-	cfg, err := config.Load(newContent)
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	if err := cfg.ResolveDefaults(); err != nil {
-		t.Fatalf("config.ResolveDefaults: %v", err)
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("config.Validate: %v", err)
-	}
-
-	if newLevel, err := parseLogLevel(cfg.Logging.Level); err == nil {
-		level.SetLevel(newLevel)
-	}
-
-	if level.Level() != zapcore.DebugLevel {
-		t.Errorf("expected DebugLevel, got %v", level.Level())
-	}
-}
+	It("accepts the default level and rejects invalid candidates before comparing levels", func() {
+		reload := configReloadCallback(config.DefaultConfig())
+		Expect(reload([]byte("{}"))).To(Succeed())
+		Expect(reload([]byte("logging: {level: INVALID}"))).To(MatchError(ContainSubstring("logging.level must be")))
+	})
+})
 
 func TestReloadCallback_RateLimits(t *testing.T) {
 	ipLimiter := ratelimit.NewIPLimiter(ratelimit.PerIPConfig{

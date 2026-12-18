@@ -17,7 +17,6 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"gopkg.in/yaml.v3"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -404,7 +403,12 @@ func setupConfigAndLogger(path string, output io.Writer) (*config.Config, logr.L
 		return nil, logr.Logger{}, nil, err
 	}
 
-	logLevel, _ := parseLogLevel(cfg.Logging.Level)
+	logLevel, err := parseLogLevel(cfg.Logging.Level)
+	if err != nil {
+		err = fmt.Errorf("logging.level: %w", err)
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "invalid logging.level")
+		return nil, logr.Logger{}, nil, err
+	}
 	// Keep the level fixed at startup while sharing the stderr fallback.
 	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
 		ServiceName: kubelog.ServiceAPIFrontend, Output: output,
@@ -568,16 +572,24 @@ func startIdleSessionEviction(pool *ka.KASessionPool, logger logr.Logger) chan s
 // any change, including LLM Provider/Model. See the
 // "configReloadCallback — restart-required LLM identity" Describe block in
 // reload_identity_test.go for the regression coverage proving this.
+// Reject log-level changes so the watcher reports that a restart is needed.
 func configReloadCallback(cfg *config.Config) func(newContent []byte) error {
 	return func(newContent []byte) error {
-		var newCfg config.Config
-		if err := yaml.Unmarshal(newContent, &newCfg); err != nil {
+		// Use startup defaults so omitting logging.level means INFO.
+		newCfg, err := config.Load(newContent)
+		if err != nil {
 			return fmt.Errorf("parse config: %w", err)
 		}
 		if err := newCfg.ResolveDefaults(); err != nil {
 			return fmt.Errorf("resolve defaults: %w", err)
 		}
-		return newCfg.Validate()
+		if err := newCfg.Validate(); err != nil {
+			return err
+		}
+		if !strings.EqualFold(newCfg.Logging.Level, cfg.Logging.Level) {
+			return fmt.Errorf("logging.level change requires restart (current: %s)", cfg.Logging.Level)
+		}
+		return nil
 	}
 }
 

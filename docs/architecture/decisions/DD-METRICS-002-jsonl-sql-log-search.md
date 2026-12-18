@@ -85,7 +85,7 @@ Checked against `main` @ `4a591857b` for #2820 PR 0. The test plan for #2820 is 
 - **Log-level hot-reload**: no integration test proves that a level hot-reload gates log output for any service. The existing coverage is unit-level (listed in the test plan, #2835 criterion 3), the controller-runtime wiring ITs add it.
 - **Count**: `cmd/` holds 12 service binaries plus must-gather. The "14 services" figure in this DD follows DD-AUDIT-003's table.
 
-PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend still fixes its level at startup.
+PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend rejects invalid levels at startup. Changing the effective `logging.level` on reload requires a restart and triggers a config rejection.
 
 ### Problem Statement
 
@@ -313,7 +313,7 @@ No new Go dependencies (DuckDB is analyst-side), no new service, no new CRD, no 
 | Component | Production Entry Point | Wiring Code Location | IT Test ID |
 |-----------|----------------------|---------------------|-----------|
 | Shared zap encoder config (renamed keys + explicit `service` field) | stateless service mains | `pkg/log/logger.go` (`baseZapConfig`) | IT-GW-2820-001, IT-DS-2820-001, IT-NOT-2820-001, IT-KA-2820-001 |
-| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `setupConfigAndLogger` installs the controller logger and handles both bootstrap errors. `NewLoggerWithAtomicLevel` uses the startup level and reports build failures directly to stderr before returning a no-op logger. | IT-AF-2820-001, UT-LOG-2820-022 |
+| apifrontend encoder conformance | `cmd/apifrontend/main.go` | `setupConfigAndLogger` installs the controller logger and handles bootstrap errors. `NewLoggerWithAtomicLevel` uses the startup level and reports build failures directly to stderr before returning a no-op logger. | IT-AF-2820-001, UT-LOG-2820-022 |
 | Controller-runtime encoder conformance | 7 `cmd/` mains (`ctrl.SetLogger` sites listed above) | shared zap option referenced at each site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
 | Audit-store loggers (v1.7) | RO/NT/EM `buildAuditStore` | `NewProductionZap` with the binary service name and fixed Info level | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
 | FleetMetadataCache normalization | `cmd/fleetmetadatacache/main.go` | `newHostLogger` via pkg/log.NewLogger | IT-FMC-2820-001 |

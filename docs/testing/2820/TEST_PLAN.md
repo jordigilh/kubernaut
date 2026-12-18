@@ -360,8 +360,9 @@ RO and EM replace both synchronized suite installs with a once-per-process produ
 |----|------|----|-------------------------|---------------|----|
 | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 | IT | 2b | audit-store loggers from `buildAuditStore` write an ISO `timestamp` (not epoch) and the five fields with the binary's name, no `"msg":`/`"ts":` | "Audit store initialized" | BR-LOG-001 |
 | IT-FMC-2820-001 | IT | 2b | FMC host logger writes the schema with `service` = `fleetmetadatacache`, no `"msg":`/`"ts":`; IT-FMC-2694-001 still routes security events off it | the “host ready” line from newHostLogger | BR-LOG-001 |
-| IT-AF-2820-001 | IT | 2b | `setupConfigAndLogger` lines, controller-runtime lines and the config-error bootstrap line write the schema with `service` = `apifrontend`, no `"msg":`/`"ts":` | both bootstrap error records and the DEBUG controller probe | BR-LOG-001 |
+| IT-AF-2820-001 | IT | 2b | `setupConfigAndLogger` lines, controller-runtime lines and the config-error bootstrap line write the schema with `service` = `apifrontend`, no `"msg":`/`"ts":` | config load, defaults and invalid level errors and the DEBUG controller probe | BR-LOG-001 |
 | UT-LOG-2820-022 | UT | 2b | A missing sink parent triggers one JSONL diagnostic on stderr and a no-op logger in production and development | "failed to initialize logger" | BR-LOG-001, BR-LOG-004 |
+| UT-AF-2820-002 | UT | 2b | The AF callback rejects a changed level without mutating the startup config and validates defaulted candidates | restart-required error | BR-LOG-002 |
 | UT-AF-2820-001 | UT | 2b | AF's `level` duplicate (`pkg/apifrontend/ka/mcp_sdk_client.go:313`) is gone (built on CHAR-AF-1532-014) | "first event received from KA" | BR-LOG-004 |
 | UT-MG-2820-001 | UT (bats) | 2b | `sanitize-all.sh` masks the forms it handles in JSON lines and keeps them valid JSON (#2835 criterion 4); the JSON-key password gap (`"password":"…"`) is to be fixed outside #2820, by [#2839](https://github.com/jordigilh/kubernaut/issues/2839) | — | BR-PLATFORM-001.9 |
 | E2E-AF-1274-001, E2E-AF-1273-001 | E2E | 2b | kept green as regression guards only | — | — |
@@ -375,9 +376,9 @@ Issue [#2835](https://github.com/jordigilh/kubernaut/issues/2835) is PR 2's acce
 
 ### 8.3.1 PR 2b wiring and status
 
-PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend still fixes its level at startup.
+PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend rejects invalid levels at startup. Changing the effective `logging.level` on reload requires a restart and triggers a config rejection.
 
-The audit specs build and close real buffered stores. FMC exercises the host factory separately from IT-FMC-2694-001. APIFrontend installs its controller logger in TestMain with a temporary config and checks missing config and missing key file startup errors. UT-AF-2820-001 drives the dedicated MCP connection. UT-MG-2820-001 passes JSON records through the existing .log sanitizer and parses the result. The password rule stays with #2839.
+The audit specs build and close real buffered stores. FMC exercises the host factory separately from IT-FMC-2694-001. APIFrontend installs its controller logger in TestMain with a temporary config and checks missing config, missing key file and invalid level startup errors. UT-AF-2820-001 drives the dedicated MCP connection. UT-MG-2820-001 passes JSON records through the existing .log sanitizer and parses the result. The password rule stays with #2839.
 
 ### 8.4 atomicLevel hot-reload: existing tests to re-verify in PR 2 (#2835 criterion 3)
 
@@ -389,7 +390,7 @@ No integration test on `4a591857b` proves that a log-level hot-reload gates log 
 | UT-KA-875-001..006 | `internal/kubernautagent/config/logging_test.go` | KA level parsing and `ZapLevel` |
 | `TestLoadWorkflowExecutionConfig_AppliesLogLevelAndValidates` | `cmd/workflowexecution/main_helpers_test.go:77` | WE startup applies the configured level to atomicLevel |
 | `TestLoadEffectivenessMonitorConfig_AppliesLogLevel` | `cmd/effectivenessmonitor/main_helpers_test.go:74` | EM startup applies the configured level |
-| `TestReloadCallback_LogLevel` | `cmd/apifrontend/reload_test.go:13` | AF config parsing of a new level, on a test-local AtomicLevel (AF keeps its production level fixed at startup) |
+| UT-AF-2820-002 | `cmd/apifrontend/reload_test.go` | Real callback replaces the test-local level check. Changed levels require restart, case-only edits are accepted and an omitted level defaults to INFO. |
 | "emits gateway.config.reloaded for the log_level component" | `pkg/gateway/config_reload_audit_test.go:100` | gateway reload audit event for log level |
 | UT-AF-LOG-002 | `pkg/apifrontend/logging/logging_test.go:29` | AF `NewLogger` honours an AtomicLevel. Deleted with `NewLogger` in PR 2b, no successor: AF does not retain the level for reload |
 | UT-LOG-2694-003 | `pkg/log/logger_security_event_test.go:146` | security_event logger ignores host hot-reload |
@@ -615,7 +616,7 @@ go test ./pkg/log/... ./test/shared/logschema/... ./pkg/shared/auth/... ./cmd/ga
 | Controller logger (2a implemented) | 7 mains (§6.3 #1–#7) | `pkg/log` helper called at each `ctrl.SetLogger` site | IT-AA-2820-001, IT-RO-2820-001, IT-NOT-2820-002, IT-WE-2820-001, IT-EM-2820-001, IT-AW-2820-001, IT-SP-2820-001 |
 | Audit-store loggers (2b implemented) | RO/NT/EM `buildAuditStore` | `cmd/{remediationorchestrator,notification,effectivenessmonitor}/main.go` (§6.3 #19–#21) | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
 | FMC host logger | `cmd/fleetmetadatacache/main.go` `run()` | newHostLogger | IT-FMC-2820-001 |
-| apifrontend loggers | `cmd/apifrontend/main.go` `setupConfigAndLogger` | Both bootstrap errors and ctrl.SetLogger in setupConfigAndLogger, using pkg/log for the startup logger | IT-AF-2820-001 |
+| apifrontend loggers | `cmd/apifrontend/main.go` `setupConfigAndLogger` | Bootstrap errors and ctrl.SetLogger in setupConfigAndLogger, using pkg/log for the startup logger | IT-AF-2820-001 |
 | Correlation helper + ctx logger | each reconciler / handler entry (§4.4) | `pkg/log` helper, per service | IT-RO/SP/AA/AW-2820-010 (3a), IT-WE/NOT/EM/AF-2820-010 (3b), IT-GW/KA/DS-2820-010 (3c) |
 | DS per-correlation batch line | `/api/v1/audit/events/batch` handler | `pkg/datastorage/server/audit_events_batch_handler.go` `persistAuditEventsBatch` | IT-DS-2820-010 |
 | must-gather `.jsonl` collector + sanitizer | must-gather image entrypoint | `cmd/must-gather/gather.sh`, `collectors/logs.sh`, `sanitizers/sanitize-all.sh` | E2E-FP-2820-001, E2E-FP-2820-002 (shell has no IT tier, bats UT-MG-2820-010..016 cover the logic) |

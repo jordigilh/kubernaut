@@ -63,6 +63,18 @@ var _ = Describe("IT-AF-2820-001 [BR-LOG-001] frontend JSONL", func() {
 			Expect(logschema.CheckLine(line, "apifrontend")).To(Succeed())
 		}
 	})
+	It("reports invalid logging.level before startup", func() {
+		path := filepath.Join(GinkgoT().TempDir(), "config.yaml")
+		Expect(os.WriteFile(path, []byte("logging: {level: INVALID}"), 0600)).To(Succeed())
+		var out bytes.Buffer
+		_, _, _, err := setupConfigAndLogger(path, &out)
+		Expect(err).To(MatchError(ContainSubstring("logging.level")))
+		lines := logschema.Lines(out.String())
+		Expect(logschema.FindByMessage(lines, "invalid logging.level")).To(ContainElement(HaveKeyWithValue("level", "error")), out.String())
+		for _, line := range lines {
+			Expect(logschema.CheckLine(line, "apifrontend")).To(Succeed())
+		}
+	})
 	DescribeTable("captures bootstrap errors", func(missing bool, message string) {
 		path := filepath.Join(GinkgoT().TempDir(), "config.yaml")
 		if !missing {
