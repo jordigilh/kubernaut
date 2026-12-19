@@ -415,7 +415,8 @@ EOF
     # from its own line (escape before and after the 20th character)
     run grep -c -Fx 'apiKey: "[REDACTED]"' "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log"
     [ "$output" -eq 2 ]
-    ! grep -F 'bcdefghijklmnopqrst' "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log"
+    run grep -F 'bcdefghijklmnopqrst' "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log"
+    assert_failure
     # Unquoted YAML/log values mask whole, commas included (CodeRabbit backstop)
     run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
@@ -468,8 +469,10 @@ EOF
     # No unsanitized original survives anywhere in the collection
     [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.pre-sanitize")" -eq 0 ]
     [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
-    ! grep -rqF "StaleBackupSecret123!" "${MOCK_COLLECTION_DIR}"
-    ! grep -rqF "LeftoverTempSecret456!" "${MOCK_COLLECTION_DIR}"
+    run grep -rqF "StaleBackupSecret123!" "${MOCK_COLLECTION_DIR}"
+    assert_failure
+    run grep -rqF "LeftoverTempSecret456!" "${MOCK_COLLECTION_DIR}"
+    assert_failure
 }
 
 @test "UT-MG-2839-006 [BR-PLATFORM-001.9]: sanitization is idempotent -- a second run changes nothing" {
@@ -508,6 +511,43 @@ EOF
     run bash -c "cd '${MOCK_COLLECTION_DIR}/datastorage' && find . -type f -exec md5sum {} + | sort"
     [ "${output}" = "${snapshot_manifest}" ]
     rm -rf "${TEST_TEMP_DIR}/snapshot"
+}
+
+@test "UT-MG-2839-007 [BR-PLATFORM-001.9]: structural JSON redaction failure aborts the sanitize run (fail-closed)" {
+    # Business Outcome (CodeRabbit r4985221783): if a .json file PARSES but
+    # the structural redaction jq run fails (e.g. memory exhaustion on a
+    # huge document), the sanitizer must fail closed -- the previous code
+    # swallowed the failure and let the regex fallback claim success over a
+    # file whose structured values it could not see (FedRAMP AU-9).
+    # Fault injection: a PATH jq shim that fails ONLY for the redaction
+    # filter (walk/with_entries), execing the real jq for the identity
+    # parse (jq -c .), so the failure reaches exactly the redaction step.
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
+{"client_secret": {"opaque": "StructuralSecret123!"}}
+EOF
+    mkdir -p "${TEST_TEMP_DIR}/bin"
+    cat > "${TEST_TEMP_DIR}/bin/jq" <<'EOF'
+#!/bin/bash
+for arg in "$@"; do
+    case "${arg}" in
+        *walk*) exit 5 ;;
+    esac
+done
+exec /usr/bin/jq "$@"
+EOF
+    chmod +x "${TEST_TEMP_DIR}/bin/jq"
+    PATH="${TEST_TEMP_DIR}/bin:${PATH}" \
+        run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    # Fail-closed: loud error, non-zero exit, no sanitized claim
+    assert_failure
+    [[ "${output}" == *"structural JSON redaction failed"* ]]
+    # The working copy was cleaned up; the original still holds the secret
+    # (unsanitized -- the warning says so), proving the failure was not
+    # masked by the regex fallback reporting success
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/config.json" "StructuralSecret123!"
 }
 
 # ========================================

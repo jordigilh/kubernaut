@@ -88,10 +88,25 @@ sanitize_file() {
     # against jq-of-identity), so clean files keep their original bytes.
     # Residual, tracked in #2878: YAML quoted-key ambiguity (regex only).
     if [[ "${file}" == *.json ]]; then
-        local jq_base jq_out
+        local jq_base jq_out jq_redact_status
         jq_base=$(jq -c . "${temp_file}" 2>/dev/null) || jq_base=""
         if [ -n "${jq_base}" ]; then
-            jq_out=$(jq -c 'walk(if type == "object" then with_entries(if .key == "automountServiceAccountToken" or (.key | test("(?i)^(password_validation_failures|token_expiration_time)$")) then . elif (.key | test("(?i)passwd|password|pwd|secret")) then .value = "********" elif (.key | test("(?i)token|api[_-]?key|apikey|authorization")) then .value = "[REDACTED]" else . end) else . end)' "${temp_file}" 2>/dev/null) || jq_out=""
+            # CodeRabbit r4985221783: a redaction failure after a SUCCESSFUL
+            # parse must fail closed -- swallowing it (empty jq_out falls
+            # through to the regex fallback, which cannot see structured
+            # values) would let the sanitizer report success over a file it
+            # could not structurally redact (e.g. jq memory exhaustion on a
+            # huge document). gather.sh's fail-closed gate then prevents
+            # packaging. Parse failures keep the regex fallback (the file is
+            # not JSON; jq -c . failed).
+            jq_redact_status=0
+            jq_out=$(jq -c 'walk(if type == "object" then with_entries(if .key == "automountServiceAccountToken" or (.key | test("(?i)^(password_validation_failures|token_expiration_time)$")) then . elif (.key | test("(?i)passwd|password|pwd|secret")) then .value = "********" elif (.key | test("(?i)token|api[_-]?key|apikey|authorization")) then .value = "[REDACTED]" else . end) else . end)' "${temp_file}" 2>/dev/null) || jq_redact_status=$?
+            if [ "${jq_redact_status}" -ne 0 ]; then
+                rm -f "${temp_file}"
+                echo "ERROR: structural JSON redaction failed for ${file} (jq exit ${jq_redact_status}) after successful parse. Refusing to claim the collection is sanitized."
+                echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+                exit 1
+            fi
             if [ -n "${jq_out}" ] && [ "${jq_base}" != "${jq_out}" ]; then
                 printf '%s\n' "${jq_out}" > "${temp_file}"
                 changes_made=true
