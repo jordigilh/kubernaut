@@ -6,6 +6,10 @@ Rev 3 — adversarial plan-review rounds 1-2 corrections applied (routing, typed
 error, reuse semantics, receipt line numbers, body-peek design, cap teardown mechanism,
 registry atomicity/eviction, refusal semantics).
 
+Rev 3 verified accurate by adversarial review round 3; Rev 4 below adds the eviction
+lifecycle corrections (placeholder rollback, dispose-event ownership/reason, reverse-index
+write path) and receipt fixes.
+
 ## Q1: Session type — constrained session on the existing MCP stack, no new ADK machinery
 
 **Answer: YES — two-class dispatch over the existing go-sdk handler; the discriminator rides
@@ -67,7 +71,7 @@ Receipts:
   `req.WithContext`, and replaces `req.Body` with a fresh re-readable reader before
   delegating; the `getServer` closure reads the class from the request context and never
   touches the body. `_meta` survives the SDK's typed parse (`shared.go:572`,
-  `extractRequestMeta` at `shared.go:601`).
+  `extractRequestMeta` at `shared.go:603`).
 
 ## Q2: Tool surface — no generic K8s-object status read at AF
 
@@ -96,6 +100,39 @@ API (`closeAll` unexported, `streamable.go:316`; `SessionTimeout` is idle-only,
 internal `DELETE /mcp` request through the same handler** on cap expiry — which closes via
 `lookupSession` → `sessInfo.session.Close()` (`streamable.go:640-650`) and audits through the
 existing `SessionClosed` path. Lazy refusal-after-cap is the defense-in-depth backstop.
+**Reaper preconditions (Rev 4, pinned):** the synthesized DELETE carries the original
+session's `Mcp-Session-Id` header and a throwaway `ResponseWriter`; it passes the SDK's
+session-hijack check only because AF does not populate the SDK's `auth.TokenInfo` (zero
+references in `pkg/apifrontend`), and `validateProtocolVersion` only because a synthesized
+context carries no protocol-version header (`streamable.go:402-411`) — both preconditions
+must hold; re-pin if SDK token wiring ever lands.
+**Dispose-event ownership and reason (Rev 4, pinned):** the shared
+`auditingEventStore.SessionClosed` hook (`mcp.go:222-237`) fires for both session classes
+with `context.TODO()` and no reason, so it stays the *generic* mcp-session event. The
+follow-up-specific `followup_session_disposed` event is emitted **by the wrapper's registry
+eviction wrapper**: an `EventStore` wrapper that observes every `SessionClosed`, finds the
+sessionID in the reverse index, and emits exactly once (eviction is the single emission
+point; double-emission is impossible because the index entry is deleted on first hit). The
+teardown **reason** comes from a wrapper-maintained reason-hint map: "client_delete" recorded
+when the wrapper sees a client DELETE for a known follow-up session, "lifetime_cap" recorded
+before synthesizing the reaper DELETE, and "idle_timeout" as the default for any
+`SessionClosed` with no hint. The **principal** comes from the reverse-index entry, never
+from the `context.TODO()` ctx.
+**Reverse-index write path (Rev 4, pinned):** the wrapper wraps the `ResponseWriter` for
+follow-up initializes; when the SDK sets the `Mcp-Session-Id` response header, the wrapper
+records sessionID → (principal, rr_id) in the reverse index and replaces the forward-map
+placeholder. (Alternative considered: `EventStore.Open` receives the request context with
+the class values via `streamable.go:738-740`, but it fires per *stream*, not per session, and
+would need idempotence handling — the ResponseWriter interception is the single-shot,
+session-scoped mechanism.)
+**Registry placeholder lifecycle (Rev 4, pinned):** claim ordering is
+(1) terminal-RR validation, (2) SAR gate, (3) `sync.Map.LoadOrStore` placeholder claim,
+(4) delegate to the SDK. The placeholder carries a request-scoped rollback: if the wrapped
+initialize request completes without a `Mcp-Session-Id` response header (SDK-level
+failure at `streamable.go:730-736` or `:774-778`), the placeholder is evicted (`defer`).
+A loser arriving in the claim→response window receives a typed
+**"followup session initializing"** error (no session id to return yet); a loser after the
+response receives the typed error carrying the existing session id.
 
 ## Proposed session-type contract (converged with the console session, Rev 2)
 
@@ -112,13 +149,16 @@ existing `SessionClosed` path. Lazy refusal-after-cap is the defense-in-depth ba
    `followup_session_disposed`; dispose via `DELETE /mcp` identical to interactive
    (stable-404 idempotency, above); at most one follow-up session per (principal, rr_id) —
    the reuse registry **claims atomically** (`sync.Map.LoadOrStore` placeholder at request
-   time, before the initialize response reveals the session id, so concurrent duplicate
-   initializes cannot both pass), **evicts on every teardown path** (idle TTL, lifetime cap,
-   explicit dispose) via the `auditingEventStore.SessionClosed` hook plus a sessionID→key
-   reverse index, and a second initialize while one is active is **rejected with a typed
-   error that carries the existing session id** (no wrapper-side initialize-response
-   synthesis; the console either reuses the returned id or disposes first). *Owner decision
-   pending ratification; posted on the issue thread.*
+   time, after terminal-RR validation and the SAR gate, with a request-scoped rollback if
+   the initialize fails before a session id is assigned), **evicts on every teardown path**
+   (idle TTL, lifetime cap, explicit dispose) via an `EventStore` wrapper observing
+   `SessionClosed` plus the sessionID→(principal, rr_id) reverse index (populated by a
+   `ResponseWriter` interception of the `Mcp-Session-Id` initialize-response header), and a
+   second initialize while one is active is **rejected with a typed error** — carrying the
+   existing session id once known, or a "followup session initializing" variant inside the
+   claim→response window (no wrapper-side initialize-response synthesis; the console either
+   reuses the returned id or disposes first). *Owner decision pending ratification; posted
+   on the issue thread.*
 3. **Context assembly:** lazy, server-side, at first query: RR record + investigation summary
    + correlation-scoped audit timeline via the in-process `pkg/apifrontend/auditlifecycle`
    read (the #2749 service), all stamped with the RR's terminal timestamp (`as_of_terminal`);

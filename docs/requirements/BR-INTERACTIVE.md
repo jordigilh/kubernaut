@@ -278,11 +278,10 @@ rejected unless the rr_id is terminal; answering scope is strictly the remediati
 scope derives from the remediation record's recorded targets, never from the answering
 model's judgment; session id must never forward to KA.
 
-**Controls**: AC-6 (restricted grant, per-tool SAR verb), AU-2/AU-3 (Q&A event capture with
-actor attribution), SOC2 CC7.2 (reconstruction from traces), SI-10 (rr_id/question input
-validation), AC-4 (information-flow invariant: session_id never forwards to KA), SOC2 CC7.2
-(reconstruction from traces), SI-10 (rr_id/question input validation), SC-8 unchanged
-(transport TLS pre-existing and untouched), OWASP ASVS V3/V4/V5/V7.
+**Controls**: AC-6 (restricted grant, per-tool SAR verb), AC-4 (information-flow invariant:
+session_id never forwards to KA), AU-2/AU-3 (Q&A event capture with actor attribution),
+SOC2 CC7.2 (reconstruction from traces), SI-10 (rr_id/question input validation), SC-8
+unchanged (transport TLS pre-existing and untouched), OWASP ASVS V3/V4/V5/V7.
 
 ### Success Criteria
 
