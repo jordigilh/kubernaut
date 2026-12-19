@@ -73,9 +73,13 @@ type followupRequestClass struct {
 	// initialize rejections (JSON-RPC 2.0 §5.1: null ids are reserved for
 	// undetectable ids — post-impl review finding 7).
 	ReqID any
-	// Expired marks a session whose hard lifetime cap has passed (lazy
-	// refusal backstop; the reaper still performs the actual teardown).
-	Expired bool
+	// CapDeadline is the hard lifetime-cap deadline, evaluated lazily at
+	// tool-call time. The go-sdk runs tool handlers on the initialize-time
+	// connection context (verified: session-bound tool calls observe the
+	// class stashed at initialize, not the per-request one), so a
+	// per-request "expired" flag would never be seen — a deadline
+	// timestamp evaluated at call time is the only mechanism that works.
+	CapDeadline time.Time
 	// Reaper marks the reaper's synthesized DELETE so the DELETE-observer
 	// skips reason-hint recording (the lifetime_cap hint is pre-recorded).
 	Reaper bool
@@ -217,15 +221,6 @@ func (r *followupRegistry) setHint(sessionID, reason string) {
 		return
 	}
 	r.hints[sessionID] = reason
-}
-
-// sessionOlderThan reports whether a bound session's age exceeds the cutoff
-// (lazy lifetime-cap backstop).
-func (r *followupRegistry) sessionOlderThan(sessionID string, cutoff time.Time) bool {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	ts, ok := r.boundAt[sessionID]
-	return ok && ts.Before(cutoff)
 }
 
 // evict removes every entry for a sessionID — reverse index, forward key,
@@ -569,7 +564,11 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	}()
 
 	// Carry the class so getServer picks the follow-up server; the body
-	// was restored by the peek.
+	// was restored by the peek. The CapDeadline rides the class because
+	// tool handlers observe this initialize-time context.
+	if w.cfg.LifetimeCap > 0 {
+		class.CapDeadline = time.Now().Add(w.cfg.LifetimeCap)
+	}
 	req = req.WithContext(context.WithValue(req.Context(), followupContextKey{}, class))
 	w.inner.ServeHTTP(frw, req)
 }
@@ -577,17 +576,16 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 // withSessionBinding enriches follow-up session-bound requests (POST/GET/
 // DELETE carrying a known follow-up session id) with the session's rr_id so
 // tool handlers can enforce the binding (AC-4). Interactive sessions and
-// unknown ids pass through untouched. Sessions past the hard lifetime cap
-// are marked Expired: the lazy refusal backstop (the reaper still performs
-// the actual teardown; review finding 8).
+// unknown ids pass through untouched. (The lazy lifetime-cap refusal is
+// carried on the initialize-time class as a CapDeadline — see its field
+// comment for why per-request state cannot serve.)
 func (w *followupDispatchHandler) withSessionBinding(req *http.Request) *http.Request {
 	sid := req.Header.Get("Mcp-Session-Id")
 	if sid == "" {
 		return req
 	}
 	if rrID, known := w.registry.lookupSession(sid); known {
-		expired := w.cfg.LifetimeCap > 0 && w.registry.sessionOlderThan(sid, time.Now().Add(-w.cfg.LifetimeCap))
-		return req.WithContext(context.WithValue(req.Context(), followupContextKey{}, &followupRequestClass{IsFollowup: true, RRID: rrID, Expired: expired}))
+		return req.WithContext(context.WithValue(req.Context(), followupContextKey{}, &followupRequestClass{IsFollowup: true, RRID: rrID}))
 	}
 	return req
 }
@@ -675,6 +673,21 @@ func (w *followupDispatchHandler) refuseInitialize(resp http.ResponseWriter, req
 	followupInitializeError(resp, class.ReqID, msg)
 }
 
+// emitFollowupToolRefusal audits a per-call refusal (SAR denial, expired
+// lifetime cap) with rr_id correlation and actor attribution (AU-2/AU-3,
+// AU-12 — parity with the interactive path's denyRBAC auditing).
+func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, username, reason string) {
+	if emitter == nil {
+		return
+	}
+	emitter.Emit(ctx, &audit.Event{
+		Type:          audit.EventFollowupOutOfScopeRefused,
+		CorrelationID: rrID,
+		UserID:        username,
+		Detail:        map[string]string{"session_class": "followup", "reason": reason, "rr_id": rrID},
+	})
+}
+
 // registerFollowupTools registers the single follow-up tool on the
 // follow-up server. Every excluded tool is simply absent (unknown-tool
 // rejection at the surface, AC-6 fail-closed).
@@ -688,18 +701,25 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
 		if user != nil {
 			username, groups = user.Username, user.Groups
 		}
-		// Per-call SAR gate: fail-closed (AC-6, AU-12 on denial). The
-		// typed error rides the tool result envelope (bridge convention):
-		// the JSON-RPC layer must not surface an internal error string.
+		// Per-call SAR gate: fail-closed (AC-6, AU-12 on denial — every
+		// denial is audited, matching the interactive path's denyRBAC).
+		// The typed error rides the tool result envelope (bridge
+		// convention): the JSON-RPC layer must not surface an internal
+		// error string.
 		if cfg.Authorizer != nil {
 			allowed, err := cfg.Authorizer.Check(ctx, username, groups, tools.FollowupQueryToolName)
 			if err != nil || !allowed {
+				emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), username, "sar_denied")
 				return toolErrorResult("follow-up query not granted to this principal"), nil, nil //nolint:nilerr // typed denial envelope, see wrapTool
 			}
 		}
 		// Lazy lifetime-cap backstop (review finding 8): refuse queries on
-		// sessions past the cap even before the reaper's next tick.
-		if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil && c.Expired {
+		// sessions past their CapDeadline even before the reaper's next
+		// tick. Evaluated here (call time) because tool handlers see the
+		// initialize-time context (see CapDeadline's field comment).
+		if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
+			!c.CapDeadline.IsZero() && time.Now().After(c.CapDeadline) {
+			emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), username, "lifetime_cap_expired")
 			return toolErrorResult("the follow-up session exceeded its lifetime cap and is being disposed; re-initialize after disposal"), nil, nil
 		}
 		sessionRRID := followupSessionRRIDFromContext(ctx)

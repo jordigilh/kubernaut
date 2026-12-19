@@ -326,7 +326,8 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(refusals[0].Detail["reason"]).To(Equal("sar_denied"))
 
 		// Per-call denial: a session established under a grant that is
-		// revoked before the next tool call fails closed (AC-6, AU-12).
+		// revoked before the next tool call fails closed (AC-6) and the
+		// denial is audited (AU-12, parity with the interactive denyRBAC).
 		stack.authorzr.allow()
 		_, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
 		Expect(sid2).NotTo(BeEmpty())
@@ -334,6 +335,15 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		_, body := mcpCallTool(h, sid2, toolspkg.FollowupQueryToolName,
 			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, user)
 		Expect(body).To(ContainSubstring("not granted"))
+
+		perCallRefusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundPerCall := false
+		for _, ev := range perCallRefusals {
+			if ev.Detail["reason"] == "sar_denied" && ev.CorrelationID == "rr-terminal-001" {
+				foundPerCall = true
+			}
+		}
+		Expect(foundPerCall).To(BeTrue(), "the per-call SAR denial must be audited with rr_id correlation")
 	})
 
 	It("UT-AF-2884-012: client DELETE teardown audits followup_session_disposed with the client_delete hint and index-sourced principal", func() {
@@ -411,6 +421,35 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(disposed[0].Detail["reason"]).To(Equal("lifetime_cap"))
 		// The reaper's DELETE must not be relabeled client_delete.
 		Expect(disposed[0].Detail["reason"]).NotTo(Equal("client_delete"))
+	})
+
+	It("UT-AF-2884-013b: the lazy lifetime-cap backstop refuses queries on an expired session before the reaper tick", func() {
+		// Tiny cap; the reaper's tick is floored at 1s, so a query at
+		// ~500ms sees only the lazy backstop, not the synthesized teardown.
+		stack.capOption = 300 * time.Millisecond
+		h = stack.build()
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		time.Sleep(400 * time.Millisecond)
+
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "still there?"}, user)
+		Expect(body).To(ContainSubstring("exceeded its lifetime cap"))
+
+		stack.answerer.mu.Lock()
+		prompts := len(stack.answerer.prompts)
+		stack.answerer.mu.Unlock()
+		Expect(prompts).To(Equal(0), "no context may be assembled for an expired session")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundCapRefusal := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "lifetime_cap_expired" {
+				foundCapRefusal = true
+			}
+		}
+		Expect(foundCapRefusal).To(BeTrue(), "the expired-cap refusal must be audited")
 	})
 
 	It("UT-AF-2884-015: stub path (Bridge == nil) rejects follow-up fail-closed; interactive behavior unchanged", func() {
