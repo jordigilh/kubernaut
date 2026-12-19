@@ -409,6 +409,8 @@ EOF
 {"message":"token:abcautomountServiceAccountToken"}
 {"message":"service_token=automountServiceAccountTokenCredentialAbc"}
 {"message":"service_token=automountServiceAccountToken-CredentialAbc"}
+{"message":"password=AlphaautomountServiceAccountTokenTailLeak"}
+{"message":"token=Alphatoken_expiration_timeTailLeak"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -511,6 +513,14 @@ EOF
     # assignments mask whole; both fixtures produce this exact line
     run grep -c -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
     [ "$output" -eq 3 ]
+    # CodeRabbit r4985731979: a protected literal EMBEDDED mid-value
+    # (word-glued on both sides) is also value position -- the complete
+    # assignment masks whole, password and token rules alike
+    run grep -Fx '{"message":"password=********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"token=[REDACTED]"}' "${cfg}"
+    assert_success
+    assert_file_not_contains "${cfg}" "TailLeak"
 
     # YAML: value: fields after password-hint keys are masked whole
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
