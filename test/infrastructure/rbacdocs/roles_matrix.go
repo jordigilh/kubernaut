@@ -280,6 +280,20 @@ with a ClusterRole whose single rule is ` + "`kubernaut.ai`" + ` / ` + "`tools`"
 without it — the documented default). Like every console read capability
 they use the ` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` / ` + "`use`" + ` / resourceName SAR shape.
 
+The two audit-reconstructed execution-history capabilities (Issue #2837)
+are likewise console SAR capabilities, not agent tools: ` + "`kubernaut_list_workflow_execution_history`" + `
+authorizes the reconstruction list read and ` + "`kubernaut_get_workflow_execution_history`" + `
+authorizes the exact reconstruction read. They are deliberately distinct
+from the live execution-read capabilities (` + "`kubernaut_list_workflow_executions`" + ` /
+` + "`kubernaut_get_workflow_execution`" + `, Issue #2766): a live-only grant must
+never widen a reconstruction read and vice versa. No operator-rendered
+role carries them today (the only ClusterRole that does, a test-only
+e2e-harness role named ` + "`kubernaut-console-execution-history-reader`" + `, exists in
+tests only); unless/until the operator adds them, grant them manually
+with a ClusterRole whose single rule is ` + "`kubernaut.ai`" + ` / ` + "`tools`" + ` /
+` + "`use`" + ` with both capability names in resourceNames (deny-by-default
+without it — the documented default).
+
 ## Composing your own role
 
 Want a single capability? Grant exactly its tool name:
