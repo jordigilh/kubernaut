@@ -52,10 +52,12 @@ RUN dnf install -y jq python3-pyyaml || \
 # Install gitleaks for the post-sanitization verification gate
 # (Issue #2839 / #2878 gitleaks-as-gate): an upstream-maintained secret
 # scanner fail-closes the bundle when the masking heuristics miss a
-# credential. Pinned version; single static binary.
+# credential. Pinned version; single static binary. NOTE: gitleaks
+# names its amd64 asset "x64" (unlike kubectl/jq).
 ARG TARGETARCH
 ENV GITLEAKS_VERSION=8.30.1
-RUN curl -L "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${TARGETARCH}.tar.gz" \
+RUN if [ "${TARGETARCH}" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; fi && \
+    curl -L "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" \
     | tar -xz -C /usr/local/bin gitleaks && \
     chmod +x /usr/local/bin/gitleaks
 

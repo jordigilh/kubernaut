@@ -340,9 +340,9 @@ def _literal_open_states(value):
                             i += 1
                             break
                         i += 1
-                else:  # unquoted: ends at whitespace or any quote
+                else:  # unquoted: ends at ANY whitespace or quote
                     while i < ls:
-                        if value[i] in " \t\"'":
+                        if value[i] in " \t\r\n\"'":
                             state = None
                             i += 1
                             break

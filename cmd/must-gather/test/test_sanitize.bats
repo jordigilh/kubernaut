@@ -904,6 +904,19 @@ EOF
     cat > "${MOCK_COLLECTION_DIR}/helm/inline.yaml" <<EOF
 automountServiceAccountToken: false # password=InlineSecret88
 EOF
+    mkdir -p "${MOCK_COLLECTION_DIR}/config"
+    cat > "${MOCK_COLLECTION_DIR}/config/block.yaml" <<'EOF'
+kind: ConfigMap
+metadata:
+  name: block-scalar
+data:
+  config: |
+    token=abc
+    automountServiceAccountToken: false
+  quoted: |
+    password="abc
+    automountServiceAccountToken: false"
+EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
     assert_success
@@ -922,6 +935,15 @@ EOF
     assert_file_not_contains "${g}" "InlineSecret88"
     assert_file_not_contains "${g}" "#"
     assert_file_contains "${g}" "automountServiceAccountToken: false"
+    # CodeRabbit r4988275197: an unquoted credential value ends at the
+    # NEWLINE too (the forward walker initially only ended it at
+    # space/tab, so a block scalar's next line got masked as part of the
+    # value). Quoted values legitimately span newlines and mask whole.
+    local b="${MOCK_COLLECTION_DIR}/config/block.yaml"
+    assert_file_contains "${b}" "token=[REDACTED]"
+    assert_file_contains "${b}" "automountServiceAccountToken: false"
+    assert_file_not_contains "${b}" "token=abc"
+    assert_file_contains "${b}" 'password="'
 }
 
 @test "UT-MG-2820-001 BR-PLATFORM-001.9: redaction preserves JSON log records" {

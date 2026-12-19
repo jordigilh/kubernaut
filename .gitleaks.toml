@@ -17,6 +17,12 @@ useDefault = true
 # publicly documented example key, sk_live_1234567890abcdef -- Kubernaut does
 # not integrate Stripe).
 #
+# cmd/must-gather/test/test_gather_main.bats was added with the gitleaks
+# fail-closed gate (PR #2880): IT-MG-2839-006 seeds a synthetic AWS-shaped
+# key (assembled at runtime in the current head) to prove the gate aborts
+# the run when masking misses a credential. The key is fake, was never
+# valid, and exists only to exercise the gate's failure path.
+#
 # This is intentionally scoped to exact file paths (not directory-wide
 # wildcards) so a real secret accidentally added to any *other* file --
 # including new test files -- is still caught.
@@ -26,6 +32,7 @@ paths = [
   '''^KUBERNAUT_NON_FUNCTIONAL_REQUIREMENTS_TESTING_STRATEGY\.md$''',
   '''^cmd/must\-gather/sanitizers/sanitize\-all\.sh$''',
   '''^cmd/must\-gather/test/test_sanitize\.bats$''',
+  '''^cmd/must\-gather/test/test_gather_main\.bats$''',
   '''^deploy/holmesgpt\-api/README\.md$''',
   '''^deploy/integration/postgresql/secret\.yaml$''',
   '''^test/fixtures/kubernetes/integration/postgresql/secret\.yaml$''',
