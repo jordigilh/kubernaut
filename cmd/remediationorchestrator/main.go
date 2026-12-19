@@ -155,7 +155,7 @@ func setupRemediationOrchestratorControllers(ctx context.Context, cfg *config.Co
 	// ========================================
 	// AUDIT STORE INITIALIZATION (DD-AUDIT-003, DD-API-001)
 	// ========================================
-	auditStore, err := buildAuditStore(cfg) //nolint:contextcheck // background audit writer goroutine is fire-and-forget by design; not tied to any single request
+	auditStore, err := buildAuditStore(cfg, nil) //nolint:contextcheck // background audit writer goroutine is fire-and-forget by design; not tied to any single request
 	if err != nil {
 		setupLog.Error(err, "Failed to create audit store")
 		os.Exit(1)
@@ -399,7 +399,7 @@ func buildManager(cfg *config.Config, controllerNS string) (ctrl.Manager, error)
 // (DD-AUDIT-003, DD-API-001, ADR-038) used for fire-and-forget audit event
 // emission. Extracted from main() (GO-ANTIPATTERN-AUDIT-2026-07-01 Wave 0a)
 // — pure code motion, no behavior change.
-func buildAuditStore(cfg *config.Config) (audit.AuditStore, error) {
+func buildAuditStore(cfg *config.Config, output io.Writer) (audit.AuditStore, error) {
 	// DD-API-001: Use OpenAPI client adapter (type-safe, contract-validated)
 	// ADR-030: Use DataStorage URL from YAML config (not CLI flag or env var)
 	dataStorageClient, err := audit.NewOpenAPIClientAdapter(cfg.DataStorage.URL, cfg.DataStorage.Timeout)
@@ -418,7 +418,7 @@ func buildAuditStore(cfg *config.Config) (audit.AuditStore, error) {
 
 	// Create zap logger for audit store, then convert to logr.Logger via zapr adapter
 	// DD-005 v2.0: pkg/audit uses logr.Logger for unified logging interface
-	zapLogger, err := zaplog.NewProduction()
+	zapLogger, err := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceRemediationOrchestrator, Output: output}, zaplog.InfoLevel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zap logger for audit store: %w", err)
 	}

@@ -1,8 +1,11 @@
 package ka_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
+	"github.com/jordigilh/kubernaut/test/shared/logschema"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -653,6 +656,34 @@ var _ = Describe("SDKMCPClient.StartInvestigation (CHAR-AF-1532)", func() {
 		defer result.Closer()
 
 		Eventually(result.Events).Should(Receive(Equal(ka.InvestigationEvent{Type: "rca_progress", Turn: 1, Phase: "investigating"})))
+	})
+
+	It("UT-AF-2820-001 [BR-LOG-004] keeps the event level separate from the log level", func() {
+		ts = buildInvestigateServer(func(ctx context.Context, req *mcp.CallToolRequest, _ map[string]any) (*mcp.CallToolResult, any, error) {
+			if err := req.Session.Log(ctx, &mcp.LoggingMessageParams{
+				Level: "warning",
+				Data:  json.RawMessage(`{"type":"rca_progress","turn":1,"phase":"investigating"}`),
+			}); err != nil {
+				return nil, nil, err
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: `{"session_id":"sess-014","status":"started"}`}}}, nil, nil
+		})
+		httpClient := &http.Client{Transport: &authedRoundTripper{user: "alice@example.com"}}
+		var out bytes.Buffer
+		logger := kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: &out})
+		client = ka.NewSDKMCPClient(ts.URL+"/mcp", httpClient, nil, logger)
+
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{Username: "alice@example.com", RawToken: "token-for-alice@example.com"})
+		result, err := client.StartInvestigation(ctx, ka.StartInvestigationArgs{RRID: "rr-014"})
+		Expect(err).NotTo(HaveOccurred())
+		defer result.Closer()
+
+		Eventually(result.Events).Should(Receive(Equal(ka.InvestigationEvent{Type: "rca_progress", Turn: 1, Phase: "investigating"})))
+		lines := logschema.Lines(out.String())
+		Expect(logschema.FindByMessage(lines, "LoggingMessageHandler: first event received from KA")).To(ContainElement(And(HaveKeyWithValue("mcp_log_level", "warning"), HaveKeyWithValue("level", "info"))), out.String())
+		for _, line := range lines {
+			Expect(logschema.CheckLine(line, "apifrontend")).To(Succeed())
+		}
 	})
 
 	It("CHAR-AF-1532-015: Closer is idempotent (safe to call multiple times)", func() {

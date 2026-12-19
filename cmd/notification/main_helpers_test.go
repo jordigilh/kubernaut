@@ -35,7 +35,7 @@ import (
 func TestBuildAuditStore_ValidConfig(t *testing.T) {
 	cfg := testNotificationConfig(t)
 
-	store, err := buildAuditStore(cfg)
+	store, err := buildAuditStore(cfg, nil)
 	if err != nil {
 		t.Fatalf("buildAuditStore returned unexpected error: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestBuildDeliveryServices_FileDeliveryUnwritableDir(t *testing.T) {
 	}
 }
 
-func testNotificationConfig(t *testing.T) *notificationconfig.Config {
+func testNotificationConfig(t interface{ Helper() }) *notificationconfig.Config {
 	t.Helper()
 	cfg := &notificationconfig.Config{}
 	cfg.DataStorage.URL = "http://localhost:8095"

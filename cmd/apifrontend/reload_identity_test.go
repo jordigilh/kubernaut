@@ -37,7 +37,7 @@ import (
 // startConfigWatcher. See #1599.
 var _ = Describe("configReloadCallback — restart-required LLM identity (#1599)", func() {
 	It("validates a Provider/Model change but never mutates the live config", func() {
-		cfg := &config.Config{}
+		cfg := config.DefaultConfig()
 		cfg.Agent.LLM.Provider = "openai"
 		cfg.Agent.LLM.Model = "gpt-4o"
 		cfg.SeverityTriage.LLM = &types.LLMConfig{Provider: "openai", Model: "gpt-4o-mini"}

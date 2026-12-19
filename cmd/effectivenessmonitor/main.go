@@ -290,7 +290,7 @@ func initCoreDependencies(cfg *config.Config, controllerNS string, logger logr.L
 		return nil, nil, nil, fmt.Errorf("unable to start manager: %w", err)
 	}
 
-	auditStore, err := buildAuditStore(cfg)
+	auditStore, err := buildAuditStore(cfg, nil)
 	if err != nil {
 		return nil, nil, nil, fmt.Errorf("failed to create audit store: %w", err)
 	}
@@ -343,7 +343,7 @@ func buildManager(cfg *config.Config, controllerNS string) (ctrl.Manager, error)
 
 // buildAuditStore constructs the DD-AUDIT-003/DD-API-001 buffered audit
 // store backed by the Data Storage Service.
-func buildAuditStore(cfg *config.Config) (audit.AuditStore, error) {
+func buildAuditStore(cfg *config.Config, output io.Writer) (audit.AuditStore, error) {
 	dataStorageClient, err := audit.NewOpenAPIClientAdapter(cfg.DataStorage.URL, cfg.DataStorage.Timeout)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create data storage client (url=%s): %w", cfg.DataStorage.URL, err)
@@ -358,7 +358,7 @@ func buildAuditStore(cfg *config.Config) (audit.AuditStore, error) {
 
 	// DD-005 v2.0: pkg/audit uses logr.Logger for unified logging interface;
 	// convert the zap production logger via the zapr adapter.
-	zapLogger, err := zaplog.NewProduction()
+	zapLogger, err := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceEffectivenessMonitor, Output: output}, zaplog.InfoLevel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zap logger for audit store: %w", err)
 	}
