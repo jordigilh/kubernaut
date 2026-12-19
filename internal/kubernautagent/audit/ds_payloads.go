@@ -404,6 +404,13 @@ func buildSessionCancelledPayload(event *AuditEvent) ogenclient.AuditEventReques
 		EventID:   dataString(event.Data, "event_id"),
 		SessionID: event.SessionID,
 	}
+	// #2814 (FedRAMP AU-3): carry the curated cancel reason into the DS
+	// unified-audit projection whenever one exists (TimesOutAt deadline
+	// self-enforcement). Operator-initiated cancels and deletion cleanup
+	// emit no reason, leaving the optional field unset.
+	if v := dataString(event.Data, "reason"); v != "" {
+		payload.Reason.SetTo(v)
+	}
 	return ogenclient.NewAIAgentSessionCancelledPayloadAuditEventRequestEventData(payload)
 }
 

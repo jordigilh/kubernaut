@@ -88,7 +88,7 @@ var _ = Describe("session.Manager.ForceCancelByRemediationID — #2170 orphaned-
 				return s.Status
 			}, 2*time.Second, 20*time.Millisecond).Should(Equal(session.StatusRunning))
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2170-001")).To(Succeed())
+			Expect(mgr.ForceCancelByRemediationID("rr-2170-001", "")).To(Succeed())
 
 			sessA, errA := mgr.GetSession(idA)
 			Expect(errA).NotTo(HaveOccurred())
@@ -108,7 +108,7 @@ var _ = Describe("session.Manager.ForceCancelByRemediationID — #2170 orphaned-
 			store := session.NewStore(30 * time.Minute)
 			mgr := session.NewManager(store, logr.Discard(), nil, nil)
 
-			err := mgr.ForceCancelByRemediationID("rr-2170-nonexistent")
+			err := mgr.ForceCancelByRemediationID("rr-2170-nonexistent", "")
 			Expect(err).To(MatchError(session.ErrSessionNotFound))
 		})
 
@@ -129,7 +129,7 @@ var _ = Describe("session.Manager.ForceCancelByRemediationID — #2170 orphaned-
 				return s.Status
 			}, 2*time.Second, 20*time.Millisecond).Should(Equal(session.StatusCompleted))
 
-			err = mgr.ForceCancelByRemediationID("rr-2170-002")
+			err = mgr.ForceCancelByRemediationID("rr-2170-002", "")
 			Expect(err).To(MatchError(session.ErrSessionNotFound))
 
 			sess, getErr := mgr.GetSession(id)
@@ -172,7 +172,7 @@ var _ = Describe("session.Manager.ForceCancelByRemediationID — #2170 orphaned-
 				return s.Status
 			}, 2*time.Second, 20*time.Millisecond).Should(Equal(session.StatusRunning))
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2170-003")).To(Succeed())
+			Expect(mgr.ForceCancelByRemediationID("rr-2170-003", "")).To(Succeed())
 
 			events := auditSpy.Events()
 			cancelledIDs := map[string]bool{}
