@@ -178,6 +178,15 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			ObjectMeta: metav1.ObjectMeta{Namespace: rrNS, Name: itFollowupRRID},
 			Spec: remediationv1.RemediationRequestSpec{
 				TargetResource: remediationv1.ResourceIdentifier{Kind: "Deployment", Name: "api-server"},
+				// CRD validation (envtest applies the published schema):
+				// these spec fields are required for every RR.
+				SignalFingerprint: strings.Repeat("a", 64),
+				SignalName:        "KubePodCrashLooping",
+				Severity:          "warning",
+				SignalType:        "alert",
+				TargetType:        "kubernetes",
+				FiringTime:        metav1.Now(),
+				ReceivedTime:      metav1.Now(),
 			},
 		}
 		Expect(k8sClient.Create(context.Background(), rr)).To(Succeed())
