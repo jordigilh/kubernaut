@@ -748,8 +748,12 @@ func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, u
 // follow-up server. Every excluded tool is simply absent (unknown-tool
 // rejection at the surface, AC-6 fail-closed).
 func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
+	// The name literal (not the const) keeps the rbacdocs registry scanner
+	// (ProductionAuthorizableTools) able to discover the tool; UT-AF-2884-008
+	// pins the literal to tools.FollowupQueryToolName (tools/list must
+	// expose exactly the const name).
 	mcp.AddTool(srv, &mcp.Tool{
-		Name:        tools.FollowupQueryToolName,
+		Name:        "kubernaut_followup_query",
 		Description: "Ask a question about a completed (terminal) remediation, answered strictly from the recorded as-of-terminal context",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input tools.FollowupQueryArgs) (*mcp.CallToolResult, any, error) {
 		user := auth.UserIdentityFromContext(ctx)
