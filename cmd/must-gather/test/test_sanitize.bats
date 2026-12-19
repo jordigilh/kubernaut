@@ -240,6 +240,8 @@ passwd: UnquotedApos'407Secret
 password: Alpha47,RemainingSecret
 password: 'Yaml''Quote47!'
 "password": sample,tail
+"password": 3600,tail
+"password": false,tail
 config: {password: sample}
 config2: {password: sample, user: bob}
 password: Alpha}RemainingSecret
@@ -261,6 +263,7 @@ EOF
 2026-01-04T12:00:06Z DEBUG api accessToken: "Quoted'AposSecret1"
 2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer abc+def/ghi==
 2026-01-04T12:00:08Z DEBUG auth bearer AbCdEfGhIjKlMnOpQrSt+uv/wxy==
+2026-01-04T12:00:09Z DEBUG api apiKey: "a\"bcdefghijklmnopqrst"
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -375,6 +378,11 @@ EOF
     assert_success
     run grep -Fx '"password": "********"' "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
+    # YAML scalars starting with a JSON-scalar shape mask WHOLE -- the
+    # member-delimiter restore only fires on JSON-plausible continuation
+    # (CodeRabbit r4983787717); two seeded lines, both must mask to this
+    run grep -c -Fx '"password": "********"' "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
+    [ "$output" -ge 3 ]
     run grep -Fx "config: {password: ********}" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
     # Mid-value braces mask whole (no suffix leak: Alpha}RemainingSecret),
@@ -391,6 +399,11 @@ EOF
     run grep -Fx "2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
     assert_success
     run grep -Fx "2026-01-04T12:00:08Z DEBUG auth bearer [REDACTED]" "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
+    assert_success
+    # Isolated escaped-quote apiKey in a .log file (no jq to help): the
+    # escape-aware gate fires and the sed masks the complete value
+    # (CodeRabbit follow-up on 4983420022)
+    run grep -Fx '2026-01-04T12:00:09Z DEBUG api apiKey: "[REDACTED]"' "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
     assert_success
     # Unquoted YAML/log values mask whole, commas included (CodeRabbit backstop)
     run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"

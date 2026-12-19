@@ -122,6 +122,12 @@ sanitize_file() {
     #    comma/brace so a JSON document's punctuation survives masking
     #    (residual: an unquoted secret containing a comma or double quote
     #    is only partially masked -- rare, and quoted forms cover JSON).
+    #    JSON-scalar branch (CodeRabbit r4983787717): the captured member
+    #    delimiter only matches JSON-plausible continuation (comma followed
+    #    by a quote/brace or EOL, a brace, or EOL) -- a YAML scalar like
+    #    "password": 3600,tail falls through to the whole-scalar branch and
+    #    masks completely instead of leaking ",tail". Rules 4b and 9 share
+    #    the same delimiter.
     #    Residual (fresh-eyes, PR #2876): an INVALID unquoted JSON scalar
     #    ending in a comma (e.g. {"password": truex,"u":"v"}) masks through
     #    the comma, breaking the already-invalid document; valid JSON
@@ -136,7 +142,7 @@ sanitize_file() {
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/g" \
-            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/g" \
+            -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)(,[[:space:]]*[\"}]|,[[:space:]]*$|[[:space:]]*\}|[[:space:]]*$)/\1\2\3\"********\"\7/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/g" \
             -e "s/([Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Pp][Ww][Dd])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/g" \
             "${temp_file}"
@@ -212,7 +218,7 @@ sanitize_file() {
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'((''|[^'])*)'/\1\2\3'[REDACTED]'/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
             -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
-            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"[REDACTED]\"\7/gI" \
+            -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)(,[[:space:]]*[\"}]|,[[:space:]]*$|[[:space:]]*\}|[[:space:]]*$)/\1\2\3\"[REDACTED]\"\7/gI" \
             -e "s/(token)([\"'])([[:space:]]*[=:][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"[REDACTED]\"/gI" \
             -e "s/(token)([[:space:]]*[=:][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2[REDACTED]/gI" \
             "${temp_file}"
@@ -264,7 +270,7 @@ sanitize_file() {
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)([,}]|$)/\1\2\3\"********\"\7/gI" \
+            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)(true|false|null|-?[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?)(,[[:space:]]*[\"}]|,[[:space:]]*$|[[:space:]]*\}|[[:space:]]*$)/\1\2\3\"********\"\7/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"'])([[:space:]]*[:=][[:space:]]*)([^[:space:]'\",}{\[][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\",}{\[])/\1\2\3\"********\"/gI" \
             -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([[:space:]]*[:=][[:space:]]*)([^[:space:]'\"}][^\"[:space:]]*[^\"[:space:]}]|[^[:space:]'\"}])/\1\2********/gI" \
             "${temp_file}"
