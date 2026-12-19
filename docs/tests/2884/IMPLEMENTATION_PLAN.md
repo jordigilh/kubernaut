@@ -1,7 +1,7 @@
 # Implementation Plan (ephemeral): #2884 — AF Follow-Up Session Type
 
-Plan of record for the kubernaut half of the #2884 contract. Rev 4 (adversarial plan-review
-rounds 1-3 corrections applied). Spike: `docs/tests/2884/SPIKE.md`. Test plan:
+Plan of record for the kubernaut half of the #2884 contract. Rev 5 (adversarial plan-review
+rounds 1-4 corrections applied). Spike: `docs/tests/2884/SPIKE.md`. Test plan:
 `docs/tests/2884/TEST_PLAN.md`.
 
 ## Wiring Manifest
@@ -74,7 +74,7 @@ the `getServer` closure reads the class from the request context and never touch
 
 ## Confidence
 
-**0.93** — Spike receipts (Rev 4, three adversarial review rounds applied) cover the three
+**0.93** — Spike receipts (Rev 5, four adversarial review rounds applied) cover the three
 seam questions with pinned mechanisms for every previously-open design point (body-peek
 context hand-off, cap teardown via synthesized DELETE and its preconditions, registry
 claim/rollback/eviction lifecycle, dispose-event ownership and reason discrimination, refusal

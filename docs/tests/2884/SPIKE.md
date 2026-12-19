@@ -6,9 +6,10 @@ Rev 3 — adversarial plan-review rounds 1-2 corrections applied (routing, typed
 error, reuse semantics, receipt line numbers, body-peek design, cap teardown mechanism,
 registry atomicity/eviction, refusal semantics).
 
-Rev 3 verified accurate by adversarial review round 3; Rev 4 below adds the eviction
+Rev 3 verified accurate by adversarial review round 3; Rev 4 adds the eviction
 lifecycle corrections (placeholder rollback, dispose-event ownership/reason, reverse-index
-write path) and receipt fixes.
+write path); Rev 5 adds the round-4 pins (started-event emitter, reaper-DELETE
+disambiguation, reason-hint lifecycle) and receipt fixes.
 
 ## Q1: Session type — constrained session on the existing MCP stack, no new ADK machinery
 
@@ -139,7 +140,7 @@ was consumed) — no orphaned hint entries.
 (1) terminal-RR validation, (2) SAR gate, (3) `sync.Map.LoadOrStore` placeholder claim,
 (4) delegate to the SDK. The placeholder carries a request-scoped rollback: if the wrapped
 initialize request completes without a `Mcp-Session-Id` response header (SDK-level
-failure at `streamable.go:730-736` or `:774-778`), the placeholder is evicted (`defer`).
+failure at `streamable.go:739-742` or `:764-769`), the placeholder is evicted (`defer`).
 A loser arriving in the claim→response window receives a typed
 **"followup session initializing"** error (no session id to return yet); a loser after the
 response receives the typed error carrying the existing session id.

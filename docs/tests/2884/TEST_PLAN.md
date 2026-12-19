@@ -1,7 +1,7 @@
 # TP-2884: AF-Managed Terminal-Remediation Follow-Up Session Type
 
-Test Plan: #2884 — IEEE 829-2008 hybrid (Kubernaut v2.0). Rev 4 (adversarial plan-review
-rounds 1-3 corrections applied).
+Test Plan: #2884 — IEEE 829-2008 hybrid (Kubernaut v2.0). Rev 5 (adversarial plan-review
+rounds 1-4 corrections applied).
 Source spike: `docs/tests/2884/SPIKE.md` (receipts against `origin/main` @ `dda2f3f88`).
 
 ## 1. Scope
