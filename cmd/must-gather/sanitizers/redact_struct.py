@@ -212,9 +212,11 @@ _PROTECTED_SPLIT_RE = _protected_pattern()
 # literal left service_token=automountServiceAccountToken-Cred... with
 # no value to mask and the credential shipped). Word characters on
 # either side already prevent the split (see _protected_pattern).
+# ... (a credential assignment may have a partial value before the
+# literal: password=x!automount... -- any non-space non-quote run)
 _CRED_PREFIX_RE = re.compile(
     r"(?i)(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)"
-    r"[\"'\\]*[ \t]*[=:][ \t]*[\"'\\]*$"
+    r"[\"'\\]*[ \t]*[=:][ \t]*[\"'\\]*[^\s\"']*$"
 )
 _VALUE_CONT_RE = re.compile(r"^[-+/.]")
 
@@ -224,11 +226,17 @@ def mask_string(value):
 
     Protected literals (non-secret field names) in field-name position
     are reinserted untouched; in value position they are masked with
-    their value (over-mask direction, never a split-out leak).
+    their value (over-mask direction, never a split-out leak). Once a
+    literal merges into a credential value, the whole remaining token
+    stays in value position (CodeRabbit r4985798483: a value containing
+    TWO literals -- service_token=automount...!token_expiration_time!C
+    -- must not have the second literal shielded mid-token); the value
+    ends at the first whitespace or quote.
     """
     parts = _PROTECTED_SPLIT_RE.split(value)
     out = []
     segment = []
+    in_value = False
 
     def flush():
         if segment:
@@ -238,11 +246,19 @@ def mask_string(value):
     for index, part in enumerate(parts):
         if index % 2 == 0:
             segment.append(part)
+            # A whitespace or quote ends the current value token.
+            if re.search(r"[\s\"']", part):
+                in_value = False
         else:
             before = parts[index - 1] if index > 0 else ""
             after = parts[index + 1] if index + 1 < len(parts) else ""
-            if _CRED_PREFIX_RE.search(before) or _VALUE_CONT_RE.match(after):
+            if (
+                in_value
+                or _CRED_PREFIX_RE.search(before)
+                or _VALUE_CONT_RE.match(after)
+            ):
                 segment.append(part)
+                in_value = True
             else:
                 flush()
                 out.append(part)

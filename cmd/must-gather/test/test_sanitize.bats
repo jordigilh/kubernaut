@@ -411,6 +411,8 @@ EOF
 {"message":"service_token=automountServiceAccountToken-CredentialAbc"}
 {"message":"password=AlphaautomountServiceAccountTokenTailLeak"}
 {"message":"token=Alphatoken_expiration_timeTailLeak"}
+{"message":"service_token=automountServiceAccountToken!token_expiration_time!CredentialAbc"}
+{"message":"service_token=abc automountServiceAccountToken: false"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -512,7 +514,13 @@ EOF
     # literal is not split out (word-glued or hyphen-continued), so both
     # assignments mask whole; both fixtures produce this exact line
     run grep -c -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
-    [ "$output" -eq 3 ]
+    [ "$output" -eq 4 ]
+    # CodeRabbit r4985798483: a credential value containing TWO protected
+    # literals stays one value -- the second literal is not shielded
+    # mid-token (in_value persists until whitespace/quote ends the token)
+    run grep -Fx '{"message":"service_token=[REDACTED] automountServiceAccountToken: false"}' "${cfg}"
+    assert_success
+    assert_file_not_contains "${cfg}" "CredentialAbc"
     # CodeRabbit r4985731979: a protected literal EMBEDDED mid-value
     # (word-glued on both sides) is also value position -- the complete
     # assignment masks whole, password and token rules alike
