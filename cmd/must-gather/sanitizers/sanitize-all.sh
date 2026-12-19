@@ -129,6 +129,20 @@ sanitize_file() {
             if [ "${py_identity}" != "${py_out}" ]; then
                 printf '%s\n' "${py_out}" > "${temp_file}"
                 changes_made=true
+            elif [ "${struct_fmt}" = "yaml" ] \
+                && grep -E '(^|[[:space:]])#' "${temp_file}" 2>/dev/null \
+                    | grep -viE 'automountServiceAccountToken|password_validation_failures|token_expiration_time' \
+                    | grep -qiE "(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)[\"'\\]*[[:space:]]*[=:]"; then
+                # CodeRabbit r4985857299: the parser DROPS comments, so
+                # a credential-bearing comment is invisible to both the
+                # walker and the identity dump, and byte-preservation
+                # would ship it (Helm manifests carry comments). Rewrite
+                # with the comment-stripped dump -- value content is
+                # unchanged (identity == redacted); only comments go.
+                # Over-mask direction: a comment merely mentioning a
+                # credential keyword also drops comments.
+                printf '%s\n' "${py_out}" > "${temp_file}"
+                changes_made=true
             fi
         elif [ "${py_status}" -eq 2 ]; then
             : # Parse failure: the file is free text (or a grep-cut

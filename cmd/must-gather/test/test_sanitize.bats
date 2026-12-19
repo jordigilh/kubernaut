@@ -413,6 +413,9 @@ EOF
 {"message":"token=Alphatoken_expiration_timeTailLeak"}
 {"message":"service_token=automountServiceAccountToken!token_expiration_time!CredentialAbc"}
 {"message":"service_token=abc automountServiceAccountToken: false"}
+{"message":"bearer \\\"QuotedBearerTok1234567890\\\""}
+{"message":"password=\"abc def!automountServiceAccountToken!Tail\""}
+{"message":"password: 'It''s!automountServiceAccountToken!Tail'"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -521,6 +524,18 @@ EOF
     run grep -Fx '{"message":"service_token=[REDACTED] automountServiceAccountToken: false"}' "${cfg}"
     assert_success
     assert_file_not_contains "${cfg}" "CredentialAbc"
+    # CodeRabbit r4985857293: escaped-quoted bearer at the source level
+    # (value contains backslash-quote) masks at the 20+ threshold
+    run grep -c -Fx '{"message":"bearer [REDACTED]"}' "${cfg}"
+    [ "$output" -eq 2 ]
+    # CodeRabbit r4985857294: quoted values containing SPACES and a
+    # protected literal mask whole -- the value-open scan holds across
+    # the space inside the quotes, both quote types, '' escapes included
+    run grep -Fx '{"message":"password=\"********\""}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"password: '"'"'********'"'"'"}' "${cfg}"
+    assert_success
+    assert_file_not_contains "${cfg}" "Tail"
     # CodeRabbit r4985731979: a protected literal EMBEDDED mid-value
     # (word-glued on both sides) is also value position -- the complete
     # assignment masks whole, password and token rules alike
@@ -737,4 +752,55 @@ EOF
     local after="${output%% *}"
     run md5sum "${TEST_TEMP_DIR}/params-original.yaml"
     [ "${output%% *}" = "${after}" ]
+}
+
+@test "UT-MG-2839-009 [BR-PLATFORM-001.9]: duplicate mapping members fall back to free-text masking" {
+    # Business Outcome (CodeRabbit r4985857295): parsers collapse
+    # duplicate members last-wins, so byte-preservation would ship the
+    # dropped plaintext member. Duplicate members are rejected at parse
+    # time -- the file falls back to the free-text rules, which mask
+    # every member textually (JSON object_pairs_hook; YAML custom
+    # SafeLoader -- sibling of the JSON finding).
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.json" <<EOF
+{"password":"FirstSecret99!","password":"SecondSecret88!"}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" <<EOF
+password: FirstYamlSecret77!
+password: SecondYamlSecret66!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "FirstSecret99"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "SecondSecret88"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" "FirstYamlSecret77"
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" "SecondYamlSecret66"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "password"
+}
+
+@test "UT-MG-2839-010 [BR-PLATFORM-001.9]: credential-bearing YAML comments are stripped" {
+    # Business Outcome (CodeRabbit r4985798483 sibling, r4985857299):
+    # the parser drops comments, so a credential inside a comment is
+    # invisible to the walker AND to the identity dump -- byte
+    # preservation would ship it (Helm manifests carry comments). A
+    # comment matching a credential pattern forces a rewrite with the
+    # comment-stripped dump; clean comment-less files keep their bytes
+    # (UT-MG-2839-008) and non-secret field names survive.
+    mkdir -p "${MOCK_COLLECTION_DIR}/helm"
+    cat > "${MOCK_COLLECTION_DIR}/helm/values.yaml" <<EOF
+name: demo
+# password=CommentSecret99
+automountServiceAccountToken: false
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local f="${MOCK_COLLECTION_DIR}/helm/values.yaml"
+    assert_file_not_contains "${f}" "CommentSecret99"
+    assert_file_not_contains "${f}" "#"
+    assert_file_contains "${f}" "name: demo"
+    assert_file_contains "${f}" "automountServiceAccountToken: false"
 }

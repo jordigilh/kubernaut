@@ -121,15 +121,16 @@ AUTH_NONBEARER_RE = re.compile(
 )
 # Authorization headers mask any length; a standalone `bearer <value>`
 # follows the long-token threshold (20+) like the free-text rule 2.
-# Quoted bearer values (plain and backslash-escaped) mask through their
-# closing quote.
+# Quoted bearer values mask through their closing quote -- plain,
+# backslash-escaped (serialized JSON inside a string value), or
+# unterminated.
 BEARER_HEADER_RE = re.compile(
     r"(?i)(authorization[\"'\\]*\s*[:=]\s*[\"'\\]*bearer\s+)[A-Za-z0-9._+/=-]+"
 )
 BEARER_STANDALONE_RE = re.compile(
     r"(?i)(\bbearer\s+)"
-    r"(\"(?:[^\"\\]|\\.){20,}\""
-    r"|\"(?:[^\"\\]|\\.){20,}"
+    r"(\\\"(?:[^\"\\]|\\.){20,}\\?\"?"
+    r"|\"(?:[^\"\\]|\\.){20,}\"?"
     r"|[A-Za-z0-9._+'/=-]{20,})"
 )
 # Key-side [\"'\\]* absorbs the quote characters of embedded JSON/YAML
@@ -212,13 +213,36 @@ _PROTECTED_SPLIT_RE = _protected_pattern()
 # literal left service_token=automountServiceAccountToken-Cred... with
 # no value to mask and the credential shipped). Word characters on
 # either side already prevent the split (see _protected_pattern).
-# ... (a credential assignment may have a partial value before the
-# literal: password=x!automount... -- any non-space non-quote run)
-_CRED_PREFIX_RE = re.compile(
+# Credential-assignment opener: keyword + separator. The value's own
+# opening quote is NOT absorbed, so _value_open can see it. A protected
+# literal that follows is in VALUE position when the value is still
+# OPEN at the literal -- an unclosed quote (either type, YAML ''
+# escapes and backslash-escaped openers included) or an unquoted run
+# not yet ended by whitespace/quote (CodeRabbit r4985857294: a quoted
+# value containing a SPACE leaked the credential suffix after a
+# shielded literal).
+_CRED_KEY_RE = re.compile(
     r"(?i)(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)"
-    r"[\"'\\]*[ \t]*[=:][ \t]*[\"'\\]*[^\s\"']*$"
+    r"[\"'\\]*[ \t]*[=:]"
 )
 _VALUE_CONT_RE = re.compile(r"^[-+/.]")
+
+
+def _value_open(rest):
+    """True when the credential value is still open at the end of
+    `rest` (the text between the credential key's separator and the
+    protected literal)."""
+    rest = rest.lstrip(" \t")
+    # Double-quoted (plain or backslash-escaped opener), no unescaped
+    # closing quote: open. Treating a trailing \" as in-value rather
+    # than as a closer errs toward masking (safe direction).
+    if re.fullmatch(r"\\?\"(?:\\.|[^\"\\])*", rest):
+        return True
+    # Single-quoted, no closing quote ('' is an escape): open.
+    if rest.startswith("'") and re.fullmatch(r"'(?:''|[^'])*", rest):
+        return True
+    # Unquoted: open until whitespace or a quote ends the value token.
+    return not re.search(r"[\s\"']", rest)
 
 
 def mask_string(value):
@@ -226,42 +250,41 @@ def mask_string(value):
 
     Protected literals (non-secret field names) in field-name position
     are reinserted untouched; in value position they are masked with
-    their value (over-mask direction, never a split-out leak). Once a
-    literal merges into a credential value, the whole remaining token
-    stays in value position (CodeRabbit r4985798483: a value containing
-    TWO literals -- service_token=automount...!token_expiration_time!C
-    -- must not have the second literal shielded mid-token); the value
-    ends at the first whitespace or quote.
+    their value (over-mask direction, never a split-out leak). Value
+    position is decided against the FULL preceding text: after the last
+    credential assignment, a still-open value (unclosed quote or
+    unbroken token, spanning spaces inside quotes and multiple
+    literals) keeps every following literal in value position until it
+    closes (CodeRabbit r4985798483, r4985857294).
     """
     parts = _PROTECTED_SPLIT_RE.split(value)
     out = []
     segment = []
-    in_value = False
 
     def flush():
         if segment:
             out.append(_apply_rules("".join(segment)))
             del segment[:]
 
+    consumed = 0  # length of raw value covered by processed parts
     for index, part in enumerate(parts):
         if index % 2 == 0:
             segment.append(part)
-            # A whitespace or quote ends the current value token.
-            if re.search(r"[\s\"']", part):
-                in_value = False
+            consumed += len(part)
         else:
-            before = parts[index - 1] if index > 0 else ""
+            before_raw = value[:consumed]
             after = parts[index + 1] if index + 1 < len(parts) else ""
-            if (
-                in_value
-                or _CRED_PREFIX_RE.search(before)
-                or _VALUE_CONT_RE.match(after)
-            ):
+            key_matches = list(_CRED_KEY_RE.finditer(before_raw))
+            in_open_value = bool(key_matches) and _value_open(
+                before_raw[key_matches[-1].end():]
+            )
+            if in_open_value or _VALUE_CONT_RE.match(after):
                 segment.append(part)
-                in_value = True
+                consumed += len(part)
             else:
                 flush()
                 out.append(part)
+                consumed += len(part)
     flush()
     return "".join(out)
 
@@ -327,8 +350,33 @@ def redact(node):
     return node
 
 
+def _reject_json_dupes(pairs):
+    """JSON objects must not silently collapse duplicate members: the
+    parser keeps only the last, the original bytes keep the first, and
+    byte-preservation would ship the dropped plaintext member
+    (CodeRabbit r4985857295). Raising here makes the parse fail so the
+    caller falls back to the free-text rules, which mask every member
+    textually."""
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("duplicate object member: %r" % keys)
+    return dict(pairs)
+
+
+class _DupeRejectLoader(yaml.SafeLoader):
+    """PyYAML has the same last-wins collapse as the JSON decoder; the
+    same rejection applies (sibling sweep of r4985857295)."""
+
+    def construct_mapping(self, node, deep=False):
+        keys = [self.construct_object(k, deep=deep) for k, _ in node.value]
+        if len(keys) != len(set(map(str, keys))):
+            raise yaml.YAMLError("duplicate mapping key")
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_documents(text, fmt):
-    """Parse the input; raise ValueError on a parse failure.
+    """Parse the input; raise ValueError/yaml.YAMLError on a parse
+    failure or a duplicate member.
 
     JSON inputs are parsed as a stream of whitespace-separated documents
     (matching jq's streaming behavior, so multi-object files -- one JSON
@@ -336,7 +384,7 @@ def load_documents(text, fmt):
     """
     if fmt == "json":
         docs = []
-        decoder = json.JSONDecoder()
+        decoder = json.JSONDecoder(object_pairs_hook=_reject_json_dupes)
         idx = 0
         n = len(text)
         while True:
@@ -347,7 +395,9 @@ def load_documents(text, fmt):
             doc, idx = decoder.raw_decode(text, idx)
             docs.append(doc)
         return docs
-    return list(yaml.safe_load_all(text))
+    return list(
+        yaml.load_all(text, Loader=_DupeRejectLoader)
+    )
 
 
 def dump_documents(docs, fmt):
