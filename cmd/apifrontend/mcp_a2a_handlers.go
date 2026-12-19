@@ -20,7 +20,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 )
 
-func buildMCPHandler(d *handlerDeps) (http.Handler, func() bool, error) {
+func buildMCPHandler(ctx context.Context, d *handlerDeps) (http.Handler, func() bool, error) {
 	var sessFinalizer handler.ISPhaseFinalizer
 	var sessInitializer handler.ISSessionInitializer
 	if d.SessInfra != nil && d.SessInfra.SessionService != nil {
@@ -54,13 +54,20 @@ func buildMCPHandler(d *handlerDeps) (http.Handler, func() bool, error) {
 		ClusterLister:         d.Backends.FleetClusterRegistry,
 	}
 
-	h, err := handler.NewMCPHandler(handler.MCPConfig{
+	followupCfg, err := buildFollowupConfig(ctx, d)
+	if err != nil {
+		d.Logger.Error(err, "follow-up session class wiring failed; class disabled fail-closed")
+		followupCfg = nil
+	}
+
+	h, err := handler.NewMCPHandler(handler.MCPConfig{ //nolint:contextcheck // the follow-up lifetime-cap reaper is a background process; its synthesized DELETEs deliberately carry a fresh background context (SPIKE.md Q3 preconditions)
 		ServerName:     "kubernaut-apifrontend",
 		ServerVersion:  version.Version,
 		Enabled:        d.Cfg.MCP.Enabled,
 		Bridge:         bridgeCfg,
 		Auditor:        d.Auditor,
 		SessionTimeout: d.Cfg.MCP.SessionIdleTimeout,
+		Followup:       followupCfg,
 	})
 	if err != nil {
 		return nil, nil, err

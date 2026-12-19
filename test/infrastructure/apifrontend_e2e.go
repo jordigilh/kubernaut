@@ -999,6 +999,10 @@ func LoadPersonaTools() (map[string][]string, error) {
 			"kubernaut_check_existing_remediation",
 			"kubernaut_remediate", "kubernaut_list_alerts", "kubernaut_get_alert_details", "kubernaut_investigate_alert",
 			"kubernaut_get_approval_request", "kubernaut_complete_no_action", "kubernaut_list_approval_requests",
+			// #2884: terminal-remediation follow-up Q&A (BR-INTERACTIVE-012) —
+			// granted to the remediation-reader personas that hold
+			// kubernaut_get_audit_trail (owner-ratified default).
+			"kubernaut_followup_query",
 		},
 		"ai-orchestrator": {
 			"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch",
@@ -1012,7 +1016,7 @@ func LoadPersonaTools() (map[string][]string, error) {
 		},
 		"cicd":                 {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
 		"observability":        {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session", "kubernaut_get_effectiveness", "kubernaut_list_workflows"},
-		"l3-audit":             {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_list_workflows", "kubernaut_get_remediation_history", "kubernaut_get_effectiveness", "kubernaut_get_audit_trail"},
+		"l3-audit":             {"kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_list_workflows", "kubernaut_get_remediation_history", "kubernaut_get_effectiveness", "kubernaut_get_audit_trail", "kubernaut_followup_query"},
 		"remediation-approver": {"kubernaut_approve", "kubernaut_list_approval_requests", "kubernaut_get_approval_request", "kubernaut_list_approval_request_evidence", "kubernaut_list_remediations", "kubernaut_get_remediation", "kubernaut_watch", "kubernaut_await_session"},
 	}
 	clonedTools := make(map[string][]string, len(tools))

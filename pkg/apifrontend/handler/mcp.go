@@ -39,6 +39,11 @@ type MCPConfig struct {
 	// InteractiveEnabled controls tool filtering in the stub path. When Bridge
 	// is non-nil, InteractiveEnabled is read from Bridge.InteractiveEnabled instead.
 	InteractiveEnabled bool
+	// Followup, when non-nil, enables the AF-managed terminal-remediation
+	// follow-up session class (#2884, BR-INTERACTIVE-012): a second
+	// mcp.Server behind the same StreamableHTTPHandler, selected at
+	// initialize via _meta["kubernaut_session_type"]="followup".
+	Followup *FollowupConfig
 }
 
 func (c MCPConfig) validate() error { //nolint:gocritic // hugeParam: value copy intentional for validation
@@ -86,19 +91,51 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 
 	auditor := cfg.Auditor
 
+	// Follow-up session class (#2884): the dispatcher owns the class split;
+	// getServer is consulted only for session-creating requests and reads
+	// the class from the request context (SPIKE.md Q1/Q3 pins).
+	var dispatcher *followupDispatchHandler
+	getServer := func(_ *http.Request) *mcp.Server { return srv }
+	if cfg.Followup != nil {
+		fcfg := cfg.Followup
+		dispatcher = &followupDispatchHandler{
+			followup:     followupServerFor(fcfg),
+			cfg:          fcfg,
+			registry:     newFollowupRegistry(),
+			bridgeActive: cfg.Bridge != nil,
+			stop:         make(chan struct{}),
+		}
+		interactive := srv
+		getServer = dispatcher.getServerClosure(interactive)
+	}
+
 	if auditor != nil {
-		opts.EventStore = newAuditingEventStore(auditor)
+		store := newAuditingEventStore(auditor)
+		if dispatcher != nil {
+			// The follow-up wrapper observes every SessionClosed (idle TTL,
+			// synthesized cap DELETE, client DELETE) and emits
+			// followup.session_disposed exactly once via registry eviction.
+			opts.EventStore = &followupEventStore{inner: store, registry: dispatcher.registry, auditor: auditor}
+		} else {
+			opts.EventStore = store
+		}
 	}
 
 	// The SDK may call getServer while validating a request before it routes the
 	// request to an existing or new session. Keep this callback side-effect-free;
 	// auditingEventStore.Open observes the actual session stream lifecycle.
 	h := mcp.NewStreamableHTTPHandler(
-		func(_ *http.Request) *mcp.Server {
-			return srv
-		},
+		getServer,
 		opts,
 	)
+
+	if dispatcher != nil {
+		dispatcher.inner = h
+		if dispatcher.cfg.LifetimeCap > 0 {
+			go dispatcher.reaper() //nolint:contextcheck // the reaper is a background process: its synthesized DELETEs deliberately carry a fresh background context (SPIKE.md Q3 preconditions)
+		}
+		return dispatcher, nil
+	}
 
 	return h, nil
 }
