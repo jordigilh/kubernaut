@@ -190,7 +190,13 @@ response receives the typed error carrying the existing session id.
 5. **Audit events:** `followup_session_started`, `followup_query_received`,
    `followup_answer_delivered`, `followup_out_of_scope_refused`, `followup_session_disposed`;
    each carries rr_id (correlation), session class, principal, **sanitized** Q&A text
-   (`pkg/shared/sanitization` before the audit write — the #2839 lesson), `context_as_of`.
+   (`pkg/shared/sanitization` before the audit write — the #2839 lesson), and `context_as_of`
+   (the terminal timestamp) on the post-assembly events. The teardown reason is
+   hint-discriminated (`client_delete` / `lifetime_cap`, first-writer-wins) with `unknown`
+   as the honest default for un-hinted teardowns (idle TTL, initialize-failure cleanup) —
+   Rev 6 correction: the earlier `idle_timeout` default overstated what the wrapper can
+   verify. The investigation summary is subsumed by the correlation-scoped audit timeline
+   (rca/completion artifacts are timeline events); no separate summary source exists in v1.
    Events land in the **same unified audit store** the console's #2749 correlation read
    consumes (hard console-coupling requirement) — proven in IT against the real
    `auditlifecycle.Service`, not a mock sink.

@@ -204,6 +204,8 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			delivered := followupEvents(auditor, audit.EventFollowupAnswerDelivered)
 			Expect(delivered).To(HaveLen(1))
 			Expect(delivered[0].Detail["answer"]).NotTo(ContainSubstring("hunter2"))
+			Expect(delivered[0].Detail["context_as_of"]).To(Equal("2026-12-19T10:14:02Z"),
+				"BR-INTERACTIVE-012 SC4: the delivered-answer event carries context_as_of")
 		})
 	})
 })

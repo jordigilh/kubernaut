@@ -98,6 +98,15 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 	getServer := func(_ *http.Request) *mcp.Server { return srv }
 	if cfg.Followup != nil {
 		fcfg := cfg.Followup
+		// AC-6 fail-closed: the follow-up class requires the SAR gate, the
+		// terminal-RR resolver and an active bridge, matching the
+		// interactive path's nil-Authorizer construction panic.
+		if fcfg.Enabled && fcfg.Authorizer == nil {
+			return nil, fmt.Errorf("follow-up session class requires an authorizer (fail-closed, AC-6)")
+		}
+		if fcfg.Enabled && fcfg.Resolver == nil {
+			return nil, fmt.Errorf("follow-up session class requires a terminal-RR resolver (fail-closed)")
+		}
 		dispatcher = &followupDispatchHandler{
 			followup:     followupServerFor(fcfg),
 			cfg:          fcfg,
@@ -109,6 +118,11 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 		getServer = dispatcher.getServerClosure(interactive)
 	}
 
+	// The registry-evicting wrapper must run in EVERY state where a
+	// dispatcher exists: without it (Auditor == nil), no teardown path
+	// would evict registry entries and the (principal, rr_id) pair would be
+	// permanently locked out (review finding: write-set enumeration).
+	// Emission of the disposed event stays conditional on the auditor.
 	if auditor != nil {
 		store := newAuditingEventStore(auditor)
 		if dispatcher != nil {
@@ -119,6 +133,8 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 		} else {
 			opts.EventStore = store
 		}
+	} else if dispatcher != nil {
+		opts.EventStore = &followupEventStore{inner: mcp.NewMemoryEventStore(nil), registry: dispatcher.registry}
 	}
 
 	// The SDK may call getServer while validating a request before it routes the

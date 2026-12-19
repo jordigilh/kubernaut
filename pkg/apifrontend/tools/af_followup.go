@@ -319,7 +319,8 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 
 	if answer.OutOfScope || strings.TrimSpace(answer.Text) == "OUT_OF_SCOPE" {
 		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
-			"question": sanitization.SanitizeForLog(question),
+			"question":       sanitization.SanitizeForLog(question),
+			"context_as_of":  fc.AsOfTerminal,
 		})
 		return FollowupQueryResult{
 			RRID: rrID, AsOfTerminal: fc.AsOfTerminal,
@@ -329,8 +330,9 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 
 	sanitizedAnswer := sanitization.SanitizeForLog(answer.Text)
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupAnswerDelivered, rrID, user, map[string]string{
-		"question": sanitization.SanitizeForLog(question),
-		"answer":   sanitizedAnswer,
+		"question":      sanitization.SanitizeForLog(question),
+		"answer":        sanitizedAnswer,
+		"context_as_of": fc.AsOfTerminal,
 	})
 	return FollowupQueryResult{RRID: rrID, AsOfTerminal: fc.AsOfTerminal, Answer: sanitizedAnswer}, nil
 }

@@ -53,7 +53,7 @@ V3.x (session lifecycle: TTL, lifetime cap, dispose, single active session per
 | UT-AF-2884-009 | Q&A audit events carry rr_id correlation, principal, sanitized text, `context_as_of`; sanitization applied before audit write | critical | BR-AUDIT-005, AU-2, AU-3, CC7.2, ASVS V7 | UT |
 | UT-AF-2884-010 | session_id never forwarded to KA from a follow-up query (anti-forwarding) | critical | AC-4 | UT |
 | UT-AF-2884-011 | SAR gate: `kubernaut_followup_query` verb fail-closed; no grant → denied + audited | critical | AC-6, AU-12 | UT |
-| UT-AF-2884-012 | idle TTL expiry tears down follow-up session; `followup_session_disposed` audited once with reason `idle_timeout` and reverse-index principal | normal | BR-OPS-013, AU-2, AU-3 | UT |
+| UT-AF-2884-012 | client DELETE teardown audits `followup_session_disposed` with reason `client_delete` and index-sourced principal; an un-hinted teardown (idle TTL) carries the honest `unknown` default | normal | BR-OPS-013, AU-2, AU-3 | UT |
 | UT-AF-2884-013 | hard lifetime cap (config) synthesizes internal DELETE teardown; `followup_session_disposed` audited once with reason `lifetime_cap` (reaper-originated DELETE not relabeled `client_delete`) | normal | BR-INTERACTIVE-012 SC5, BR-OPS-013, AU-2, ASVS V3 | UT |
 | UT-AF-2884-014 | query whose rr_id differs from the session binding → refused + audited; no context assembled for the foreign RR | critical | AC-4, AC-6 | UT |
 | UT-AF-2884-015 | stub path (`Bridge == nil`): follow-up initialize fail-closed rejected; interactive stub behavior unchanged | critical | AC-6 | UT |

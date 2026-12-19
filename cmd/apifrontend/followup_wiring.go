@@ -12,6 +12,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -107,7 +108,10 @@ func (r *typedTerminalRRResolver) ResolveTerminalRR(ctx context.Context, rrID st
 
 // dsFollowupTimeline implements tools.FollowupTimelineSource over the DS
 // correlation audit read — the same unified audit store the console's #2749
-// lifecycle read consumes (CC7.2 reconstruction contract).
+// lifecycle read consumes (CC7.2 reconstruction contract). The follow-up
+// class's own events are excluded: a later question's assembled context
+// must not feed back this session's earlier Q&A (post-impl review
+// finding 12).
 type dsFollowupTimeline struct {
 	client ds.Client
 }
@@ -121,17 +125,20 @@ func (s *dsFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string) 
 		return nil, "", fmt.Errorf("query correlation audit events: %w", err)
 	}
 	events := make([]tools.FollowupTimelineEvent, 0, len(page.Events))
-	asOf := ""
+	var asOf time.Time
 	for _, ev := range page.Events {
+		if strings.HasPrefix(ev.EventType, "followup.") {
+			continue
+		}
 		events = append(events, tools.FollowupTimelineEvent{
 			EventType:  ev.EventType,
 			ActorID:    ev.ActorID,
 			ObservedAt: ev.Timestamp.UTC().Format(time.RFC3339),
 			Summary:    ev.Action + " " + ev.Outcome,
 		})
-		if ev.Timestamp.UTC().Format(time.RFC3339) > asOf {
-			asOf = ev.Timestamp.UTC().Format(time.RFC3339)
+		if ev.Timestamp.After(asOf) {
+			asOf = ev.Timestamp
 		}
 	}
-	return events, asOf, nil
+	return events, asOf.UTC().Format(time.RFC3339), nil
 }

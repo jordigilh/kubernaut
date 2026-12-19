@@ -100,6 +100,10 @@ func newFollowupTestStack() *followupTestStack {
 }
 
 func (s *followupTestStack) build() http.Handler {
+	return s.buildWithTimeout(30 * time.Minute)
+}
+
+func (s *followupTestStack) buildWithTimeout(sessionTimeout time.Duration) http.Handler {
 	s.cfg = &handler.FollowupConfig{
 		Enabled:     true,
 		LifetimeCap: s.capOption,
@@ -132,9 +136,9 @@ func (s *followupTestStack) build() http.Handler {
 			Logger:      logr.Discard(),
 			ToolTimeout: 2 * time.Second,
 		},
-		Auditor:   s.auditor,
-		Followup:  s.cfg,
-		SessionTimeout: 30 * time.Minute,
+		Auditor:        s.auditor,
+		Followup:       s.cfg,
+		SessionTimeout: sessionTimeout,
 	})
 	Expect(err).NotTo(HaveOccurred())
 	s.handler = h
@@ -332,7 +336,7 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(body).To(ContainSubstring("not granted"))
 	})
 
-	It("UT-AF-2884-012: teardown via SessionClosed audits followup_session_disposed with the idle_timeout default and index-sourced principal", func() {
+	It("UT-AF-2884-012: client DELETE teardown audits followup_session_disposed with the client_delete hint and index-sourced principal", func() {
 		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
 
 		// Client dispose: hint recorded, teardown fires the disposed event
@@ -345,6 +349,51 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(disposed[0].Detail["reason"]).To(Equal("client_delete"))
 		Expect(disposed[0].CorrelationID).To(Equal("rr-terminal-001"))
 		Expect(disposed[0].UserID).To(Equal("sre@corp"))
+	})
+
+	It("UT-AF-2884-012b: idle-TTL teardown (no client action) audits followup_session_disposed with the honest unknown default", func() {
+		// Tiny idle timeout so the SDK's idle timer fires within the test
+		// budget; no DELETE, no lifetime cap — the disposed event must carry
+		// the unattributed-teardown default.
+		shortIdle := stack.buildWithTimeout(2 * time.Second)
+
+		_, sid := mcpInitializeFollowup(shortIdle, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 15*time.Second, 500*time.Millisecond).Should(BeNumerically(">=", 1))
+
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed[0].Detail["reason"]).To(Equal("unknown"),
+			"an un-hinted teardown must not claim a specific cause it cannot verify")
+		Expect(disposed[0].CorrelationID).To(Equal("rr-terminal-001"))
+	})
+
+	It("UT-AF-2884-018: follow-up disabled in config is rejected fail-closed with a typed error; interactive class unaffected", func() {
+		disabledCfg := *stack.cfg
+		disabledCfg.Enabled = false
+		disabledH, err := handler.NewMCPHandler(handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "v0.1.0",
+			Enabled:       true,
+			Auditor:       stack.auditor,
+			Followup:      &disabledCfg,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		rec, sid := mcpInitializeFollowup(disabledH, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(sid).To(BeEmpty())
+		Expect(rec.Body.String()).To(ContainSubstring("not available"))
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).ToNot(BeEmpty())
+		Expect(refusals[len(refusals)-1].Detail["reason"]).To(Equal("followup_unavailable"))
+
+		// Interactive class unaffected on the same handler.
+		interactiveSid := mcpInitialize(disabledH, user)
+		Expect(interactiveSid).NotTo(BeEmpty())
 	})
 
 	It("UT-AF-2884-013: the lifetime-cap reaper synthesizes the DELETE teardown with reason lifetime_cap", func() {

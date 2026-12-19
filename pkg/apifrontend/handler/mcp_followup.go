@@ -69,6 +69,13 @@ type followupContextKey struct{}
 type followupRequestClass struct {
 	IsFollowup bool
 	RRID       string
+	// ReqID is the client's JSON-RPC request id, echoed on typed
+	// initialize rejections (JSON-RPC 2.0 §5.1: null ids are reserved for
+	// undetectable ids — post-impl review finding 7).
+	ReqID any
+	// Expired marks a session whose hard lifetime cap has passed (lazy
+	// refusal backstop; the reaper still performs the actual teardown).
+	Expired bool
 	// Reaper marks the reaper's synthesized DELETE so the DELETE-observer
 	// skips reason-hint recording (the lifetime_cap hint is pre-recorded).
 	Reaper bool
@@ -197,12 +204,28 @@ func (r *followupRegistry) lookupSession(sessionID string) (rrID string, found b
 }
 
 // setHint records a teardown reason hint for a known follow-up session.
+// First-writer-wins: a pre-recorded hint (the reaper's lifetime_cap) cannot
+// be clobbered by a racing client DELETE observation, and vice versa
+// (review finding 10).
 func (r *followupRegistry) setHint(sessionID, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, known := r.reverse[sessionID]; known {
-		r.hints[sessionID] = reason
+	if _, known := r.reverse[sessionID]; !known {
+		return
 	}
+	if _, exists := r.hints[sessionID]; exists {
+		return
+	}
+	r.hints[sessionID] = reason
+}
+
+// sessionOlderThan reports whether a bound session's age exceeds the cutoff
+// (lazy lifetime-cap backstop).
+func (r *followupRegistry) sessionOlderThan(sessionID string, cutoff time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ts, ok := r.boundAt[sessionID]
+	return ok && ts.Before(cutoff)
 }
 
 // evict removes every entry for a sessionID — reverse index, forward key,
@@ -240,6 +263,11 @@ func (r *followupRegistry) sessionsOlderThan(cutoff time.Time) []string {
 	return expired
 }
 
+// followupDisposeReasonUnknown is the honest default teardown reason when
+// no hint was recorded (idle timer, initialize-failure cleanup, or any
+// un-hinted close) — the wrapper cannot verify a specific cause.
+const followupDisposeReasonUnknown = "unknown"
+
 // followupEventStore wraps the EventStore chain to observe SessionClosed
 // for follow-up sessions and emit followup.session_disposed exactly once
 // (eviction is the single emission point; reason from the hint map with
@@ -268,7 +296,11 @@ func (s *followupEventStore) SessionClosed(ctx context.Context, sessionID string
 	principal, rrID, reason, found := s.registry.evict(sessionID)
 	if found && s.auditor != nil {
 		if reason == "" {
-			reason = "idle_timeout"
+			// Honest default: no hint means the teardown was not
+			// client-attributed (idle timer, initialize-failure cleanup, or
+			// any un-hinted close) — labeling it idle_timeout would be a
+			// factual claim the wrapper cannot make (review finding 4).
+			reason = followupDisposeReasonUnknown
 		}
 		s.auditor.Emit(ctx, &audit.Event{
 			Type:          audit.EventFollowupSessionDisposed,
@@ -288,6 +320,7 @@ func (s *followupEventStore) SessionClosed(ctx context.Context, sessionID string
 // jsonrpcRequest is the minimal JSON-RPC shape for the initialize peek.
 type jsonrpcRequest struct {
 	Method string `json:"method"`
+	ID     any    `json:"id"`
 	Params struct {
 		Meta map[string]any `json:"_meta"`
 	} `json:"params"`
@@ -326,7 +359,7 @@ func peekFollowupInitialize(r *http.Request) *followupRequestClass {
 			rrID = strings.TrimSpace(v)
 		}
 	}
-	return &followupRequestClass{IsFollowup: true, RRID: rrID}
+	return &followupRequestClass{IsFollowup: true, RRID: rrID, ReqID: req.ID}
 }
 
 // followupDispatchHandler wraps the SDK StreamableHTTPHandler and owns the
@@ -388,14 +421,26 @@ func (w *followupDispatchHandler) reaper() {
 		case <-w.stop:
 			return
 		case <-ticker.C:
-			for _, sessionID := range w.registry.sessionsOlderThan(time.Now().Add(-w.cfg.LifetimeCap)) {
-				w.registry.setHint(sessionID, "lifetime_cap")
-				req, _ := http.NewRequestWithContext(
-					context.WithValue(context.Background(), followupContextKey{}, &followupRequestClass{Reaper: true}),
-					http.MethodDelete, "/mcp", nil)
-				req.Header.Set("Mcp-Session-Id", sessionID)
-				w.ServeHTTP(&throwawayResponseRecorder{}, req)
-			}
+			// Panic isolation (review finding 9): a panic inside the SDK on
+			// a synthesized DELETE must not kill the process — log and
+			// continue with the next tick.
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						if w.cfg.Logger.GetSink() != nil {
+							w.cfg.Logger.Error(fmt.Errorf("panic: %v", r), "follow-up lifetime-cap reaper iteration panicked")
+						}
+					}
+				}()
+				for _, sessionID := range w.registry.sessionsOlderThan(time.Now().Add(-w.cfg.LifetimeCap)) {
+					w.registry.setHint(sessionID, "lifetime_cap")
+					req, _ := http.NewRequestWithContext(
+						context.WithValue(context.Background(), followupContextKey{}, &followupRequestClass{Reaper: true}),
+						http.MethodDelete, "/mcp", nil)
+					req.Header.Set("Mcp-Session-Id", sessionID)
+					w.ServeHTTP(&throwawayResponseRecorder{}, req)
+				}
+			}()
 		}
 	}
 }
@@ -445,11 +490,15 @@ func (w *followupResponseWriter) maybeCapture() {
 // followupInitializeError writes the typed JSON-RPC rejection for a failed
 // follow-up initialize (non-terminal rr_id, disabled config, SAR denial,
 // reuse conflict). The SDK has no initialize hook, so the wrapper owns the
-// error envelope (SPIKE.md Q1 deviation note).
-func followupInitializeError(w http.ResponseWriter, msg string) {
+// error envelope (SPIKE.md Q1 deviation note); the client's request id is
+// echoed so a strict client can correlate the rejection.
+func followupInitializeError(w http.ResponseWriter, reqID any, msg string) {
+	if reqID == nil {
+		reqID = 0
+	}
 	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
-		"id":      nil,
+		"id":      reqID,
 		"error":   map[string]any{"code": -32600, "message": msg},
 	})
 	w.Header().Set("Content-Type", "application/json")
@@ -528,14 +577,17 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 // withSessionBinding enriches follow-up session-bound requests (POST/GET/
 // DELETE carrying a known follow-up session id) with the session's rr_id so
 // tool handlers can enforce the binding (AC-4). Interactive sessions and
-// unknown ids pass through untouched.
+// unknown ids pass through untouched. Sessions past the hard lifetime cap
+// are marked Expired: the lazy refusal backstop (the reaper still performs
+// the actual teardown; review finding 8).
 func (w *followupDispatchHandler) withSessionBinding(req *http.Request) *http.Request {
 	sid := req.Header.Get("Mcp-Session-Id")
 	if sid == "" {
 		return req
 	}
 	if rrID, known := w.registry.lookupSession(sid); known {
-		return req.WithContext(context.WithValue(req.Context(), followupContextKey{}, &followupRequestClass{IsFollowup: true, RRID: rrID}))
+		expired := w.cfg.LifetimeCap > 0 && w.registry.sessionOlderThan(sid, time.Now().Add(-w.cfg.LifetimeCap))
+		return req.WithContext(context.WithValue(req.Context(), followupContextKey{}, &followupRequestClass{IsFollowup: true, RRID: rrID, Expired: expired}))
 	}
 	return req
 }
@@ -620,7 +672,7 @@ func (w *followupDispatchHandler) refuseInitialize(resp http.ResponseWriter, req
 			Detail:        map[string]string{"session_class": "followup", "reason": reason, "rr_id": class.RRID},
 		})
 	}
-	followupInitializeError(resp, msg)
+	followupInitializeError(resp, class.ReqID, msg)
 }
 
 // registerFollowupTools registers the single follow-up tool on the
@@ -644,6 +696,11 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
 			if err != nil || !allowed {
 				return toolErrorResult("follow-up query not granted to this principal"), nil, nil //nolint:nilerr // typed denial envelope, see wrapTool
 			}
+		}
+		// Lazy lifetime-cap backstop (review finding 8): refuse queries on
+		// sessions past the cap even before the reaper's next tick.
+		if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil && c.Expired {
+			return toolErrorResult("the follow-up session exceeded its lifetime cap and is being disposed; re-initialize after disposal"), nil, nil
 		}
 		sessionRRID := followupSessionRRIDFromContext(ctx)
 		result, err := tools.HandleFollowupQuery(ctx, cfg.QueryDeps, input, sessionRRID, username)
