@@ -253,22 +253,122 @@ def _value_open(rest):
     return not re.search(r"[\s\"']", rest)
 
 
+def _literal_open_states(value):
+    """Single forward walk: for each protected-literal span, decide
+    whether it sits inside a credential value that is still open at the
+    literal's position. O(len(value)) total -- the reverse rescan
+    (r4987802091 -> r4988189195) was quadratic on inputs where every
+    literal is preceded by a key-like match, because
+    automountServiceAccountToken contains `Token:` and each literal
+    re-walked all future matches. Semantics preserved: a credential key
+    inside an already-open quoted value is TEXT; an unquoted value ends
+    at whitespace/quote; double quotes honor backslash escapes; single
+    quotes honor the YAML `''` escape; an opener landing exactly on the
+    literal counts as open."""
+    parts = _PROTECTED_SPLIT_RE.split(value)
+    spans = []
+    pos = 0
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            spans.append((pos, pos + len(part)))
+        pos += len(part)
+    if not spans:
+        return []
+
+    key_iter = _CRED_KEY_RE.finditer(value)
+    cur_key = next(key_iter, None)
+    states = []
+    state = None  # None | "double" | "single" | "unquoted"
+    i = 0
+    n = len(value)
+    for ls, _le in spans:
+        while i < ls:
+            # drop matches that ended before the cursor (consumed as
+            # text inside an open value, or straddling this region)
+            if cur_key is not None and cur_key.end() <= i:
+                cur_key = next(key_iter, None)
+                continue
+            if state is None:
+                if cur_key is not None and cur_key.end() <= ls:
+                    # activate this key: locate its value opener
+                    j = cur_key.end()
+                    while j < ls and value[j] in " \t":
+                        j += 1
+                    if j >= ls:
+                        # opener at/after the literal: value starts here
+                        state = "unquoted"
+                        i = ls
+                    elif value[j] == '"':
+                        state = "double"
+                        i = j + 1
+                    elif value[j] == "'" and not (
+                        j + 1 < ls and value[j + 1] == "'"
+                    ):
+                        # a lone opener (a '' pair right after the
+                        # separator is an escaped quote inside a
+                        # single-quoted value per the '' escape rule)
+                        state = "single"
+                        i = j + 1
+                    elif value[j] == "\\" and j + 1 < ls and value[j + 1] == '"':
+                        state = "double"  # escaped opener \"
+                        i = j + 2
+                    else:
+                        state = "unquoted"
+                        i = j
+                    cur_key = next(key_iter, None)
+                else:
+                    i = ls
+            else:
+                start_i = i
+                if state == "double":
+                    while i < ls:
+                        if value[i] == "\\":
+                            i += 2
+                            continue
+                        if value[i] == '"':
+                            state = None
+                            i += 1
+                            break
+                        i += 1
+                elif state == "single":
+                    while i < ls:
+                        if value[i] == "'":
+                            if i + 1 < ls and value[i + 1] == "'":
+                                i += 2  # '' escape
+                                continue
+                            state = None
+                            i += 1
+                            break
+                        i += 1
+                else:  # unquoted: ends at whitespace or any quote
+                    while i < ls:
+                        if value[i] in " \t\"'":
+                            state = None
+                            i += 1
+                            break
+                        i += 1
+                if i < start_i:  # escape overshot the span boundary
+                    i = ls
+                if state is not None:
+                    i = ls  # value still open across the whole region
+        states.append(state is not None)
+    return states
+
+
 def mask_string(value):
     """Apply content patterns inside a single string value.
 
     Protected literals (non-secret field names) in field-name position
     are reinserted untouched; in value position they are masked with
-    their value (over-mask direction, never a split-out leak). Key
-    matches are computed ONCE for the whole string (CodeRabbit
-    r4987802091: a per-literal rescan of the full prefix was
-    quadratic), and the position decision walks them in REVERSE with
-    early exit: a later key-like match inside an earlier key's still-
-    open quoted value is TEXT, not a boundary, so the first key (from
-    the end) whose value is still open at the literal decides value
-    position (CodeRabbit r4987802095/r4987810314).
+    their value (over-mask direction, never a split-out leak). Value
+    position is decided by ONE forward walk of the string
+    (_literal_open_states): key matches are consumed in order, a
+    key-like match inside an earlier open quoted value is TEXT, and a
+    literal inside a still-open value stays in value position
+    (CodeRabbit r4987802095/r4987810314/r4988189195).
     """
     parts = _PROTECTED_SPLIT_RE.split(value)
-    key_ends = [m.end() for m in _CRED_KEY_RE.finditer(value)]
+    open_states = _literal_open_states(value)
     out = []
     segment = []
 
@@ -277,27 +377,18 @@ def mask_string(value):
             out.append(_apply_rules("".join(segment)))
             del segment[:]
 
-    consumed = 0  # length of raw value covered by processed parts
+    literal_index = 0
     for index, part in enumerate(parts):
         if index % 2 == 0:
             segment.append(part)
-            consumed += len(part)
         else:
             after = parts[index + 1] if index + 1 < len(parts) else ""
-            in_open_value = False
-            for key_end in reversed(key_ends):
-                if key_end > consumed:
-                    continue
-                if _value_open(value[key_end:consumed]):
-                    in_open_value = True
-                    break
-            if in_open_value or _VALUE_CONT_RE.match(after):
+            if open_states[literal_index] or _VALUE_CONT_RE.match(after):
                 segment.append(part)
-                consumed += len(part)
             else:
                 flush()
                 out.append(part)
-                consumed += len(part)
+            literal_index += 1
     flush()
     return "".join(out)
 

@@ -898,9 +898,11 @@ EOF
     cat > "${MOCK_COLLECTION_DIR}/helm/values.yaml" <<EOF
 name: demo
 # password=CommentSecret99
-automountServiceAccountToken: false # password=InlineSecret88
 # postgresql://admin:ConnComment99@db/app
 token_expiration_time: 3600
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/helm/inline.yaml" <<EOF
+automountServiceAccountToken: false # password=InlineSecret88
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -908,12 +910,18 @@ EOF
 
     local f="${MOCK_COLLECTION_DIR}/helm/values.yaml"
     assert_file_not_contains "${f}" "CommentSecret99"
-    assert_file_not_contains "${f}" "InlineSecret88"
     assert_file_not_contains "${f}" "ConnComment99"
     assert_file_not_contains "${f}" "#"
     assert_file_contains "${f}" "name: demo"
-    assert_file_contains "${f}" "automountServiceAccountToken: false"
     assert_file_contains "${f}" "token_expiration_time: 3600"
+    # Isolated inline-comment file (CodeRabbit r4988191033): the ONLY
+    # credential is in the comment of a protected-field line, so the
+    # test cannot pass via the other comments' rewrites -- the boolean
+    # field must survive while the comment goes
+    local g="${MOCK_COLLECTION_DIR}/helm/inline.yaml"
+    assert_file_not_contains "${g}" "InlineSecret88"
+    assert_file_not_contains "${g}" "#"
+    assert_file_contains "${g}" "automountServiceAccountToken: false"
 }
 
 @test "UT-MG-2820-001 BR-PLATFORM-001.9: redaction preserves JSON log records" {
