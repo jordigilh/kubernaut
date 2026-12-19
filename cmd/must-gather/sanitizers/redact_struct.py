@@ -94,7 +94,12 @@ PARAM_NAME_KEYS = re.compile(r"(?i)password|passwd|pwd|secret|key|token")
 # are protected by masking only the text between them (split-join), so
 # a sentinel can never be swallowed by a mask.
 PRIVATE_KEY_RE = re.compile(
+    # Complete block first; a header with NO closing delimiter masks
+    # through the end of the value -- parity with the free-text rule 8
+    # (the architecture review caught an incomplete key block surviving
+    # the structural path because it never saw an END delimiter).
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*"
 )
 CONNECTION_STRING_RE = re.compile(
     r"(?i)\b(postgresql|postgres|mysql|mongodb|redis|amqp)://"

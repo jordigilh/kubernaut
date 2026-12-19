@@ -416,6 +416,8 @@ EOF
 {"message":"bearer \\\"QuotedBearerTok1234567890\\\""}
 {"message":"password=\"abc def!automountServiceAccountToken!Tail\""}
 {"message":"password: 'It''s!automountServiceAccountToken!Tail'"}
+{"message":"password=\"a b\\\"c!automountServiceAccountToken!Tail\""}
+{"message":"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowSecretKeyMaterial47"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -536,6 +538,19 @@ EOF
     run grep -Fx '{"message":"password: '"'"'********'"'"'"}' "${cfg}"
     assert_success
     assert_file_not_contains "${cfg}" "Tail"
+    # CodeRabbit r4985865363 (analyzed the pre-fix commit; verified at
+    # head): escaped quotes before the literal inside a quoted value
+    # keep the value OPEN -- whole value masks (three fixtures: the
+    # escaped-quote KV fixture plus the space and escaped-quote literal
+    # fixtures all produce this exact masked line)
+    run grep -c -Fx '{"message":"password=\"********\""}' "${cfg}"
+    [ "$output" -eq 3 ]
+    # Architecture round (up to 22fd7): an INCOMPLETE private-key block
+    # (header without END delimiter) masks through the end of the value
+    # -- free-text rule-8 parity
+    run grep -Fx '{"message":"[REDACTED-PRIVATE-KEY]"}' "${cfg}"
+    assert_success
+    assert_file_not_contains "${cfg}" "MIIEowSecretKeyMaterial47"
     # CodeRabbit r4985731979: a protected literal EMBEDDED mid-value
     # (word-glued on both sides) is also value position -- the complete
     # assignment masks whole, password and token rules alike
