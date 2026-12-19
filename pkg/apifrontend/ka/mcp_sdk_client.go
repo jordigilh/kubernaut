@@ -310,7 +310,7 @@ func (c *SDKMCPClient) newInvestigationStreamClient(args StartInvestigationArgs,
 			eventsReceived++
 			if eventsReceived == 1 {
 				c.logger.Info("LoggingMessageHandler: first event received from KA",
-					"rr_id", args.RRID, "level", string(req.Params.Level))
+					"rr_id", args.RRID, "mcp_log_level", string(req.Params.Level))
 			}
 
 			raw, err := json.Marshal(req.Params.Data)

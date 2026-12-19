@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
+	"io"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -13,11 +15,8 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
-	"github.com/go-logr/zapr"
 	"github.com/google/uuid"
 	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"gopkg.in/yaml.v3"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
 	crclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -50,7 +49,7 @@ const configPath = "/etc/apifrontend/config.yaml"
 func main() { os.Exit(run()) }
 
 func run() int {
-	cfg, logger, zapLogger, err := setupConfigAndLogger()
+	cfg, logger, zapLogger, err := setupConfigAndLogger(configPath, nil)
 	if err != nil {
 		if zapLogger != nil {
 			_ = zapLogger.Sync()
@@ -58,7 +57,6 @@ func run() int {
 		return 1
 	}
 	defer func() { _ = zapLogger.Sync() }()
-	ctrl.SetLogger(logger.WithName("controller-runtime"))
 
 	// Issue #2276: defense-in-depth ambient CA trust injection, before any
 	// outbound TLS call in this process (buildSARClient below onward). AF
@@ -392,24 +390,30 @@ func bootstrapAmbientCATrust(logger logr.Logger, cfg *config.Config) error {
 	return sharedtls.InjectAmbientCACerts(logger, cfg.Agent.DSTLSCaFile)
 }
 
-func setupConfigAndLogger() (*config.Config, logr.Logger, *zap.Logger, error) {
-	cfg, err := loadConfig()
+func setupConfigAndLogger(path string, output io.Writer) (*config.Config, logr.Logger, *zap.Logger, error) {
+	cfg, err := loadConfig(path)
 	if err != nil {
-		z, _ := zap.NewProduction()
-		z.Error("failed to load config", zap.Error(err))
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "failed to load config")
 		return nil, logr.Logger{}, nil, err
 	}
 	origPort := cfg.Server.Port
 	config.ApplyPortEnvOverride(cfg)
 	if err := cfg.ResolveDefaults(); err != nil {
-		z, _ := zap.NewProduction()
-		z.Error("failed to resolve config defaults", zap.Error(err))
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "failed to resolve config defaults")
 		return nil, logr.Logger{}, nil, err
 	}
 
-	logLevel, _ := parseLogLevel(cfg.Logging.Level)
-	zapLogger := newZapLogger(logLevel)
-	logger := zapr.NewLogger(zapLogger).WithName("apifrontend")
+	logLevel, err := parseLogLevel(cfg.Logging.Level)
+	if err != nil {
+		err = fmt.Errorf("logging.level: %w", err)
+		kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend, Output: output}).Error(err, "invalid logging.level")
+		return nil, logr.Logger{}, nil, err
+	}
+	// Keep the level fixed at startup while sharing the stderr fallback.
+	logger := kubelog.NewLoggerWithAtomicLevel(kubelog.Options{
+		ServiceName: kubelog.ServiceAPIFrontend, Output: output,
+	}, zap.NewAtomicLevelAt(logLevel))
+	zapLogger := kubelog.GetZapLogger(logger)
 
 	if cfg.Server.Port != origPort {
 		logger.Info("PORT env override applied", "original", origPort, "effective", cfg.Server.Port)
@@ -432,6 +436,7 @@ func setupConfigAndLogger() (*config.Config, logr.Logger, *zap.Logger, error) {
 		tools.BridgeInactivityTimeout = cfg.Interactive.BridgeInactivityTimeout
 	}
 
+	ctrl.SetLogger(logger.WithName("controller-runtime"))
 	return cfg, logger, zapLogger, nil
 }
 
@@ -567,16 +572,24 @@ func startIdleSessionEviction(pool *ka.KASessionPool, logger logr.Logger) chan s
 // any change, including LLM Provider/Model. See the
 // "configReloadCallback — restart-required LLM identity" Describe block in
 // reload_identity_test.go for the regression coverage proving this.
+// Reject log-level changes so the watcher reports that a restart is needed.
 func configReloadCallback(cfg *config.Config) func(newContent []byte) error {
 	return func(newContent []byte) error {
-		var newCfg config.Config
-		if err := yaml.Unmarshal(newContent, &newCfg); err != nil {
+		// Use startup defaults so omitting logging.level means INFO.
+		newCfg, err := config.Load(newContent)
+		if err != nil {
 			return fmt.Errorf("parse config: %w", err)
 		}
 		if err := newCfg.ResolveDefaults(); err != nil {
 			return fmt.Errorf("resolve defaults: %w", err)
 		}
-		return newCfg.Validate()
+		if err := newCfg.Validate(); err != nil {
+			return err
+		}
+		if !strings.EqualFold(newCfg.Logging.Level, cfg.Logging.Level) {
+			return fmt.Errorf("%w (current: %s)", config.ErrLogLevelRestartRequired, cfg.Logging.Level)
+		}
+		return nil
 	}
 }
 
@@ -1255,19 +1268,6 @@ func recordCAConfigReload(ctx context.Context, auditor audit.Emitter, reloadErr 
 	})
 }
 
-func newZapLogger(level zapcore.Level) *zap.Logger {
-	zapCfg := zap.NewProductionConfig()
-	zapCfg.EncoderConfig.TimeKey = "ts"
-	zapCfg.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	zapCfg.Level = zap.NewAtomicLevelAt(level)
-
-	zapLogger, err := zapCfg.Build()
-	if err != nil {
-		return zap.NewNop()
-	}
-	return zapLogger
-}
-
 func startServer(srv *http.Server, name string, logger logr.Logger) {
 	logger.Info("server listening", "name", name, "addr", srv.Addr)
 	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -1294,12 +1294,12 @@ func shutdownServer(ctx context.Context, srv *http.Server, name string, logger l
 	}
 }
 
-func loadConfig() (*config.Config, error) {
-	data, err := os.ReadFile(configPath)
+func loadConfig(path string) (*config.Config, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// CFG-02: Fail when config file is missing — prevent unsafe defaults in production.
-			return nil, fmt.Errorf("config file not found at %s — explicit configuration required", configPath)
+			return nil, fmt.Errorf("config file not found at %s — explicit configuration required", path)
 		}
 		return nil, err
 	}

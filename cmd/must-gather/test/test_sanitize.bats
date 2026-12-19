@@ -252,7 +252,7 @@ EOF
 }
 
 
-# ========================================
+# =================================
 # Issue #2839: structural redaction + no unsanitized originals
 # ========================================
 
@@ -859,4 +859,19 @@ EOF
     assert_file_contains "${f}" "name: demo"
     assert_file_contains "${f}" "automountServiceAccountToken: false"
     assert_file_contains "${f}" "token_expiration_time: 3600"
+=======
+@test "UT-MG-2820-001 BR-PLATFORM-001.9: redaction preserves JSON log records" {
+    local sample="${MOCK_COLLECTION_DIR}/sample.log"
+    cat > "$sample" <<'JSON'
+{"message":"connected","token":"abcdefghijklmnopqrstuv","dsn":"postgresql://test:secret@db:5432/events"}
+{"message":"received","email":"engineer@example.com"}
+JSON
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    [ "$status" -eq 0 ]
+    jq -Rse 'split("\n") | if last == "" then .[:-1] else . end | map(fromjson) |
+        length == 2 and
+        .[0].message == "connected" and .[1].message == "received" and
+        .[0].token == "[REDACTED]" and
+        .[0].dsn == "postgresql://[REDACTED]:[REDACTED]@db:5432/events" and
+        .[1].email == "@[REDACTED]"' "$sample"
 }

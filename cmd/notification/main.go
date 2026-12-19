@@ -360,7 +360,7 @@ func run() int {
 	// BR-NOT-063: Graceful Audit Degradation
 	// ADR-030: Configuration from YAML (data_storage_url)
 	// ========================================
-	auditStore, err := buildAuditStore(cfg)
+	auditStore, err := buildAuditStore(cfg, nil)
 	if err != nil {
 		logger.Error(err, "Failed to create audit store")
 		return 1
@@ -526,7 +526,7 @@ func buildDeliveryServices(cfg *notificationconfig.Config, logger logr.Logger) (
 // (ADR-032, BR-NOT-062, BR-NOT-063, ADR-038) used for fire-and-forget audit
 // event emission. Extracted from main() (GO-ANTIPATTERN-AUDIT-2026-07-01
 // Wave 0a) — pure code motion, no behavior change.
-func buildAuditStore(cfg *notificationconfig.Config) (audit.AuditStore, error) {
+func buildAuditStore(cfg *notificationconfig.Config, output io.Writer) (audit.AuditStore, error) {
 	// Create Data Storage client with OpenAPI generated client (DD-API-001)
 	// ADR-030: Use data_storage_url from configuration (required by Validate)
 	dataStorageClient, err := audit.NewOpenAPIClientAdapter(
@@ -547,7 +547,7 @@ func buildAuditStore(cfg *notificationconfig.Config) (audit.AuditStore, error) {
 
 	// Create zap logger for audit store, then convert to logr.Logger via zapr adapter
 	// DD-005 v2.0: pkg/audit uses logr.Logger for unified logging interface
-	zapLogger, err := zaplog.NewProduction()
+	zapLogger, err := kubelog.NewProductionZap(kubelog.Options{ServiceName: kubelog.ServiceNotification, Output: output}, zaplog.InfoLevel)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create zap logger for audit store: %w", err)
 	}

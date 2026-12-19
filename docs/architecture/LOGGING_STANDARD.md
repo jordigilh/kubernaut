@@ -6,13 +6,13 @@
 **Scope**: All 10 Services
 **Standard**: `go.uber.org/zap` via `pkg/log` (logr.Logger interface)
 **Log Level Source**: Config file only (no CLI flags) -- Issue #875
-**Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher`
+**Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher` except for APIFrontend, which requires a restart
 
 ---
 
 ## v2.1 Changes (Issue #2820, DD-METRICS-002 v1.7)
 
-pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent, and the `security_event` logger) write one flat JSONL line schema: `timestamp` (UTC RFC 3339, fixed 9 fractional digits), `level` (lowercase), `service` (the binary's `cmd/` directory name, `Options.ServiceName`), `message` and `schema_version` (`"1"`), plus `logger` for the `WithName` chain. The old `ts`/`msg` keys are gone from these loggers. One shared line changes for every service: the audit store's "Audit store initialized" line names its source `audit_service` instead of `service`, so on the services that still use the old keys it has `ts`/`msg` and no `service` until their #2820 PR. KA renames reserved keys the MCP go-sdk passes on its own records with an `mcp_` prefix (e.g. `level` → `mcp_log_level`). The one time encoder also formats `time.Time` field values (zap applies the encoder config's time encoder to fields too), so a time field that used to be written in the value's own zone with millisecond precision (`2026-12-10T14:30:00.000+0530`) is now UTC with 9 fractional digits (`2026-12-10T09:00:00.000005000Z`). PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. The independent audit loggers remain in 2b. See [Line Schema](#line-schema-dd-metrics-002) and [DD-METRICS-002](decisions/DD-METRICS-002-jsonl-sql-log-search.md).
+pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent, and the `security_event` logger) write one flat JSONL line schema: `timestamp` (UTC RFC 3339, fixed 9 fractional digits), `level` (lowercase), `service` (the binary's `cmd/` directory name, `Options.ServiceName`), `message` and `schema_version` (`"1"`), plus `logger` for the `WithName` chain. The old `ts`/`msg` keys are gone from these loggers. One shared line changes for every service: the audit store's "Audit store initialized" line names its source `audit_service` instead of `service`. KA renames reserved keys the MCP go-sdk passes on its own records with an `mcp_` prefix (e.g. `level` → `mcp_log_level`). The one time encoder also formats `time.Time` field values (zap applies the encoder config's time encoder to fields too), so a time field that used to be written in the value's own zone with millisecond precision (`2026-12-10T14:30:00.000+0530`) is now UTC with 9 fractional digits (`2026-12-10T09:00:00.000005000Z`). PR 2a implements sites 1–7 with setupControllerLogger and pkg/log.NewControllerLogger. Controller lines use the shared encoder and retain Kubernetes object metadata. PR 2b implements sites 19–26 with pkg/log and removes unused constructor 27. The audit source stays in audit_service. APIFrontend rejects invalid levels at startup. Changing the effective `logging.level` on reload requires a restart and triggers a config rejection. See [Line Schema](#line-schema-dd-metrics-002) and [DD-METRICS-002](decisions/DD-METRICS-002-jsonl-sql-log-search.md).
 
 ---
 
@@ -23,10 +23,10 @@ pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut A
 | Aspect | v1.0 (Old) | v2.0 (Current) |
 |--------|-----------|----------------|
 | **Log level source** | CLI flags (`--zap-log-level`) for CRD controllers; hardcoded for HTTP services | Config file (`logging.level` in YAML ConfigMap) for ALL services |
-| **Hot-reload** | Not supported | Supported via `zap.AtomicLevel` + `pkg/shared/hotreload/FileWatcher` |
-| **RBAC impact** | Changing log level required Deployment edit (deployments write access) | Changing log level requires ConfigMap edit only (configmaps write access) |
-| **Restart required** | Yes | No (hot-reload applies level change without pod restart) |
-| **Shared type** | None (each service rolled its own) | `internal/config.LoggingConfig` with `ZapLevel()`, `NewAtomicLevel()`, `ParseAndSetLevel()` |
+| **Hot-reload** | Not supported | Supported via `zap.AtomicLevel` + `pkg/shared/hotreload/FileWatcher` for the services listed with hot-reload below. APIFrontend validates changes only. |
+| **RBAC impact** | Changing log level required Deployment edit (deployments write access) | ConfigMap edit only for hot-reload. APIFrontend also needs a restart. |
+| **Restart required** | Yes | Yes for APIFrontend. No for services with hot-reload. |
+| **Shared type** | None (each service rolled its own) | APIFrontend uses `pkg/apifrontend/config.LoggingConfig`. Services with hot-reload use `internal/config.LoggingConfig` with `ZapLevel()`, `NewAtomicLevel()`, `ParseAndSetLevel()` |
 
 ### Codebase Analysis
 
@@ -37,7 +37,9 @@ pkg/log loggers (Gateway, DataStorage, Notification's service lines, Kubernaut A
 
 ### Unified Strategy (v2.0)
 
-All services use the same pattern regardless of service type:
+APIFrontend reads `logging.level` at startup. Its watcher audits a changed level as rejected and continues watching, even if the change arrives before the initial read. Restart APIFrontend to apply the new level.
+
+Services with hot-reload use this pattern:
 
 1. **Config file** (`logging.level`) is the single source of truth
 2. **`zap.AtomicLevel`** enables runtime level changes without logger recreation
@@ -50,7 +52,7 @@ All services use the same pattern regardless of service type:
 
 ### Shared Type: `internal/config.LoggingConfig`
 
-All services embed `internal/config.LoggingConfig` in their config struct:
+Services with hot-reload embed `internal/config.LoggingConfig` in their config struct:
 
 ```go
 type LoggingConfig struct {
@@ -159,9 +161,7 @@ aianalysis:
     level: "INFO"
 ```
 
-The level is rendered into each service's ConfigMap. Changing the value and
-performing `helm upgrade` (or editing the ConfigMap directly) triggers a
-hot-reload -- no pod restart required.
+After a ConfigMap edit or `helm upgrade`, services with hot-reload apply the new level without a restart. Restart APIFrontend to apply a changed level.
 
 Valid values: `DEBUG`, `INFO`, `WARN`, `ERROR`. Default: `INFO`.
 
@@ -366,7 +366,9 @@ Written on every JSON line by migrated `pkg/log` loggers (`service` only when `O
 | `schema_version` | string | line schema version | `"1"` |
 | `logger` | string | `WithName` chain (present on named loggers) | `gateway.server` |
 
-Migrated `pkg/log` loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent and the `security_event` logger) set `Options.ServiceName` to the binary's `Service*` constant because an empty name omits `service` and fails the mandatory-field check. The seven controller-runtime mains pass the same constants to NewControllerLogger in #2820 PR 2a.
+Migrated `pkg/log` loggers (Gateway, DataStorage, Notification's service lines, Kubernaut Agent and the `security_event` logger) set `Options.ServiceName` to the binary's `Service*` constant because an empty name omits `service` and fails the mandatory-field check. The seven controller-runtime mains pass the same constants to NewControllerLogger in #2820 PR 2a. In #2820 PR 2b the separate audit stores, FleetMetadataCache host and apifrontend pass those constants too.
+
+If the shared host logger cannot initialize, it writes one best-effort JSONL error to stderr and returns a no-op logger. Only this diagnostic uses `service=unknown` when the caller supplied no service name.
 
 Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already writes it), or a key a logger already carries (e.g. `correlation_id` on a logger that has it).
 
@@ -406,6 +408,7 @@ logger.Info("Signal processed",
 
 | Service | Logger Type | Config Import | Hot-Reload | Status |
 |---------|------------|--------------|------------|--------|
+| **APIFrontend** | pkg/log (kubelog) | `pkg/apifrontend/config` | Validate only | Restart required |
 | **AI Analysis** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
 | **Effectiveness Monitor** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
 | **Signal Processing** | controller-runtime/zap | `internal/config` | FileWatcher | Done (Issue #875) |
@@ -421,7 +424,7 @@ logger.Info("Signal processed",
 
 ## Logging Standard Checklist (v2.0)
 
-### For ALL Services (v2.0 mandatory):
+### For services with hot-reload (v2.0 mandatory):
 
 1. Log level read from config file (`logging.level` in YAML)
 2. No CLI flags for log level (`--zap-log-level` removed)
@@ -459,7 +462,7 @@ logger.Info("Signal processed",
 
 **Rationale**:
 1. RBAC separation: ConfigMap edit (low privilege) vs Deployment edit (high privilege)
-2. No pod restart needed for log level changes
+2. No pod restart needed for log level changes in services with hot-reload. APIFrontend requires a restart.
 3. Single source of truth for all services (`logging.level` in config YAML)
 4. `zap.AtomicLevel` is thread-safe and zero-allocation
 

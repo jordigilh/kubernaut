@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	"go.uber.org/zap"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/logging"
 )
@@ -18,31 +18,9 @@ func TestLoggingSuite(t *testing.T) {
 }
 
 var _ = Describe("Logging", func() {
-	Describe("NewLogger", func() {
-		It("UT-AF-LOG-001: creates a non-nil logr.Logger", func() {
-			level := zap.NewAtomicLevelAt(zap.InfoLevel)
-			logger, err := logging.NewLogger(level)
-			Expect(err).NotTo(HaveOccurred())
-			Expect(logger.GetSink()).NotTo(BeNil())
-		})
-
-		It("UT-AF-LOG-002: respects AtomicLevel for hot-reload", func() {
-			level := zap.NewAtomicLevelAt(zap.ErrorLevel)
-			logger, err := logging.NewLogger(level)
-			Expect(err).NotTo(HaveOccurred())
-
-			Expect(logger.V(1).Enabled()).To(BeFalse())
-
-			level.SetLevel(zap.DebugLevel)
-			Expect(logger.V(1).Enabled()).To(BeTrue())
-		})
-	})
-
 	Describe("Context propagation", func() {
 		It("UT-AF-LOG-003: WithLogger/FromContext round-trips the logger", func() {
-			level := zap.NewAtomicLevelAt(zap.InfoLevel)
-			logger, err := logging.NewLogger(level)
-			Expect(err).NotTo(HaveOccurred())
+			logger := kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend})
 
 			ctx := logging.WithLogger(context.Background(), logger)
 			extracted := logging.FromContext(ctx)
@@ -59,9 +37,7 @@ var _ = Describe("Logging", func() {
 			ctx = logging.WithUserID(ctx, "alice")
 			ctx = logging.WithSessionID(ctx, "sess-123")
 
-			level := zap.NewAtomicLevelAt(zap.InfoLevel)
-			logger, err := logging.NewLogger(level)
-			Expect(err).NotTo(HaveOccurred())
+			logger := kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend})
 
 			enriched := logging.WithStandardFields(ctx, logger)
 			Expect(enriched).NotTo(Equal(logger))
@@ -72,10 +48,7 @@ var _ = Describe("Logging", func() {
 		var baseLogger logr.Logger
 
 		BeforeEach(func() {
-			level := zap.NewAtomicLevelAt(zap.InfoLevel)
-			var err error
-			baseLogger, err = logging.NewLogger(level)
-			Expect(err).NotTo(HaveOccurred())
+			baseLogger = kubelog.NewLogger(kubelog.Options{ServiceName: kubelog.ServiceAPIFrontend})
 		})
 
 		It("UT-AF-LOG-009: populates all 3 fields from context", func() {

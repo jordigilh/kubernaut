@@ -344,3 +344,27 @@ var _ = Describe("pkg/log JSONL schema [Issue #2820, DD-METRICS-002]", func() {
 		Entry("kubernautagent", ServiceKubernautAgent),
 	)
 })
+
+var _ = DescribeTable("UT-LOG-2820-022 [BR-LOG-001, BR-LOG-004] reports logger initialization failure before falling back",
+	func(service string, development bool, wantService string) {
+		cfg := baseZapConfig(Options{ServiceName: service, Development: development}, zap.NewAtomicLevel())
+		// A missing parent makes zap fail to open the sink even as root.
+		path := filepath.Join(GinkgoT().TempDir(), "missing", "service.log")
+		cfg.OutputPaths = []string{path}
+		var stderr bytes.Buffer
+		logger := buildZapLogger(cfg, &stderr)
+
+		lines := logschema.Lines(stderr.String())
+		Expect(lines).To(HaveLen(1))
+		Expect(logschema.CheckLine(lines[0], wantService)).To(Succeed())
+		entry, err := logschema.Decode(lines[0])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(entry).To(HaveKeyWithValue("level", "error"))
+		Expect(entry).To(HaveKeyWithValue("message", "failed to initialize logger"))
+		Expect(entry).To(HaveKeyWithValue("error", ContainSubstring(path)))
+		Expect(logger.Core().Enabled(zap.ErrorLevel)).To(BeFalse())
+	},
+	Entry("production", ServiceAPIFrontend, false, "apifrontend"),
+	Entry("development", ServiceFleetMetadataCache, true, "fleetmetadatacache"),
+	Entry("unnamed caller", "", false, "unknown"),
+)
