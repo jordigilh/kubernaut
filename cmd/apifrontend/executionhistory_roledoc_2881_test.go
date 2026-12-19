@@ -38,7 +38,6 @@ var _ = Describe("IT-AF-2881-ROLESDOC: execution-history console-roles documenta
 		// FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the absence
 		// checks are scoped to the generated section so a handwritten
 		// entry can never satisfy them (same shape as IT-AF-2757-ROLESDOC).
-		consoleRolesMarker := "## Operator-rendered console roles"
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_workflow_execution_history"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_workflow_execution_history"))

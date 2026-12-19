@@ -361,7 +361,6 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 		// FocusAreaCatalog parity, UT-INFRA-RBAC-003) — the absence
 		// checks are scoped to the generated section so a handwritten
 		// entry can never satisfy them (#2763 review finding).
-		consoleRolesMarker := "## Operator-rendered console roles"
 		consoleRolesSection := text[textIndex(text, consoleRolesMarker):textIndex(text, "## Composing your own role")]
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_list_remediation_cases"))
 		Expect(consoleRolesSection).To(ContainSubstring("kubernaut_get_remediation_case"))
@@ -373,6 +372,10 @@ var _ = Describe("IT-AF-2757-ROLESDOC: console-roles documentation", func() {
 			"console SAR capabilities are not MCP tools and must not appear in the generated matrix")
 	})
 })
+
+// consoleRolesMarker bounds the hand-written console-roles section of the
+// generated roles doc; the doc-pinning ITs (2757/2881/2886) slice on it.
+const consoleRolesMarker = "## Operator-rendered console roles"
 
 func textIndex(text, marker string) int {
 	index := len(text)
