@@ -1,0 +1,130 @@
+# Spike Record: #2884 — AF-Managed Terminal-Remediation Follow-Up Session Type
+
+Companion spike to kubernaut-console#389 (issue #2884). Evidence-first, no implementation.
+All receipts are against `origin/main` @ `dda2f3f88` (branch `feat/2884-af-followup-session`).
+Rev 2 — adversarial plan-review corrections applied (routing, typed initialize error, reuse
+semantics, receipt line numbers).
+
+## Q1: Session type — constrained session on the existing MCP stack, no new ADK machinery
+
+**Answer: YES — two-class dispatch over the existing go-sdk handler; the discriminator rides
+`initialize` `params._meta`; a separate follow-up `mcp.Server` instance carries the restricted
+tool grant.**
+
+Receipts:
+
+- AF's console-facing MCP surface is `modelcontextprotocol/go-sdk v1.9.1`
+  (`go.mod:40`), wired in `pkg/apifrontend/handler/mcp.go:96` —
+  `mcp.NewStreamableHTTPHandler(getServer, opts)`. The `getServer` callback receives the raw
+  `*http.Request` and returns the `*mcp.Server` that will own the session.
+- `InitializeParams` is a closed typed struct (`mcp/protocol.go:1132`): a top-level
+  `session_type` JSON field would be **dropped** on unmarshal — the contract's §1 literal
+  shape does not survive the SDK. It does carry `Meta map[string]any` (`_meta`,
+  `mcp/shared.go:572`), so the discriminator **must** ride
+  `params._meta["kubernaut_session_type"]` (or `capabilities.extensions`,
+  `mcp/protocol.go:558/594`).
+- The SDK's `initialize` handler (`mcp/server.go:2393`) builds `InitializeResult` with **no
+  customization hook** — echoing resolved context in the initialize response is not natively
+  possible. **Contract deviation (agreed with the console session):** the resolved-context echo
+  (rr_id, `as_of_terminal`) is delivered by the first `kubernaut_followup_query` response
+  instead of the initialize response. Fail-closed validation (terminal RR required) happens in
+  the dispatch wrapper **before delegation** (see Q3 receipt: a nil `getServer` only yields a
+  generic 400 at `streamable.go:690-692`, so the wrapper itself must write the typed JSON-RPC
+  error for a non-terminal/unknown rr_id).
+- `listTools` (`mcp/server.go:1040`) returns the **server-wide** tool list with no per-session
+  filter hook; there is no `ServerSessionFromContext`. Therefore per-session tool hiding via
+  one shared server is not supported. **Design consequence:** a **second `mcp.Server`** whose
+  `getServer` is selected for session-creating requests. The follow-up server registers only
+  `kubernaut_followup_query`; excluded tools are *absent*, so `tools/list` omits them and
+  `tools/call` on them fails as `unknown tool` — hard exclusion at the surface, not a soft
+  filter.
+- **Routing (corrected in Rev 2):** the SDK binds the owning server to the session at
+  initialize and routes every subsequent POST/GET/DELETE via `sessInfo.session.server`
+  (`streamable.go:671-682`, GET `:620`, DELETE `:640`; `getServer` is consulted only for
+  session-creating requests, `:686`). A sessionID→class routing registry is therefore **not
+  needed**; the only registry required is the **(principal, rr_id) → active session-id map**
+  for the reuse contract below. There is exactly one `StreamableHTTPHandler` instance.
+- ADK: the triager LLM path is `adk-anthropic-go` (`go.mod:9-10`) via
+  `pkg/apifrontend/launcher/reinvoking_runner.go:92` (`reinvokingRunner.Run`), reached through
+  `NewA2AHandler` (`launcher/launcher.go`). A follow-up query reuses this runner with an
+  **empty tool set** and an injected assembled-context prompt — no new ADK session machinery,
+  no `InvestigationSession` CRD (avoids the #1272 controller-down degradation coupling, per
+  the CRDSessionService.Create comment at `session/service.go:178-184`).
+- Session-type precedent in-repo: `CRDSessionService.Create` already threads a typed
+  `StateKeyCreateConfig` through `adksession.CreateRequest.State` (`session/service.go:160`)
+  — the follow-up class follows the same config-in-state pattern rather than overloading
+  `interactive.enabled` (a global mode; `agent/config.go:92-95`, #1366).
+- **Terminal-phase resolution:** the initialize-time fail-closed check resolves the RR and
+  its phase via the existing production RR reader + terminal-phase predicate
+  (`tools.IsTerminalPhase`, `pkg/apifrontend/tools/helpers.go:164`) — no new machinery.
+
+## Q2: Tool surface — no generic K8s-object status read at AF
+
+**Answer: CONFIRMED.** `mcpToolRegistry` (`pkg/apifrontend/handler/mcptools.go:5-31`) exposes
+CRD RR ops, approvals, audit trail, workflows, alerts — no generic object-status read. The
+only `kubectl_get` lives inside the internal ADK triage path (`agent/root.go:179,344`), not on
+the MCP surface. **Snapshot-at-terminal (lazily assembled recorded context) is the correct v1
+choice**; live object reads are a later enumerated-target tool.
+
+## Q3: Lifecycle — identical `Mcp-Session-Id`/`DELETE /mcp` semantics per class
+
+**Answer: CONFIRMED.** In go-sdk v1.9.1: the session id is assigned on initialize and returned
+via the `Mcp-Session-Id` header; GET and DELETE both require a valid `Mcp-Session-Id`
+(`streamable.go:616,632`) and route to the session's owning server (see Q1 routing receipt);
+`StreamableHTTPOptions.SessionTimeout` provides idle TTL (AF already sets it, `mcp.go:83`);
+AF's `auditingEventStore` already audits init and close (`mcp.go:172-212`, BR-OPS-013).
+Dispose semantics inherited unchanged from the same handler code. **Concrete idempotency
+contract (Rev 2):** a repeated `DELETE /mcp` after disposal returns a stable 404 (unknown
+session, `streamable.go:640`) with no additional dispose-audit spam — the console's eager
+dispose already tolerates 4xx on double-DELETE; ADR-008 fencing needs no change.
+
+## Proposed session-type contract (converged with the console session, Rev 2)
+
+1. **Identity:** `initialize` with `params._meta["kubernaut_session_type"]="followup"` and
+   `_meta["kubernaut_followup_context"]={"rr_id":...}`. Absent/unknown → existing interactive
+   class (zero impact on current clients). The dispatch wrapper intercepts the follow-up
+   initialize before delegation and **rejects it with a typed JSON-RPC error** unless rr_id
+   resolves to a **terminal** RR (fail-closed; the rejection is audited). When `Bridge == nil`
+   (stub/dev path), a follow-up initialize is **fail-closed rejected** — follow-up answering
+   requires the real backend; the stub path's interactive behavior is unchanged.
+2. **Lifecycle:** in-memory only (no IS CRD); idle TTL = existing `SessionTimeout`; **hard
+   lifetime cap** (config, default 4h) enforced by a reaper that tears down the session and
+   audits `followup_session_disposed`; dispose via `DELETE /mcp` identical to interactive
+   (stable-404 idempotency, above); at most one follow-up session per (principal, rr_id) — a
+   second initialize while one is active is **rejected with a typed error that carries the
+   existing session id** (no wrapper-side initialize-response synthesis; the console either
+   reuses the returned id or disposes first). *Owner decision pending ratification; posted on
+   the issue thread.*
+3. **Context assembly:** lazy, server-side, at first query: RR record + investigation summary
+   + correlation-scoped audit timeline via the in-process `pkg/apifrontend/auditlifecycle`
+   read (the #2749 service), all stamped with the RR's terminal timestamp (`as_of_terminal`);
+   scope derives only from the RR's recorded targets. The console never receives the envelope
+   raw — Q&A text only.
+4. **Tool grant:** the follow-up server registers **only** `kubernaut_followup_query`
+   (`{rr_id, question}` → answer, response carries `{rr_id, as_of_terminal, answer}`). All
+   KA-routed lifecycle tools and write tools are absent (unknown-tool rejection). The
+   session's rr_id is bound at initialize; a query whose `rr_id` differs from the session's
+   binding is refused and audited (cross-RR escalation path closed). session_id must never
+   forward to KA (TP-1452-style anti-forwarding cell).
+5. **Audit events:** `followup_session_started`, `followup_query_received`,
+   `followup_answer_delivered`, `followup_out_of_scope_refused`, `followup_session_disposed`;
+   each carries rr_id (correlation), session class, principal, **sanitized** Q&A text
+   (`pkg/shared/sanitization` before the audit write — the #2839 lesson), `context_as_of`.
+   Events land in the **same unified audit store** the console's #2749 correlation read
+   consumes (hard console-coupling requirement) — proven in IT against the real
+   `auditlifecycle.Service`, not a mock sink.
+6. **SAR/persona:** new narrow verb `kubernaut_followup_query` on the existing fail-closed
+   per-tool SAR gate; recommended grant: the remediation-reader personas among the existing
+   six (same holders as `kubernaut_get_audit_trail`) — **owner decision to confirm**.
+
+## Sizing
+
+**M** — one new tool + dispatch wrapper + reuse registry + context assembler +
+audit-catalog extension + SAR verb + config plumbing; ~8 wiring points; no CRD schema change,
+no console change in this repo.
+
+## Open items for the owner
+
+- Persona grant for the new SAR verb (recommendation above).
+- Reuse semantics: Rev 2 resolves to typed-error-with-session-id (no initialize-response
+  synthesis); ratification posted on the issue thread.

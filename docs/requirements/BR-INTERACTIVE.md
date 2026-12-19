@@ -257,6 +257,54 @@ Behavioral proof: `test/e2e/fullpipeline/17_af_a2a_full_interactive_remediation_
 
 ---
 
+## BR-INTERACTIVE-012: Terminal-Remediation Follow-Up Sessions (AF-Managed, Read-Only, Audit-Captured)
+
+**Business Requirement ID**: BR-INTERACTIVE-012
+**Priority**: P1
+**Status**: Proposed
+**GitHub Issue**: [#2884](https://github.com/jordigilh/kubernaut/issues/2884)
+
+**Business Requirement**: After a remediation reaches a terminal phase, an authorized operator
+may open an ephemeral, read-only follow-up session against that remediation to ask questions
+about what happened. The session is AF-managed: context is assembled server-side from recorded
+data only (RR record, investigation summary, correlation-scoped audit timeline, stamped
+as-of-terminal), no Kubernaut-agent session is created, no live cluster reads occur, and every
+Q&A exchange is audit-captured (sanitized before the audit write) into the unified audit store
+under the remediation's correlation id.
+
+**Scope limits (fail-closed)**: tool grant restricted to `kubernaut_followup_query`; all
+KA-routed lifecycle and write tools are excluded at the session-class surface; initialize is
+rejected unless the rr_id is terminal; answering scope is strictly the remediation itself —
+scope derives from the remediation record's recorded targets, never from the answering
+model's judgment; session id must never forward to KA.
+
+**Controls**: AC-6 (restricted grant, per-tool SAR verb), AU-2/AU-3 (Q&A event capture with
+actor attribution), SOC2 CC7.2 (reconstruction from traces), SI-10 (rr_id/question input
+validation), SC-8 flow invariant (no KA forwarding), OWASP ASVS V3/V4/V5/V7.
+
+### Success Criteria
+
+1. A follow-up session can only be initialized for a rr_id in a terminal phase; non-terminal
+   or unknown rr_id fails closed with a typed error and no retained session.
+2. The follow-up session exposes exactly one tool, `kubernaut_followup_query`; every excluded
+   tool is absent from `tools/list` and rejected as unknown on `tools/call`.
+3. Each follow-up question is answered from the as-of-terminal recorded context; an
+   out-of-scope question is refused (and audited as `followup_out_of_scope_refused`) rather
+   than answered from model judgment.
+4. Every started/received/answered/refused/disposed lifecycle step emits an audit event
+   carrying rr_id correlation, principal identity, sanitized Q&A text, and `context_as_of`;
+   the transcript is reconstructable from the audit store alone.
+5. Follow-up sessions are ephemeral and bounded: idle TTL expiry and explicit `DELETE /mcp`
+   dispose both tear down the session and are audited; at most one follow-up session exists
+   per (principal, rr_id).
+
+### Contract Reference
+
+Test plan: `docs/tests/2884/TEST_PLAN.md`; spike record: `docs/tests/2884/SPIKE.md`.
+Console-side consumption: kubernaut-console#389.
+
+---
+
 ## Traceability Matrix
 
 | BR ID | PR | Checkpoint | Test Tier |
@@ -271,3 +319,4 @@ Behavioral proof: `test/e2e/fullpipeline/17_af_a2a_full_interactive_remediation_
 | BR-INTERACTIVE-008 | PR2 + PR6 | CP-2 + CP-5 | Unit + E2E |
 | BR-INTERACTIVE-009 | #1169 | — | Unit + IT + E2E |
 | BR-INTERACTIVE-011 | #1853 | — | E2E (`E2E-FP-1853-001`, `E2E-FP-1853-002`) |
+| BR-INTERACTIVE-012 | #2884 | — | Unit + IT (`UT-AF-2884-*`, `IT-AF-2884-*`) |
