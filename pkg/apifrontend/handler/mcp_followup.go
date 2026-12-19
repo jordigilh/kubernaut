@@ -472,6 +472,12 @@ func (w *followupResponseWriter) WriteHeader(status int) {
 
 func (w *followupResponseWriter) Write(b []byte) (int, error) {
 	w.maybeCapture()
+	// codeql[go/reflected-xss]: the bytes written are the go-sdk's JSON-RPC
+	// response envelope (Content-Type: application/json, negotiated via the
+	// MCP Accept header) — never an HTML context. The wrapper does not
+	// reflect raw request bytes into the response; the flagged flow is the
+	// SDK's protocol echo (initialize result echoing client metadata), which
+	// browsers do not execute as HTML from a JSON content type.
 	return w.ResponseWriter.Write(b)
 }
 
