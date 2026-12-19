@@ -408,6 +408,7 @@ EOF
 {"message":"authorization: Basic dXNlcjpwYXNz"}
 {"message":"token:abcautomountServiceAccountToken"}
 {"message":"service_token=automountServiceAccountTokenCredentialAbc"}
+{"message":"service_token=automountServiceAccountToken-CredentialAbc"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -504,11 +505,12 @@ EOF
     assert_success
     run grep -Fx '{"message":"check {\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"} tail"}' "${cfg}"
     assert_success
-    # CodeRabbit r4985726122: a credential value STARTING with a
-    # protected literal is a value, not a field name -- the literal is
-    # not split out, so the assignment masks whole
-    run grep -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
-    assert_success
+    # CodeRabbit r4985726122 + r4985740529: a credential value STARTING
+    # with a protected literal is a value, not a field name -- the
+    # literal is not split out (word-glued or hyphen-continued), so both
+    # assignments mask whole; both fixtures produce this exact line
+    run grep -c -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
+    [ "$output" -eq 3 ]
 
     # YAML: value: fields after password-hint keys are masked whole
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"

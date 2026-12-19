@@ -203,18 +203,50 @@ def _protected_pattern():
 _PROTECTED_SPLIT_RE = _protected_pattern()
 
 
+# A protected literal is shielded only in FIELD-NAME position. It is
+# treated as part of a credential VALUE -- and masked with it -- when
+# either the preceding text ends with a credential assignment
+# (service_token=..., "password":...) or the literal is immediately
+# followed by value-continuation characters ([-+/.]) that cannot follow
+# a field name in these documents (CodeRabbit r4985740529: a split-out
+# literal left service_token=automountServiceAccountToken-Cred... with
+# no value to mask and the credential shipped). Word characters on
+# either side already prevent the split (see _protected_pattern).
+_CRED_PREFIX_RE = re.compile(
+    r"(?i)(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)"
+    r"[\"'\\]*[ \t]*[=:][ \t]*[\"'\\]*$"
+)
+_VALUE_CONT_RE = re.compile(r"^[-+/.]")
+
+
 def mask_string(value):
     """Apply content patterns inside a single string value.
 
-    The protected literals (non-secret field names) are split out and
-    reinserted untouched, so a literal glued to an assignment value can
-    never be swallowed by a mask and needs no sentinel round-trip.
+    Protected literals (non-secret field names) in field-name position
+    are reinserted untouched; in value position they are masked with
+    their value (over-mask direction, never a split-out leak).
     """
     parts = _PROTECTED_SPLIT_RE.split(value)
-    out = [
-        part if index % 2 else _apply_rules(part)
-        for index, part in enumerate(parts)
-    ]
+    out = []
+    segment = []
+
+    def flush():
+        if segment:
+            out.append(_apply_rules("".join(segment)))
+            del segment[:]
+
+    for index, part in enumerate(parts):
+        if index % 2 == 0:
+            segment.append(part)
+        else:
+            before = parts[index - 1] if index > 0 else ""
+            after = parts[index + 1] if index + 1 < len(parts) else ""
+            if _CRED_PREFIX_RE.search(before) or _VALUE_CONT_RE.match(after):
+                segment.append(part)
+            else:
+                flush()
+                out.append(part)
+    flush()
     return "".join(out)
 
 
