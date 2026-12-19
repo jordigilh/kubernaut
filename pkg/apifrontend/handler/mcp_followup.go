@@ -759,7 +759,11 @@ func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter
 	// registry binds every session at Open; pre-restart sessions are
 	// unknown and pass to the SDK's 404).
 	if owner, known := w.registry.lookupInteractiveOwner(sid); known && requestPrincipal != owner {
-		w.emitOwnershipRefusal(req, "", requestPrincipal, sid, owner, "principal_mismatch")
+		// Fresh-eyes edge 1: without a stable correlation key, a
+		// session-hijack attempt persists under a random UUID and can
+		// never be found by correlation-scoped queries — use the session
+		// id itself as the correlation so the denial is reconstructable.
+		w.emitOwnershipRefusal(req, sid, "", requestPrincipal, sid, owner, "principal_mismatch")
 		followupInitializeError(resp, reqIDFromRequest(req), "the MCP session belongs to another principal")
 		return false
 	}
@@ -770,7 +774,7 @@ func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter
 // for a known follow-up session.
 func (w *followupDispatchHandler) checkFollowupSessionAccess(resp http.ResponseWriter, req *http.Request, sid, rrID, boundPrincipal, requestPrincipal string) bool {
 	if requestPrincipal != boundPrincipal {
-		w.emitOwnershipRefusal(req, rrID, requestPrincipal, sid, boundPrincipal, "principal_mismatch")
+		w.emitOwnershipRefusal(req, rrID, rrID, requestPrincipal, sid, boundPrincipal, "principal_mismatch")
 		followupInitializeError(resp, reqIDFromRequest(req), "the follow-up session belongs to another principal")
 		return false
 	}
@@ -784,15 +788,16 @@ func (w *followupDispatchHandler) checkFollowupSessionAccess(resp http.ResponseW
 	if err == nil && allowed {
 		return true
 	}
-	w.emitOwnershipRefusal(req, rrID, requestPrincipal, sid, boundPrincipal, "sar_denied")
+	w.emitOwnershipRefusal(req, rrID, rrID, requestPrincipal, sid, boundPrincipal, "sar_denied")
 	followupInitializeError(resp, reqIDFromRequest(req), "follow-up query not granted to this principal")
 	return false
 }
 
 // emitOwnershipRefusal audits a session-bound rejection with both
-// principals for attribution (AU-3/AU-12; rr_id correlation retained —
-// empty for interactive sessions).
-func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, rrID, requestPrincipal, sid, boundPrincipal, reason string) {
+// principals for attribution (AU-3/AU-12). correlationID is the rr_id for
+// follow-up sessions (empty-rr_id callers pass the session id — fresh-eyes
+// edge 1: session-bound denials must remain queryable by a stable key).
+func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, correlationID, rrID, requestPrincipal, sid, boundPrincipal, reason string) {
 	if w.cfg.Auditor == nil {
 		return
 	}
@@ -802,7 +807,7 @@ func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, rrID, 
 	}
 	w.cfg.Auditor.Emit(req.Context(), &audit.Event{
 		Type:          audit.EventFollowupOutOfScopeRefused,
-		CorrelationID: rrID,
+		CorrelationID: correlationID,
 		UserID:        requestPrincipal,
 		Detail: map[string]string{
 			"session_class":   sessionClass,

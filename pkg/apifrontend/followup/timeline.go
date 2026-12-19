@@ -143,11 +143,12 @@ func (s *timelineScan) absorb(result ds.CorrelationAuditPage) {
 				s.caseErr = ErrFollowupTimelineCaseConflict
 			}
 		}
-		if strings.Contains(ev.EventType, "followup.") {
+		if strings.HasPrefix(ev.EventType, "apifrontend.followup.") {
 			// The follow-up class's own Q&A must not feed back into
-			// later questions' assembled context. The persisted
-			// event_type carries the "apifrontend." prefix (StoreAdapter
-			// eventTypePrefix), so match on the contained marker.
+			// later questions' assembled context. Match the full
+			// persisted prefix exactly (fresh-eyes edge 2: a substring
+			// match would also drop future console.followup_* or
+			// ka.followup_* types from other services).
 			continue
 		}
 		if !s.cutoff.IsZero() && ev.Timestamp.After(s.cutoff) {

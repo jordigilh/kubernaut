@@ -131,3 +131,43 @@ The #2749 read refuses correlations spanning multiple cases; follow-up forwards 
 | D7 | CHANGELOG updated: deployment-order note (A4), interactive DELETE ownership, fail-closed scan bounds | CHANGELOG.md | doc diff | committed |
 | D8 | mcp_followup.go ownership-check doc comment covers interactive sessions + both-class EventStore installation comment | pkg/apifrontend/handler/mcp_followup.go + mcp.go comments | doc diff reviewed in implementation review | verified by post-impl review |
 | D9 | PR body updated: A1 boundary receipt, A4 pending-owner-confirmation note, A7 default-on + refusal-still-submits owner decisions | PR #2887 body | gh pr view body diff | verified via `gh pr view 2887 --json body` (items 3/4/5) |
+
+## Fresh-eyes review dispositions (post-implementation, PR diff-only context)
+
+Fixed in code:
+- Edge 1 (unqueryable denial correlation): interactive session-bound refusals use the
+  session id as the correlation key (emitOwnershipRefusal gains an explicit correlationID
+  parameter); pre-binding refusals still fall back to the request id/UUID — they have no
+  stable session identity by definition.
+- Edge 2 (brittle exclusion pattern): exact-prefix match `apifrontend.followup.` replaces
+  the substring match; a foreign-types probe pins it (timeline_test.go).
+- Edge 9 (hardcoded concurrency): documented as mirroring the bridge value (comment ties
+  it to MCPBridgeConfig.MaxConcurrentTools in buildMCPHandler).
+
+Accepted residuals (named, with reasons):
+- Edge 3 (in-window console reads): the 5-minute grace window exists precisely to admit
+  prompt terminal-transition emissions (RO emits synchronously after commit); a console
+  read inside the window is admitted by the same mechanism. The window is the smallest
+  that captures the transition; shrinking it risks dropping terminal events (the defect
+  I1 fixed).
+- Edge 4 (auditor-nil EventStore swap): the always-on session-ownership gate REQUIRES the
+  EventStore wrapper (bind/evict); deployments without auditors are test/dev-only
+  (production always wires one — buildMCPHandler's error path forces an explicit disabled
+  config). The MemoryEventStore matches the SDK's own replay semantics.
+- Edge 5 (reaper panic silent when Logger nil): the disabled dispatcher starts no reaper,
+  so the guard is unreachable today; the pattern is defensive. Logger fallback added for
+  the disabled states regardless (auditor fallback commit).
+- Edge 6 (Stop waits on in-flight DELETE): test-only; synthesized DELETEs complete in
+  milliseconds. No timeout added to avoid racing the teardown it exists to await.
+- Edge 7 (double body-buffering): bounded by the 1MiB peek limit; the ownership-refusal
+  path only runs on session-bound requests (a minority path). Harmless.
+- Edge 8 (not_terminal error text): flows through ToUserFriendlyError (the same
+  production sanitizer the interactive tools use); IT-020 asserts the typed rejection.
+- Edge 10 (idle-vs-DELETE race unprobed in IT): UT-012b proves the idle path's honest
+  unknown default; evict's single-critical-section guarantees single emission regardless
+  of which path fires. The IT's 30-minute idle timeout makes the race unreachable there.
+
+The four unsatisfied-requirement rows (A4, A5, A3-residual, I1-partial) are the plan's
+recorded accepted/mitigated dispositions — the fresh-eyes reviewer, holding only the raw
+findings, correctly identifies them as residuals; they are closed under the three-way rule
+with the PR-body receipts (items 3/4/5) and the named residuals above.

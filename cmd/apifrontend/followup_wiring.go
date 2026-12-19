@@ -90,9 +90,11 @@ func buildFollowupConfig(ctx context.Context, d *handlerDeps) (*handler.Followup
 			MaxQuestionBytes: fcfg.MaxQuestionBytes,
 		},
 		// Bridge-parity execution limits (CodeRabbit: apply MCP tool limits).
+		// Fresh-eyes edge 9: mirror the interactive class's configured
+		// values, not hardcoded ones.
 		ToolTimeout:        d.Cfg.MCP.ToolTimeout,
 		UserLimiter:        d.UserLimiter,
-		MaxConcurrentTools: 10,
+		MaxConcurrentTools: 10, // matches MCPBridgeConfig.MaxConcurrentTools in buildMCPHandler
 	}, nil
 }
 

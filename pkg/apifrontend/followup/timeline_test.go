@@ -211,6 +211,21 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 			Expect(events).To(HaveLen(1), "only the non-followup event assembles")
 			Expect(events[0].EventType).To(Equal("workflow.executed"))
 		})
+
+		It("does not exclude other services' followup-prefixed types (exact-prefix match only)", func() {
+			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+				Events: []ds.CorrelationAuditEvent{
+					{EventID: "c1", Timestamp: terminal.Add(-time.Minute), EventType: "apifrontend.console.followup_hint", Action: "read", Outcome: "success"},
+					{EventID: "k1", Timestamp: terminal.Add(-30 * time.Second), EventType: "kubernaut_agent.followup_note", Action: "note", Outcome: "success"},
+				},
+				Total: 2, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
+			}}}
+			adapter = followup.NewCorrelationFollowupTimeline(fake)
+
+			events, err := adapter.FollowupTimeline(context.Background(), "rr-1", terminal)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(events).To(HaveLen(2), "foreign followup-prefixed types are NOT excluded — only apifrontend.followup.* is")
+		})
 	})
 
 	Describe("query error propagation", func() {
