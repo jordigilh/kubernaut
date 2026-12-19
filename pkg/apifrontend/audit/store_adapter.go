@@ -218,6 +218,11 @@ var failureEvents = map[EventType]bool{
 	EventSessionAutoCancelled:    true,
 	EventSessionRetentionDeleted: true,
 	EventInteractiveSignalFailed: true,
+	// #2884: every follow-up refusal is a denial outcome (SAR denial,
+	// principal mismatch, out-of-scope, gate rejection) — failure-filtered
+	// audit queries must include them; started/delivered events stay
+	// successes (CodeRabbit I2).
+	EventFollowupOutOfScopeRefused: true,
 }
 
 func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
@@ -606,30 +611,34 @@ func buildFollowupSessionStartedPayload(e *Event) ogenclient.AuditEventRequestEv
 func buildFollowupQueryReceivedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupQueryReceivedPayload{
-		EventType: ogenclient.ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived,
-		RrID:      detailStr(d, "rr_id"),
-		Question:  detailStr(d, "question"),
+		EventType:    ogenclient.ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived,
+		RrID:         detailStr(d, "rr_id"),
+		Question:     detailStr(d, "question"),
+		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
 	})
 }
 
 func buildFollowupAnswerDeliveredPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupAnswerDeliveredPayload{
-		EventType:   ogenclient.ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered,
-		RrID:        detailStr(d, "rr_id"),
-		Question:    ogenclient.NewOptString(detailStr(d, "question")),
-		Answer:      detailStr(d, "answer"),
-		ContextAsOf: detailStr(d, "context_as_of"),
+		EventType:    ogenclient.ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered,
+		RrID:         detailStr(d, "rr_id"),
+		Question:     ogenclient.NewOptString(detailStr(d, "question")),
+		Answer:       detailStr(d, "answer"),
+		ContextAsOf:  detailStr(d, "context_as_of"),
+		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
 	})
 }
 
 func buildFollowupOutOfScopeRefusedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
 	return ogenclient.NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupOutOfScopeRefusedPayload{
-		EventType: ogenclient.ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused,
-		RrID:      detailStr(d, "rr_id"),
-		Reason:    detailStr(d, "reason"),
-		Question:  ogenclient.NewOptString(detailStr(d, "question")),
+		EventType:      ogenclient.ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused,
+		RrID:           detailStr(d, "rr_id"),
+		Reason:         detailStr(d, "reason"),
+		Question:       ogenclient.NewOptString(detailStr(d, "question")),
+		McpSessionID:   ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+		BoundPrincipal: ogenclient.NewOptString(detailStr(d, "bound_principal")),
 	})
 }
 

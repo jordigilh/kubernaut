@@ -9044,7 +9044,7 @@ components:
     ApifrontendFollowupQueryReceivedPayload:
       type: object
       required: [event_type, rr_id, question]
-      description: Follow-up query received event payload (apifrontend.followup.query_received) — a sanitized follow-up question was received (#2884, BR-INTERACTIVE-012, AU-2/AU-3)
+      description: "Follow-up query received event payload (apifrontend.followup.query_received) — a sanitized follow-up question was received (#2884, BR-INTERACTIVE-012, AU-2/AU-3)"
       properties:
         event_type:
           type: string
@@ -9056,11 +9056,14 @@ components:
         question:
           type: string
           description: The sanitized question text (sanitization applied before the audit write)
+        mcp_session_id:
+          type: string
+          description: "The follow-up MCP session the question arrived on (#2887 A1: an authorized transcript projection can link records to the session)"
 
     ApifrontendFollowupAnswerDeliveredPayload:
       type: object
       required: [event_type, rr_id, answer, context_as_of]
-      description: Follow-up answer delivered event payload (apifrontend.followup.answer_delivered) — a sanitized answer delivered from the as-of-terminal recorded context (#2884, BR-INTERACTIVE-012, AU-2/AU-3)
+      description: "Follow-up answer delivered event payload (apifrontend.followup.answer_delivered) — a sanitized answer delivered from the as-of-terminal recorded context (#2884, BR-INTERACTIVE-012, AU-2/AU-3)"
       properties:
         event_type:
           type: string
@@ -9078,6 +9081,9 @@ components:
         context_as_of:
           type: string
           description: The as-of-terminal timestamp labeling the context the answer came from
+        mcp_session_id:
+          type: string
+          description: "The follow-up MCP session the answer was delivered on (#2887 A1)"
 
     ApifrontendFollowupOutOfScopeRefusedPayload:
       type: object
@@ -9097,6 +9103,12 @@ components:
         question:
           type: string
           description: The sanitized question text when a question was supplied
+        mcp_session_id:
+          type: string
+          description: "The MCP session the refusal addressed (#2887 I3: ownership-refusal attribution; empty on pre-binding refusals)"
+        bound_principal:
+          type: string
+          description: "The principal the session was bound to (#2887 I3: ownership-refusal attribution; empty on pre-binding refusals)"
 
     ApifrontendFollowupSessionDisposedPayload:
       type: object

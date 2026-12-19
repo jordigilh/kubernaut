@@ -61,6 +61,30 @@ type Event struct {
 
 ---
 
+## Follow-Up Sessions (#2884, BR-INTERACTIVE-012)
+
+The AF-managed terminal-remediation follow-up session class: every lifecycle
+step and Q&A exchange of a constrained, read-only, ephemeral follow-up
+session is audit-captured with actor attribution and rr_id correlation,
+sanitized BEFORE the audit write (the #2839 lesson at the capture path) and
+persisted to the unified audit store via the typed-payload registry
+(SOC2 CC7.2: the transcript reconstructs from traces alone). All five types
+carry `rr_id` (the parent event's correlation id); refusals are classified
+as failure outcomes (AU-12).
+
+| Event Type | Constant | NIST Control | Trigger | Detail Fields |
+|-----------|----------|-------------|---------|---------------|
+| `followup.session_started` | `EventFollowupSessionStarted` | AU-2, AU-3 | A follow-up session successfully initialized for a terminal rr_id (emitted only after a confirmed successful initialize — a typed failure that still assigned a session id emits nothing) | `rr_id`, `mcp_session_id`, `terminal_phase` |
+| `followup.query_received` | `EventFollowupQueryReceived` | AU-2, AU-3 | A follow-up question received on a bound session | `rr_id`, `question` (sanitized), `mcp_session_id` |
+| `followup.answer_delivered` | `EventFollowupAnswerDelivered` | AU-2, AU-3 | An answer delivered from the as-of-terminal recorded context | `rr_id`, `question`, `answer` (sanitized), `context_as_of`, `mcp_session_id` |
+| `followup.out_of_scope_refused` | `EventFollowupOutOfScopeRefused` | AU-12, AC-6, AU-3 | Any follow-up refusal: out-of-scope question (`out_of_scope`), initialize-gate rejection (`not_terminal`, `sar_denied`, `followup_unavailable`, `unauthenticated`, `missing_rr_id`, `session_initializing`, `session_exists`), per-call SAR denial (`sar_denied`), expired lifetime cap (`lifetime_cap_expired`), session-ownership mismatch (`principal_mismatch`, for BOTH session classes — interactive rows carry an empty `rr_id`), rr_id binding mismatch (`rr_id_mismatch`), oversized question (`question_too_large`) | `rr_id`, `reason`, `question` (when supplied), `mcp_session_id` + `bound_principal` (ownership refusals) |
+| `followup.session_disposed` | `EventFollowupSessionDisposed` | AU-2, BR-OPS-013 | Follow-up session torn down (client DELETE → `client_delete`, lifetime-cap reaper → `lifetime_cap`, un-hinted teardown → `unknown` — the honest default; single emission, first-writer-wins hints) | `rr_id`, `mcp_session_id`, `reason` |
+
+**Emitted from:** `pkg/apifrontend/handler/mcp_followup.go` (dispatcher, EventStore wrapper), `pkg/apifrontend/tools/af_followup.go` (Q&A capture)
+**Persistence:** typed payloads `ApifrontendFollowup*Payload` in `api/openapi/data-storage-v1.yaml`; builders in `pkg/apifrontend/audit/store_adapter.go`
+
+---
+
 ## A2A Protocol
 
 | Event Type | Constant | NIST Control | Trigger | Detail Fields |

@@ -33,15 +33,18 @@ func (f *fakeFollowupAuditor) Emit(_ context.Context, event *audit.Event) {
 
 // recordingFollowupAnswerer captures prompts.
 type recordingFollowupAnswerer struct {
-	prompts []toolspkg.FollowupAnswerRequest
-	answer  toolspkg.FollowupAnswer
-	err     error
+	prompts   []toolspkg.FollowupAnswerRequest
+	answer    toolspkg.FollowupAnswer
+	err       error
 }
 
 func (a *recordingFollowupAnswerer) AnswerFollowup(_ context.Context, req toolspkg.FollowupAnswerRequest) (toolspkg.FollowupAnswer, error) {
 	a.prompts = append(a.prompts, req)
 	return a.answer, a.err
 }
+
+// resetPrompts clears captured prompts between assertions.
+func (a *recordingFollowupAnswerer) resetPrompts() { a.prompts = nil }
 
 // stubFollowupTimelineSource stubs the correlation audit read.
 type stubFollowupTimelineSource struct {
@@ -91,7 +94,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 	Describe("UT-AF-2884-004 [SI-10]: input validation fails closed", func() {
 		It("rejects an unknown rr_id", func() {
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-missing", Question: "what happened?"}, "rr-missing", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-missing", Question: "what happened?"}, "rr-missing", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("not found"))
 		})
@@ -99,14 +102,14 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("rejects a non-terminal rr_id even when asked directly", func() {
 			cfg.K8sClient = newTypedFakeClient(newTypedRR("kubernaut-system", "rr-live-001", "Investigating"))
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-live-001", Question: "what happened?"}, "rr-live-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-live-001", Question: "what happened?"}, "rr-live-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("not terminal"))
 		})
 
 		It("rejects an empty question", func() {
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "   "}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "   "}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("question is required"))
 		})
@@ -114,7 +117,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("rejects an oversized question (SI-10) and audits the refusal", func() {
 			cfg.MaxQuestionBytes = 16
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: strings.Repeat("x", 64)}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: strings.Repeat("x", 64)}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("maximum size"))
 			refusals := followupEvents(auditor, audit.EventFollowupOutOfScopeRefused)
@@ -125,7 +128,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("falls back to the default bound when no explicit limit is configured", func() {
 			Expect(cfg.MaxQuestionBytes).To(Equal(0))
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: strings.Repeat("x", 8193)}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: strings.Repeat("x", 8193)}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("maximum size"))
 		})
@@ -134,7 +137,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 	Describe("UT-AF-2884-006: as-of-terminal context assembly bounded by recorded targets", func() {
 		It("assembles the envelope from the RR record and correlation timeline", func() {
 			result, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what was the outcome?"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what was the outcome?"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.RRID).To(Equal("rr-done-001"))
 			Expect(result.AsOfTerminal).To(Equal("2026-12-19T10:14:02Z"))
@@ -154,7 +157,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("fails closed when a terminal RR has no recorded terminal timestamp (no fabricated zero date)", func() {
 			cfg.K8sClient = newTypedFakeClient(newTypedRR("kubernaut-system", "rr-done-002", "Completed"))
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-002", Question: "what?"}, "rr-done-002", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-002", Question: "what?"}, "rr-done-002", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("no recorded terminal timestamp"))
 		})
@@ -167,7 +170,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 				newTypedRR("kubernaut-system", "rr-other-002", "Completed"),
 			)
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-other-002", Question: "what happened here?"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-other-002", Question: "what happened here?"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("does not match"))
 			Expect(answerer.prompts).To(BeEmpty(), "no context may be assembled for the foreign RR")
@@ -178,21 +181,36 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 	})
 
 	Describe("UT-AF-2884-007 [AC-6]: out-of-scope refusal withholds the answer", func() {
-		It("returns a typed refusal and audits it when the answerer reports out-of-scope", func() {
+		It("returns a typed refusal and audits it with reason out_of_scope when the answerer reports out-of-scope", func() {
 			answerer.answer = toolspkg.FollowupAnswer{OutOfScope: true}
 			result, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what is the weather?"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what is the weather?"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Refused).To(BeTrue())
 			Expect(result.Answer).To(BeEmpty(), "no answer delivered to the client")
 			refusals := followupEvents(auditor, audit.EventFollowupOutOfScopeRefused)
 			Expect(refusals).To(HaveLen(1))
+			// I4: the model-generated refusal carries its classification.
+			Expect(refusals[0].Detail["reason"]).To(Equal("out_of_scope"))
+			Expect(refusals[0].Detail["mcp_session_id"]).To(Equal("sess-it-001"),
+				"A1: the refusal carries the session id for transcript linking")
+		})
+
+		It("treats the OUT_OF_SCOPE marker ANYWHERE in the text as a refusal (A3: a refusal accompanied by other text is never a grounded answer)", func() {
+			answerer.answer = toolspkg.FollowupAnswer{Text: "OUT_OF_SCOPE\n(because this question is about the weather)"}
+			result, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "weather?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Refused).To(BeTrue())
+			Expect(result.Answer).To(BeEmpty())
+			Expect(followupEvents(auditor, audit.EventFollowupAnswerDelivered)).To(BeEmpty(),
+				"the marker-bearing text must not be recorded as a delivered answer")
 		})
 
 		It("treats the bare OUT_OF_SCOPE marker text as a refusal (defense in depth)", func() {
 			answerer.answer = toolspkg.FollowupAnswer{Text: "OUT_OF_SCOPE"}
 			result, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "irrelevant?"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "irrelevant?"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Refused).To(BeTrue())
 			Expect(result.Answer).To(BeEmpty())
@@ -203,7 +221,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("returns an error when the answerer yields no text (content-filter shape)", func() {
 			answerer.answer = toolspkg.FollowupAnswer{}
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what?"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what?"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("empty answer"))
 			// Nothing delivered and nothing audited as delivered.
@@ -215,7 +233,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 		It("sanitizes the question before the audit write (#2839 lesson)", func() {
 			answerer.answer = toolspkg.FollowupAnswer{Text: "done password=hunter2"}
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what? api_key=sk-secret987"}, "rr-done-001", "sre@corp")
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what? api_key=sk-secret987"}, "rr-done-001", "sess-it-001", "sre@corp")
 			Expect(err).NotTo(HaveOccurred())
 
 			received := followupEvents(auditor, audit.EventFollowupQueryReceived)
@@ -229,6 +247,19 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			Expect(delivered[0].Detail["answer"]).NotTo(ContainSubstring("hunter2"))
 			Expect(delivered[0].Detail["context_as_of"]).To(Equal("2026-12-19T10:14:02Z"),
 				"BR-INTERACTIVE-012 SC4: the delivered-answer event carries context_as_of")
+			Expect(delivered[0].Detail["mcp_session_id"]).To(Equal("sess-it-001"),
+				"A1: the delivered answer carries the session id for transcript linking")
+			Expect(received[0].Detail["mcp_session_id"]).To(Equal("sess-it-001"))
+		})
+
+		It("sanitizes the question BEFORE the prompt is built (A7: the model never sees unsanitized operator input)", func() {
+			answerer.resetPrompts()
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what? api_key=sk-secret987"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts).To(HaveLen(1))
+			Expect(answerer.prompts[0].ContextPrompt).NotTo(ContainSubstring("sk-secret987"),
+				"A7: sanitization happens before prompt construction, not only at audit emission")
 		})
 	})
 })

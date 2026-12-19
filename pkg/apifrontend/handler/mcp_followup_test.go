@@ -484,6 +484,10 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 			if ev.Detail["reason"] == "principal_mismatch" {
 				foundMismatch = true
 				Expect(ev.UserID).To(Equal("other@corp"))
+				// I5: the refusal retains the remediation correlation.
+				Expect(ev.CorrelationID).To(Equal("rr-terminal-001"))
+				Expect(ev.Detail["rr_id"]).To(Equal("rr-terminal-001"))
+				Expect(ev.Detail["bound_principal"]).To(Equal("sre@corp"))
 			}
 		}
 		Expect(foundMismatch).To(BeTrue(), "the ownership rejection must be audited")
@@ -504,6 +508,69 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
 		Expect(disposed[0].Detail["reason"]).To(Equal(followupDisposeReason("client_delete")),
 			"the rightful principal's own DELETE records the hint it earned")
+	})
+
+	It("UT-AF-2884-014c [I6/A6, AC-6]: interactive sessions are bound to their principal and DELETE enforces ownership", func() {
+		// Interactive initialize (no _meta) under the granted user.
+		interactiveSid := mcpInitialize(h, user)
+		Expect(interactiveSid).NotTo(BeEmpty())
+
+		// Owner disposal works.
+		ownerDelete := mcpDelete(h, interactiveSid, user)
+		Expect(ownerDelete.Code).To(Equal(http.StatusNoContent))
+
+		// Re-initialize and prove cross-principal DELETE is refused.
+		interactiveSid2 := mcpInitialize(h, user)
+		other := &auth.UserIdentity{Username: "other@corp", Groups: []string{"sre"}}
+		mismatch := mcpDelete(h, interactiveSid2, other)
+		Expect(mismatch.Code).To(Equal(http.StatusBadRequest))
+		Expect(mismatch.Body.String()).To(ContainSubstring("belongs to another principal"))
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundInteractive := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "principal_mismatch" && ev.Detail["mcp_session_id"] == interactiveSid2 {
+				foundInteractive = true
+				Expect(ev.Detail["session_class"]).To(Equal("interactive"))
+				Expect(ev.Detail["bound_principal"]).To(Equal("sre@corp"))
+			}
+		}
+		Expect(foundInteractive).To(BeTrue(), "the interactive ownership rejection must be audited")
+
+		// The session still works for the owner afterwards (not terminated
+		// by the refused DELETE) — and the bound principal was not altered.
+		ownerDelete2 := mcpDelete(h, interactiveSid2, user)
+		Expect(ownerDelete2.Code).To(Equal(http.StatusNoContent))
+	})
+
+	It("UT-AF-2884-014d [I6]: interactive ownership is enforced even when follow-up is unconfigured (Followup == nil)", func() {
+		noFollowupH, err := handler.NewMCPHandler(handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "v0.1.0",
+			Enabled:       true,
+			Auditor:       stack.auditor,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		if stoppable, ok := noFollowupH.(handler.StoppableFollowupReaper); ok {
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
+
+		interactiveSid := mcpInitialize(noFollowupH, user)
+		Expect(interactiveSid).NotTo(BeEmpty())
+
+		other := &auth.UserIdentity{Username: "other@corp", Groups: []string{"sre"}}
+		mismatch := mcpDelete(noFollowupH, interactiveSid, other)
+		Expect(mismatch.Code).To(Equal(http.StatusBadRequest),
+			"the always-on dispatcher enforces ownership even with Followup == nil")
+		Expect(mismatch.Body.String()).To(ContainSubstring("belongs to another principal"))
+
+		// Unknown session ids pass through to the SDK (404), and a Stop
+		// without a started reaper must not deadlock (N1).
+		unknown := mcpDelete(noFollowupH, "no-such-session", user)
+		Expect(unknown.Code).To(Equal(http.StatusNotFound))
+		if stoppable, ok := noFollowupH.(handler.StoppableFollowupReaper); ok {
+			stoppable.StopFollowupReaper()
+		}
 	})
 
 	It("UT-AF-2884-015: stub path (Bridge == nil) rejects follow-up fail-closed; interactive behavior unchanged", func() {

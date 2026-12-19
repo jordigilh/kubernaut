@@ -156,16 +156,23 @@ type followupBinding struct {
 	rrID      string
 }
 
-// followupRegistry is the (principal, rr_id) -> session-id reuse map with
-// its reverse index, bind timestamps, reason hints, and single-emission
-// dispose bookkeeping. All map access is under mu.
+// followupRegistry is the session-ownership registry: the follow-up
+// (principal, rr_id) -> session-id reuse map plus the interactive sessions'
+// owner map, with the reverse index, bind timestamps, reason hints, and
+// single-emission dispose bookkeeping. All map access is under mu.
 type followupRegistry struct {
 	mu sync.Mutex
-	// forward maps "principal|rr_id" -> placeholder or session id.
+	// forward maps "principal|rr_id" -> placeholder or session id
+	// (follow-up sessions only).
 	forward map[string]string
-	// reverse maps sessionID -> binding (bound sessions only; placeholders
-	// are request-scoped and rolled back).
+	// reverse maps sessionID -> binding (bound follow-up sessions only;
+	// placeholders are request-scoped and rolled back).
 	reverse map[string]followupBinding
+	// interactiveOwners maps sessionID -> initializing principal for
+	// interactive-class sessions (I6/A6: the shared DELETE route must not
+	// let one authenticated principal terminate another's interactive
+	// transport session — first-writer-wins, never rebound).
+	interactiveOwners map[string]string
 	// boundAt records bind timestamps for the lifetime-cap reaper.
 	boundAt map[string]time.Time
 	// hints maps sessionID -> teardown reason hint.
@@ -174,10 +181,11 @@ type followupRegistry struct {
 
 func newFollowupRegistry() *followupRegistry {
 	return &followupRegistry{
-		forward: make(map[string]string),
-		reverse: make(map[string]followupBinding),
-		boundAt: make(map[string]time.Time),
-		hints:   make(map[string]string),
+		forward:           make(map[string]string),
+		reverse:           make(map[string]followupBinding),
+		interactiveOwners: make(map[string]string),
+		boundAt:           make(map[string]time.Time),
+		hints:             make(map[string]string),
 	}
 }
 
@@ -233,16 +241,44 @@ func (r *followupRegistry) rollback(principal, rrID string) {
 	}
 }
 
-// lookupSession returns the principal bound to a session id (the ownership
-// check) and whether the session is a known follow-up session.
-func (r *followupRegistry) lookupSession(sessionID string) (principal string, known bool) {
+// bindInteractive records the initializing principal for an interactive
+// session, first-writer-wins (a later stream on the same session never
+// rebinds — I6 plan-review r1 finding 4). Follow-up sessions are excluded:
+// they carry their own binding.
+func (r *followupRegistry) bindInteractive(sessionID, principal string) {
+	if sessionID == "" || principal == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, isFollowup := r.reverse[sessionID]; isFollowup {
+		return
+	}
+	if _, exists := r.interactiveOwners[sessionID]; exists {
+		return
+	}
+	r.interactiveOwners[sessionID] = principal
+}
+
+// lookupSession returns the principal and rr_id bound to a follow-up
+// session id (found=false when the session is not a follow-up session).
+func (r *followupRegistry) lookupSession(sessionID string) (principal, rrID string, found bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	b, ok := r.reverse[sessionID]
 	if !ok {
-		return "", false
+		return "", "", false
 	}
-	return b.principal, true
+	return b.principal, b.rrID, true
+}
+
+// lookupInteractiveOwner returns the initializing principal of an
+// interactive session (found=false when unknown).
+func (r *followupRegistry) lookupInteractiveOwner(sessionID string) (principal string, found bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	p, ok := r.interactiveOwners[sessionID]
+	return p, ok
 }
 
 // setHint records a teardown reason hint for a known follow-up session.
@@ -275,6 +311,7 @@ func (r *followupRegistry) evict(sessionID string) (principal, rrID, reason stri
 		delete(r.boundAt, sessionID)
 		principal, rrID = b.principal, b.rrID
 	}
+	delete(r.interactiveOwners, sessionID)
 	reason = r.hints[sessionID]
 	delete(r.hints, sessionID)
 	return principal, rrID, reason, ok
@@ -324,6 +361,15 @@ func (s *followupEventStore) Open(ctx context.Context, sessionID, streamID strin
 	if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
 		c.IsFollowup && c.Principal != "" && sessionID != "" {
 		s.registry.bind(c.Principal, c.RRID, sessionID)
+		return err
+	}
+	// Interactive sessions are bound to their initializing principal too
+	// (I6/A6): the shared DELETE route enforces ownership for BOTH classes.
+	// Interactive requests carry no class — read the identity directly.
+	if sessionID != "" {
+		if user := auth.UserIdentityFromContext(ctx); user != nil && user.Username != "" {
+			s.registry.bindInteractive(sessionID, user.Username)
+		}
 	}
 	return err
 }
@@ -462,8 +508,9 @@ func peekFollowupInitialize(r *http.Request) *followupRequestClass {
 }
 
 // followupDispatchHandler wraps the SDK StreamableHTTPHandler and owns the
-// class split, the reuse registry, the started/disposed audit events, the
-// reason hints and the lifetime-cap reaper.
+// class split, the session-ownership registry (both classes), the reuse
+// registry, the started/disposed audit events, the reason hints and the
+// lifetime-cap reaper.
 type followupDispatchHandler struct {
 	inner    http.Handler
 	followup *mcp.Server
@@ -475,6 +522,10 @@ type followupDispatchHandler struct {
 	bridgeActive bool
 	stop         chan struct{}
 	stopOnce     sync.Once
+	// reaperStarted guards reaperDone (N1: Stop must not deadlock when the
+	// reaper never started — LifetimeCap == 0).
+	reaperStarted bool
+	reaperDone    chan struct{}
 }
 
 // followupServerFor builds the follow-up mcp.Server with the single-tool
@@ -504,12 +555,22 @@ func (w *followupDispatchHandler) getServerClosure(interactive *mcp.Server) func
 	}
 }
 
+// startReaper launches the lifetime-cap reaper exactly once; the done
+// channel is created here so Stop never waits on a channel no goroutine
+// will close (N1).
+func (w *followupDispatchHandler) startReaper() {
+	w.reaperDone = make(chan struct{})
+	w.reaperStarted = true
+	go w.reaper()
+}
+
 // reaper synthesizes internal DELETE /mcp requests for sessions exceeding
 // the hard lifetime cap. Precondition (SPIKE.md Q3): AF populates no SDK
 // auth.TokenInfo and the synthesized context carries no protocol-version
 // header, so the SDK's session-hijack and version checks pass. Re-pin if
 // SDK token wiring ever lands.
 func (w *followupDispatchHandler) reaper() {
+	defer close(w.reaperDone)
 	interval := w.cfg.LifetimeCap / 12
 	if interval < time.Second {
 		interval = time.Second
@@ -548,9 +609,14 @@ func (w *followupDispatchHandler) reaper() {
 	}
 }
 
-// Stop halts the reaper (test/teardown hook).
+// Stop halts the reaper and waits for it to exit (test/teardown hook).
+// When the reaper never started (LifetimeCap == 0) there is nothing to
+// wait on — guarded by reaperStarted so Stop cannot deadlock (N1).
 func (w *followupDispatchHandler) Stop() {
 	w.stopOnce.Do(func() { close(w.stop) })
+	if w.reaperStarted {
+		<-w.reaperDone
+	}
 }
 
 // StopFollowupReaper halts the follow-up lifetime-cap reaper. NewMCPHandler
@@ -664,20 +730,17 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	w.inner.ServeHTTP(resp, req)
 }
 
-// checkSessionOwnership rejects session-bound follow-up requests whose
-// authenticated principal differs from the principal that initialized the
-// session (AU-3 attribution integrity: the SDK's own session-hijack check
-// is inert because AF populates no auth.TokenInfo — SPIKE.md Q3 — and tool
-// handlers observe the initialize-time identity, so without this check a
-// different authorized principal replaying a known Mcp-Session-Id would be
-// audited as the initializer). For known follow-up sessions it ALSO
-// re-runs the per-tool SAR with the CURRENT request identity — the
-// initialize-time groups observed by tool handlers can go stale when
-// credentials are refreshed with the granting group removed (CodeRabbit:
-// use the current request identity for per-call SAR); the SAR cache TTL
-// bounds the cost. Unknown session ids and interactive sessions pass
-// through to the SDK unchanged. Returns false when the request was
-// rejected.
+// checkSessionOwnership rejects session-bound requests whose authenticated
+// principal differs from the principal that initialized the session, for
+// BOTH session classes (I6/A6: the shared DELETE route must not let one
+// authenticated principal terminate another's interactive transport
+// session; the SDK's own session-hijack check is inert because AF populates
+// no auth.TokenInfo — SPIKE.md Q3). For known follow-up sessions it also
+// re-runs the per-tool SAR with the CURRENT request identity (revoked
+// groups take effect within the SAR cache TTL, not the session lifetime).
+// Unknown session ids pass through to the SDK (404). The reaper's
+// synthesized DELETE is exempt via its marker. Returns false when the
+// request was rejected.
 func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter, req *http.Request) bool {
 	// The reaper's synthesized DELETE carries its own marker and no
 	// authenticated principal; it is exempt from the ownership check.
@@ -688,43 +751,65 @@ func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter
 	if sid == "" {
 		return true
 	}
-	boundPrincipal, known := w.registry.lookupSession(sid)
-	if !known {
-		return true
-	}
 	requestPrincipal := w.principalFrom(req)
-	if requestPrincipal == boundPrincipal {
-		// Current-identity SAR re-authorization (group revocation must take
-		// effect within the SAR cache TTL, not the session lifetime).
-		if user := auth.UserIdentityFromContext(req.Context()); user != nil && w.cfg.Authorizer != nil {
-			allowed, err := w.cfg.Authorizer.Check(req.Context(), user.Username, user.Groups, tools.FollowupQueryToolName)
-			if err != nil || !allowed {
-				w.emitOwnershipRefusal(req, requestPrincipal, sid, boundPrincipal, "sar_denied")
-				followupInitializeError(resp, reqIDFromRequest(req), "follow-up query not granted to this principal")
-				return false
-			}
-		}
+	if boundPrincipal, rrID, known := w.registry.lookupSession(sid); known {
+		return w.checkFollowupSessionAccess(resp, req, sid, rrID, boundPrincipal, requestPrincipal)
+	}
+	// Interactive sessions: enforce the initializing principal (the
+	// registry binds every session at Open; pre-restart sessions are
+	// unknown and pass to the SDK's 404).
+	if owner, known := w.registry.lookupInteractiveOwner(sid); known && requestPrincipal != owner {
+		w.emitOwnershipRefusal(req, "", requestPrincipal, sid, owner, "principal_mismatch")
+		followupInitializeError(resp, reqIDFromRequest(req), "the MCP session belongs to another principal")
+		return false
+	}
+	return true
+}
+
+// checkFollowupSessionAccess enforces ownership and current-identity SAR
+// for a known follow-up session.
+func (w *followupDispatchHandler) checkFollowupSessionAccess(resp http.ResponseWriter, req *http.Request, sid, rrID, boundPrincipal, requestPrincipal string) bool {
+	if requestPrincipal != boundPrincipal {
+		w.emitOwnershipRefusal(req, rrID, requestPrincipal, sid, boundPrincipal, "principal_mismatch")
+		followupInitializeError(resp, reqIDFromRequest(req), "the follow-up session belongs to another principal")
+		return false
+	}
+	// Current-identity SAR re-authorization (group revocation must take
+	// effect within the SAR cache TTL, not the session lifetime).
+	user := auth.UserIdentityFromContext(req.Context())
+	if user == nil || w.cfg.Authorizer == nil {
 		return true
 	}
-	w.emitOwnershipRefusal(req, requestPrincipal, sid, boundPrincipal, "principal_mismatch")
-	followupInitializeError(resp, reqIDFromRequest(req), "the follow-up session belongs to another principal")
+	allowed, err := w.cfg.Authorizer.Check(req.Context(), user.Username, user.Groups, tools.FollowupQueryToolName)
+	if err == nil && allowed {
+		return true
+	}
+	w.emitOwnershipRefusal(req, rrID, requestPrincipal, sid, boundPrincipal, "sar_denied")
+	followupInitializeError(resp, reqIDFromRequest(req), "follow-up query not granted to this principal")
 	return false
 }
 
 // emitOwnershipRefusal audits a session-bound rejection with both
-// principals for attribution (AU-3/AU-12).
-func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, requestPrincipal, sid, boundPrincipal, reason string) {
+// principals for attribution (AU-3/AU-12; rr_id correlation retained —
+// empty for interactive sessions).
+func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, rrID, requestPrincipal, sid, boundPrincipal, reason string) {
 	if w.cfg.Auditor == nil {
 		return
 	}
+	sessionClass := "interactive"
+	if rrID != "" {
+		sessionClass = "followup"
+	}
 	w.cfg.Auditor.Emit(req.Context(), &audit.Event{
-		Type: audit.EventFollowupOutOfScopeRefused,
-		UserID: requestPrincipal,
+		Type:          audit.EventFollowupOutOfScopeRefused,
+		CorrelationID: rrID,
+		UserID:        requestPrincipal,
 		Detail: map[string]string{
-			"session_class":   "followup",
+			"session_class":   sessionClass,
 			"reason":          reason,
 			"mcp_session_id":  sid,
 			"bound_principal": boundPrincipal,
+			"rr_id":           rrID,
 		},
 	})
 }
@@ -766,7 +851,7 @@ func (w *followupDispatchHandler) recordClientDeleteHint(req *http.Request) {
 	if c, ok := req.Context().Value(followupContextKey{}).(*followupRequestClass); ok && c != nil && c.Reaper {
 		return
 	}
-	if _, known := w.registry.lookupSession(sid); known {
+	if _, _, known := w.registry.lookupSession(sid); known {
 		w.registry.setHint(sid, "client_delete")
 	}
 }
@@ -863,7 +948,7 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "kubernaut_followup_query",
 		Description: "Ask a question about a completed (terminal) remediation, answered strictly from the recorded as-of-terminal context",
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input tools.FollowupQueryArgs) (*mcp.CallToolResult, any, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, input tools.FollowupQueryArgs) (*mcp.CallToolResult, any, error) {
 		user := auth.UserIdentityFromContext(ctx)
 		username, groups := "", []string{}
 		if user != nil {
@@ -902,7 +987,7 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.
 			return toolErrorResult("the follow-up session exceeded its lifetime cap and is being disposed; re-initialize after disposal"), nil, nil
 		}
 		sessionRRID := followupSessionRRIDFromContext(ctx)
-		result, err := tools.HandleFollowupQuery(toolCtx, cfg.QueryDeps, input, sessionRRID, username)
+		result, err := tools.HandleFollowupQuery(toolCtx, cfg.QueryDeps, input, sessionRRID, mcpSessionIDFromRequest(req), username)
 		if err != nil {
 			return toolErrorResult(err.Error()), nil, nil //nolint:nilerr // typed error envelope, see wrapTool
 		}
@@ -914,6 +999,15 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.
 			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
 		}, nil, nil
 	})
+}
+
+// mcpSessionIDFromRequest extracts the MCP session id from a tool request
+// (carried on the Q&A audit events per #2887 A1).
+func mcpSessionIDFromRequest(req *mcp.CallToolRequest) string {
+	if req == nil || req.Session == nil {
+		return ""
+	}
+	return req.Session.ID()
 }
 
 // toolTimeout resolves the follow-up tool's execution bound (bridge

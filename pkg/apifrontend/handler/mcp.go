@@ -91,9 +91,14 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 
 	auditor := cfg.Auditor
 
-	// Follow-up session class (#2884): the dispatcher owns the class split;
-	// getServer is consulted only for session-creating requests and reads
-	// the class from the request context (SPIKE.md Q1/Q3 pins).
+	// Follow-up session class (#2884) and universal session ownership
+	// (I6/A6): the dispatcher — registry, EventStore wrapper and DELETE
+	// ownership gate — exists for EVERY MCP handler, so interactive
+	// sessions are bound to their initializing principal and the shared
+	// DELETE route enforces ownership even when follow-up is disabled or
+	// unconfigured. getServer is consulted only for session-creating
+	// requests and reads the class from the request context (SPIKE.md
+	// Q1/Q3 pins).
 	var dispatcher *followupDispatchHandler
 	getServer := func(_ *http.Request) *mcp.Server { return srv }
 	if cfg.Followup != nil {
@@ -116,24 +121,32 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 		}
 		interactive := srv
 		getServer = dispatcher.getServerClosure(interactive)
+	} else {
+		// No follow-up configuration: a disabled dispatcher still binds
+		// sessions and enforces DELETE ownership (I6's follow-up-disabled
+		// probe) — no follow-up server, no reaper.
+		dispatcher = &followupDispatchHandler{
+			followup:     nil,
+			cfg:          &FollowupConfig{Enabled: false},
+			registry:     newFollowupRegistry(),
+			bridgeActive: cfg.Bridge != nil,
+			stop:         make(chan struct{}),
+		}
 	}
 
-	// The registry-evicting wrapper must run in EVERY state where a
-	// dispatcher exists: without it (Auditor == nil), no teardown path
-	// would evict registry entries and the (principal, rr_id) pair would be
-	// permanently locked out (review finding: write-set enumeration).
-	// Emission of the disposed event stays conditional on the auditor.
+	// The registry-evicting wrapper now runs in EVERY state (the dispatcher
+	// always exists): without it, no teardown path would evict registry
+	// entries and the (principal, rr_id) pair — or an interactive owner
+	// entry — would leak. Emission of the disposed event stays conditional
+	// on the auditor.
 	if auditor != nil {
 		store := newAuditingEventStore(auditor)
-		if dispatcher != nil {
-			// The follow-up wrapper observes every SessionClosed (idle TTL,
-			// synthesized cap DELETE, client DELETE) and emits
-			// followup.session_disposed exactly once via registry eviction.
-			opts.EventStore = &followupEventStore{inner: store, registry: dispatcher.registry, auditor: auditor}
-		} else {
-			opts.EventStore = store
-		}
-	} else if dispatcher != nil {
+		// The wrapper observes every Open (bind, both classes), Append
+		// (started event on successful initialize) and SessionClosed
+		// (idle TTL, synthesized cap DELETE, client DELETE) and emits
+		// followup.session_disposed exactly once via registry eviction.
+		opts.EventStore = &followupEventStore{inner: store, registry: dispatcher.registry, auditor: auditor}
+	} else {
 		opts.EventStore = &followupEventStore{inner: mcp.NewMemoryEventStore(nil), registry: dispatcher.registry}
 	}
 
@@ -145,15 +158,11 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 		opts,
 	)
 
-	if dispatcher != nil {
-		dispatcher.inner = h
-		if dispatcher.cfg.LifetimeCap > 0 {
-			go dispatcher.reaper() //nolint:contextcheck // the reaper is a background process: its synthesized DELETEs deliberately carry a fresh background context (SPIKE.md Q3 preconditions)
-		}
-		return dispatcher, nil
+	dispatcher.inner = h
+	if dispatcher.cfg.LifetimeCap > 0 {
+		dispatcher.startReaper()
 	}
-
-	return h, nil
+	return dispatcher, nil
 }
 
 func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) { //nolint:gocritic // hugeParam: called once at startup

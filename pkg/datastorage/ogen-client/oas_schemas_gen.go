@@ -10468,6 +10468,8 @@ type ApifrontendFollowupAnswerDeliveredPayload struct {
 	Answer string `json:"answer"`
 	// The as-of-terminal timestamp labeling the context the answer came from.
 	ContextAsOf string `json:"context_as_of"`
+	// The follow-up MCP session the answer was delivered on (#2887 A1).
+	McpSessionID OptString `json:"mcp_session_id"`
 }
 
 // GetEventType returns the value of EventType.
@@ -10495,6 +10497,11 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) GetContextAsOf() string {
 	return s.ContextAsOf
 }
 
+// GetMcpSessionID returns the value of McpSessionID.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetMcpSessionID() OptString {
+	return s.McpSessionID
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendFollowupAnswerDeliveredPayload) SetEventType(val ApifrontendFollowupAnswerDeliveredPayloadEventType) {
 	s.EventType = val
@@ -10518,6 +10525,11 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) SetAnswer(val string) {
 // SetContextAsOf sets the value of ContextAsOf.
 func (s *ApifrontendFollowupAnswerDeliveredPayload) SetContextAsOf(val string) {
 	s.ContextAsOf = val
+}
+
+// SetMcpSessionID sets the value of McpSessionID.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetMcpSessionID(val OptString) {
+	s.McpSessionID = val
 }
 
 // Event type for discriminator (matches parent event_type).
@@ -10570,6 +10582,12 @@ type ApifrontendFollowupOutOfScopeRefusedPayload struct {
 	Reason string `json:"reason"`
 	// The sanitized question text when a question was supplied.
 	Question OptString `json:"question"`
+	// The MCP session the refusal addressed (#2887 I3: ownership-refusal attribution; empty on
+	// pre-binding refusals).
+	McpSessionID OptString `json:"mcp_session_id"`
+	// The principal the session was bound to (#2887 I3: ownership-refusal attribution; empty on
+	// pre-binding refusals).
+	BoundPrincipal OptString `json:"bound_principal"`
 }
 
 // GetEventType returns the value of EventType.
@@ -10592,6 +10610,16 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetQuestion() OptString {
 	return s.Question
 }
 
+// GetMcpSessionID returns the value of McpSessionID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetMcpSessionID() OptString {
+	return s.McpSessionID
+}
+
+// GetBoundPrincipal returns the value of BoundPrincipal.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetBoundPrincipal() OptString {
+	return s.BoundPrincipal
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetEventType(val ApifrontendFollowupOutOfScopeRefusedPayloadEventType) {
 	s.EventType = val
@@ -10610,6 +10638,16 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetReason(val string) {
 // SetQuestion sets the value of Question.
 func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetQuestion(val OptString) {
 	s.Question = val
+}
+
+// SetMcpSessionID sets the value of McpSessionID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetMcpSessionID(val OptString) {
+	s.McpSessionID = val
+}
+
+// SetBoundPrincipal sets the value of BoundPrincipal.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetBoundPrincipal(val OptString) {
+	s.BoundPrincipal = val
 }
 
 // Event type for discriminator (matches parent event_type).
@@ -10657,6 +10695,9 @@ type ApifrontendFollowupQueryReceivedPayload struct {
 	RrID string `json:"rr_id"`
 	// The sanitized question text (sanitization applied before the audit write).
 	Question string `json:"question"`
+	// The follow-up MCP session the question arrived on (#2887 A1: an authorized transcript projection
+	// can link records to the session).
+	McpSessionID OptString `json:"mcp_session_id"`
 }
 
 // GetEventType returns the value of EventType.
@@ -10674,6 +10715,11 @@ func (s *ApifrontendFollowupQueryReceivedPayload) GetQuestion() string {
 	return s.Question
 }
 
+// GetMcpSessionID returns the value of McpSessionID.
+func (s *ApifrontendFollowupQueryReceivedPayload) GetMcpSessionID() OptString {
+	return s.McpSessionID
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendFollowupQueryReceivedPayload) SetEventType(val ApifrontendFollowupQueryReceivedPayloadEventType) {
 	s.EventType = val
@@ -10687,6 +10733,11 @@ func (s *ApifrontendFollowupQueryReceivedPayload) SetRrID(val string) {
 // SetQuestion sets the value of Question.
 func (s *ApifrontendFollowupQueryReceivedPayload) SetQuestion(val string) {
 	s.Question = val
+}
+
+// SetMcpSessionID sets the value of McpSessionID.
+func (s *ApifrontendFollowupQueryReceivedPayload) SetMcpSessionID(val OptString) {
+	s.McpSessionID = val
 }
 
 // Event type for discriminator (matches parent event_type).

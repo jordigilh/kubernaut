@@ -191,15 +191,22 @@ response receives the typed error carrying the existing session id.
    `followup_answer_delivered`, `followup_out_of_scope_refused`, `followup_session_disposed`;
    each carries rr_id (correlation), session class, principal, **sanitized** Q&A text
    (`pkg/shared/sanitization` before the audit write — the #2839 lesson), and `context_as_of`
-   (the terminal timestamp) on the post-assembly events. The teardown reason is
-   hint-discriminated (`client_delete` / `lifetime_cap`, first-writer-wins) with `unknown`
-   as the honest default for un-hinted teardowns (idle TTL, initialize-failure cleanup) —
-   Rev 6 correction: the earlier `idle_timeout` default overstated what the wrapper can
-   verify. The investigation summary is subsumed by the correlation-scoped audit timeline
-   (rca/completion artifacts are timeline events); no separate summary source exists in v1.
-   Events land in the **same unified audit store** the console's #2749 correlation read
-   consumes (hard console-coupling requirement) — proven in IT against the real
-   `auditlifecycle.Service`, not a mock sink.
+   (the terminal timestamp) on the post-assembly events. All five persist to the unified
+   audit store via the typed-payload registry (query/answer/refused records carry
+   `mcp_session_id`; ownership refusals carry `bound_principal`) — the same store the
+   console's #2749 correlation read consumes (hard console-coupling requirement) — proven in
+   IT against the real `auditlifecycle.Service` and the persisted DS rows. The teardown
+   reason is hint-discriminated (`client_delete` / `lifetime_cap`, first-writer-wins) with
+   `unknown` as the honest default for un-hinted teardowns (idle TTL, initialize-failure
+   cleanup) — Rev 6 correction: the earlier `idle_timeout` default overstated what the
+   wrapper can verify. The investigation summary is subsumed by the correlation-scoped audit
+   timeline (rca/completion artifacts are timeline events); no separate summary source
+   exists in v1. Timeline assembly (Rev 7): the whole correlation is paged (20,000-event
+   bound mirroring #2749, fail-closed on exhaustion and on `!PaginationKnown`), the
+   terminal transition's own events (emitted up to 5 minutes after `CompletedAt`) are
+   associated with the terminal snapshot via a grace window, EventID dedup absorbs
+   concurrent-insert offset shifts, and a whole-correlation CaseRef uniqueness scan
+   (resolveCase pattern) refuses case-conflicting correlations.
 6. **SAR/persona:** new narrow verb `kubernaut_followup_query` on the existing fail-closed
    per-tool SAR gate; recommended grant: the remediation-reader personas among the existing
    six (same holders as `kubernaut_get_audit_trail`) — **owner decision to confirm**.
@@ -215,3 +222,6 @@ no console change in this repo.
 - Persona grant for the new SAR verb (recommendation above).
 - Reuse semantics: Rev 2 resolves to typed-error-with-session-id (no initialize-response
   synthesis); ratification posted on the issue thread.
+- Default-on configuration and refusal-still-submits (the question is sent to the provider
+  even when the model will refuse): recorded as owner decisions in the PR #2887 body
+  (posted decisions on #2884 cover reuse semantics and the persona grant only).

@@ -12,21 +12,19 @@ package main
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/followup"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
-// followupTimelineLimit bounds the correlation-scoped timeline assembled
-// into the follow-up context (SI-10 input bounding; the timeline is
-// as-of-terminal recorded data, never live).
-const followupTimelineLimit = 200
+// followupTimelineLimit is retained for reference; the shared
+// ds.CorrelationFollowupTimeline carries the page-size and scan-bound
+// constants (FollowupTimelinePageLimit / FollowupTimelineMaxPages).
 
 // buildFollowupConfig assembles the follow-up session class wiring. A nil
 // return (with nil error) is the deliberate fail-closed degradation: the
@@ -86,7 +84,7 @@ func buildFollowupConfig(ctx context.Context, d *handlerDeps) (*handler.Followup
 		QueryDeps: tools.FollowupConfig{
 			K8sClient:        typedClient,
 			Namespace:        d.Cfg.Session.Namespace,
-			Timeline:         &dsFollowupTimeline{client: d.Backends.DSClient},
+			Timeline:         followup.NewCorrelationFollowupTimeline(d.Backends.DSClient),
 			Answerer:         answerer,
 			Auditor:          d.Auditor,
 			MaxQuestionBytes: fcfg.MaxQuestionBytes,
@@ -112,43 +110,4 @@ func (r *typedTerminalRRResolver) ResolveTerminalRR(ctx context.Context, rrID st
 		return "", err
 	}
 	return rec.Phase, nil
-}
-
-// dsFollowupTimeline implements tools.FollowupTimelineSource over the DS
-// correlation audit read — the same unified audit store the console's #2749
-// lifecycle read consumes (CC7.2 reconstruction contract). The follow-up
-// class's own events are excluded: a later question's assembled context
-// must not feed back this session's earlier Q&A (post-impl review
-// finding 12).
-type dsFollowupTimeline struct {
-	client ds.Client
-}
-
-func (s *dsFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]tools.FollowupTimelineEvent, error) {
-	page, err := s.client.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
-		CorrelationID: rrID,
-		Limit:         followupTimelineLimit,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("query correlation audit events: %w", err)
-	}
-	events := make([]tools.FollowupTimelineEvent, 0, len(page.Events))
-	for _, ev := range page.Events {
-		if strings.HasPrefix(ev.EventType, "followup.") {
-			continue
-		}
-		// Bound the timeline by the remediation's recorded terminal
-		// timestamp: later events must not enter the as-of-terminal context
-		// (CodeRabbit: the terminal timestamp is the authoritative cutoff).
-		if !notAfter.IsZero() && ev.Timestamp.After(notAfter) {
-			continue
-		}
-		events = append(events, tools.FollowupTimelineEvent{
-			EventType:  ev.EventType,
-			ActorID:    ev.ActorID,
-			ObservedAt: ev.Timestamp.UTC().Format(time.RFC3339),
-			Summary:    ev.Action + " " + ev.Outcome,
-		})
-	}
-	return events, nil
 }

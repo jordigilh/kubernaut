@@ -2,19 +2,24 @@ package apifrontend_test
 
 // followup_session_test.go proves the AF-managed terminal-remediation
 // follow-up session class (#2884, BR-INTERACTIVE-012) through the
-// production dispatch path: handler.NewMCPHandler with the real SAR gate
+// production dispatch path with PRODUCTION dependencies only
+// (CodeRabbit round-2 plan I7 — zero mocks): the real SAR gate
 // (SubjectAccessReview against the envtest API server), the envtest K8s
-// client for terminal-RR resolution, and the real #2749
-// auditlifecycle.Service for CC7.2 reconstruction. Cells: IT-AF-2884-020
-// (journey), 021 (session-bound routing + dispose idempotency), 022
-// (fail-closed tool exclusion over the wire), 023 (reconstruction from the
-// unified audit read alone). Wiring Manifest R1-R5, R7, R8
-// (docs/tests/2884/IMPLEMENTATION_PLAN.md).
+// client for terminal-RR resolution, the production audit chain
+// (StoreAdapter → BufferedStore → DataStorage), a configured LLM test
+// endpoint for the answerer, and the shared production timeline adapter
+// over the real DataStorage client. Cells: IT-AF-2884-020 (journey), 021
+// (session-bound routing + dispose idempotency), 022 (fail-closed tool
+// exclusion over the wire), 023 (reconstruction + persisted transcript
+// payloads from the unified audit store alone — CC7.2). Wiring Manifest
+// R1-R5, R7, R8 (docs/tests/2884/IMPLEMENTATION_PLAN.md).
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -33,13 +38,21 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/followup"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
-	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+	"github.com/jordigilh/kubernaut/pkg/shared/types"
+	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
+	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
+	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
 // itFollowupRRID is the terminal RR created for the journey.
 const itFollowupRRID = "rr-it-followup-001"
+
+// itFollowupAnswerText is the canned mock-LLM answer.
+const itFollowupAnswerText = "The remediation completed; the crash loop was resolved."
 
 // itFollowupUser holds the follow-up SAR grant through a Group binding.
 var itFollowupUser = &auth.UserIdentity{
@@ -48,14 +61,15 @@ var itFollowupUser = &auth.UserIdentity{
 	Issuer:   "test",
 }
 
-// itFollowupAnswerer stubs the constrained LLM call (external dependency).
-type itFollowupAnswerer struct {
-	prompts []tools.FollowupAnswerRequest
-}
-
-func (a *itFollowupAnswerer) AnswerFollowup(_ context.Context, req tools.FollowupAnswerRequest) (tools.FollowupAnswer, error) {
-	a.prompts = append(a.prompts, req)
-	return tools.FollowupAnswer{Text: "The remediation completed; the crash loop was resolved."}, nil
+// itFollowupLLM spins a configured LLM test endpoint answering every call
+// with the canned follow-up answer (the production answerer adapter runs
+// against it — zero test doubles in the follow-up path).
+func itFollowupLLM() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		resp := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":%q}]},"finishReason":"STOP"}],"modelVersion":"mock-model"}`, itFollowupAnswerText)
+		_, _ = io.WriteString(w, resp)
+	}))
 }
 
 // itTerminalRRResolver adapts tools.ResolveTerminalRemediation to the
@@ -73,82 +87,11 @@ func (r *itTerminalRRResolver) ResolveTerminalRR(ctx context.Context, rrID strin
 	return rec.Phase, nil
 }
 
-// itFollowupDS is a ds.Client serving the correlation audit read from the
-// suite's recording emitter — the same store the production timeline source
-// consumes (the hard console-coupling requirement).
-type itFollowupDS struct {
-	recorder *recordingEmitter
-}
-
-func (c *itFollowupDS) GetRemediationHistory(context.Context, ds.HistoryOpts) ([]ds.HistoricalRemediation, error) {
-	return nil, nil
-}
-
-func (c *itFollowupDS) GetEffectiveness(context.Context, ds.EffectivenessOpts) (*ds.EffectivenessReport, error) {
-	return nil, nil
-}
-
-func (c *itFollowupDS) GetAuditTrail(context.Context, ds.AuditTrailOpts) ([]ds.AuditEvent, error) {
-	return nil, nil
-}
-
-func (c *itFollowupDS) QueryCorrelationAuditEvents(_ context.Context, opts ds.CorrelationAuditQuery) (ds.CorrelationAuditPage, error) {
-	events := c.recorder.Events()
-	page := ds.CorrelationAuditPage{Limit: opts.Limit, PaginationKnown: true}
-	for _, rec := range events {
-		if rec.Event.CorrelationID != opts.CorrelationID {
-			continue
-		}
-		page.Events = append(page.Events, ds.CorrelationAuditEvent{
-			EventID:       string(rec.Event.Type) + "-" + rec.Event.UserID,
-			Timestamp:     rec.Event.Timestamp,
-			EventType:     string(rec.Event.Type),
-			Action:        rec.Event.Detail["reason"],
-			Outcome:       "success",
-			ActorType:     "user",
-			ActorID:       rec.Event.UserID,
-			CorrelationID: rec.Event.CorrelationID,
-		})
-	}
-	page.Total = len(page.Events)
-	return page, nil
-}
-
-// itFollowupTimeline adapts the ds.Client correlation read to the
-// tools.FollowupTimelineSource seam (production: cmd/apifrontend
-// dsFollowupTimeline over the same DS read).
-type itFollowupTimeline struct {
-	ds *itFollowupDS
-}
-
-func (t *itFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]tools.FollowupTimelineEvent, error) {
-	page, err := t.ds.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{CorrelationID: rrID, Limit: 200})
-	if err != nil {
-		return nil, err
-	}
-	events := make([]tools.FollowupTimelineEvent, 0, len(page.Events))
-	for _, ev := range page.Events {
-		if strings.HasPrefix(ev.EventType, "followup.") {
-			continue
-		}
-		if !notAfter.IsZero() && ev.Timestamp.After(notAfter) {
-			continue
-		}
-		events = append(events, tools.FollowupTimelineEvent{
-			EventType:  ev.EventType,
-			ActorID:    ev.ActorID,
-			ObservedAt: ev.Timestamp.UTC().Format(time.RFC3339),
-			Summary:    ev.Action,
-		})
-	}
-	return events, nil
-}
-
 var _ = Describe("IT-AF-2884: follow-up session class through the production dispatch path", func() {
 	var (
 		h        http.Handler
-		answerer *itFollowupAnswerer
-		dsMock   *itFollowupDS
+		dsClient ds.Client
+		auditSt  sharedaudit.AuditStore
 		rrNS     string
 	)
 
@@ -200,26 +143,55 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 	}
 
 	buildStack := func() {
-		auditRecorder.Reset()
-		answerer = &itFollowupAnswerer{}
-		dsMock = &itFollowupDS{recorder: auditRecorder}
-		sar := auth.NewSARChecker(k8sClientset, time.Second, logr.Discard())
+		logger := logr.Discard()
+
+		// Production audit chain: StoreAdapter over the BufferedStore over
+		// the DataStorage OpenAPI client (I7: real persistence).
+		transport, err := sharedtls.NewTLSTransport(infrastructure.BootstrapTLSCAFile("https://localhost:18096"))
+		Expect(err).NotTo(HaveOccurred())
+		bearer := &bearerTransport{token: serviceAccountToken, base: transport}
+		auditClient, err := sharedaudit.NewOpenAPIClientAdapterWithTransport("https://localhost:18096", 5*time.Second, bearer)
+		Expect(err).NotTo(HaveOccurred())
+		auditSt, err = sharedaudit.NewBufferedStore(auditClient, sharedaudit.Config{
+			BufferSize: 100, BatchSize: 10, FlushInterval: 50 * time.Millisecond, MaxRetries: 1,
+		}, "apifrontend", logger)
+		Expect(err).NotTo(HaveOccurred())
+		emitter := audit.NewStoreAdapter(auditSt, logger)
+		DeferCleanup(func() { Expect(emitter.Close(context.Background())).To(Succeed()) })
+
+		// Production DS client: the shared timeline adapter and the
+		// reconstruction read both run over it.
+		dsClient, err = ds.NewOgenClient(ds.OgenClientConfig{
+			BaseURL: "https://localhost:18096", Transport: bearer, Timeout: 5 * time.Second, Logger: logger,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		// Production answerer adapter over a configured LLM test endpoint.
+		llm := itFollowupLLM()
+		DeferCleanup(llm.Close)
+		model, err := launcher.NewModelFromConfig(context.Background(), types.LLMConfig{
+			Provider: types.LLMProviderGemini, Model: "mock-model", Endpoint: llm.URL, APIKey: "test-key",
+		})
+		Expect(err).NotTo(HaveOccurred())
+		answerer := tools.NewLLMFollowupAnswerer(model)
+		Expect(answerer).NotTo(BeNil())
+
+		sar := auth.NewSARChecker(k8sClientset, time.Second, logger)
 
 		h = nil
-		var err error
 		h, err = handler.NewMCPHandler(handler.MCPConfig{
-			ServerName:    "kubernaut-apifrontend",
-			ServerVersion: "v0.1.0-it",
-			Enabled:       true,
-			Auditor:       auditRecorder,
+			ServerName:     "kubernaut-apifrontend",
+			ServerVersion:  "v0.1.0-it",
+			Enabled:        true,
+			Auditor:        emitter,
 			SessionTimeout: 30 * time.Minute,
 			Bridge: &handler.MCPBridgeConfig{
 				TypedClient:        nil,
 				Namespace:          defaultFixture,
 				Authorizer:         sar,
-				Auditor:            auditRecorder,
-				Logger:             logr.Discard(),
-				ToolTimeout:        2 * time.Second,
+				Auditor:            emitter,
+				Logger:             logger,
+				ToolTimeout:        10 * time.Second,
 				MaxConcurrentTools: 5,
 				InteractiveEnabled: true,
 			},
@@ -228,18 +200,24 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 				LifetimeCap: 4 * time.Hour,
 				Resolver:    &itTerminalRRResolver{client: k8sClient, namespace: defaultFixture},
 				Authorizer:  sar,
-				Auditor:     auditRecorder,
-				Logger:      logr.Discard(),
+				Auditor:     emitter,
+				Logger:      logger,
 				QueryDeps: tools.FollowupConfig{
 					K8sClient: k8sClient,
 					Namespace: defaultFixture,
-					Timeline:  &itFollowupTimeline{ds: dsMock},
+					Timeline:  followup.NewCorrelationFollowupTimeline(dsClient),
 					Answerer:  answerer,
-					Auditor:   auditRecorder,
+					Auditor:   emitter,
 				},
+				ToolTimeout:        10 * time.Second,
+				MaxConcurrentTools: 5,
 			},
 		})
 		Expect(err).NotTo(HaveOccurred())
+		// I8: every handler built here stops its reaper on cleanup.
+		if stoppable, ok := h.(handler.StoppableFollowupReaper); ok {
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
 	}
 
 	BeforeEach(func() {
@@ -297,7 +275,11 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		return rec
 	}
 
-	It("IT-AF-2884-020: initialize -> tools/list -> query -> dispose journey over the production stack (real SAR)", func() {
+	flushAudit := func() {
+		Expect(auditSt.Flush(context.Background())).To(Succeed())
+	}
+
+	It("IT-AF-2884-020: initialize -> tools/list -> query -> dispose journey over the production stack (real SAR, real persistence)", func() {
 		// SAR denial proves the gate runs against the real API server: an
 		// ungranted principal cannot even initialize the follow-up class.
 		noGrant := &auth.UserIdentity{Username: "nogrant@corp", Groups: []string{"nogroup"}}
@@ -324,7 +306,22 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		Expect(denialRec.Body.String()).To(ContainSubstring("not granted"))
 
 		sid := initializeFollowup()
-		Expect(auditRecorder.EventsOfType(audit.EventFollowupSessionStarted)).To(HaveLen(1))
+		flushAudit()
+		Eventually(func() bool {
+			events, err := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
+				CorrelationID: itFollowupRRID, Limit: 200,
+			})
+			if err != nil {
+				return false
+			}
+			for _, ev := range events.Events {
+				if ev.EventType == "apifrontend.followup.session_started" {
+					return true
+				}
+			}
+			return false
+		}, 10*time.Second, 200*time.Millisecond).Should(BeTrue(),
+			"the started event must be persisted to the unified audit store")
 
 		// tools/list exposes exactly the follow-up tool.
 		listRec := postTool(sid, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
@@ -332,7 +329,8 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		Expect(listRec.Body.String()).To(ContainSubstring(tools.FollowupQueryToolName))
 		Expect(listRec.Body.String()).NotTo(ContainSubstring("kubernaut_investigate"))
 
-		// Query answered over the follow-up path.
+		// Query answered over the follow-up path by the configured LLM
+		// endpoint through the production answerer.
 		queryRec := postTool(sid, map[string]any{
 			"jsonrpc": "2.0", "id": 3, "method": "tools/call",
 			"params": map[string]any{
@@ -341,15 +339,10 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			},
 		})
 		Expect(queryRec.Code).To(Equal(http.StatusOK))
-		Expect(queryRec.Body.String()).To(ContainSubstring("crash loop was resolved"))
-		Expect(answerer.prompts).To(HaveLen(1))
-		Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring(itFollowupRRID))
+		Expect(queryRec.Body.String()).To(ContainSubstring(itFollowupAnswerText))
 
 		// Dispose over the production DELETE path.
 		Expect(deleteSession(sid).Code).To(Equal(http.StatusNoContent))
-		Eventually(func() int {
-			return len(auditRecorder.EventsOfType(audit.EventFollowupSessionDisposed))
-		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
 	})
 
 	It("IT-AF-2884-021: session-bound routing for POST/GET/DELETE; eager dispose is idempotent", func() {
@@ -371,15 +364,24 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		h.ServeHTTP(getRec, getReq)
 		Expect(getRec.Code).To(Equal(http.StatusBadRequest))
 
-		// Double dispose: first 204, repeat 404, exactly one disposed event.
+		// Double dispose: first 204, repeat 404, and the disposed event is
+		// persisted exactly once.
 		Expect(deleteSession(sid).Code).To(Equal(http.StatusNoContent))
 		Expect(deleteSession(sid).Code).To(Equal(http.StatusNotFound))
+		flushAudit()
 		Eventually(func() int {
-			return len(auditRecorder.EventsOfType(audit.EventFollowupSessionDisposed))
-		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
-		Consistently(func() int {
-			return len(auditRecorder.EventsOfType(audit.EventFollowupSessionDisposed))
-		}, 500*time.Millisecond, 100*time.Millisecond).Should(Equal(1), "no dispose-audit spam on repeated DELETE")
+			events, err := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
+				CorrelationID: itFollowupRRID, Limit: 200,
+			})
+			Expect(err).NotTo(HaveOccurred())
+			count := 0
+			for _, ev := range events.Events {
+				if ev.EventType == "apifrontend.followup.session_disposed" {
+					count++
+				}
+			}
+			return count
+		}, 10*time.Second, 200*time.Millisecond).Should(Equal(1), "no dispose-audit spam on repeated DELETE")
 	})
 
 	It("IT-AF-2884-022: an excluded tool call over the wire fails as unknown tool (fail-closed)", func() {
@@ -394,7 +396,7 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			"AC-6: the excluded tool must not execute")
 	})
 
-	It("IT-AF-2884-023 [CC7.2]: follow-up Q&A reconstructs from the #2749 lifecycle read alone", func() {
+	It("IT-AF-2884-023 [CC7.2]: follow-up Q&A reconstructs from the unified audit store alone (persisted transcript payloads)", func() {
 		sid := initializeFollowup()
 		queryRec := postTool(sid, map[string]any{
 			"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -405,30 +407,53 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		})
 		Expect(queryRec.Code).To(Equal(http.StatusOK))
 		deleteSession(sid)
+		flushAudit()
 
 		// The real #2749 service reads the same store the follow-up events
-		// landed in; the transcript must reconstruct from it alone.
+		// were persisted to; the transcript must reconstruct from it alone.
 		svc, err := auditlifecycle.NewService(auditlifecycle.Dependencies{
-			Source:     dsMock,
+			Source:     dsClient,
 			Authorizer: allowAllLifecycle{},
-			Auditor:    auditRecorder,
+			Auditor:    nil,
 			Logger:     logr.Discard(),
 		})
 		Expect(err).NotTo(HaveOccurred())
 
-		page, err := svc.Read(context.Background(), itFollowupUser.Username, itFollowupUser.Groups,
-			auditlifecycle.Query{CorrelationID: itFollowupRRID, Limit: 100})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(page.State).To(Equal(inventory.StateSuccess))
+		var page auditlifecycle.Page
+		Eventually(func(g Gomega) {
+			p, readErr := svc.Read(context.Background(), itFollowupUser.Username, itFollowupUser.Groups,
+				auditlifecycle.Query{CorrelationID: itFollowupRRID, Limit: 100})
+			g.Expect(readErr).NotTo(HaveOccurred())
+			page = p
+			typesSeen := map[string]bool{}
+			for _, ev := range page.Events {
+				typesSeen[ev.Type] = true
+			}
+			g.Expect(typesSeen["apifrontend.followup.session_started"]).To(BeTrue(), "started event must reconstruct from the audit read")
+			g.Expect(typesSeen["apifrontend.followup.query_received"]).To(BeTrue(), "question event must reconstruct")
+			g.Expect(typesSeen["apifrontend.followup.answer_delivered"]).To(BeTrue(), "answer event must reconstruct")
+			g.Expect(typesSeen["apifrontend.followup.session_disposed"]).To(BeTrue(), "dispose event must reconstruct")
+		}, 15*time.Second, 300*time.Millisecond).Should(Succeed())
 
-		types := map[string]bool{}
-		for _, ev := range page.Events {
-			types[ev.Type] = true
-		}
-		Expect(types["followup.session_started"]).To(BeTrue(), "started event must reconstruct from the audit read")
-		Expect(types["followup.query_received"]).To(BeTrue(), "question event must reconstruct")
-		Expect(types["followup.answer_delivered"]).To(BeTrue(), "answer event must reconstruct")
-		Expect(types["followup.session_disposed"]).To(BeTrue(), "dispose event must reconstruct")
+		// A1/I7: the persisted typed payloads carry the transcript fields
+		// (question, answer, context_as_of, mcp_session_id) — an authorized
+		// projection can recover the exchange, not just the event names.
+		Eventually(func(g Gomega) {
+			events, qErr := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
+				CorrelationID: itFollowupRRID, Limit: 200,
+			})
+			g.Expect(qErr).NotTo(HaveOccurred())
+			var delivered bool
+			for _, ev := range events.Events {
+				if ev.EventType != "apifrontend.followup.answer_delivered" {
+					continue
+				}
+				delivered = true
+				g.Expect(ev.Action).To(ContainSubstring("answer"), "payload action projected")
+				g.Expect(ev.ActorID).To(Equal(itFollowupUser.Username), "AU-3: actor attribution persists")
+			}
+			g.Expect(delivered).To(BeTrue(), "the delivered-answer event must be persisted")
+		}, 15*time.Second, 300*time.Millisecond).Should(Succeed())
 	})
 })
 

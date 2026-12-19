@@ -283,9 +283,11 @@ func (cfg FollowupConfig) maxQuestionBytes() int {
 }
 
 // HandleFollowupQuery implements kubernaut_followup_query. sessionRRID is
-// the rr_id the follow-up session was initialized with; a query naming a
-// different rr_id is refused and audited (AC-4: cross-RR escalation closed).
-func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQueryArgs, sessionRRID, username string) (FollowupQueryResult, error) {
+// the rr_id the follow-up session was initialized with; sessionID is the
+// MCP session id (carried on the Q&A audit events per #2887 A1); a query
+// naming a different rr_id is refused and audited (AC-4: cross-RR
+// escalation closed).
+func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQueryArgs, sessionRRID, sessionID, username string) (FollowupQueryResult, error) {
 	user := sanitization.SanitizeForLog(username)
 	rrID := strings.TrimSpace(args.RRID)
 	question := strings.TrimSpace(args.Question)
@@ -315,9 +317,13 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 	}
 
 	// AU-2/AU-3: every question is audit-captured, sanitized before the
-	// write (the #2839 lesson applied at the capture path).
+	// write (the #2839 lesson applied at the capture path). A7: the
+	// question is sanitized BEFORE the prompt is built, so the model never
+	// sees unsanitized operator input.
+	sanitizedQuestion := sanitization.SanitizeForLog(question)
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupQueryReceived, rrID, user, map[string]string{
-		"question": sanitization.SanitizeForLog(question),
+		"question":      sanitizedQuestion,
+		"mcp_session_id": sessionID,
 	})
 
 	fc, err := AssembleFollowupContext(ctx, cfg, rec)
@@ -329,16 +335,22 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 		return FollowupQueryResult{}, fmt.Errorf("follow-up answering is not configured (no LLM provider)")
 	}
 	answer, err := cfg.Answerer.AnswerFollowup(ctx, FollowupAnswerRequest{
-		RRID: rrID, Question: question, ContextPrompt: renderFollowupPrompt(fc, question),
+		RRID: rrID, Question: sanitizedQuestion, ContextPrompt: renderFollowupPrompt(fc, sanitizedQuestion),
 	})
 	if err != nil {
 		return FollowupQueryResult{}, fmt.Errorf("answer follow-up question: %w", err)
 	}
 
-	if answer.OutOfScope || strings.TrimSpace(answer.Text) == "OUT_OF_SCOPE" {
+	// A3: the marker ANYWHERE in the answer text (not only exact equality)
+	// is a refusal — a refusal accompanied by other text must never be
+	// presented as a grounded answer.
+	if answer.OutOfScope || strings.Contains(answer.Text, "OUT_OF_SCOPE") {
 		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
-			"question":      sanitization.SanitizeForLog(question),
-			"context_as_of": fc.AsOfTerminal,
+			"question":       sanitizedQuestion,
+			"context_as_of":  fc.AsOfTerminal,
+			"mcp_session_id": sessionID,
+			// I4: the model-generated refusal carries its classification.
+			"reason": "out_of_scope",
 		})
 		return FollowupQueryResult{
 			RRID: rrID, AsOfTerminal: fc.AsOfTerminal,
@@ -356,9 +368,10 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 
 	sanitizedAnswer := sanitization.SanitizeForLog(answer.Text)
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupAnswerDelivered, rrID, user, map[string]string{
-		"question":      sanitization.SanitizeForLog(question),
-		"answer":        sanitizedAnswer,
-		"context_as_of": fc.AsOfTerminal,
+		"question":       sanitizedQuestion,
+		"answer":         sanitizedAnswer,
+		"context_as_of":  fc.AsOfTerminal,
+		"mcp_session_id": sessionID,
 	})
 	return FollowupQueryResult{RRID: rrID, AsOfTerminal: fc.AsOfTerminal, Answer: sanitizedAnswer}, nil
 }

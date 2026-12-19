@@ -17066,14 +17066,21 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) encodeFields(e *jx.Encoder) 
 		e.FieldStart("context_as_of")
 		e.Str(s.ContextAsOf)
 	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload = [5]string{
+var jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload = [6]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "question",
 	3: "answer",
 	4: "context_as_of",
+	5: "mcp_session_id",
 }
 
 // Decode decodes ApifrontendFollowupAnswerDeliveredPayload from json.
@@ -17140,6 +17147,16 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) Decode(d *jx.Decoder) error 
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"context_as_of\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
 			}
 		default:
 			return d.Skip()
@@ -17262,13 +17279,27 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) encodeFields(e *jx.Encoder
 			s.Question.Encode(e)
 		}
 	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
+	{
+		if s.BoundPrincipal.Set {
+			e.FieldStart("bound_principal")
+			s.BoundPrincipal.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [4]string{
+var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [6]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "reason",
 	3: "question",
+	4: "mcp_session_id",
+	5: "bound_principal",
 }
 
 // Decode decodes ApifrontendFollowupOutOfScopeRefusedPayload from json.
@@ -17323,6 +17354,26 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) erro
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"question\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "bound_principal":
+			if err := func() error {
+				s.BoundPrincipal.Reset()
+				if err := s.BoundPrincipal.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"bound_principal\"")
 			}
 		default:
 			return d.Skip()
@@ -17439,12 +17490,19 @@ func (s *ApifrontendFollowupQueryReceivedPayload) encodeFields(e *jx.Encoder) {
 		e.FieldStart("question")
 		e.Str(s.Question)
 	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload = [3]string{
+var jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload = [4]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "question",
+	3: "mcp_session_id",
 }
 
 // Decode decodes ApifrontendFollowupQueryReceivedPayload from json.
@@ -17489,6 +17547,16 @@ func (s *ApifrontendFollowupQueryReceivedPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"question\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
 			}
 		default:
 			return d.Skip()
@@ -29221,6 +29289,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("question")
 				e.Str(s.Question)
 			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -29245,6 +29319,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("context_as_of")
 				e.Str(s.ContextAsOf)
 			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -29263,6 +29343,18 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.Question.Set {
 					e.FieldStart("question")
 					s.Question.Encode(e)
+				}
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.BoundPrincipal.Set {
+					e.FieldStart("bound_principal")
+					s.BoundPrincipal.Encode(e)
 				}
 			}
 		}
@@ -36205,6 +36297,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("question")
 				e.Str(s.Question)
 			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData:
 		e.FieldStart("event_type")
@@ -36229,6 +36327,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("context_as_of")
 				e.Str(s.ContextAsOf)
 			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData:
 		e.FieldStart("event_type")
@@ -36247,6 +36351,18 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.Question.Set {
 					e.FieldStart("question")
 					s.Question.Encode(e)
+				}
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.BoundPrincipal.Set {
+					e.FieldStart("bound_principal")
+					s.BoundPrincipal.Encode(e)
 				}
 			}
 		}
