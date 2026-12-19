@@ -452,6 +452,35 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(foundCapRefusal).To(BeTrue(), "the expired-cap refusal must be audited")
 	})
 
+	It("UT-AF-2884-014b [AU-3]: a different principal replaying a known session id is rejected and audited", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+
+		other := &auth.UserIdentity{Username: "other@corp", Groups: []string{"sre"}}
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, other)
+		Expect(body).To(ContainSubstring("belongs to another principal"))
+
+		stack.answerer.mu.Lock()
+		prompts := len(stack.answerer.prompts)
+		stack.answerer.mu.Unlock()
+		Expect(prompts).To(Equal(0), "no context may be assembled for a replaying principal")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundMismatch := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "principal_mismatch" {
+				foundMismatch = true
+				Expect(ev.UserID).To(Equal("other@corp"))
+			}
+		}
+		Expect(foundMismatch).To(BeTrue(), "the ownership rejection must be audited")
+
+		// The rightful principal is unaffected afterwards.
+		_, okBody := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, user)
+		Expect(okBody).To(ContainSubstring("completed successfully"))
+	})
+
 	It("UT-AF-2884-015: stub path (Bridge == nil) rejects follow-up fail-closed; interactive behavior unchanged", func() {
 		cfg := *stack.cfg
 		stubH, err := handler.NewMCPHandler(handler.MCPConfig{

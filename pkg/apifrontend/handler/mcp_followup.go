@@ -126,6 +126,16 @@ type FollowupRRResolver interface {
 	ResolveTerminalRR(ctx context.Context, rrID string) (phase string, err error)
 }
 
+// followupBinding is the reverse-index entry: the composite forward key is
+// stored alongside its parsed parts so teardown attribution never re-parses
+// a delimiter-ambiguous flattened key (a `|` in an IdP-sourced principal
+// must not corrupt disposed-event attribution — AU-3/AU-9).
+type followupBinding struct {
+	key       string
+	principal string
+	rrID      string
+}
+
 // followupRegistry is the (principal, rr_id) -> session-id reuse map with
 // its reverse index, bind timestamps, reason hints, and single-emission
 // dispose bookkeeping. All map access is under mu.
@@ -133,9 +143,9 @@ type followupRegistry struct {
 	mu sync.Mutex
 	// forward maps "principal|rr_id" -> placeholder or session id.
 	forward map[string]string
-	// reverse maps sessionID -> "principal|rr_id" (bound sessions only;
-	// placeholders are request-scoped and rolled back).
-	reverse map[string]string
+	// reverse maps sessionID -> binding (bound sessions only; placeholders
+	// are request-scoped and rolled back).
+	reverse map[string]followupBinding
 	// boundAt records bind timestamps for the lifetime-cap reaper.
 	boundAt map[string]time.Time
 	// hints maps sessionID -> teardown reason hint.
@@ -145,7 +155,7 @@ type followupRegistry struct {
 func newFollowupRegistry() *followupRegistry {
 	return &followupRegistry{
 		forward: make(map[string]string),
-		reverse: make(map[string]string),
+		reverse: make(map[string]followupBinding),
 		boundAt: make(map[string]time.Time),
 		hints:   make(map[string]string),
 	}
@@ -172,8 +182,9 @@ func (r *followupRegistry) claim(principal, rrID string) (existing string, ok bo
 func (r *followupRegistry) bind(principal, rrID, sessionID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.forward[regKey(principal, rrID)] = sessionID
-	r.reverse[sessionID] = regKey(principal, rrID)
+	key := regKey(principal, rrID)
+	r.forward[key] = sessionID
+	r.reverse[sessionID] = followupBinding{key: key, principal: principal, rrID: rrID}
 	r.boundAt[sessionID] = time.Now()
 }
 
@@ -192,19 +203,16 @@ func (r *followupRegistry) rollback(principal, rrID string) {
 	}
 }
 
-// lookupSession returns the rr_id bound to a session id.
-func (r *followupRegistry) lookupSession(sessionID string) (rrID string, found bool) {
+// lookupSession returns the principal bound to a session id (the ownership
+// check) and whether the session is a known follow-up session.
+func (r *followupRegistry) lookupSession(sessionID string) (principal string, known bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	key, ok := r.reverse[sessionID]
+	b, ok := r.reverse[sessionID]
 	if !ok {
 		return "", false
 	}
-	parts := strings.SplitN(key, "|", 2)
-	if len(parts) != 2 {
-		return "", false
-	}
-	return parts[1], true
+	return b.principal, true
 }
 
 // setHint records a teardown reason hint for a known follow-up session.
@@ -230,15 +238,12 @@ func (r *followupRegistry) setHint(sessionID, reason string) {
 func (r *followupRegistry) evict(sessionID string) (principal, rrID, reason string, found bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	key, ok := r.reverse[sessionID]
+	b, ok := r.reverse[sessionID]
 	if ok {
 		delete(r.reverse, sessionID)
-		delete(r.forward, key)
+		delete(r.forward, b.key)
 		delete(r.boundAt, sessionID)
-		parts := strings.SplitN(key, "|", 2)
-		if len(parts) == 2 {
-			principal, rrID = parts[0], parts[1]
-		}
+		principal, rrID = b.principal, b.rrID
 	}
 	reason = r.hints[sessionID]
 	delete(r.hints, sessionID)
@@ -266,7 +271,7 @@ const followupDisposeReasonUnknown = "unknown"
 // followupEventStore wraps the EventStore chain to observe SessionClosed
 // for follow-up sessions and emit followup.session_disposed exactly once
 // (eviction is the single emission point; reason from the hint map with
-// idle_timeout as the default; principal from the index, never the
+// the honest unknown default; principal from the index, never the
 // context.TODO() the SDK passes — streamable.go:2149).
 type followupEventStore struct {
 	inner    mcp.EventStore
@@ -507,10 +512,15 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	w.recordClientDeleteHint(req)
 
 	if class == nil || !class.IsFollowup {
-		// Interactive class (or session-bound follow-up traffic): enrich
-		// the context with the session's rr_id binding so tool calls can
-		// enforce it, then delegate unchanged.
-		req = w.withSessionBinding(req)
+		// Interactive class (or session-bound follow-up traffic). Session-
+		// bound follow-up traffic additionally passes the ownership check;
+		// the tool-level rr_id binding and the lazy lifetime-cap deadline
+		// ride the initialize-time connection context (see
+		// followupRequestClass.CapDeadline's field comment for the SDK
+		// receipt) and are NOT re-derived here.
+		if !w.checkSessionOwnership(resp, req) {
+			return
+		}
 		w.inner.ServeHTTP(resp, req)
 		return
 	}
@@ -573,21 +583,66 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	w.inner.ServeHTTP(frw, req)
 }
 
-// withSessionBinding enriches follow-up session-bound requests (POST/GET/
-// DELETE carrying a known follow-up session id) with the session's rr_id so
-// tool handlers can enforce the binding (AC-4). Interactive sessions and
-// unknown ids pass through untouched. (The lazy lifetime-cap refusal is
-// carried on the initialize-time class as a CapDeadline — see its field
-// comment for why per-request state cannot serve.)
-func (w *followupDispatchHandler) withSessionBinding(req *http.Request) *http.Request {
+// checkSessionOwnership rejects session-bound follow-up requests whose
+// authenticated principal differs from the principal that initialized the
+// session (AU-3 attribution integrity: the SDK's own session-hijack check
+// is inert because AF populates no auth.TokenInfo — SPIKE.md Q3 — and tool
+// handlers observe the initialize-time identity, so without this check a
+// different authorized principal replaying a known Mcp-Session-Id would be
+// audited as the initializer). Unknown session ids and interactive sessions
+// pass through to the SDK unchanged. Returns false when the request was
+// rejected.
+func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter, req *http.Request) bool {
+	// The reaper's synthesized DELETE carries its own marker and no
+	// authenticated principal; it is exempt from the ownership check.
+	if c, ok := req.Context().Value(followupContextKey{}).(*followupRequestClass); ok && c != nil && c.Reaper {
+		return true
+	}
 	sid := req.Header.Get("Mcp-Session-Id")
 	if sid == "" {
-		return req
+		return true
 	}
-	if rrID, known := w.registry.lookupSession(sid); known {
-		return req.WithContext(context.WithValue(req.Context(), followupContextKey{}, &followupRequestClass{IsFollowup: true, RRID: rrID}))
+	boundPrincipal, known := w.registry.lookupSession(sid)
+	if !known {
+		return true
 	}
-	return req
+	requestPrincipal := w.principalFrom(req)
+	if requestPrincipal == boundPrincipal {
+		return true
+	}
+	if w.cfg.Auditor != nil {
+		w.cfg.Auditor.Emit(req.Context(), &audit.Event{
+			Type: audit.EventFollowupOutOfScopeRefused,
+			UserID: requestPrincipal,
+			Detail: map[string]string{
+				"session_class":  "followup",
+				"reason":         "principal_mismatch",
+				"mcp_session_id": sid,
+				"bound_principal": boundPrincipal,
+			},
+		})
+	}
+	followupInitializeError(resp, reqIDFromRequest(req), "the follow-up session belongs to another principal")
+	return false
+}
+
+// reqIDFromRequest extracts the client's JSON-RPC request id for typed
+// error envelopes (best-effort: unparseable bodies get the 0 fallback).
+func reqIDFromRequest(req *http.Request) any {
+	body, err := io.ReadAll(io.LimitReader(req.Body, maxFollowupInitializePeekBytes))
+	if body != nil {
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	if err != nil || len(body) == 0 {
+		return 0
+	}
+	var rpc struct {
+		ID any `json:"id"`
+	}
+	if err := json.Unmarshal(body, &rpc); err != nil {
+		return 0
+	}
+	return rpc.ID
 }
 
 // recordClientDeleteHint records the client_delete reason hint for client
