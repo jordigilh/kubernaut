@@ -92,6 +92,7 @@ sanitize_file() {
     # shipping exactly the secrets the sanitizer removed (BR-PLATFORM-001.9).
 
     local changes_made=false
+    local structural_applied=false
     cp "${file}" "${temp_file}"
 
     # ---- Structural pass for parseable *.json / *.yaml / *.yml ----------
@@ -106,6 +107,14 @@ sanitize_file() {
         local py_status=0 py_identity py_out
         py_identity=$(python3 "${REDACTOR}" --identity "${struct_fmt}" < "${temp_file}" 2>/dev/null) || py_status=$?
         if [ "${py_status}" -eq 0 ]; then
+            # Parsed successfully: the walker owns this file completely
+            # (key redaction + content patterns inside string values);
+            # the free-text regex rules must NOT also run over it
+            # (CodeRabbit r4985550058: gating them on changes_made let a
+            # clean parsed file fall through to the file-wide value: rule
+            # and mask non-secret members). Identity-vs-redacted decides
+            # only whether the file is rewritten.
+            structural_applied=true
             py_status=0
             py_out=$(python3 "${REDACTOR}" "${struct_fmt}" < "${temp_file}" 2>/dev/null) || py_status=$?
             if [ "${py_status}" -ne 0 ]; then
@@ -142,8 +151,7 @@ sanitize_file() {
     # an octal escape (it matches backslash, 0, 4 and 7, silently
     # excluding digits 0/4/7 and leaking suffixes), so real quote
     # characters are used via double-quoted patterns.
-
-    if [ "${changes_made}" = "false" ]; then
+    if [ "${structural_applied}" = "false" ]; then
 
     # 1. Redact passwords (password:, passwd:, pwd: -- any format)
     if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
@@ -160,20 +168,31 @@ sanitize_file() {
     # 2. Redact long API keys and tokens (20+ chars, gate and sed share
     #    the same escape-aware expression so a quoted value with escaped
     #    quotes before the 20th character is both detected and masked;
-    #    value class includes . + / = for JWT/base64 forms)
-    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\"([^\"\\\\]|\\\\.){20,}\"?|[A-Za-z0-9_.'+/=-]{20,})" "${temp_file}" 2>/dev/null; then
+    #    value class includes . + / = for JWT/base64 forms; a
+    #    backslash-escaped quoted value (\"...\" -- JSON serialized
+    #    inside a log line) has its own alternatives so the free-text
+    #    path never masks less than the structural path)
+    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\\\\\"([^\"\\\\]|\\\\.){20,}\\\\\"?|\"([^\"\\\\]|\\\\.){20,}\"?|[A-Za-z0-9_.'+/=-]{20,})" "${temp_file}" 2>/dev/null; then
         sed -i -E \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"(([^\"\\\\]|\\\\.){20,})\"/\1\2\3\"[REDACTED]\"/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\1\2\3\"[REDACTED]/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'+/=-]{20,}/\1\2\3[REDACTED]/gI" \
+            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\\\\\"(([^\"\\\\]|\\\\.){20,})\\\\\"/\\1\\2\\3\\\\\"[REDACTED]\\\\\"/gI" \
+            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\\\\\"(([^\"\\\\]|\\\\.){20,})/\\1\\2\\3\\\\\"[REDACTED]/gI" \
+            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"(([^\"\\\\]|\\\\.){20,})\"/\\1\\2\\3\"[REDACTED]\"/gI" \
+            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\\1\\2\\3\"[REDACTED]/gI" \
+            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'+/=-]{20,}/\\1\\2\\3[REDACTED]/gI" \
             "${temp_file}"
         changes_made=true
     fi
 
-    # 3. Redact Bearer tokens in Authorization headers (any length;
-    #    value class includes + / = so base64 tokens mask whole)
-    if grep -qiE "Authorization([\"']?[[:space:]]*[:=][[:space:]]*[\"']?)[Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+[A-Za-z0-9_.'+/=-]+" "${temp_file}" 2>/dev/null; then
-        sed -i -E "s#([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])([\"']?[[:space:]]*[:=][[:space:]]*[\"']?)([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)([A-Za-z0-9_.'+/=-]*[A-Za-z0-9_./+=-])([\"']?)#\1\2\3[REDACTED]\5#g" "${temp_file}"
+    # 3. Redact Authorization headers (any length; value class includes
+    #    + / = so base64 tokens mask whole). Handles BOTH forms: with a
+    #    Bearer prefix (preserved verbatim) and without one (Basic and
+    #    raw credentials), matching the structural path's AUTH_NONBEARER
+    #    rule -- including backslash-escaped embedded-JSON keys/values
+    #    (\" absorbed greedily on both sides of the separator). The
+    #    value is a space-separated run bounded by quotes, so an
+    #    embedded JSON member after the credential survives.
+    if grep -qiE "Authorization[\"'\\\\]?[[:space:]]*[:=]" "${temp_file}" 2>/dev/null; then
+        sed -i -E "s#([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])([\"'\\\\]*[[:space:]]*[:=][[:space:]]*[\"'\\\\]*)([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)?([^\"'[:space:]][^\"'[:space:]]*([[:space:]]+[^\"'[:space:]]+)*)#\1\2\3[REDACTED]#g" "${temp_file}"
         changes_made=true
     fi
 
@@ -213,9 +232,13 @@ sanitize_file() {
         changes_made=true
     fi
 
-    # 6. Redact connection strings with credentials
-    if grep -qE '(postgresql|mysql|mongodb)://[^:]+:[^@]+@' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's#(postgresql|mysql|mongodb)://[^:]+:[^@]+@#\1://[REDACTED]:[REDACTED]@#g' "${temp_file}"
+    # 6. Redact connection strings with credentials. The password group
+    #    matches @-containing passwords up to the FINAL @ delimiter
+    #    (greedy repetition), and the scheme set matches the structural
+    #    pass (redis/amqp included) so the free-text fallback never
+    #    masks less than the path it replaced.
+    if grep -qE '(postgresql|postgres|mysql|mongodb|redis|amqp)://[^:/@[:space:]]+:[^@[:space:]]+@' "${temp_file}" 2>/dev/null; then
+        sed -i -E 's#(postgresql|postgres|mysql|mongodb|redis|amqp)://([^:/@[:space:]]+):([^@[:space:]]+(@[^@[:space:]]+)*)@#\1://[REDACTED]:[REDACTED]@#g' "${temp_file}"
         changes_made=true
     fi
 

@@ -29,6 +29,24 @@ Masks match the free-text regex rules' masks so already-masked output is
 idempotent: password-family -> "********", token-family -> "[REDACTED]",
 Secret data: values -> "[REDACTED-BASE64]", private keys ->
 "[REDACTED-PRIVATE-KEY]".
+
+Boundary guarantee, scoped: key-based redaction is exact by
+construction (the parser supplies key/value boundaries). Content
+patterns INSIDE string values are still regex-bounded; their boundary
+policy matches the free-text rules (quoted values mask through their
+own closing quote, escape-aware for JSON \" and YAML ''; unquoted
+values mask the complete non-space run).
+
+Residual, accepted: PyYAML's dumper cannot preserve YAML comments, so a
+YAML file that NEEDED redaction is re-dumped without comments
+(clean files keep their original bytes). Files that lose comments
+contained secrets; the SOC2 CC7.2 reconstruction evidence of record is
+the DataStorage audit trail, not must-gather YAML comments.
+
+Requires Python >= 3.11 (atomic groups in AUTH_NONBEARER_RE); the
+must-gather image ships Python 3.12. On an older interpreter the
+module fails at import and the run aborts fail-closed (no silent
+under-redaction).
 """
 
 import json
@@ -45,11 +63,17 @@ MASK_PRIVATE_KEY = "[REDACTED-PRIVATE-KEY]"
 # Non-secret field names that would otherwise match a sensitive-key
 # pattern. Kubernetes ServiceAccount boolean automountServiceAccountToken
 # and the DataStorage metric keys password_validation_failures /
-# token_expiration_time must survive verbatim (regression-tested).
+# token_expiration_time must survive verbatim (regression-tested), both
+# as mapping keys and as literals inside string values.
 EXCLUDED_KEYS = re.compile(
     r"(?i)^(automountServiceAccountToken|password_validation_failures"
     r"|token_expiration_time)$"
 )
+PROTECTED_LITERALS = [
+    "automountServiceAccountToken",
+    "password_validation_failures",
+    "token_expiration_time",
+]
 PASSWORD_KEYS = re.compile(r"(?i)passwd|password|pwd|secret")
 # api-key anchored at the key's end so metric names like
 # api_key_rotations survive (password/token use substring matching with
@@ -62,6 +86,13 @@ TOKEN_KEYS = re.compile(r"(?i)token|authorization|api[_-]?key$|^apikey$")
 PARAM_NAME_KEYS = re.compile(r"(?i)password|passwd|pwd|secret|key|token")
 
 # Content patterns applied INSIDE every string value regardless of key.
+# Boundary policy for embedded free-form text matches the log rules:
+# quoted values mask through their own closing quote (escape-aware for
+# JSON \" and YAML ''), unquoted values mask the complete non-space
+# run, and compound credential names (service_token=, accessToken=,
+# aws_secret_key=) match without a word boundary. Non-secret literals
+# are protected by masking only the text between them (split-join), so
+# a sentinel can never be swallowed by a mask.
 PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
 )
@@ -70,34 +101,109 @@ CONNECTION_STRING_RE = re.compile(
     r"([^:/@\s]+):([^@\s]+(?:@[^@\s]+)*)@"
 )
 KEY_LITERAL_RE = re.compile(r"\b(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+")
-BEARER_RE = re.compile(
-    r"(?i)(authorization[\"']?\s*[:=]\s*[\"']?bearer\s+)[A-Za-z0-9._+/=-]+"
+# Authorization credentials without a bearer prefix (Basic, raw tokens,
+# embedded-JSON forms). The value class is bounded by QUOTES and line
+# ends only: quoted embedded-JSON members after the credential survive
+# (their delimiters are quotes), while commas and braces are masked
+# THROUGH for exact parity with the free-text rule (never truncate a
+# secret on a comma that might belong to it). Because brackets are
+# part of the class, the rule re-matches its own [REDACTED] output
+# stably -- masked output is idempotent. Bearer forms are excluded via
+# a lookahead guarded by atomic groups -- the engine cannot backtrack
+# the separator whitespace to dodge it -- so the header rule below
+# owns them and keeps the `Bearer` keyword visible. NOTE: the atomic
+# groups require Python >= 3.11 (the image ships 3.12); on older
+# interpreters the module fails at import and the run aborts
+# fail-closed.
+AUTH_NONBEARER_RE = re.compile(
+    r"(?i)(authorization[\"'\\]*(?>[ \t]*[=:])(?>[ \t]*[\"'\\]*))(?!bearer\b)"
+    r"[^\r\n\"']+"
+)
+# Authorization headers mask any length; a standalone `bearer <value>`
+# follows the long-token threshold (20+) like the free-text rule 2.
+# Quoted bearer values (plain and backslash-escaped) mask through their
+# closing quote.
+BEARER_HEADER_RE = re.compile(
+    r"(?i)(authorization[\"'\\]*\s*[:=]\s*[\"'\\]*bearer\s+)[A-Za-z0-9._+/=-]+"
+)
+BEARER_STANDALONE_RE = re.compile(
+    r"(?i)(\bbearer\s+)"
+    r"(\"(?:[^\"\\]|\\.){20,}\""
+    r"|\"(?:[^\"\\]|\\.){20,}"
+    r"|[A-Za-z0-9._+'/=-]{20,})"
+)
+# Key-side [\"'\\]* absorbs the quote characters of embedded JSON/YAML
+# keys (password": ... / password\": ...) so a credential inside a
+# serialized string does not escape. Longest-first alternation so
+# aws_secret_access_key wins over its secret substring (which is not
+# adjacent to the separator in aws_secret_key=...).
+_KV_VALUE = (
+    r"\"(?:[^\"\\]|\\.)*\""
+    r"|\"(?:[^\"\\]|\\.)*"
+    r"|'(?:''|[^'])*'?"
+    r"|[^\s]+"
 )
 KV_PASSWORD_RE = re.compile(
-    r"(?i)\b(password|passwd|pwd|secret)([ \t]*[=:][ \t]*)"
-    r"(\"[^\"]*\"|'[^']*'|[^\s\"',}&]+)"
+    r"(?i)(aws_secret_access_key|aws_secret_key|password|passwd|pwd|secret)"
+    r"([\"'\\]*[ \t]*[=:][ \t]*)(" + _KV_VALUE + r")"
 )
 KV_TOKEN_RE = re.compile(
-    r"(?i)\b(api[_-]?key|apikey|token)([ \t]*[=:][ \t]*)"
-    r"(\"[^\"]*\"|'[^']*'|[^\s\"',}&]+)"
+    r"(?i)(api[_-]?key|apikey|token)"
+    r"([\"'\\]*[ \t]*[=:][ \t]*)(" + _KV_VALUE + r")"
 )
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 
 
-def mask_string(value):
-    """Apply content patterns inside a single string value."""
-    out = PRIVATE_KEY_RE.sub(MASK_PRIVATE_KEY, value)
+def _kv_mask(mask):
+    """Quote-preserving KV replacement: a quoted value keeps its quotes,
+    so masked output re-masks to itself (idempotent) and an embedded
+    JSON/YAML string keeps its value quoting."""
+
+    def repl(m):
+        value = m.group(3)
+        if value.startswith('"'):
+            return m.group(1) + m.group(2) + '"' + mask + '"'
+        if value.startswith("'"):
+            return m.group(1) + m.group(2) + "'" + mask + "'"
+        return m.group(1) + m.group(2) + mask
+
+    return repl
+
+
+def _apply_rules(text):
+    """The content-pattern chain for one unprotected text segment."""
+    out = PRIVATE_KEY_RE.sub(MASK_PRIVATE_KEY, text)
     out = CONNECTION_STRING_RE.sub(
         lambda m: "%s://%s:%s@" % (m.group(1), MASK_TOKEN, MASK_TOKEN), out
     )
     out = KEY_LITERAL_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
-    out = BEARER_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
-    out = KV_PASSWORD_RE.sub(
-        lambda m: m.group(1) + m.group(2) + MASK_PASSWORD, out
-    )
-    out = KV_TOKEN_RE.sub(lambda m: m.group(1) + m.group(2) + MASK_TOKEN, out)
+    out = AUTH_NONBEARER_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
+    out = BEARER_HEADER_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
+    out = BEARER_STANDALONE_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
+    out = KV_PASSWORD_RE.sub(_kv_mask(MASK_PASSWORD), out)
+    out = KV_TOKEN_RE.sub(_kv_mask(MASK_TOKEN), out)
     out = EMAIL_RE.sub("@[REDACTED]", out)
     return out
+
+
+_PROTECTED_SPLIT_RE = re.compile(
+    "(" + "|".join(re.escape(l) for l in PROTECTED_LITERALS) + ")"
+)
+
+
+def mask_string(value):
+    """Apply content patterns inside a single string value.
+
+    The protected literals (non-secret field names) are split out and
+    reinserted untouched, so a literal glued to an assignment value can
+    never be swallowed by a mask and needs no sentinel round-trip.
+    """
+    parts = _PROTECTED_SPLIT_RE.split(value)
+    out = [
+        part if index % 2 else _apply_rules(part)
+        for index, part in enumerate(parts)
+    ]
+    return "".join(out)
 
 
 def _sensitive_param_context(node):
@@ -199,8 +305,6 @@ def main(argv):
     for arg in argv[1:]:
         if arg == "--identity":
             identity = True
-        elif arg == "--format":
-            pass  # next arg
         elif arg in ("json", "yaml"):
             fmt = arg
         else:

@@ -390,6 +390,23 @@ EOF
 {"apiKey":"a\"bcdefghijklmnopqrst"}
 {"Authorization": "Bearer xyz"}
 {"password_validation_failures": 42}
+{"password":"OuterSecret99!","message":"bearer AbCdEfGhIjKlMnOpQrStUv standalone"}
+{"message":"short bearer abc123 stays"}
+{"message":"{\"password\":\"InnerSecret789!\"}"}
+{"message":"password=Alpha,RemainingSecret"}
+{"message":"password=\"sec\\\"TailLeak47\""}
+{"message":"service_token=CredentialAbc"}
+{"message":"accessToken=CamelTok99"}
+{"message":"automountServiceAccountToken: false"}
+{"message":"token_expiration_time=3600 ok"}
+{"message":"bearer \"QuotedBearerTok1234567890\""}
+{"message":"{\"authorization\":\"Basic abc\",\"b\":2,\"user\":\"bob\"}"}
+{"message":"check {\\\"Authorization\\\": \\\"Bearer abc123\\\"} tail"}
+{"message":"password:'It''sSecret'"}
+{"message":"aws_secret_key=AKIAIOSFODNN7EXAMPLE"}
+{"message":"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfi"}
+{"message":"authorization: Basic dXNlcjpwYXNz"}
+{"message":"token:abcautomountServiceAccountToken"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -403,7 +420,7 @@ EOF
     for secret in SpacedJsonSecret789 CompactJsonSecret456 SpacedColonSecret12 \
                   DbJsonSecret654 SpacedDbSecret42 shorttok123 UpperToken789 \
                   SpacedToken99 "CamelCase'Secret47" "Tail47" opaque \
-                  bcdefghijklmnopqrst Bearer; do
+                  bcdefghijklmnopqrst; do
         assert_file_not_contains "${cfg}" "${secret}"
     done
 
@@ -439,6 +456,54 @@ EOF
     run jq -c '.' "${cfg}"
     assert_success
 
+    # Content rules inside string values (CodeRabbit r4985550044/51/53/56):
+    # standalone bearer 20+ masked, short bearer preserved; embedded-JSON
+    # quoted keys masked whole with quotes preserved; kv values mask the
+    # complete non-space run (commas included) and escaped quotes;
+    # compound token names match without a word boundary; the protected
+    # literals survive inside strings
+    run grep -Fx '{"password":"********","message":"bearer [REDACTED] standalone"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"short bearer abc123 stays"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"{\"password\":\"********\"}"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"password=********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"password=\"********\""}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"accessToken=[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"automountServiceAccountToken: false"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"token_expiration_time=3600 ok"}' "${cfg}"
+    assert_success
+    # Fresh-eyes round: quoted bearer values, YAML '' escapes inside
+    # strings, compound aws secret-key assignments, authorization
+    # without a bearer prefix, and the protected-literal split (a
+    # literal glued to an assignment value is preserved, not swallowed)
+    run grep -Fx '{"message":"bearer [REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx "{\"message\":\"password:'********'\"}" "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"aws_secret_key=********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"AWS_SECRET_ACCESS_KEY=********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"authorization: [REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"token:[REDACTED]automountServiceAccountToken"}' "${cfg}"
+    assert_success
+    # Round-2 fresh-eyes: the non-bearer authorization value is bounded
+    # (trailing embedded-JSON members survive), and the escaped-quote
+    # bearer form keeps its Bearer keyword and delimiters
+    run grep -Fx '{"message":"{\"authorization\":\"[REDACTED]\",\"b\":2,\"user\":\"bob\"}"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"message":"check {\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"} tail"}' "${cfg}"
+    assert_success
+
     # YAML: value: fields after password-hint keys are masked whole
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
 }
@@ -462,6 +527,11 @@ EOF
 2026-01-04T12:00:09Z DEBUG api apiKey: "a\"bcdefghijklmnopqrst"
 2026-01-04T12:00:10Z DEBUG db password: UnquotedApos'407Secret
 2026-01-04T12:00:11Z DEBUG db {"password": "JsonInLogSecret654!"}
+2026-01-04T12:00:12Z DEBUG db redis://admin:RedisSecret99@host
+2026-01-04T12:00:13Z DEBUG db postgresql://admin:P@ssContains@@host/db
+2026-01-04T12:00:14Z DEBUG auth authorization: Basic dXNlcjpwYXNz
+2026-01-04T12:00:15Z DEBUG api bearer \"QuotedBearerTok1234567890\"
+2026-01-04T12:00:16Z DEBUG web {"authorization":"Basic abc","b":2}
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -497,6 +567,24 @@ EOF
     run grep -Fx "2026-01-04T12:00:10Z DEBUG db password: ********" "${log}"
     assert_success
     run grep -Fx '2026-01-04T12:00:11Z DEBUG db {"password": "********"}' "${log}"
+    assert_success
+    # Scheme set and @-bearing passwords match the structural pass
+    # (fresh-eyes round: the free-text fallback never masks less than
+    # the path it replaced)
+    run grep -Fx "2026-01-04T12:00:12Z DEBUG db redis://[REDACTED]:[REDACTED]@host" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:13Z DEBUG db postgresql://[REDACTED]:[REDACTED]@@host/db" "${log}"
+    assert_success
+    assert_file_not_contains "${log}" "RedisSecret99"
+    assert_file_not_contains "${log}" "ssContains"
+    # Round-2 fresh-eyes: the free-text path matches the structural
+    # path for non-bearer authorization values (bounded so embedded JSON
+    # members survive) and backslash-escaped quoted bearer values
+    run grep -Fx "2026-01-04T12:00:14Z DEBUG auth authorization: [REDACTED]" "${log}"
+    assert_success
+    run grep -Fx '2026-01-04T12:00:15Z DEBUG api bearer \"[REDACTED]\"' "${log}"
+    assert_success
+    run grep -Fx '2026-01-04T12:00:16Z DEBUG web {"authorization":"[REDACTED]","b":2}' "${log}"
     assert_success
 }
 
@@ -550,6 +638,11 @@ EOF
 auth token=4070abc
 auth accessToken=ShortAccessTok9
 auth csrftoken=CsrfSecret99!
+auth authorization: Basic dXNlcjpwYXNz
+auth {\"authorization\": \"Basic abc\", \"b\": 2}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<EOF
+{"password":"Sec1","message":"bearer AbCdEfGhIjKlMnOpQrStUv x","nested":{"token":"t1"},"message2":"password=Alpha,RemainingSecret","message3":"authorization: Basic dXNlcjpwYXNz"}
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -588,4 +681,34 @@ EOF
     assert_file_not_contains "${f}" "FragmentToken88abc"
     assert_file_contains "${f}" "kubernaut-admin"
     assert_file_contains "${f}" "password: ********"
+}
+
+@test "UT-MG-2839-008 [BR-PLATFORM-001.9]: a clean parsed file never enters the free-text rules" {
+    # Business Outcome (CodeRabbit r4985550058): the free-text rules are
+    # dispatched by PARSE SUCCESS, not by whether redaction changed the
+    # file. An already-clean structured document (parse ok, no changes)
+    # must skip them entirely -- otherwise the file-wide value: rule
+    # masks non-secret members ('true' under PLAIN_PARAM) and breaks the
+    # clean-file guarantee. The file must also keep its original bytes.
+    mkdir -p "${MOCK_COLLECTION_DIR}/crds"
+    cat > "${MOCK_COLLECTION_DIR}/crds/params.yaml" <<EOF
+params:
+  - name: REDIS_PASSWORD
+    value: '********'
+  - name: PLAIN_PARAM
+    value: 'true'
+EOF
+    cp "${MOCK_COLLECTION_DIR}/crds/params.yaml" "${TEST_TEMP_DIR}/params-original.yaml"
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    # The non-secret member survives; the pre-masked member is untouched
+    assert_file_contains "${MOCK_COLLECTION_DIR}/crds/params.yaml" "value: 'true'"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/crds/params.yaml" "value: '********'"
+    # Clean file keeps its ORIGINAL bytes (identity == redacted -> no rewrite)
+    run md5sum "${MOCK_COLLECTION_DIR}/crds/params.yaml"
+    local after="${output%% *}"
+    run md5sum "${TEST_TEMP_DIR}/params-original.yaml"
+    [ "${output%% *}" = "${after}" ]
 }
