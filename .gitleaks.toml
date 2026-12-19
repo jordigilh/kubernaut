@@ -17,11 +17,6 @@ useDefault = true
 # publicly documented example key, sk_live_1234567890abcdef -- Kubernaut does
 # not integrate Stripe).
 #
-# cmd/must-gather/test/test_gather_main.bats was added with the gitleaks
-# fail-closed gate (PR #2880): IT-MG-2839-006 seeds a synthetic AWS-shaped
-# key (assembled at runtime in the current head) to prove the gate aborts
-# the run when masking misses a credential. The key is fake, was never
-# valid, and exists only to exercise the gate's failure path.
 #
 # This is intentionally scoped to exact file paths (not directory-wide
 # wildcards) so a real secret accidentally added to any *other* file --
@@ -32,7 +27,6 @@ paths = [
   '''^KUBERNAUT_NON_FUNCTIONAL_REQUIREMENTS_TESTING_STRATEGY\.md$''',
   '''^cmd/must\-gather/sanitizers/sanitize\-all\.sh$''',
   '''^cmd/must\-gather/test/test_sanitize\.bats$''',
-  '''^cmd/must\-gather/test/test_gather_main\.bats$''',
   '''^deploy/holmesgpt\-api/README\.md$''',
   '''^deploy/integration/postgresql/secret\.yaml$''',
   '''^test/fixtures/kubernetes/integration/postgresql/secret\.yaml$''',
@@ -205,3 +199,21 @@ paths = [
   '''^pkg/apifrontend/handler/mcp_bridge_test\.go$''',
 ]
 regexes = ['''^opaqueSecret2801$''', '''^abc123def456ghi789$''', '''^fe0187a2d4c9b6e3$''', '''^quotedSecret2801$''', '''^bareKeyVal2801$''']
+
+# PR #2880: the gitleaks fail-closed gate IT (IT-MG-2839-006) seeds a
+# synthetic AWS-shaped key to prove the gate aborts the run when masking
+# misses a credential. The key is fake, was never valid, and exists only
+# to exercise the gate's failure path; the current head assembles it at
+# runtime, but the full-history scan legitimately still sees the literal
+# in commit 4d63ef7ba (alerts #94/#95). Scoped per CodeRabbit
+# r4989011453/r4990177756: rule + path + value (AND), so any OTHER value
+# or rule firing in this file -- including a real credential added later
+# -- is still caught. Both rules are listed because the value trips
+# aws-access-token AND generic-api-key (probe-verified).
+[[allowlists]]
+description = "Verified gitleaks-gate fixture; synthetic AWS key proving the fail-closed gate (PR #2880, alerts #94/#95)"
+targetRules = ["aws-access-token", "generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^cmd/must\-gather/test/test_gather_main\.bats$''']
+regexes = ['''^AKIAJ2XNE5FLM3Q4ZB7K$''']
