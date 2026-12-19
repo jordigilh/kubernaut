@@ -26,7 +26,6 @@ package handler
 //     context key so the reason hint is not clobbered.
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -77,6 +76,14 @@ type followupRequestClass struct {
 	// integers must not round-trip through float64), echoed on typed
 	// initialize rejections (JSON-RPC 2.0 §5.1).
 	ReqID json.RawMessage
+	// Principal and Phase are stashed at initialize so the EventStore
+	// wrapper (which sees the same request context) can bind the session
+	// and emit the started event — the SDK never calls our WriteHeader on
+	// success paths (it sets the header map directly), so the bind cannot
+	// live on a ResponseWriter wrapper without a Write override (the
+	// CodeQL reflected-xss sink, PR #2887).
+	Principal string
+	Phase     string
 	// CapDeadline is the hard lifetime-cap deadline, evaluated lazily at
 	// tool-call time. The go-sdk runs tool handlers on the initialize-time
 	// connection context (verified: session-bound tool calls observe the
@@ -201,6 +208,16 @@ func (r *followupRegistry) bind(principal, rrID, sessionID string) {
 	r.boundAt[sessionID] = time.Now()
 }
 
+// boundSession reports the forward-map entry for (principal, rr_id): the
+// bound session id, or the placeholder while an initialize is in flight.
+// found=false means no entry exists.
+func (r *followupRegistry) boundSession(principal, rrID string) (sessionID string, found bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	sessionID, found = r.forward[regKey(principal, rrID)]
+	return sessionID, found
+}
+
 // rollback evicts a placeholder whose initialize produced no session id
 // (SDK-level failure — transport 406 at the Accept check, connectStreamable
 // error at streamable.go:739-742, or the initialize-failed cleanup at
@@ -281,27 +298,76 @@ func (r *followupRegistry) sessionsOlderThan(cutoff time.Time) []string {
 // un-hinted close) — the wrapper cannot verify a specific cause.
 const followupDisposeReasonUnknown = "unknown"
 
-// followupEventStore wraps the EventStore chain to observe SessionClosed
-// for follow-up sessions and emit followup.session_disposed exactly once
-// (eviction is the single emission point; reason from the hint map with
-// the honest unknown default; principal from the index, never the
-// context.TODO() the SDK passes — streamable.go:2149).
+// followupEventStore wraps the EventStore chain to observe the follow-up
+// initialize lifecycle (the SDK's per-request contexts flow into these
+// hooks — connectStreamable passes req.Context() through, streamable.go:733):
+//
+//   - Open (fires when the initialize stream opens, AFTER the session id is
+//     assigned): binds the (principal, rr_id) -> session id reverse index.
+//   - Append (fires ONLY for successful in-stream responses — RPC errors
+//     bypass it via writeJSONRPCError): emits followup.session_started
+//     exactly once, on the initialize's successful response. A typed
+//     initialize failure therefore never emits a false started event.
+//   - SessionClosed: evicts every registry entry in one critical section
+//     and emits followup.session_disposed exactly once (single-emission
+//     guarantee; honest unknown reason default; principal from the index,
+//     never the context.TODO() the SDK passes — streamable.go:2149).
 type followupEventStore struct {
-	inner    mcp.EventStore
-	registry *followupRegistry
-	auditor  audit.Emitter
+	inner      mcp.EventStore
+	registry   *followupRegistry
+	auditor    audit.Emitter
+	startedSeen sync.Map
 }
 
 func (s *followupEventStore) Open(ctx context.Context, sessionID, streamID string) error {
-	return s.inner.Open(ctx, sessionID, streamID)
+	err := s.inner.Open(ctx, sessionID, streamID)
+	if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
+		c.IsFollowup && c.Principal != "" && sessionID != "" {
+		s.registry.bind(c.Principal, c.RRID, sessionID)
+	}
+	return err
+}
+
+func (s *followupEventStore) Append(ctx context.Context, sessionID, streamID string, data []byte) error {
+	err := s.inner.Append(ctx, sessionID, streamID, data)
+	if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
+		c.IsFollowup && sessionID != "" && !jsonrpcMessageIsError(data) {
+		if _, already := s.startedSeen.LoadOrStore(sessionID, struct{}{}); !already && s.auditor != nil {
+			s.auditor.Emit(ctx, &audit.Event{
+				Type:          audit.EventFollowupSessionStarted,
+				CorrelationID: c.RRID,
+				UserID:        c.Principal,
+				Detail: map[string]string{
+					"session_class":  "followup",
+					"mcp_session_id": sessionID,
+					"rr_id":          c.RRID,
+					"terminal_phase": c.Phase,
+				},
+			})
+		}
+	}
+	return err
+}
+
+// jsonrpcMessageIsError reports whether a raw JSON-RPC message carries an
+// error object. jsonrpc-level failures (e.g. typed initialize param decode
+// errors) ride the stream through Append just like successes — only the
+// successful initialize response may emit the started event.
+func jsonrpcMessageIsError(data []byte) bool {
+	if len(data) == 0 {
+		return false
+	}
+	var msg struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if err := json.Unmarshal(data, &msg); err != nil {
+		return false
+	}
+	return len(msg.Error) > 0 && !bytes.Equal(bytes.TrimSpace(msg.Error), []byte("null"))
 }
 
 func (s *followupEventStore) After(ctx context.Context, sessionID, streamID string, index int) iter.Seq2[[]byte, error] {
 	return s.inner.After(ctx, sessionID, streamID, index)
-}
-
-func (s *followupEventStore) Append(ctx context.Context, sessionID, streamID string, data []byte) error {
-	return s.inner.Append(ctx, sessionID, streamID, data)
 }
 
 func (s *followupEventStore) SessionClosed(ctx context.Context, sessionID string) error {
@@ -506,87 +572,6 @@ func (*throwawayResponseRecorder) Header() http.Header       { return http.Heade
 func (*throwawayResponseRecorder) Write([]byte) (int, error) { return 0, nil }
 func (*throwawayResponseRecorder) WriteHeader(int)           {}
 
-// followupResponseWriter intercepts the Mcp-Session-Id response header set
-// by the SDK during a follow-up initialize to populate the reverse index
-// (single-shot, session-scoped), and buffers the response body so the
-// request-completion hook can distinguish a successful initialize from a
-// JSON-RPC error response (the transport assigns the session id before the
-// RPC handler decodes the params — streamable.go:1860-1862).
-type followupResponseWriter struct {
-	http.ResponseWriter
-	onSessionID       func(sessionID string)
-	capturedSessionID string
-	body              bytes.Buffer
-}
-
-const followupMaxBodyCaptureBytes = 1 << 20
-
-func (w *followupResponseWriter) WriteHeader(status int) {
-	w.maybeCapture()
-	w.ResponseWriter.WriteHeader(status)
-}
-
-func (w *followupResponseWriter) Write(b []byte) (int, error) {
-	w.maybeCapture()
-	// Bounded capture for the completion hook's error scan; the pass-through
-	// is unaffected.
-	if w.body.Len() < followupMaxBodyCaptureBytes {
-		w.body.Write(b)
-	}
-	// The bytes written below are the go-sdk's JSON-RPC response envelope
-	// (Content-Type: application/json, negotiated via the MCP Accept
-	// header) — never an HTML context. The wrapper does not reflect raw
-	// request bytes into the response; the flagged flow is the SDK's
-	// protocol echo (initialize result echoing client metadata), which
-	// browsers do not execute as HTML from a JSON content type.
-	// codeql[go/reflected-xss]
-	return w.ResponseWriter.Write(b)
-}
-
-func (w *followupResponseWriter) maybeCapture() {
-	if w.onSessionID == nil {
-		return
-	}
-	sid := w.Header().Get("Mcp-Session-Id")
-	if sid != "" {
-		cb := w.onSessionID
-		w.onSessionID = nil // single shot
-		w.capturedSessionID = sid
-		cb(sid)
-	}
-}
-
-// responseHasJSONRPCError reports whether a buffered response body carries
-// a JSON-RPC error object — for plain JSON envelopes and for SSE bodies
-// (each data: line is one JSON-RPC message).
-func responseHasJSONRPCError(body []byte) bool {
-	scanner := bufio.NewScanner(bytes.NewReader(body))
-	scanner.Buffer(make([]byte, 0, 64*1024), followupMaxBodyCaptureBytes)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if !bytes.HasPrefix(line, []byte("data:")) {
-			continue
-		}
-		line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-		var msg struct {
-			Error json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(line, &msg) == nil && len(msg.Error) > 0 && !bytes.Equal(msg.Error, []byte("null")) {
-			return true
-		}
-	}
-	// Plain JSON envelope (non-SSE).
-	if !bytes.Contains(body, []byte("data:")) {
-		var msg struct {
-			Error json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(body, &msg) == nil && len(msg.Error) > 0 && !bytes.Equal(msg.Error, []byte("null")) {
-			return true
-		}
-	}
-	return false
-}
-
 // followupInitializeError writes the typed JSON-RPC rejection for a failed
 // follow-up initialize (non-terminal rr_id, disabled config, SAR denial,
 // reuse conflict). The SDK has no initialize hook, so the wrapper owns the
@@ -649,38 +634,22 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	// Mcp-Session-Id response header (SDK-level failure — streamable.go
 	// :739-742 or :764-769), the placeholder is evicted so the
 	// (principal, rr_id) is never permanently blocked (UT-AF-2884-019).
-	frw := &followupResponseWriter{ResponseWriter: resp}
-	sessionBound := false
-	reqCtx := req.Context()
-	frw.onSessionID = func(sessionID string) { //nolint:contextcheck // request-scoped ResponseWriter interception; the wrapped request's context is the correct audit ctx
-		// Bind on the assigned session id — the header proves the SDK
-		// created the session, which the failed-initialize cleanup then
-		// evicts via SessionClosed.
-		w.registry.bind(principal, class.RRID, sessionID)
-		sessionBound = true
-	}
-	// The started event is emitted only after the wrapped request completes
-	// WITHOUT a JSON-RPC error: the transport sets Mcp-Session-Id before the
-	// RPC handler decodes the params (streamable.go:1860-1862), so a typed
-	// initialize failure (e.g. malformed clientInfo) would otherwise emit a
-	// false started event that no cleanup can retract (CodeRabbit).
+	// Stash the resolved principal and terminal phase on the class: the
+	// EventStore wrapper reads them from the same request context to bind
+	// the session (Open) and emit the started event on the successful
+	// initialize response (Append) — RPC-error responses bypass Append, so
+	// a typed initialize failure never emits a false started event
+	// (CodeRabbit). The ResponseWriter is passed through unchanged: the
+	// SDK's success paths never call WriteHeader (implicit 200) and a
+	// Write override is the CodeQL reflected-xss sink (PR #2887).
+	class.Principal = principal
+	class.Phase = phase
+	// Request-scoped rollback: if no Open fired for this request (transport
+	// rejection — streamable.go:739-742 — or a protocol-level failure), the
+	// forward entry is still the placeholder and must be evicted so the
+	// (principal, rr_id) pair is never permanently blocked (UT-AF-2884-019).
 	defer func() {
-		if sessionBound && !responseHasJSONRPCError(frw.body.Bytes()) {
-			if w.cfg.Auditor != nil {
-				w.cfg.Auditor.Emit(reqCtx, &audit.Event{
-					Type:          audit.EventFollowupSessionStarted,
-					CorrelationID: class.RRID,
-					UserID:        principal,
-					Detail: map[string]string{
-						"session_class":  "followup",
-						"mcp_session_id": frw.capturedSessionID,
-						"rr_id":          class.RRID,
-						"terminal_phase": phase,
-					},
-				})
-			}
-		}
-		if !sessionBound {
+		if sid, bound := w.registry.boundSession(principal, class.RRID); !bound || sid == followupPlaceholder {
 			w.registry.rollback(principal, class.RRID)
 		}
 	}()
@@ -692,7 +661,7 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 		class.CapDeadline = time.Now().Add(w.cfg.LifetimeCap)
 	}
 	req = req.WithContext(context.WithValue(req.Context(), followupContextKey{}, class))
-	w.inner.ServeHTTP(frw, req)
+	w.inner.ServeHTTP(resp, req)
 }
 
 // checkSessionOwnership rejects session-bound follow-up requests whose
