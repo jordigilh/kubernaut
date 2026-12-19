@@ -186,9 +186,21 @@ def _apply_rules(text):
     return out
 
 
-_PROTECTED_SPLIT_RE = re.compile(
-    "(" + "|".join(re.escape(l) for l in PROTECTED_LITERALS) + ")"
-)
+def _protected_pattern():
+    # A protected literal is shielded only when it stands alone as a
+    # token (bounded by non-word characters): that is the non-secret
+    # FIELD-NAME shape (automountServiceAccountToken: false,
+    # token_expiration_time=3600). When the literal is GLUED to other
+    # word characters -- service_token=automountServiceAccountTokenCred
+    # -- it is the start of a credential value and must NOT be split
+    # out, or the assignment would lose its value and ship (CodeRabbit
+    # r4985726122). Glued literals are masked with their value
+    # (over-mask direction).
+    alts = "|".join(re.escape(l) for l in PROTECTED_LITERALS)
+    return re.compile(r"(?<![A-Za-z0-9_])(" + alts + r")(?![A-Za-z0-9_])")
+
+
+_PROTECTED_SPLIT_RE = _protected_pattern()
 
 
 def mask_string(value):

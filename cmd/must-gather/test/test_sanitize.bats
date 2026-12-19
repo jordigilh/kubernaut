@@ -407,6 +407,7 @@ EOF
 {"message":"AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfi"}
 {"message":"authorization: Basic dXNlcjpwYXNz"}
 {"message":"token:abcautomountServiceAccountToken"}
+{"message":"service_token=automountServiceAccountTokenCredentialAbc"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
 password_hint: present-anywhere
@@ -494,7 +495,7 @@ EOF
     assert_success
     run grep -Fx '{"message":"authorization: [REDACTED]"}' "${cfg}"
     assert_success
-    run grep -Fx '{"message":"token:[REDACTED]automountServiceAccountToken"}' "${cfg}"
+    run grep -Fx '{"message":"token:[REDACTED]"}' "${cfg}"
     assert_success
     # Round-2 fresh-eyes: the non-bearer authorization value is bounded
     # (trailing embedded-JSON members survive), and the escaped-quote
@@ -502,6 +503,11 @@ EOF
     run grep -Fx '{"message":"{\"authorization\":\"[REDACTED]\",\"b\":2,\"user\":\"bob\"}"}' "${cfg}"
     assert_success
     run grep -Fx '{"message":"check {\\\"Authorization\\\": \\\"Bearer [REDACTED]\\\"} tail"}' "${cfg}"
+    assert_success
+    # CodeRabbit r4985726122: a credential value STARTING with a
+    # protected literal is a value, not a field name -- the literal is
+    # not split out, so the assignment masks whole
+    run grep -Fx '{"message":"service_token=[REDACTED]"}' "${cfg}"
     assert_success
 
     # YAML: value: fields after password-hint keys are masked whole
