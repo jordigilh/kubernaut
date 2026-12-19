@@ -48,8 +48,10 @@ import (
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
-// itFollowupRRID is the terminal RR created for the journey.
-const itFollowupRRID = "rr-it-followup-001"
+// itFollowupRRID is the terminal RR created for the journey — unique per
+// spec (the DS audit store persists across specs, so correlation-scoped
+// assertions must not see earlier specs' events).
+var itFollowupRRID string
 
 // itFollowupAnswerText is the canned mock-LLM answer.
 const itFollowupAnswerText = "The remediation completed; the crash loop was resolved."
@@ -221,6 +223,7 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 	}
 
 	BeforeEach(func() {
+		itFollowupRRID = fmt.Sprintf("rr-it-followup-%d", time.Now().UnixNano()%100000000)
 		grantFollowupSAR()
 		createTerminalRR()
 		buildStack()
