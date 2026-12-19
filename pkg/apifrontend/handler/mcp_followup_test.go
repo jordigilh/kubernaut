@@ -30,9 +30,6 @@ import (
 	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
-// followupDisposeReasonClientDelete is the client-attributed teardown hint.
-const followupDisposeReasonClientDelete = "client_delete"
-
 // followupDisposeReason mirrors the handler's hint constants for test
 // assertions (the constants are unexported; the value is the contract).
 func followupDisposeReason(reason string) string { return reason }
