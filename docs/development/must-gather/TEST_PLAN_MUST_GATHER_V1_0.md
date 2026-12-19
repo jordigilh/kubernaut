@@ -334,6 +334,9 @@ COLLECTION_DIR="${1}"
 #    - base64 in Secret.data → [REDACTED-BASE64]
 #    - -----BEGIN PRIVATE KEY----- → [REDACTED-PRIVATE-KEY]
 # 3. Create .pre-sanitize backups
+#    (Issue #2839, 2026-12-18: superseded -- backups are no longer created;
+#    they shipped unsanitized originals in the bundle. sanitize-all.sh now
+#    overwrites in place and sweeps any leftovers)
 # 4. Generate sanitization-report.txt
 ```
 
@@ -462,8 +465,10 @@ EOF
 ### Immediate (Next 2 Days)
 
 1. **Implement `sanitize-all.sh`** (P0, 8 hours)
-   - Regex patterns for password/key/email/base64 redaction
+   - Regex patterns for password/key/email/base64/redaction
    - Backup generation (.pre-sanitize files)
+     - (Issue #2839, 2026-12-18: superseded -- .pre-sanitize backups ship
+       unsanitized originals in the bundle and are no longer generated)
    - Sanitization report generation
 
 2. **Implement `datastorage.sh`** (P1, 4 hours)

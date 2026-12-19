@@ -204,6 +204,10 @@ fi
 
 # Check for logs
 if [[ "\$*" == *"logs"* ]]; then
+    if [ -f "${TEST_TEMP_DIR}/mock-pod-log.txt" ]; then
+        cat "${TEST_TEMP_DIR}/mock-pod-log.txt"
+        exit 0
+    fi
     echo "Mock log output for testing"
     exit 0
 fi

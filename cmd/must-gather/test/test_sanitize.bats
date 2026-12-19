@@ -36,7 +36,7 @@ EOF
     assert_file_not_contains "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" "AnotherSecret123"
 
     # But troubleshooting context preserved
-    assert_file_contains "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" "password: ********"
+    assert_file_contains "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" "password: '********'"
 }
 
 @test "BR-PLATFORM-001.9: Support engineer cannot extract API keys from service logs" {
@@ -194,8 +194,10 @@ EOF
     assert_file_exists "${MOCK_COLLECTION_DIR}/sanitization-report.txt"
     assert_file_contains "${MOCK_COLLECTION_DIR}/sanitization-report.txt" "Sanitization Report"
 
-    # Original data preserved for forensics (if needed by security team)
-    assert_file_exists "${MOCK_COLLECTION_DIR}/test/config.yaml.pre-sanitize"
+    # Issue #2839: unsanitized originals MUST NOT survive inside the
+    # collection directory -- they ship in the bundle and defeat sanitization
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.pre-sanitize")" -eq 0 ]
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
 }
 
 # ========================================
@@ -249,3 +251,341 @@ EOF
     assert_file_contains "${MOCK_COLLECTION_DIR}/test/metrics.yaml" "email_notifications_sent: 150"
 }
 
+
+# ========================================
+# Issue #2839: structural redaction + no unsanitized originals
+# ========================================
+
+@test "UT-MG-2839-001 [BR-PLATFORM-001.9]: structural YAML redaction masks complete values with exact boundaries" {
+    # Business Outcome: parsed YAML is redacted by redact_struct.py, so
+    # value boundaries are exact by construction -- a comma inside a
+    # secret is never confused with a flow-member separator and vice
+    # versa (the regex defect class cannot occur). FedRAMP AU-9.
+    mkdir -p "${MOCK_COLLECTION_DIR}/crds"
+    cat > "${MOCK_COLLECTION_DIR}/crds/workflow-execution.yaml" <<'EOF'
+apiVersion: kubernaut.ai/v1alpha1
+kind: WorkflowExecution
+metadata:
+  name: wf-exec-001
+  admin_email: admin@kubernaut.ai
+spec:
+  database:
+    password: PlainYamlSecret321!
+    pwd_quoted: "EmbApos'407Secret!"
+    passwd_single: 'Yaml''Quote47!'
+    secret_comma: Alpha47,RemainingSecret
+    secret_midbrace: Alpha}RemainingSecret
+    password_scalar: 3600,tail
+  flow: {password: sample, user: bob}
+  token_struct: {kind: opaque}
+  automountServiceAccountToken: false
+  aws_secret_key: LowercaseRuleNine99!
+  db_password: EnvStyleSecret55!
+  token_expiration_time: 3600
+  password_validation_failures: 42
+  api_key_rotations: 5
+  connection_string: "postgresql://admin:MyP@ssw0rd@postgres:5432/db"
+  bearer_header: "Authorization: Bearer abc+def/ghi=="
+  tls_key: |
+    -----BEGIN RSA PRIVATE KEY-----
+    MIIEowSecretKeyMaterial47
+    -----END RSA PRIVATE KEY-----
+---
+"password": sample,tail
+params:
+  - name: REDIS_PASSWORD
+    value: redis-secret-456
+  - name: PLAIN_PARAM
+    value: not-a-secret-value
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local wf="${MOCK_COLLECTION_DIR}/crds/workflow-execution.yaml"
+    # Secrets are gone -- completely, including comma/brace-bearing values
+    # that the regex path could only handle with accepted residuals
+    assert_file_not_contains "${wf}" "PlainYamlSecret321!"
+    assert_file_not_contains "${wf}" "EmbApos'407Secret"
+    assert_file_not_contains "${wf}" "Quote47"
+    assert_file_not_contains "${wf}" "RemainingSecret"
+    assert_file_not_contains "${wf}" "LowercaseRuleNine99!"
+    assert_file_not_contains "${wf}" "EnvStyleSecret55!"
+    assert_file_not_contains "${wf}" "MyP@ssw0rd"
+    assert_file_not_contains "${wf}" "redis-secret-456"
+    assert_file_not_contains "${wf}" "admin@kubernaut.ai"
+    assert_file_not_contains "${wf}" "MIIEowSecretKeyMaterial47"
+
+    # Masked values pinned; PyYAML quotes the * mask (alias indicator)
+    assert_file_contains "${wf}" "password: '********'"
+    assert_file_contains "${wf}" "token_struct: '[REDACTED]'"
+    assert_file_contains "${wf}" "postgresql://[REDACTED]:[REDACTED]@postgres:5432/db"
+    assert_file_contains "${wf}" "Bearer [REDACTED]"
+    assert_file_contains "${wf}" "[REDACTED-PRIVATE-KEY]"
+    assert_file_contains "${wf}" "@[REDACTED]"
+    # Flow-mapping members BOTH survive with their separator (the
+    # accepted ERE residual is gone structurally)
+    assert_file_contains "${wf}" "user: bob"
+    # Non-secret context survives verbatim
+    assert_file_contains "${wf}" "automountServiceAccountToken: false"
+    assert_file_contains "${wf}" "token_expiration_time: 3600"
+    assert_file_contains "${wf}" "password_validation_failures: 42"
+    assert_file_contains "${wf}" "api_key_rotations: 5"
+    assert_file_contains "${wf}" "value: not-a-secret-value"
+    assert_file_contains "${wf}" "kind: WorkflowExecution"
+    # Multi-document file: both documents were redacted
+    run grep -c "'\*\*\*\*\*\*\*\*'" "${wf}"
+    [ "$output" -ge 9 ]
+}
+
+@test "UT-MG-2839-002 [BR-PLATFORM-001.9]: sanitized collection contains zero .pre-sanitize or .sanitizing files, even when files changed" {
+    # Business Outcome: every file the sanitizer changes used to leave an
+    # unsanitized <file>.pre-sanitize original in the collection
+    # directory, which gather.sh tars into the support bundle -- the
+    # exact leak #2839 fixes.
+    mkdir -p "${MOCK_COLLECTION_DIR}/cluster-scoped"
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" <<EOF
+database:
+  password: CompanySecret2026!
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml.pre-sanitize" <<EOF
+database:
+  password: StaleBackupSecret123!
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml.sanitizing" <<EOF
+database:
+  password: LeftoverTempSecret456!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/cluster-scoped/configmap.yaml" "CompanySecret2026!"
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.pre-sanitize")" -eq 0 ]
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+    run grep -rqF "StaleBackupSecret123!" "${MOCK_COLLECTION_DIR}"
+    assert_failure
+    run grep -rqF "LeftoverTempSecret456!" "${MOCK_COLLECTION_DIR}"
+    assert_failure
+}
+
+@test "UT-MG-2839-003 [BR-PLATFORM-001.9]: structural JSON redaction masks complete values and keeps documents parseable" {
+    # Business Outcome: parsed JSON is redacted by redact_struct.py --
+    # key-based masks replace complete values (nested objects included)
+    # and content patterns run inside string values, so the masked
+    # document stays valid JSON. FedRAMP AU-9.
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.json" <<'EOF'
+{"password": "SpacedJsonSecret789!", "pwd":"CompactJsonSecret456!"}
+{"password" : "SpacedColonSecret12!"}
+{"DB_PASSWORD": "DbJsonSecret654!", "REDIS_PASSWORD" : "SpacedDbSecret42!"}
+{"token": "shorttok123", "TOKEN": "UpperToken789", "accessToken" : "SpacedToken99"}
+{"accessToken": "CamelCase'Secret47"}
+{"automountServiceAccountToken": false}
+{"automountServiceAccountToken": "true"}
+{"refresh_token": 3600, "token_expiration_time": 3600}
+{"password":"Sec\"Tail47!"}
+{"password": true,"u":"v"}
+{"token":{"kind":"opaque"}}
+{"apiKey":"a\"bcdefghijklmnopqrst"}
+{"Authorization": "Bearer xyz"}
+{"password_validation_failures": 42}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
+password_hint: present-anywhere
+value: "Apos'407Val"
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local cfg="${MOCK_COLLECTION_DIR}/datastorage/config.json"
+    for secret in SpacedJsonSecret789 CompactJsonSecret456 SpacedColonSecret12 \
+                  DbJsonSecret654 SpacedDbSecret42 shorttok123 UpperToken789 \
+                  SpacedToken99 "CamelCase'Secret47" "Tail47" opaque \
+                  bcdefghijklmnopqrst Bearer; do
+        assert_file_not_contains "${cfg}" "${secret}"
+    done
+
+    # Masked shapes pinned exactly (compact JSON output)
+    run grep -Fx '{"password":"********","pwd":"********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"DB_PASSWORD":"********","REDIS_PASSWORD":"********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"token":"[REDACTED]","TOKEN":"[REDACTED]","accessToken":"[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"accessToken":"[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"automountServiceAccountToken":false}' "${cfg}"
+    assert_success
+    run grep -Fx '{"automountServiceAccountToken":"true"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"refresh_token":"[REDACTED]","token_expiration_time":3600}' "${cfg}"
+    assert_success
+    run grep -Fx '{"password":"********"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"password":"********","u":"v"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"token":"[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"apiKey":"[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"Authorization":"[REDACTED]"}' "${cfg}"
+    assert_success
+    run grep -Fx '{"password_validation_failures":42}' "${cfg}"
+    assert_success
+
+    # The masked file is still parseable JSON (jq consumes the stream)
+    run jq -c '.' "${cfg}"
+    assert_success
+
+    # YAML: value: fields after password-hint keys are masked whole
+    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" "Apos'407Val"
+}
+
+@test "UT-MG-2839-004 [BR-PLATFORM-001.9]: free-text log rules mask complete values of any length" {
+    # Business Outcome: .log/.txt files have no parser; the regex rules
+    # mask the COMPLETE value -- quoted values through their closing
+    # quote, unquoted values as the whole non-space run (CodeRabbit
+    # PR #2876 rounds 1-3 fixes retained).
+    mkdir -p "${MOCK_COLLECTION_DIR}/logs"
+    cat > "${MOCK_COLLECTION_DIR}/logs/secrets.log" <<EOF
+2026-01-04T12:00:00Z DEBUG auth token=4070abc
+2026-01-04T12:00:01Z DEBUG auth service_token=under_score123
+2026-01-04T12:00:02Z DEBUG web csrftoken=CsrfSecret99!
+2026-01-04T12:00:03Z DEBUG auth accesstoken=AccessSecret77
+2026-01-04T12:00:04Z DEBUG long token AbCdEfGhIjKlMnOpQrStUv
+2026-01-04T12:00:05Z DEBUG api accessToken=ShortAccessTok9
+2026-01-04T12:00:06Z DEBUG api accessToken: "Quoted'AposSecret1"
+2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer abc+def/ghi==
+2026-01-04T12:00:08Z DEBUG auth bearer AbCdEfGhIjKlMnOpQrSt+uv/wxy==
+2026-01-04T12:00:09Z DEBUG api apiKey: "a\"bcdefghijklmnopqrst"
+2026-01-04T12:00:10Z DEBUG db password: UnquotedApos'407Secret
+2026-01-04T12:00:11Z DEBUG db {"password": "JsonInLogSecret654!"}
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local log="${MOCK_COLLECTION_DIR}/logs/secrets.log"
+    for secret in 4070abc under_score123 CsrfSecret99 AccessSecret77 \
+                  AbCdEfGhIjKlMnOpQrStUv ShortAccessTok9 "Quoted'AposSecret1" \
+                  "abc+def/ghi" "uv/wxy" bcdefghijklmnopqrst "UnquotedApos" JsonInLogSecret654; do
+        assert_file_not_contains "${log}" "${secret}"
+    done
+
+    run grep -Fx "2026-01-04T12:00:00Z DEBUG auth token=[REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:01Z DEBUG auth service_token=[REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:02Z DEBUG web csrftoken=[REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:03Z DEBUG auth accesstoken=[REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:04Z DEBUG long token [REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:05Z DEBUG api accessToken=[REDACTED]" "${log}"
+    assert_success
+    run grep -Fx '2026-01-04T12:00:06Z DEBUG api accessToken: "[REDACTED]"' "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:07Z DEBUG auth Authorization: Bearer [REDACTED]" "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:08Z DEBUG auth bearer [REDACTED]" "${log}"
+    assert_success
+    run grep -Fx '2026-01-04T12:00:09Z DEBUG api apiKey: "[REDACTED]"' "${log}"
+    assert_success
+    run grep -Fx "2026-01-04T12:00:10Z DEBUG db password: ********" "${log}"
+    assert_success
+    run grep -Fx '2026-01-04T12:00:11Z DEBUG db {"password": "********"}' "${log}"
+    assert_success
+}
+
+@test "UT-MG-2839-005 [BR-PLATFORM-001.9]: structural redaction failure aborts the sanitize run (fail-closed)" {
+    # Business Outcome: if a structured file PARSES but the redaction run
+    # fails, the sanitizer must fail closed -- the previous behavior
+    # (swallow the failure, let the free-text rules claim success over a
+    # file whose structured values they cannot see) ships unsanitized
+    # structured data. Fault injection: a PATH python3 shim that fails
+    # ONLY for the redaction invocation (no --identity), execing the real
+    # python3 otherwise. FedRAMP AU-9.
+    mkdir -p "${MOCK_COLLECTION_DIR}/crds"
+    cat > "${MOCK_COLLECTION_DIR}/crds/instance.yaml" <<EOF
+spec:
+  client_secret: StructuralSecret123!
+EOF
+    mkdir -p "${TEST_TEMP_DIR}/bin"
+    cat > "${TEST_TEMP_DIR}/bin/python3" <<'EOF'
+#!/bin/bash
+case "$*" in
+    *redact_struct.py*)
+        case "$*" in
+            *--identity*) exec /usr/bin/python3 "$@" ;;
+        esac
+        exit 5
+        ;;
+    *) exec /usr/bin/python3 "$@" ;;
+esac
+EOF
+    chmod +x "${TEST_TEMP_DIR}/bin/python3"
+    PATH="${TEST_TEMP_DIR}/bin:${PATH}" \
+        run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    assert_failure
+    [[ "${output}" == *"structural redaction failed"* ]]
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+    assert_file_contains "${MOCK_COLLECTION_DIR}/crds/instance.yaml" "StructuralSecret123!"
+}
+
+@test "UT-MG-2839-006 [BR-PLATFORM-001.9]: sanitization is idempotent -- a second run changes nothing" {
+    # Business Outcome: rerunning the sanitizer on already-sanitized data
+    # must be a byte-identical no-op (masks are stable, the
+    # automountServiceAccountToken marker round-trips, no rule churns
+    # its own output).
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/config.yaml" <<EOF
+password: "EmbApos'407Secret!"
+automountServiceAccountToken: false
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/secrets.log" <<EOF
+auth token=4070abc
+auth accessToken=ShortAccessTok9
+auth csrftoken=CsrfSecret99!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    cp -R "${MOCK_COLLECTION_DIR}/datastorage" "${TEST_TEMP_DIR}/snapshot"
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    # Byte-identical (the image has no diff(1); compare md5 manifests)
+    run bash -c "cd '${TEST_TEMP_DIR}/snapshot' && find . -type f -exec md5sum {} + | sort"
+    local snapshot_manifest="${output}"
+    run bash -c "cd '${MOCK_COLLECTION_DIR}/datastorage' && find . -type f -exec md5sum {} + | sort"
+    [ "${output}" = "${snapshot_manifest}" ]
+    rm -rf "${TEST_TEMP_DIR}/snapshot"
+}
+
+@test "UT-MG-2839-007 [BR-PLATFORM-001.9]: unparseable YAML falls back to free-text redaction" {
+    # Business Outcome: the clusterroles.yaml collector fallback pipes
+    # kubectl output through grep and can emit unparseable fragments;
+    # those files must still be redacted via the free-text rules.
+    mkdir -p "${MOCK_COLLECTION_DIR}/rbac"
+    cat > "${MOCK_COLLECTION_DIR}/rbac/clusterroles.yaml" <<EOF
+  name: kubernaut-admin
+  password: FragmentSecret99!
+rules:
+  token=FragmentToken88abc
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local f="${MOCK_COLLECTION_DIR}/rbac/clusterroles.yaml"
+    assert_file_not_contains "${f}" "FragmentSecret99!"
+    assert_file_not_contains "${f}" "FragmentToken88abc"
+    assert_file_contains "${f}" "kubernaut-admin"
+    assert_file_contains "${f}" "password: ********"
+}

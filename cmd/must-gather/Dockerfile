@@ -40,10 +40,10 @@ RUN curl -LO "https://dl.k8s.io/release/v1.38.0/bin/linux/${TARGETARCH}/kubectl"
     chmod +x kubectl && \
     mv kubectl /usr/local/bin/kubectl
 
-# Install jq for JSON processing (from EPEL or direct download)
-# Try dnf first (available in UBI10 repos), fallback to direct download
+# Install jq (JSON) and python3-pyyaml (YAML) for structural redaction
+# (from UBI10 repos where available, with a direct-download fallback for jq)
 ARG TARGETARCH
-RUN dnf install -y jq || \
+RUN dnf install -y jq python3-pyyaml || \
     (if [ "${TARGETARCH}" = "arm64" ]; then JQ_ARCH="arm64"; else JQ_ARCH="amd64"; fi && \
      curl -L "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${JQ_ARCH}" -o /usr/local/bin/jq && \
      chmod +x /usr/local/bin/jq) && \
@@ -51,6 +51,7 @@ RUN dnf install -y jq || \
 
 # Verify tools are available (skip kubectl version check due to runtime issues in build context)
 RUN jq --version && \
+    python3 -c "import yaml; print('pyyaml', yaml.__version__)" && \
     tar --version && \
     gzip --version && \
     test -x /usr/local/bin/kubectl
