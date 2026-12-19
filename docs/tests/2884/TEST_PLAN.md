@@ -42,7 +42,7 @@ V3.x (session lifecycle: TTL, lifetime cap, dispose, single active session per
 
 | ID | Scenario | Type | BR / Controls | Tier |
 |---|---|---|---|---|
-| UT-AF-2884-001 | initialize with `session_type=followup` + terminal rr_id is accepted; session bound to rr_id + principal | normal | BR-INTERACTIVE-012, AC-6 | UT |
+| UT-AF-2884-001 | initialize with `session_type=followup` + terminal rr_id is accepted; session bound to rr_id + principal; `followup_session_started` emitted once with rr_id correlation and principal | normal | BR-INTERACTIVE-012, AC-6, AU-2 | UT |
 | UT-AF-2884-002 | initialize with non-terminal rr_id is rejected fail-closed with a typed error; rejection audited; no session retained | critical | BR-INTERACTIVE-012, AC-6, SI-10 | UT |
 | UT-AF-2884-003 | unknown/absent session_type → interactive class (back-compat; stub-path interactive behavior byte-identical) | normal | BR-INTERACTIVE-012 | UT |
 | UT-AF-2884-004 | unknown rr_id / malformed rr_id / oversized question rejected (SI-10) | critical | SI-10 | UT |
@@ -54,7 +54,7 @@ V3.x (session lifecycle: TTL, lifetime cap, dispose, single active session per
 | UT-AF-2884-010 | session_id never forwarded to KA from a follow-up query (anti-forwarding) | critical | AC-4 | UT |
 | UT-AF-2884-011 | SAR gate: `kubernaut_followup_query` verb fail-closed; no grant → denied + audited | critical | AC-6, AU-12 | UT |
 | UT-AF-2884-012 | idle TTL expiry tears down follow-up session; `followup_session_disposed` audited once with reason `idle_timeout` and reverse-index principal | normal | BR-OPS-013, AU-2, AU-3 | UT |
-| UT-AF-2884-013 | hard lifetime cap (config) synthesizes internal DELETE teardown; `followup_session_disposed` audited once with reason `lifetime_cap` | normal | BR-INTERACTIVE-012 SC5, BR-OPS-013, AU-2, ASVS V3 | UT |
+| UT-AF-2884-013 | hard lifetime cap (config) synthesizes internal DELETE teardown; `followup_session_disposed` audited once with reason `lifetime_cap` (reaper-originated DELETE not relabeled `client_delete`) | normal | BR-INTERACTIVE-012 SC5, BR-OPS-013, AU-2, ASVS V3 | UT |
 | UT-AF-2884-014 | query whose rr_id differs from the session binding → refused + audited; no context assembled for the foreign RR | critical | AC-4, AC-6 | UT |
 | UT-AF-2884-015 | stub path (`Bridge == nil`): follow-up initialize fail-closed rejected; interactive stub behavior unchanged | critical | AC-6 | UT |
 | UT-AF-2884-016 | concurrent duplicate initialize same (principal, rr_id): exactly one session created (atomic claim); loser gets typed rejection (initializing-variant or id-carrying) | critical | ASVS V3, AC-6 | UT |

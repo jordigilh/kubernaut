@@ -15,7 +15,7 @@ rounds 1-3 corrections applied). Spike: `docs/tests/2884/SPIKE.md`. Test plan:
 | R5 | Initialize-time RR-state resolver (production RR reader + `tools.IsTerminalPhase`) + (principal, rr_id) reuse registry: atomic `sync.Map.LoadOrStore` claim after terminal-RR validation + SAR gate; request-scoped rollback if no `Mcp-Session-Id` response; reverse index populated via `ResponseWriter` interception of the initialize-response header; eviction via an `EventStore` wrapper observing `SessionClosed` (single emission point for `followup_session_disposed`, reason hints: client_delete / lifetime_cap / idle_timeout default, principal from the index) | Dispatch wrapper, before delegation | `pkg/apifrontend/handler/mcp_followup.go`; RR reader from existing `MCPBridgeConfig` deps | IT-AF-2884-020/021 |
 | R6 | Follow-up audit events (5 actions) + sanitization before write | Tool handler + event store close path | `pkg/apifrontend/audit` catalog (event types at `pkg/apifrontend/audit/audit.go:58`) + handler | UT-AF-2884-009, IT-AF-2884-023 |
 | R7 | SAR verb `kubernaut_followup_query` | Existing per-tool SAR gate (`SARChecker.Check`, `pkg/apifrontend/auth/sar.go:112-120` — SARs `kubernaut.ai/tools` with resourceName = tool name) | ClusterRole grant fixtures (`test/fixtures/kubernetes/apifrontend/e2e/e2e-user-rbac.yaml` resourceNames), persona matrix (`test/infrastructure/rbacdocs/roles_matrix.go:103`), parity-sync obligation (`agent/root.go:341-342`, PR #2727) | IT-AF-2884-020 (real SARChecker + fixture), UT-AF-2884-011 |
-| R8 | Config plumbing: followup enablement, hard lifetime cap (default 4h, enforced by wrapper-synthesized internal `DELETE /mcp` teardown), max question size, reuse policy | config load → `cmd/apifrontend` → handler | `pkg/apifrontend/config` (followup block) + `cmd/apifrontend` server setup | UT-AF-2884-013/018 |
+| R8 | Config plumbing: followup enablement, hard lifetime cap (default 4h, enforced by wrapper-synthesized internal `DELETE /mcp` teardown), max question size, reuse policy | config load → `cmd/apifrontend` → handler | `pkg/apifrontend/config` (followup block) + `cmd/apifrontend` server setup | IT-AF-2884-020 (production stack), UT-AF-2884-013/018 |
 
 **GREEN-phase design note (wrapper body-peek):** the wrapper parses the JSON-RPC body once
 (bounded read), stores the resolved session class in the request **context** via
@@ -40,8 +40,9 @@ the `getServer` closure reads the class from the request context and never touch
 - All TP-2884 cells pass; 100% of the 19 UT scenarios and 4 IT rows (critical contracts all
   covered).
 - Build + lint clean; no regressions in existing AF suites.
-- Audit events mapped: AU-2, AU-3, AC-4, AC-6, SI-10, SOC2 CC7.2; ASVS V3/V4/V5/V7
-  objectives covered per the test-plan mapping.
+- Audit events mapped: AU-2, AU-3, AU-12, AC-4, AC-6, SI-10, SOC2 CC7.2; ASVS V3/V4/V5/V7
+  objectives covered per the test-plan mapping. `followup_session_started` is emitted by the
+  reverse-index population callback (SPIKE.md Q3 pin).
 
 ## Risks / mitigations
 

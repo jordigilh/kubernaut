@@ -124,7 +124,17 @@ records sessionID → (principal, rr_id) in the reverse index and replaces the f
 placeholder. (Alternative considered: `EventStore.Open` receives the request context with
 the class values via `streamable.go:738-740`, but it fires per *stream*, not per session, and
 would need idempotence handling — the ResponseWriter interception is the single-shot,
-session-scoped mechanism.)
+session-scoped mechanism.) **`followup_session_started` (Rev 5, pinned):** the same
+reverse-index population callback is the single emission point for
+`followup_session_started` (principal, rr_id, and session id all in hand; single-shot,
+session-scoped) — asserted by UT-AF-2884-001.
+**Reaper-DELETE disambiguation (Rev 5, pinned):** the reaper's synthesized DELETE is marked
+with a wrapper-internal context key (never a wire-visible header); the wrapper's
+DELETE-observer skips hint recording for reaper-originated DELETEs, so the pre-recorded
+`lifetime_cap` hint cannot be clobbered to `client_delete`.
+**Reason-hint lifecycle (Rev 5, pinned):** hints are keyed by sessionID and deleted in the
+same critical section as the reverse-index entry's deletion (regardless of whether the hint
+was consumed) — no orphaned hint entries.
 **Registry placeholder lifecycle (Rev 4, pinned):** claim ordering is
 (1) terminal-RR validation, (2) SAR gate, (3) `sync.Map.LoadOrStore` placeholder claim,
 (4) delegate to the SDK. The placeholder carries a request-scoped rollback: if the wrapped
