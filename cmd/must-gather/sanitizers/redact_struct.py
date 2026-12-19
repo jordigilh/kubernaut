@@ -21,6 +21,9 @@ Exit codes (the caller branches on these):
      back to the free-text regex rules (e.g. the clusterroles.yaml
      collector fallback pipes kubectl output through grep and can emit
      unparseable fragments)
+  4  duplicate mapping members -- the caller FAILS CLOSED: the
+     free-text rules cannot guarantee complete masking of what the
+     parser decodes (escaped keys, block scalars)
   3  unexpected error after successful parse -- the caller fails closed:
      a file that parses but cannot be redacted must never be claimed
      sanitized (gather.sh's fail-closed gate then prevents packaging)
@@ -255,14 +258,17 @@ def mask_string(value):
 
     Protected literals (non-secret field names) in field-name position
     are reinserted untouched; in value position they are masked with
-    their value (over-mask direction, never a split-out leak). Value
-    position is decided against the FULL preceding text: after the last
-    credential assignment, a still-open value (unclosed quote or
-    unbroken token, spanning spaces inside quotes and multiple
-    literals) keeps every following literal in value position until it
-    closes (CodeRabbit r4985798483, r4985857294).
+    their value (over-mask direction, never a split-out leak). Key
+    matches are computed ONCE for the whole string (CodeRabbit
+    r4987802091: a per-literal rescan of the full prefix was
+    quadratic), and the position decision walks them in REVERSE with
+    early exit: a later key-like match inside an earlier key's still-
+    open quoted value is TEXT, not a boundary, so the first key (from
+    the end) whose value is still open at the literal decides value
+    position (CodeRabbit r4987802095/r4987810314).
     """
     parts = _PROTECTED_SPLIT_RE.split(value)
+    key_ends = [m.end() for m in _CRED_KEY_RE.finditer(value)]
     out = []
     segment = []
 
@@ -277,12 +283,14 @@ def mask_string(value):
             segment.append(part)
             consumed += len(part)
         else:
-            before_raw = value[:consumed]
             after = parts[index + 1] if index + 1 < len(parts) else ""
-            key_matches = list(_CRED_KEY_RE.finditer(before_raw))
-            in_open_value = bool(key_matches) and _value_open(
-                before_raw[key_matches[-1].end():]
-            )
+            in_open_value = False
+            for key_end in reversed(key_ends):
+                if key_end > consumed:
+                    continue
+                if _value_open(value[key_end:consumed]):
+                    in_open_value = True
+                    break
             if in_open_value or _VALUE_CONT_RE.match(after):
                 segment.append(part)
                 consumed += len(part)
@@ -355,27 +363,43 @@ def redact(node):
     return node
 
 
+class _DuplicateMembers(ValueError):
+    """Duplicate mapping members: the parser would collapse them
+    last-wins, and the free-text fallback cannot guarantee complete
+    masking of what the parser decodes (escaped keys like
+    pass\\u0077ord, block scalars). Routed to a distinct exit code so
+    the caller fails closed instead of falling back (CodeRabbit
+    r4987802096/r4987814291)."""
+
+
 def _reject_json_dupes(pairs):
     """JSON objects must not silently collapse duplicate members: the
     parser keeps only the last, the original bytes keep the first, and
     byte-preservation would ship the dropped plaintext member
-    (CodeRabbit r4985857295). Raising here makes the parse fail so the
-    caller falls back to the free-text rules, which mask every member
-    textually."""
+    (CodeRabbit r4985857295)."""
     keys = [k for k, _ in pairs]
     if len(keys) != len(set(keys)):
-        raise ValueError("duplicate object member: %r" % keys)
+        raise _DuplicateMembers("duplicate object member: %r" % keys)
     return dict(pairs)
 
 
 class _DupeRejectLoader(yaml.SafeLoader):
     """PyYAML has the same last-wins collapse as the JSON decoder; the
-    same rejection applies (sibling sweep of r4985857295)."""
+    same rejection applies (sibling sweep of r4985857295). Merge keys
+    (<<) are skipped here and flattened by the superclass -- building
+    the merge key object raises, and falling back would leave merged
+    Secret values unmasked (CodeRabbit r4987802099)."""
+
+    _MERGE_TAG = "tag:yaml.org,2002:merge"
 
     def construct_mapping(self, node, deep=False):
-        keys = [self.construct_object(k, deep=deep) for k, _ in node.value]
-        if len(keys) != len(set(map(str, keys))):
-            raise yaml.YAMLError("duplicate mapping key")
+        keys = []
+        for k_node, _ in node.value:
+            if k_node.tag == self._MERGE_TAG:
+                continue
+            keys.append(str(self.construct_object(k_node, deep=deep)))
+        if len(keys) != len(set(keys)):
+            raise _DuplicateMembers("duplicate mapping key")
         return super().construct_mapping(node, deep=deep)
 
 
@@ -428,6 +452,13 @@ def main(argv):
     text = sys.stdin.read()
     try:
         docs = load_documents(text, fmt)
+    except _DuplicateMembers as exc:
+        # Duplicate members: the free-text fallback cannot guarantee
+        # complete masking of what the parser decodes (escaped keys,
+        # block scalars) -- fail closed rather than downgrade (CodeRabbit
+        # r4987802096). Distinct exit code; the caller aborts the run.
+        print("duplicate mapping members: %s" % exc, file=sys.stderr)
+        return 4
     except (ValueError, yaml.YAMLError) as exc:
         # Not parseable: caller falls back to the free-text regex rules.
         print("parse failure: %s" % exc, file=sys.stderr)

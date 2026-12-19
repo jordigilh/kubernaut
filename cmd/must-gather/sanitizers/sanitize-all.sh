@@ -131,22 +131,42 @@ sanitize_file() {
                 changes_made=true
             elif [ "${struct_fmt}" = "yaml" ] \
                 && grep -E '(^|[[:space:]])#' "${temp_file}" 2>/dev/null \
-                    | grep -viE 'automountServiceAccountToken|password_validation_failures|token_expiration_time' \
-                    | grep -qiE "(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)[\"'\\]*[[:space:]]*[=:]"; then
-                # CodeRabbit r4985857299: the parser DROPS comments, so
-                # a credential-bearing comment is invisible to both the
-                # walker and the identity dump, and byte-preservation
-                # would ship it (Helm manifests carry comments). Rewrite
-                # with the comment-stripped dump -- value content is
-                # unchanged (identity == redacted); only comments go.
-                # Over-mask direction: a comment merely mentioning a
-                # credential keyword also drops comments.
+                    | sed -E 's/automountServiceAccountToken|password_validation_failures|token_expiration_time//g' \
+                    | grep -qiE \
+                        -e "(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)[\"'\\]*[[:space:]]*[=:]" \
+                        -e "(postgresql|postgres|mysql|mongodb|redis|amqp)://[^:/@[:space:]]+:[^@[:space:]]+@" \
+                        -e "(^|[^A-Za-z0-9])bearer[[:space:]]+[A-Za-z0-9._+'/=-]{20,}" \
+                        -e "(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+" \
+                        -e "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"; then
+                # CodeRabbit r4985857299 + r4987802106/09/7812886: the
+                # parser DROPS comments, so a credential-bearing comment
+                # is invisible to both the walker and the identity dump,
+                # and byte-preservation would ship it (Helm manifests
+                # carry comments). Comment lines are checked against the
+                # FULL content-pattern set (assignments, connection
+                # strings, standalone bearer values, key literals, PII
+                # emails); the protected field names are stripped as
+                # TOKENS (sed), not line-scoped, so an inline comment on
+                # a protected-field line is still checked. Rewrite with
+                # the comment-stripped dump -- value content is unchanged
+                # (identity == redacted); only comments go. Over-mask
+                # direction: a comment merely mentioning a pattern also
+                # drops comments.
                 printf '%s\n' "${py_out}" > "${temp_file}"
                 changes_made=true
             fi
         elif [ "${py_status}" -eq 2 ]; then
             : # Parse failure: the file is free text (or a grep-cut
               # fragment); fall through to the regex rules unchanged.
+        elif [ "${py_status}" -eq 4 ]; then
+            # Duplicate mapping members: the free-text fallback cannot
+            # guarantee complete masking of what the parser decodes
+            # (escaped keys like pass\u0077ord, block scalars) -- fail
+            # closed (CodeRabbit r4987802096/r4987814291).
+            rm -f "${temp_file}"
+            echo "ERROR: duplicate mapping members in ${file} -- refusing to claim the collection is sanitized (the free-text fallback cannot guarantee complete masking of decoded keys)."
+            echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+            exit 1
         else
             rm -f "${temp_file}"
             echo "ERROR: structural identity parse failed unexpectedly for ${file} (redact_struct.py exit ${py_status}). Refusing to claim the collection is sanitized."

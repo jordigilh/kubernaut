@@ -417,6 +417,7 @@ EOF
 {"message":"password=\"abc def!automountServiceAccountToken!Tail\""}
 {"message":"password: 'It''s!automountServiceAccountToken!Tail'"}
 {"message":"password=\"a b\\\"c!automountServiceAccountToken!Tail\""}
+{"message":"password=\"abc token=x y!automountServiceAccountToken!Tail\""}
 {"message":"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowSecretKeyMaterial47"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/values.yaml" <<EOF
@@ -544,7 +545,7 @@ EOF
     # escaped-quote KV fixture plus the space and escaped-quote literal
     # fixtures all produce this exact masked line)
     run grep -c -Fx '{"message":"password=\"********\""}' "${cfg}"
-    [ "$output" -eq 3 ]
+    [ "$output" -eq 4 ]
     # Architecture round (up to 22fd7): an INCOMPLETE private-key block
     # (header without END delimiter) masks through the end of the value
     # -- free-text rule-8 parity
@@ -769,16 +770,20 @@ EOF
     [ "${output%% *}" = "${after}" ]
 }
 
-@test "UT-MG-2839-009 [BR-PLATFORM-001.9]: duplicate mapping members fall back to free-text masking" {
-    # Business Outcome (CodeRabbit r4985857295): parsers collapse
-    # duplicate members last-wins, so byte-preservation would ship the
-    # dropped plaintext member. Duplicate members are rejected at parse
-    # time -- the file falls back to the free-text rules, which mask
-    # every member textually (JSON object_pairs_hook; YAML custom
-    # SafeLoader -- sibling of the JSON finding).
+@test "UT-MG-2839-009 [BR-PLATFORM-001.9]: duplicate mapping members abort the run (fail-closed)" {
+    # Business Outcome (CodeRabbit r4985857295 -> r4987802096/r4987814291):
+    # parsers collapse duplicate members last-wins, and the free-text
+    # fallback cannot guarantee complete masking of what the parser
+    # decodes (escaped keys like pass\u0077ord, block scalars). Duplicate
+    # members are rejected with a DISTINCT exit code and the run ABORTS
+    # -- no archive, loud error (JSON object_pairs_hook; YAML custom
+    # SafeLoader).
     mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
     cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.json" <<EOF
 {"password":"FirstSecret99!","password":"SecondSecret88!"}
+EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/esc.json" <<'EOF'
+{"pass\u0077ord":"HiddenCredential99","password":"x"}
 EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" <<EOF
 password: FirstYamlSecret77!
@@ -786,13 +791,44 @@ password: SecondYamlSecret66!
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    assert_failure
+    [[ "${output}" == *"duplicate mapping members"* ]]
+    # Fail-closed: no rewrite happened -- the original bytes remain
+    # (and gather.sh's gate prevents any archive over them)
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "FirstSecret99"
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
+@test "UT-MG-2839-011 [BR-PLATFORM-001.9]: YAML merge keys keep structural redaction and explicit overrides" {
+    # Business Outcome (CodeRabbit r4987802099): merge keys (<<) are
+    # flattened by the parser, so merged Secret values MUST reach the
+    # structural redactor (a broken loader would push them into the
+    # fallback where an arbitrary key like `opaque` is never masked);
+    # an explicit key overriding a merged key is valid YAML and must
+    # not raise.
+    mkdir -p "${MOCK_COLLECTION_DIR}/helm"
+    cat > "${MOCK_COLLECTION_DIR}/helm/merged.yaml" <<'EOF'
+kind: Secret
+stringData:
+  <<: {opaque: MergeCredential99}
+---
+tpl: &tpl {a: 1}
+kind: ConfigMap
+data:
+  <<: *tpl
+  a: 2
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
     assert_success
 
-    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "FirstSecret99"
-    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "SecondSecret88"
-    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" "FirstYamlSecret77"
-    assert_file_not_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" "SecondYamlSecret66"
-    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "password"
+    local f="${MOCK_COLLECTION_DIR}/helm/merged.yaml"
+    assert_file_not_contains "${f}" "MergeCredential99"
+    assert_file_contains "${f}" "'********'"
+    # Explicit override of a merged key is valid -- not a duplicate
+    assert_file_contains "${f}" "a: 2"
+    assert_file_contains "${f}" "kind: ConfigMap"
 }
 
 @test "UT-MG-2839-010 [BR-PLATFORM-001.9]: credential-bearing YAML comments are stripped" {
@@ -807,7 +843,9 @@ EOF
     cat > "${MOCK_COLLECTION_DIR}/helm/values.yaml" <<EOF
 name: demo
 # password=CommentSecret99
-automountServiceAccountToken: false
+automountServiceAccountToken: false # password=InlineSecret88
+# postgresql://admin:ConnComment99@db/app
+token_expiration_time: 3600
 EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
@@ -815,7 +853,10 @@ EOF
 
     local f="${MOCK_COLLECTION_DIR}/helm/values.yaml"
     assert_file_not_contains "${f}" "CommentSecret99"
+    assert_file_not_contains "${f}" "InlineSecret88"
+    assert_file_not_contains "${f}" "ConnComment99"
     assert_file_not_contains "${f}" "#"
     assert_file_contains "${f}" "name: demo"
     assert_file_contains "${f}" "automountServiceAccountToken: false"
+    assert_file_contains "${f}" "token_expiration_time: 3600"
 }
