@@ -45,6 +45,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/shared/types"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
 	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
+	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
@@ -326,6 +327,25 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		}, 10*time.Second, 200*time.Millisecond).Should(BeTrue(),
 			"the started event must be persisted to the unified audit store")
 
+		// The SAR-denial refusal (the fifth event type) is persisted too —
+		// with the failure outcome classification.
+		Eventually(func() bool {
+			events, err := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
+				CorrelationID: itFollowupRRID, Limit: 200,
+			})
+			if err != nil {
+				return false
+			}
+			for _, ev := range events.Events {
+				if ev.EventType == "apifrontend.followup.out_of_scope_refused" &&
+					ev.Outcome == "failure" {
+					return true
+				}
+			}
+			return false
+		}, 10*time.Second, 200*time.Millisecond).Should(BeTrue(),
+			"the SAR-denial initialize refusal must persist as a failure outcome (I2)")
+
 		// tools/list exposes exactly the follow-up tool.
 		listRec := postTool(sid, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
 		Expect(listRec.Code).To(Equal(http.StatusOK))
@@ -441,21 +461,34 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		// A1/I7: the persisted typed payloads carry the transcript fields
 		// (question, answer, context_as_of, mcp_session_id) — an authorized
 		// projection can recover the exchange, not just the event names.
+		// Read via the raw ogen client: only it exposes the event_data
+		// union (ds.CorrelationAuditEvent is the redacted projection).
+		ogenTLS, err := sharedtls.NewTLSTransport(infrastructure.BootstrapTLSCAFile("https://localhost:18096"))
+		Expect(err).NotTo(HaveOccurred())
+		ogenQuery, err := ogenclient.NewClient("https://localhost:18096", ogenclient.WithClient(&http.Client{
+			Transport: &bearerTransport{token: serviceAccountToken, base: ogenTLS},
+			Timeout:   5 * time.Second,
+		}))
+		Expect(err).NotTo(HaveOccurred())
 		Eventually(func(g Gomega) {
-			events, qErr := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
-				CorrelationID: itFollowupRRID, Limit: 200,
+			response, qErr := ogenQuery.QueryAuditEvents(context.Background(), ogenclient.QueryAuditEventsParams{
+				CorrelationID: ogenclient.NewOptString(itFollowupRRID),
+				EventType:     ogenclient.NewOptString("apifrontend.followup.answer_delivered"),
 			})
 			g.Expect(qErr).NotTo(HaveOccurred())
-			var delivered bool
-			for _, ev := range events.Events {
-				if ev.EventType != "apifrontend.followup.answer_delivered" {
-					continue
-				}
-				delivered = true
-				g.Expect(ev.Action).To(ContainSubstring("answer"), "payload action projected")
-				g.Expect(ev.ActorID).To(Equal(itFollowupUser.Username), "AU-3: actor attribution persists")
-			}
-			g.Expect(delivered).To(BeTrue(), "the delivered-answer event must be persisted")
+			g.Expect(response.Data).To(HaveLen(1))
+			payload, ok := response.Data[0].EventData.GetApifrontendFollowupAnswerDeliveredPayload()
+			g.Expect(ok).To(BeTrue())
+			g.Expect(payload.Answer).To(ContainSubstring(itFollowupAnswerText),
+				"the sanitized answer text persists in the typed payload")
+			g.Expect(payload.Question.Value).To(ContainSubstring("what happened"),
+				"the sanitized question text persists")
+			g.Expect(payload.ContextAsOf).NotTo(BeEmpty(),
+				"the as-of-terminal timestamp persists (BR-INTERACTIVE-012 SC4)")
+			g.Expect(payload.McpSessionID.Value).To(Equal(sid),
+				"A1: the record is session-linked")
+			g.Expect(response.Data[0].ActorID.Value).To(Equal(itFollowupUser.Username),
+				"AU-3: actor attribution persists")
 		}, 15*time.Second, 300*time.Millisecond).Should(Succeed())
 	})
 })

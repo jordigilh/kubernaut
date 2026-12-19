@@ -920,9 +920,10 @@ func (w *followupDispatchHandler) refuseInitialize(resp http.ResponseWriter, req
 }
 
 // emitFollowupToolRefusal audits a per-call refusal (SAR denial, expired
-// lifetime cap) with rr_id correlation and actor attribution (AU-2/AU-3,
-// AU-12 — parity with the interactive path's denyRBAC auditing).
-func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, username, reason string) {
+// lifetime cap) with rr_id correlation, the session id, and actor
+// attribution (AU-2/AU-3, AU-12 — parity with the interactive path's
+// denyRBAC auditing; A1: every follow-up record is session-linkable).
+func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, sessionID, username, reason string) {
 	if emitter == nil {
 		return
 	}
@@ -930,7 +931,12 @@ func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, u
 		Type:          audit.EventFollowupOutOfScopeRefused,
 		CorrelationID: rrID,
 		UserID:        username,
-		Detail:        map[string]string{"session_class": "followup", "reason": reason, "rr_id": rrID},
+		Detail: map[string]string{
+			"session_class":  "followup",
+			"reason":         reason,
+			"rr_id":          rrID,
+			"mcp_session_id": sessionID,
+		},
 	})
 }
 
@@ -962,7 +968,7 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.
 		if cfg.Authorizer != nil {
 			allowed, err := cfg.Authorizer.Check(ctx, username, groups, tools.FollowupQueryToolName)
 			if err != nil || !allowed {
-				emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), username, "sar_denied")
+				emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), mcpSessionIDFromRequest(req), username, "sar_denied")
 				return toolErrorResult("follow-up query not granted to this principal"), nil, nil //nolint:nilerr // typed denial envelope, see wrapTool
 			}
 		}
@@ -983,7 +989,7 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.
 		// initialize-time context (see CapDeadline's field comment).
 		if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
 			!c.CapDeadline.IsZero() && time.Now().After(c.CapDeadline) {
-			emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), username, "lifetime_cap_expired")
+			emitFollowupToolRefusal(ctx, cfg.Auditor, followupSessionRRIDFromContext(ctx), mcpSessionIDFromRequest(req), username, "lifetime_cap_expired")
 			return toolErrorResult("the follow-up session exceeded its lifetime cap and is being disposed; re-initialize after disposal"), nil, nil
 		}
 		sessionRRID := followupSessionRRIDFromContext(ctx)

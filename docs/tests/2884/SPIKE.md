@@ -219,7 +219,8 @@ no console change in this repo.
 
 ## Open items for the owner
 
-- Persona grant for the new SAR verb (recommendation above).
+- Persona grant for the new SAR verb: ratified on the #2884 thread; see PR
+  #2887 Owner decisions §2.
 - Reuse semantics: Rev 2 resolves to typed-error-with-session-id (no initialize-response
   synthesis); ratification posted on the issue thread.
 - Default-on configuration and refusal-still-submits (the question is sent to the provider

@@ -112,6 +112,13 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 		if fcfg.Enabled && fcfg.Resolver == nil {
 			return nil, fmt.Errorf("follow-up session class requires a terminal-RR resolver (fail-closed)")
 		}
+		// Fail-open observability guard: the disabled states (wiring
+		// failures, provider-empty, disabled config) still enforce the
+		// always-on gates — their typed refusals must be auditable, so a
+		// nil Auditor falls back to the handler-level auditor.
+		if fcfg.Auditor == nil {
+			fcfg.Auditor = auditor
+		}
 		dispatcher = &followupDispatchHandler{
 			followup:     followupServerFor(fcfg),
 			cfg:          fcfg,
@@ -124,10 +131,11 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 	} else {
 		// No follow-up configuration: a disabled dispatcher still binds
 		// sessions and enforces DELETE ownership (I6's follow-up-disabled
-		// probe) — no follow-up server, no reaper.
+		// probe) — no follow-up server, no reaper. The handler-level
+		// auditor keeps its refusals auditable (no silent enforcement).
 		dispatcher = &followupDispatchHandler{
 			followup:     nil,
-			cfg:          &FollowupConfig{Enabled: false},
+			cfg:          &FollowupConfig{Enabled: false, Auditor: auditor},
 			registry:     newFollowupRegistry(),
 			bridgeActive: cfg.Bridge != nil,
 			stop:         make(chan struct{}),

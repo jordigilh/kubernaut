@@ -109,25 +109,25 @@ The #2749 read refuses correlations spanning multiple cases; follow-up forwards 
 
 | # | Requirement | Code location | Probe / evidence | Observed result |
 |---|---|---|---|---|
-| I1 | Terminal-transition events in snapshot; unrelated later excluded; boundary instants included | pkg/apifrontend/ds timeline (moved) | UT: +30s in, +6h out, exactly-at-CompletedAt and exactly-at-cutoff in, empty-timeline label | |
-| I2 | Refusal classified failure; started/delivered success | store_adapter failureEvents | UT adapter outcome test | |
-| I3 | mcp_session_id + bound_principal optional in refusal payload | schema + builder | UT adapter projection; regen clean | |
-| I4 | reason=out_of_scope on model refusals | af_followup OutOfScope branch | UT-007 assertion | |
-| I5 | CorrelationID + rr_id on ownership refusals | emitOwnershipRefusal | UT-014b assertion | |
-| I6 | Session ownership on DELETE for BOTH classes incl. follow-up-disabled (Followup==nil) state; idempotent first-writer-wins bind; owner dispose preserved; reaper exempt; interactive bind never clobbered | NewMCPHandler always-on dispatcher + registry Open-bind + checkSessionOwnership | UT: owner 204 / other 400 audited / unknown 404 / disabled-state cross-principal refused / second-request no-rebind / reaper still works | |
-| I7 | IT: production StoreAdapter + DS + mock-LLM answerer + production timeline; transcript asserted | followup_session_test.go | IT-020..023 green incl. payload assertions | |
-| I8 | Reaper stopped in IT cleanup | buildStack DeferCleanup | -race IT run clean | |
-| N1 | Stop waits for reaper exit; no deadlock when never started | reaper done channel + reaperStarted guard | UT-013b deterministic; UT with LifetimeCap=0 Stop returns | |
-| A1 | Session id in Q&A + refusal payloads; console projection receipt | schema + builders + IT-023 | IT-023 payload assertion | |
-| A2 | Paginated, cutoff-bounded, deterministic timeline; 20k bound fails closed; !PaginationKnown fails closed; EventID dedup | shared timeline adapter | UT: multi-page reconstruct / exhaustion typed error / determinism after later inserts / page-2 duplicate skipped / PaginationKnown=false typed error | |
-| A3 | Marker-in-text refusal; v1 scope residual named | af_followup + prompt | UT-007b extension | |
-| A4 | Deployment-order note; owner authorization = user's PR merge approval | CHANGELOG + PR body note | doc diff | |
-| A5 | Persistence proven; async residual named | IT-023 via StoreAdapter | IT-023 green | |
-| A6 | = I6 (incl. disabled state) | = I6 | = I6 | |
-| A7 | Question sanitized before prompt; default-on and refusal-still-submits decisions recorded in the PR body | af_followup ordering + PR-body owner-decisions note + SPIKE.md:204 pointer | UT: secret not in captured prompt; PR-body doc diff | |
-| A8 | Whole-correlation CaseRef uniqueness scan from offset 0; fail-closed on >1 ref, bound exhaustion and !PaginationKnown | shared adapter (resolveCase pattern) | UT: two-CaseRef correlation typed error / single-case assembles / PaginationKnown=false typed error | |
-| D5 | AF audit event catalog gains the five followup types | docs/services/apifrontend/security/AUDIT_EVENT_CATALOG.md | doc diff (event types + payload fields + control mappings) | |
-| D6 | SPIKE.md §3/§5 updated: grace window, pagination, case scan, refusal reasons (out_of_scope, case_conflict, scan-bound), SPIKE.md:204 owner-decision pointer | docs/tests/2884/SPIKE.md | doc diff | |
-| D7 | CHANGELOG updated: deployment-order note (A4), interactive DELETE ownership, fail-closed scan bounds | CHANGELOG.md | doc diff | |
-| D8 | mcp_followup.go ownership-check doc comment covers interactive sessions + both-class EventStore installation comment | pkg/apifrontend/handler/mcp_followup.go + mcp.go comments | doc diff reviewed in implementation review | |
-| D9 | PR body updated: A1 boundary receipt, A4 pending-owner-confirmation note, A7 default-on + refusal-still-submits owner decisions | PR #2887 body | gh pr view body diff | |
+| I1 | Terminal-transition events in snapshot; unrelated later excluded; boundary instants included | pkg/apifrontend/followup/timeline.go | UT: +30s in, +6h out, exactly-at-CompletedAt and exactly-at-cutoff in, empty-timeline label | 11/11 specs green (`go test ./pkg/apifrontend/followup/... -count=1`) |
+| I2 | Refusal classified failure; started/delivered success | store_adapter failureEvents | UT adapter outcome test | UT-AF-2884-902 green; IT-020 asserts persisted refusal carries Outcome=failure |
+| I3 | mcp_session_id + bound_principal optional in refusal payload | schema + builder | UT adapter projection; regen clean | UT-AF-2884-903/904 green; `make generate` clean |
+| I4 | reason=out_of_scope on model refusals | af_followup OutOfScope branch | UT-007 assertion | green (followup focus: 15 specs) |
+| I5 | CorrelationID + rr_id on ownership refusals | emitOwnershipRefusal | UT-014b assertion | green (UT-AF-2884-014b) |
+| I6 | Session ownership on DELETE for BOTH classes incl. follow-up-disabled (Followup==nil) state; idempotent first-writer-wins bind; owner dispose preserved; reaper exempt; interactive bind never clobbered | NewMCPHandler always-on dispatcher + registry Open-bind + checkSessionOwnership | UT: owner 204 / other 400 audited / unknown 404 / disabled-state cross-principal refused / second-request no-rebind / reaper still works | UT-AF-2884-014b/c/d green; full handler suite green |
+| I7 | IT: production StoreAdapter + DS + mock-LLM answerer + production timeline; transcript asserted | followup_session_test.go | IT-020..023 green incl. payload assertions | 4/4 green (run 14; ogen-client payload read asserts answer/question/context_as_of/mcp_session_id/actor) |
+| I8 | Reaper stopped in IT cleanup | buildStack DeferCleanup | -race IT run clean | registered in buildStack; IT 4/4 green |
+| N1 | Stop waits for reaper exit; no deadlock when never started | reaper done channel + reaperStarted guard | UT-013b deterministic; UT with LifetimeCap=0 Stop returns | UT-AF-2884-014d Stop-call green (no deadlock) |
+| A1 | Session id in Q&A + refusal payloads; console projection receipt | schema + builders + IT-023 | IT-023 payload assertion | green: ogen-client read asserts the typed payload fields |
+| A2 | Paginated, cutoff-bounded, deterministic timeline; 20k bound fails closed; !PaginationKnown fails closed; EventID dedup | pkg/apifrontend/followup/timeline.go | UT: multi-page reconstruct / exhaustion typed error / determinism after later inserts / page-2 duplicate skipped / PaginationKnown=false typed error | 11/11 timeline specs green |
+| A3 | Marker-in-text refusal; v1 scope residual named | af_followup + prompt | UT-007b extension | green (marker-in-text + bare-marker + structured refusal) |
+| A4 | Deployment-order note; owner authorization = user's PR merge approval | CHANGELOG + PR body note | doc diff | committed (D7) + PR body item 4 |
+| A5 | Persistence proven; async residual named | IT-023 via StoreAdapter | IT-023 green | 4/4 IT green (run 14) |
+| A6 | = I6 (incl. disabled state) | = I6 | = I6 | = I6 |
+| A7 | Question sanitized before prompt; default-on and refusal-still-submits decisions recorded in the PR body | af_followup ordering + PR-body owner-decisions note + SPIKE.md pointer | UT: secret not in captured prompt; PR-body doc diff | green (A7 spec); PR body item 5 |
+| A8 | Whole-correlation CaseRef uniqueness scan from offset 0; fail-closed on >1 ref, bound exhaustion and !PaginationKnown | pkg/apifrontend/followup/timeline.go (resolveCase pattern) | UT: two-CaseRef correlation typed error / single-case assembles / PaginationKnown=false typed error | green (timeline specs) |
+| D5 | AF audit event catalog gains the five followup types | docs/services/apifrontend/security/AUDIT_EVENT_CATALOG.md | doc diff (event types + payload fields + control mappings) | committed |
+| D6 | SPIKE.md §3/§5 updated: grace window, pagination, case scan, refusal reasons, owner-decision pointers | docs/tests/2884/SPIKE.md | doc diff | committed |
+| D7 | CHANGELOG updated: deployment-order note (A4), interactive DELETE ownership, fail-closed scan bounds | CHANGELOG.md | doc diff | committed |
+| D8 | mcp_followup.go ownership-check doc comment covers interactive sessions + both-class EventStore installation comment | pkg/apifrontend/handler/mcp_followup.go + mcp.go comments | doc diff reviewed in implementation review | verified by post-impl review |
+| D9 | PR body updated: A1 boundary receipt, A4 pending-owner-confirmation note, A7 default-on + refusal-still-submits owner decisions | PR #2887 body | gh pr view body diff | verified via `gh pr view 2887 --json body` (items 3/4/5) |
