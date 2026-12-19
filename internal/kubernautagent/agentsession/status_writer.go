@@ -25,7 +25,6 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
-	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 )
 
 // maxStatusUpdateRetries bounds retry-on-conflict for Status subresource
@@ -149,7 +148,8 @@ func (d *Dispatcher) writeFailedStatus(ctx context.Context, key crclient.ObjectK
 // eventual human decision (select_workflow/complete_no_action) actually
 // concludes the session. That final write arrives as a second OnTerminal
 // call once CompleteUserDriving/ForceCompleteByRemediationID commits.
-func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, sessionID string, status session.Status, result *katypes.InvestigationResult, fnErr error, evidenceStatus *katypes.EvidenceStatus) {
+func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) {
+	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
 		d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) {
 			if isTerminalPhase(as.Status.Phase) {
@@ -175,16 +175,26 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 		switch status {
 		case session.StatusCancelled:
 			as.Status.Phase = agentsessionv1.AgentSessionPhaseCancelled
+			// #2814: record WHY the session was force-cancelled whenever a
+			// curated cause exists (e.g. the TimesOutAt deadline). Without
+			// this, the terminal status lands as a sparse Cancelled with no
+			// reason, and postmortems must reconstruct the cause from the
+			// owning RR and agent logs (SOC2 CC7.2). Empty CancelReason
+			// (operator-initiated cancel) preserves the pre-#2814 sparse
+			// status.
+			if snap.CancelReason != "" {
+				as.Status.Error = snap.CancelReason
+			}
 		case session.StatusFailed:
 			as.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
-			as.Status.Error = curatedFailureMessage(fnErr)
-			as.Status.EvidenceStatus = mapEvidenceStatus(evidenceStatus)
+			as.Status.Error = curatedFailureMessage(snap.Err)
+			as.Status.EvidenceStatus = mapEvidenceStatus(snap.EvidenceStatus)
 		default: // session.StatusCompleted
 			as.Status.Phase = agentsessionv1.AgentSessionPhaseCompleted
-			as.Status.Result = MapInvestigationResultToAgentSessionResult(d.logger, result, as.Spec.IncidentID)
+			as.Status.Result = MapInvestigationResultToAgentSessionResult(d.logger, snap.Result, as.Spec.IncidentID)
 		}
 		if status == session.StatusCancelled {
-			as.Status.EvidenceStatus = mapEvidenceStatus(evidenceStatus)
+			as.Status.EvidenceStatus = mapEvidenceStatus(snap.EvidenceStatus)
 		}
 	})
 }
