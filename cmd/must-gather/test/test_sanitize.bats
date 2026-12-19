@@ -265,6 +265,10 @@ EOF
 2026-01-04T12:00:08Z DEBUG auth bearer AbCdEfGhIjKlMnOpQrSt+uv/wxy==
 2026-01-04T12:00:09Z DEBUG api apiKey: "a\"bcdefghijklmnopqrst"
 EOF
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log" <<'EOF'
+apiKey: "a\"bcdefghijklmnopqrst"
+apiKey: "abcdefghijklmnopqrst\"a"
+EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
 
@@ -405,6 +409,13 @@ EOF
     # (CodeRabbit follow-up on 4983420022)
     run grep -Fx '2026-01-04T12:00:09Z DEBUG api apiKey: "[REDACTED]"' "${MOCK_COLLECTION_DIR}/datastorage/secrets.log"
     assert_success
+    # TRULY isolated escaped-quote apiKey cases (CodeRabbit r4983788314):
+    # the file contains ONLY these two lines, so no other value can fire
+    # the rule-2 gate -- the apiKey alternative must detect and mask each
+    # from its own line (escape before and after the 20th character)
+    run grep -c -Fx 'apiKey: "[REDACTED]"' "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log"
+    [ "$output" -eq 2 ]
+    ! grep -F 'bcdefghijklmnopqrst' "${MOCK_COLLECTION_DIR}/datastorage/isolated-apikey.log"
     # Unquoted YAML/log values mask whole, commas included (CodeRabbit backstop)
     run grep -Fx "password: ********" "${MOCK_COLLECTION_DIR}/datastorage/config.yaml"
     assert_success
