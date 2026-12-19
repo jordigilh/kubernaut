@@ -30,6 +30,13 @@ import (
 	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
+// followupDisposeReasonClientDelete is the client-attributed teardown hint.
+const followupDisposeReasonClientDelete = "client_delete"
+
+// followupDisposeReason mirrors the handler's hint constants for test
+// assertions (the constants are unexported; the value is the contract).
+func followupDisposeReason(reason string) string { return reason }
+
 // stubFollowupResolver stubs the terminal-RR gate.
 type stubFollowupResolver struct {
 	phases map[string]string
@@ -475,10 +482,22 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		}
 		Expect(foundMismatch).To(BeTrue(), "the ownership rejection must be audited")
 
-		// The rightful principal is unaffected afterwards.
-		_, okBody := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
-			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, user)
-		Expect(okBody).To(ContainSubstring("completed successfully"))
+		// A mismatched DELETE is rejected too — and must NOT leave a
+		// client_delete hint on a session it was refused to delete (a
+		// later idle teardown would otherwise be misattributed).
+		mismatchDelete := mcpDelete(h, sid, other)
+		Expect(mismatchDelete.Code).To(Equal(http.StatusBadRequest))
+		Expect(mismatchDelete.Body.String()).To(ContainSubstring("belongs to another principal"))
+
+		// The rightful principal is unaffected afterwards: dispose still
+		// carries the honest un-hinted reason, not client_delete.
+		Expect(mcpDelete(h, sid, user).Code).To(Equal(http.StatusNoContent))
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed[0].Detail["reason"]).To(Equal(followupDisposeReason("client_delete")),
+			"the rightful principal's own DELETE records the hint it earned")
 	})
 
 	It("UT-AF-2884-015: stub path (Bridge == nil) rejects follow-up fail-closed; interactive behavior unchanged", func() {

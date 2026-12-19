@@ -509,18 +509,19 @@ func followupInitializeError(w http.ResponseWriter, reqID any, msg string) {
 // ServeHTTP implements the class dispatch.
 func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.Request) {
 	class := peekFollowupInitialize(req)
-	w.recordClientDeleteHint(req)
 
 	if class == nil || !class.IsFollowup {
 		// Interactive class (or session-bound follow-up traffic). Session-
-		// bound follow-up traffic additionally passes the ownership check;
-		// the tool-level rr_id binding and the lazy lifetime-cap deadline
-		// ride the initialize-time connection context (see
-		// followupRequestClass.CapDeadline's field comment for the SDK
-		// receipt) and are NOT re-derived here.
+		// bound follow-up traffic first passes the ownership check (a
+		// rejected principal must not leave a client_delete hint on a
+		// session it was refused to delete); the tool-level rr_id binding
+		// and the lazy lifetime-cap deadline ride the initialize-time
+		// connection context (see followupRequestClass.CapDeadline's field
+		// comment for the SDK receipt) and are NOT re-derived here.
 		if !w.checkSessionOwnership(resp, req) {
 			return
 		}
+		w.recordClientDeleteHint(req)
 		w.inner.ServeHTTP(resp, req)
 		return
 	}
