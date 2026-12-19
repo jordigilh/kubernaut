@@ -47,23 +47,27 @@ V3.x (session lifecycle: TTL, lifetime cap, dispose, single active session per
 | UT-AF-2884-004 | unknown rr_id / malformed rr_id / oversized question rejected (SI-10) | critical | SI-10 | UT |
 | UT-AF-2884-005 | second initialize same (principal, rr_id) while active → typed rejection carrying the existing session id; no second session created | normal | ASVS V3 | UT |
 | UT-AF-2884-006 | context assembler: envelope built from RR record + investigation summary + correlation audit timeline, stamped `as_of_terminal`; scope only from recorded targets | critical | BR-INTERACTIVE-012 | UT |
-| UT-AF-2884-007 | answering scope limited to remediation: out-of-scope question → `followup_out_of_scope_refused`, no LLM answer | critical | BR-INTERACTIVE-012, AC-6 | UT |
+| UT-AF-2884-007 | answering scope limited to remediation: out-of-scope question → `followup_out_of_scope_refused`; **no answer delivered to the client** (constrained-LLM adjudication; structured refusal) | critical | BR-INTERACTIVE-012, AC-6 | UT |
 | UT-AF-2884-008 | follow-up tool set contains only `kubernaut_followup_query`; lifecycle/write tools absent | critical | AC-6 | UT |
 | UT-AF-2884-009 | Q&A audit events carry rr_id correlation, principal, sanitized text, `context_as_of`; sanitization applied before audit write | critical | BR-AUDIT-005, AU-2, AU-3, CC7.2, ASVS V7 | UT |
 | UT-AF-2884-010 | session_id never forwarded to KA from a follow-up query (anti-forwarding) | critical | AC-4 | UT |
 | UT-AF-2884-011 | SAR gate: `kubernaut_followup_query` verb fail-closed; no grant → denied + audited | critical | AC-6, AU-12 | UT |
 | UT-AF-2884-012 | idle TTL expiry tears down follow-up session silently + `followup_session_disposed` audited | normal | BR-OPS-013, AU-2 | UT |
-| UT-AF-2884-013 | hard lifetime cap (config) tears down an active follow-up session + `followup_session_disposed` audited once | normal | BR-OPS-013, AU-2, ASVS V3 | UT |
+| UT-AF-2884-013 | hard lifetime cap (config) synthesizes internal DELETE teardown + `followup_session_disposed` audited once | normal | BR-INTERACTIVE-012 SC5, BR-OPS-013, AU-2, ASVS V3 | UT |
 | UT-AF-2884-014 | query whose rr_id differs from the session binding → refused + audited; no context assembled for the foreign RR | critical | AC-4, AC-6 | UT |
 | UT-AF-2884-015 | stub path (`Bridge == nil`): follow-up initialize fail-closed rejected; interactive stub behavior unchanged | critical | AC-6 | UT |
+| UT-AF-2884-016 | concurrent duplicate initialize same (principal, rr_id): exactly one session created (atomic claim); loser gets typed rejection | critical | ASVS V3, AC-6 | UT |
+| UT-AF-2884-017 | re-initialize after disposal (idle/cap/DELETE) succeeds: registry entry evicted via SessionClosed hook | normal | BR-INTERACTIVE-012 SC5, BR-OPS-013 | UT |
+| UT-AF-2884-018 | follow-up disabled in config → follow-up initialize rejected fail-closed with typed error; interactive class unaffected | normal | BR-INTERACTIVE-012, AC-6 | UT |
 | IT-AF-2884-020 | wiring: followup dispatch through production `/mcp` entry (`cmd/apifrontend` stack) — initialize → query → dispose journey | wiring | Wiring Manifest R1-R5 | IT |
 | IT-AF-2884-021 | wiring: SDK session→server binding routes follow-up POST/GET/DELETE; eager dispose idempotent (repeat DELETE → stable 404, one dispose audit) | wiring | Wiring Manifest R2 | IT |
 | IT-AF-2884-022 | wiring: excluded tool call over the wire returns unknown-tool error (fail-closed exclusion) | wiring | AC-6 | IT |
 | IT-AF-2884-023 | reconstruction: given rr_id, follow-up Q&A events reconstructable via the real `auditlifecycle.Service` read from the unified audit store alone (CC7.2) | compliance | BR-AUDIT-005, CC7.2 | IT |
 
-Coverage: 15 UT scenarios / 15 defined (critical: 002, 004, 006, 007, 008, 009, 010, 011,
-014, 015 — all covered), 4 IT / 4 wiring+compliance rows. No padding scenarios; nothing
-pending/skipped.
+Coverage: 18 UT scenarios / 18 defined (critical: 002, 004, 006, 007, 008, 009, 010, 011,
+014, 015, 016 — all covered), 4 IT / 4 wiring+compliance rows. No padding scenarios; nothing
+pending/skipped. The max-question-size bound (UT-004) lives in
+`pkg/apifrontend/config` (followup block) per Wiring Manifest R8.
 
 ## 4. Framework
 
@@ -76,7 +80,7 @@ runs against the real `pkg/apifrontend/auditlifecycle.Service` over an embedded 
 
 ```bash
 go test ./pkg/apifrontend/... -count=1   # suite-level; scenario IDs live in Ginkgo It() strings
-go test ./pkg/apifrontend/handler/... -ginkgo-focus "UT-AF-2884" -count=1
-go test ./test/integration/apifrontend/... -ginkgo-focus "IT-AF-2884" -count=1
+go test ./pkg/apifrontend/handler/... -ginkgo.focus "UT-AF-2884" -count=1
+go test ./test/integration/apifrontend/... -ginkgo.focus "IT-AF-2884" -count=1
 go build ./... && golangci-lint run --timeout=5m
 ```

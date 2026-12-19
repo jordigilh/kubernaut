@@ -2,8 +2,9 @@
 
 Companion spike to kubernaut-console#389 (issue #2884). Evidence-first, no implementation.
 All receipts are against `origin/main` @ `dda2f3f88` (branch `feat/2884-af-followup-session`).
-Rev 2 — adversarial plan-review corrections applied (routing, typed initialize error, reuse
-semantics, receipt line numbers).
+Rev 3 — adversarial plan-review rounds 1-2 corrections applied (routing, typed initialize
+error, reuse semantics, receipt line numbers, body-peek design, cap teardown mechanism,
+registry atomicity/eviction, refusal semantics).
 
 ## Q1: Session type — constrained session on the existing MCP stack, no new ADK machinery
 
@@ -48,15 +49,25 @@ Receipts:
   `pkg/apifrontend/launcher/reinvoking_runner.go:92` (`reinvokingRunner.Run`), reached through
   `NewA2AHandler` (`launcher/launcher.go`). A follow-up query reuses this runner with an
   **empty tool set** and an injected assembled-context prompt — no new ADK session machinery,
-  no `InvestigationSession` CRD (avoids the #1272 controller-down degradation coupling, per
-  the CRDSessionService.Create comment at `session/service.go:178-184`).
+  no `InvestigationSession` CRD (CRD materialization is deferred to kubernaut_remediate per
+  the `CRDSessionService.Create` comment at `session/service.go:178-184`; an ephemeral
+  follow-up never materializes one).
 - Session-type precedent in-repo: `CRDSessionService.Create` already threads a typed
-  `StateKeyCreateConfig` through `adksession.CreateRequest.State` (`session/service.go:160`)
+  `StateKeyCreateConfig` through `adksession.CreateRequest.State` (`session/service.go:164`)
   — the follow-up class follows the same config-in-state pattern rather than overloading
   `interactive.enabled` (a global mode; `agent/config.go:92-95`, #1366).
 - **Terminal-phase resolution:** the initialize-time fail-closed check resolves the RR and
   its phase via the existing production RR reader + terminal-phase predicate
-  (`tools.IsTerminalPhase`, `pkg/apifrontend/tools/helpers.go:164`) — no new machinery.
+  (`tools.IsTerminalPhase`, `pkg/apifrontend/tools/helpers.go:164` — phase set
+  Completed/Failed/Cancelled/TimedOut/Skipped) — no new machinery.
+- **Wrapper body-peek design (pinned):** the dispatch wrapper runs *before* the SDK; for
+  session-creating POSTs the SDK consults `getServer` at `streamable.go:686` before the
+  transport parses the body. The wrapper therefore parses the JSON-RPC body once (bounded
+  read), stores the resolved session class in the request **context** via
+  `req.WithContext`, and replaces `req.Body` with a fresh re-readable reader before
+  delegating; the `getServer` closure reads the class from the request context and never
+  touches the body. `_meta` survives the SDK's typed parse (`shared.go:572`,
+  `extractRequestMeta` at `shared.go:601`).
 
 ## Q2: Tool surface — no generic K8s-object status read at AF
 
@@ -70,13 +81,21 @@ choice**; live object reads are a later enumerated-target tool.
 
 **Answer: CONFIRMED.** In go-sdk v1.9.1: the session id is assigned on initialize and returned
 via the `Mcp-Session-Id` header; GET and DELETE both require a valid `Mcp-Session-Id`
-(`streamable.go:616,632`) and route to the session's owning server (see Q1 routing receipt);
+(`streamable.go:616,636`) and route to the session's owning server (see Q1 routing receipt);
 `StreamableHTTPOptions.SessionTimeout` provides idle TTL (AF already sets it, `mcp.go:83`);
-AF's `auditingEventStore` already audits init and close (`mcp.go:172-212`, BR-OPS-013).
+AF's `auditingEventStore` already audits init and close (`mcp.go:172-237`, with the
+close/audit path `SessionClosed` at `mcp.go:222-237`, BR-OPS-013).
 Dispose semantics inherited unchanged from the same handler code. **Concrete idempotency
 contract (Rev 2):** a repeated `DELETE /mcp` after disposal returns a stable 404 (unknown
-session, `streamable.go:640`) with no additional dispose-audit spam — the console's eager
-dispose already tolerates 4xx on double-DELETE; ADR-008 fencing needs no change.
+session, `streamable.go:640` → "session not found" at `:593`) with no additional
+dispose-audit spam — the console's eager dispose already tolerates 4xx on double-DELETE;
+ADR-008 fencing needs no change.
+**Hard lifetime cap mechanism (Rev 3):** the go-sdk exposes no public close-by-session-id
+API (`closeAll` unexported, `streamable.go:316`; `SessionTimeout` is idle-only,
+`streamable.go:183-189`). The cap is therefore enforced by the wrapper **synthesizing an
+internal `DELETE /mcp` request through the same handler** on cap expiry — which closes via
+`lookupSession` → `sessInfo.session.Close()` (`streamable.go:640-650`) and audits through the
+existing `SessionClosed` path. Lazy refusal-after-cap is the defense-in-depth backstop.
 
 ## Proposed session-type contract (converged with the console session, Rev 2)
 
@@ -88,13 +107,18 @@ dispose already tolerates 4xx on double-DELETE; ADR-008 fencing needs no change.
    (stub/dev path), a follow-up initialize is **fail-closed rejected** — follow-up answering
    requires the real backend; the stub path's interactive behavior is unchanged.
 2. **Lifecycle:** in-memory only (no IS CRD); idle TTL = existing `SessionTimeout`; **hard
-   lifetime cap** (config, default 4h) enforced by a reaper that tears down the session and
-   audits `followup_session_disposed`; dispose via `DELETE /mcp` identical to interactive
-   (stable-404 idempotency, above); at most one follow-up session per (principal, rr_id) — a
-   second initialize while one is active is **rejected with a typed error that carries the
-   existing session id** (no wrapper-side initialize-response synthesis; the console either
-   reuses the returned id or disposes first). *Owner decision pending ratification; posted on
-   the issue thread.*
+   lifetime cap** (config, default 4h) enforced by a wrapper-side reaper that synthesizes an
+   internal `DELETE /mcp` through the wrapped handler on expiry (see Q3) and audits
+   `followup_session_disposed`; dispose via `DELETE /mcp` identical to interactive
+   (stable-404 idempotency, above); at most one follow-up session per (principal, rr_id) —
+   the reuse registry **claims atomically** (`sync.Map.LoadOrStore` placeholder at request
+   time, before the initialize response reveals the session id, so concurrent duplicate
+   initializes cannot both pass), **evicts on every teardown path** (idle TTL, lifetime cap,
+   explicit dispose) via the `auditingEventStore.SessionClosed` hook plus a sessionID→key
+   reverse index, and a second initialize while one is active is **rejected with a typed
+   error that carries the existing session id** (no wrapper-side initialize-response
+   synthesis; the console either reuses the returned id or disposes first). *Owner decision
+   pending ratification; posted on the issue thread.*
 3. **Context assembly:** lazy, server-side, at first query: RR record + investigation summary
    + correlation-scoped audit timeline via the in-process `pkg/apifrontend/auditlifecycle`
    read (the #2749 service), all stamped with the RR's terminal timestamp (`as_of_terminal`);
@@ -105,7 +129,13 @@ dispose already tolerates 4xx on double-DELETE; ADR-008 fencing needs no change.
    KA-routed lifecycle tools and write tools are absent (unknown-tool rejection). The
    session's rr_id is bound at initialize; a query whose `rr_id` differs from the session's
    binding is refused and audited (cross-RR escalation path closed). session_id must never
-   forward to KA (TP-1452-style anti-forwarding cell).
+   forward to KA (TP-1452-style anti-forwarding cell). **Out-of-scope adjudication
+   semantics (Rev 3):** the constrained follow-up LLM call returns a structured
+   `out_of_scope` marker when the question falls outside the remediation's recorded scope;
+   the server **withholds the answer from the client**, emits
+   `followup_out_of_scope_refused`, and returns a typed refusal — the UT assertion is "no
+   answer delivered to the client" (the LLM may have been invoked under the constrained
+   prompt; no separate pre-LLM classifier in v1).
 5. **Audit events:** `followup_session_started`, `followup_query_received`,
    `followup_answer_delivered`, `followup_out_of_scope_refused`, `followup_session_disposed`;
    each carries rr_id (correlation), session class, principal, **sanitized** Q&A text

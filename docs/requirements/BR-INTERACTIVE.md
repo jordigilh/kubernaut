@@ -280,7 +280,9 @@ model's judgment; session id must never forward to KA.
 
 **Controls**: AC-6 (restricted grant, per-tool SAR verb), AU-2/AU-3 (Q&A event capture with
 actor attribution), SOC2 CC7.2 (reconstruction from traces), SI-10 (rr_id/question input
-validation), SC-8 flow invariant (no KA forwarding), OWASP ASVS V3/V4/V5/V7.
+validation), AC-4 (information-flow invariant: session_id never forwards to KA), SOC2 CC7.2
+(reconstruction from traces), SI-10 (rr_id/question input validation), SC-8 unchanged
+(transport TLS pre-existing and untouched), OWASP ASVS V3/V4/V5/V7.
 
 ### Success Criteria
 
@@ -294,9 +296,10 @@ validation), SC-8 flow invariant (no KA forwarding), OWASP ASVS V3/V4/V5/V7.
 4. Every started/received/answered/refused/disposed lifecycle step emits an audit event
    carrying rr_id correlation, principal identity, sanitized Q&A text, and `context_as_of`;
    the transcript is reconstructable from the audit store alone.
-5. Follow-up sessions are ephemeral and bounded: idle TTL expiry and explicit `DELETE /mcp`
-   dispose both tear down the session and are audited; at most one follow-up session exists
-   per (principal, rr_id).
+5. Follow-up sessions are ephemeral and bounded: idle TTL expiry, a configured hard lifetime
+   cap (default 4h), and explicit `DELETE /mcp` dispose all tear down the session and are
+   audited (BR-OPS-013 lineage); at most one follow-up session exists per (principal, rr_id),
+   and re-initialization after disposal succeeds.
 
 ### Contract Reference
 
