@@ -1,0 +1,737 @@
+package handler_test
+
+// mcp_followup_test.go covers the AF-managed terminal-remediation follow-up
+// session class (#2884, BR-INTERACTIVE-012) at the handler tier: the class
+// dispatch, the fail-closed initialize gate chain, the reuse registry
+// lifecycle (claim/bind/rollback/evict), the restricted tool grant, the
+// started/disposed audit events with reason discrimination, the
+// synthesized-DELETE lifetime-cap reaper, and the per-tool SAR gate.
+// Cells: UT-AF-2884-001..005, 008, 011..013, 015..019 (TP-2884 §3).
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"time"
+
+	"github.com/go-logr/logr"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
+	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
+)
+
+// followupDisposeReason mirrors the handler's hint constants for test
+// assertions (the constants are unexported; the value is the contract).
+func followupDisposeReason(reason string) string { return reason }
+
+// stubFollowupResolver stubs the terminal-RR gate.
+type stubFollowupResolver struct {
+	phases map[string]string
+}
+
+// terminalRR builds a terminal RemediationRequest fixture for the typed
+// fake client (ADR-057: controller namespace).
+func terminalRR(namespace, name string) *remediationv1.RemediationRequest {
+	completed := metav1.Now()
+	return &remediationv1.RemediationRequest{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+		Spec: remediationv1.RemediationRequestSpec{
+			TargetResource: remediationv1.ResourceIdentifier{
+				Kind:      "Deployment",
+				Name:      "api-server",
+				Namespace: "payments",
+			},
+		},
+		Status: remediationv1.RemediationRequestStatus{
+			OverallPhase: remediationv1.RemediationPhase("Completed"),
+			CompletedAt:   &completed,
+		},
+	}
+}
+
+func (r *stubFollowupResolver) ResolveTerminalRR(_ context.Context, rrID string) (string, error) {
+	if phase, ok := r.phases[rrID]; ok {
+		if toolspkg.IsTerminalPhase(phase) {
+			return phase, nil
+		}
+		return "", fmt.Errorf("remediation %q is not terminal (phase %q)", rrID, phase)
+	}
+	return "", fmt.Errorf("remediation %q not found", rrID)
+}
+
+// stubFollowupAnswerer records prompts and returns canned answers.
+type stubFollowupAnswerer struct {
+	mu        sync.Mutex
+	prompts   []toolspkg.FollowupAnswerRequest
+	answer    toolspkg.FollowupAnswer
+	answerErr error
+}
+
+func (a *stubFollowupAnswerer) AnswerFollowup(_ context.Context, req toolspkg.FollowupAnswerRequest) (toolspkg.FollowupAnswer, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.prompts = append(a.prompts, req)
+	return a.answer, a.answerErr
+}
+
+// followupTestStack assembles a production-shaped MCP handler with the
+// follow-up class configured.
+type followupTestStack struct {
+	handler   http.Handler
+	auditor   *fakeAuditor
+	answerer  *stubFollowupAnswerer
+	authorzr  *flippableAuthorizer
+	resolver  *stubFollowupResolver
+	cfg       *handler.FollowupConfig
+	capOption time.Duration
+}
+
+func newFollowupTestStack() *followupTestStack {
+	s := &followupTestStack{
+		auditor:  &fakeAuditor{},
+		answerer: &stubFollowupAnswerer{answer: toolspkg.FollowupAnswer{Text: "The remediation completed successfully."}},
+		authorzr: &flippableAuthorizer{allowed: true},
+		resolver: &stubFollowupResolver{phases: map[string]string{"rr-terminal-001": "Completed"}},
+	}
+	return s
+}
+
+func (s *followupTestStack) build() http.Handler {
+	return s.buildWithTimeout(30 * time.Minute)
+}
+
+func (s *followupTestStack) buildWithTimeout(sessionTimeout time.Duration) http.Handler {
+	s.cfg = &handler.FollowupConfig{
+		Enabled:     true,
+		LifetimeCap: s.capOption,
+		Resolver:    s.resolver,
+		Authorizer:  s.authorzr,
+		Auditor:     s.auditor,
+		QueryDeps: toolspkg.FollowupConfig{
+			K8sClient: newBridgeTypedClient(terminalRR("kubernaut-system", "rr-terminal-001")),
+			Namespace: "kubernaut-system",
+			Timeline: &stubTimeline{
+				events: []toolspkg.FollowupTimelineEvent{
+					{EventType: "workflow.executed", ActorID: "agent", ObservedAt: "2026-12-19T10:14:02Z", Summary: "execute completed"},
+				},
+			},
+			Answerer: s.answerer,
+			Auditor:  s.auditor,
+		},
+	}
+	h, err := handler.NewMCPHandler(handler.MCPConfig{
+		ServerName:    "kubernaut-apifrontend",
+		ServerVersion: "v0.1.0",
+		Enabled:       true,
+		Bridge: &handler.MCPBridgeConfig{
+			K8sClient:   nil,
+			TypedClient: nil,
+			Namespace:   "kubernaut-system",
+			Authorizer:  s.authorzr,
+			Auditor:     s.auditor,
+			Logger:      logr.Discard(),
+			ToolTimeout: 2 * time.Second,
+		},
+		Auditor:        s.auditor,
+		Followup:       s.cfg,
+		SessionTimeout: sessionTimeout,
+	})
+	Expect(err).NotTo(HaveOccurred())
+	s.handler = h
+	return h
+}
+
+// stubTimeline stubs the correlation audit timeline source.
+type stubTimeline struct {
+	events []toolspkg.FollowupTimelineEvent
+	err    error
+}
+
+func (t *stubTimeline) FollowupTimeline(_ context.Context, _ string, _ time.Time) ([]toolspkg.FollowupTimelineEvent, error) {
+	return t.events, t.err
+}
+
+// mcpInitializeFollowup performs the follow-up initialize handshake with the
+// _meta discriminator; returns (recorder, sessionID).
+func mcpInitializeFollowup(h http.Handler, rrID string, user *auth.UserIdentity) (*httptest.ResponseRecorder, string) {
+	initReq := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-03-26",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "kubernaut-console", "version": "1.0"},
+			"_meta": map[string]any{
+				"kubernaut_session_type":   "followup",
+				"kubernaut_followup_context": map[string]any{"rr_id": rrID},
+			},
+		},
+	}
+	rec := mcpPost(h, "", initReq, user)
+	return rec, rec.Header().Get("Mcp-Session-Id")
+}
+
+// mcpListTools sends tools/list on a session.
+func mcpListTools(h http.Handler, sessionID string, user *auth.UserIdentity) (int, string) {
+	reqBody := map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": map[string]any{}}
+	rec := mcpPost(h, sessionID, reqBody, user)
+	return rec.Code, rec.Body.String()
+}
+
+// mcpDelete disposes a session.
+func mcpDelete(h http.Handler, sessionID string, user *auth.UserIdentity) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodDelete, "/mcp", http.NoBody)
+	req.Header.Set("Mcp-Session-Id", sessionID)
+	if user != nil {
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), user))
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func followupUser() *auth.UserIdentity {
+	return &auth.UserIdentity{Username: "sre@corp", Groups: []string{"sre"}}
+}
+
+func (f *fakeAuditor) eventsOfType(t audit.EventType) []*audit.Event {
+	var out []*audit.Event
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, ev := range f.events {
+		if ev.Type == t {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// flippableAuthorizer grants until flipped to deny (per-call gate test).
+type flippableAuthorizer struct {
+	mu      sync.Mutex
+	allowed bool
+}
+
+func (a *flippableAuthorizer) Check(_ context.Context, _ string, _ []string, _ string) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.allowed, nil
+}
+
+func (a *flippableAuthorizer) deny()  { a.mu.Lock(); a.allowed = false; a.mu.Unlock() }
+func (a *flippableAuthorizer) allow() { a.mu.Lock(); a.allowed = true; a.mu.Unlock() }
+
+var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func() {	var (
+		stack *followupTestStack
+		h     http.Handler
+		user  *auth.UserIdentity
+	)
+
+	BeforeEach(func() {
+		stack = newFollowupTestStack()
+		h = stack.build()
+		user = followupUser()
+	})
+
+	It("UT-AF-2884-001: follow-up initialize for a terminal rr_id is accepted, session bound, started event emitted once", func() {
+		rec, sessionID := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(sessionID).NotTo(BeEmpty())
+
+		started := stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)
+		Expect(started).To(HaveLen(1))
+		Expect(started[0].CorrelationID).To(Equal("rr-terminal-001"))
+		Expect(started[0].UserID).To(Equal("sre@corp"))
+		Expect(started[0].Detail["session_class"]).To(Equal("followup"))
+		Expect(started[0].Detail["terminal_phase"]).To(Equal("Completed"))
+	})
+
+	It("UT-AF-2884-002: non-terminal rr_id is rejected fail-closed, audited, no session retained", func() {
+		stack.resolver.phases["rr-active-001"] = "Investigating"
+		rec, sessionID := mcpInitializeFollowup(h, "rr-active-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(sessionID).To(BeEmpty())
+		Expect(rec.Body.String()).To(ContainSubstring("not terminal"))
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).To(HaveLen(1))
+		Expect(refusals[0].Detail["reason"]).To(Equal("not_terminal"))
+
+		// No session retained: a valid re-initialize for a terminal rr_id works.
+		rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(rec2.Code).To(Equal(http.StatusOK))
+		Expect(sid2).NotTo(BeEmpty())
+	})
+
+	It("UT-AF-2884-003: absent session_type stays on the interactive class (stub path byte-identical)", func() {
+		// Interactive initialize (no _meta) works unchanged.
+		sid := mcpInitialize(h, user)
+		Expect(sid).NotTo(BeEmpty())
+
+		// Unknown session_type value also stays interactive.
+		initReq := map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "initialize",
+			"params": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "c", "version": "1"},
+				"_meta":           map[string]any{"kubernaut_session_type": "unknown-class"},
+			},
+		}
+		rec := mcpPost(h, "", initReq, user)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(rec.Header().Get("Mcp-Session-Id")).NotTo(BeEmpty())
+	})
+
+	It("UT-AF-2884-005: second initialize for the same (principal, rr_id) is a typed rejection carrying the existing session id", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(rec2.Code).To(Equal(http.StatusBadRequest))
+		Expect(sid2).To(BeEmpty())
+		Expect(rec2.Body.String()).To(ContainSubstring(sid))
+		Expect(rec2.Body.String()).To(ContainSubstring("already exists"))
+	})
+
+	It("UT-AF-2884-008: the follow-up tool set contains exactly kubernaut_followup_query; lifecycle/write tools absent", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		code, body := mcpListTools(h, sid, user)
+		Expect(code).To(Equal(http.StatusOK))
+		Expect(body).To(ContainSubstring(toolspkg.FollowupQueryToolName))
+		Expect(body).NotTo(ContainSubstring("kubernaut_investigate\""))
+		Expect(body).NotTo(ContainSubstring("kubernaut_message"))
+		Expect(body).NotTo(ContainSubstring("kubernaut_approve"))
+		Expect(body).NotTo(ContainSubstring("kubernaut_cancel"))
+
+		// Excluded tool calls fail as unknown tool (fail-closed surface).
+		_, callBody := mcpCallTool(h, sid, "kubernaut_investigate", map[string]any{"rr_id": "rr-terminal-001"}, user)
+		Expect(callBody).To(ContainSubstring("unknown tool"))
+	})
+
+	It("UT-AF-2884-011: SAR gate fails closed without a grant (initialize + per-call), denials audited", func() {
+		// Initialize-time denial.
+		stack.authorzr.deny()
+		rec, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(sid).To(BeEmpty())
+		Expect(rec.Body.String()).To(ContainSubstring("not granted"))
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).To(HaveLen(1))
+		Expect(refusals[0].Detail["reason"]).To(Equal("sar_denied"))
+
+		// Per-call denial: a session established under a grant that is
+		// revoked before the next tool call fails closed (AC-6) and the
+		// denial is audited (AU-12, parity with the interactive denyRBAC).
+		stack.authorzr.allow()
+		_, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid2).NotTo(BeEmpty())
+		stack.authorzr.deny()
+		_, body := mcpCallTool(h, sid2, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, user)
+		Expect(body).To(ContainSubstring("not granted"))
+
+		perCallRefusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundPerCall := false
+		for _, ev := range perCallRefusals {
+			if ev.Detail["reason"] == "sar_denied" && ev.CorrelationID == "rr-terminal-001" {
+				foundPerCall = true
+			}
+		}
+		Expect(foundPerCall).To(BeTrue(), "the per-call SAR denial must be audited with rr_id correlation")
+	})
+
+	It("UT-AF-2884-012: client DELETE teardown audits followup_session_disposed with the client_delete hint and index-sourced principal", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+
+		// Client dispose: hint recorded, teardown fires the disposed event
+		// (the SDK's DELETE success code is 204 No Content).
+		rec := mcpDelete(h, sid, user)
+		Expect(rec.Code).To(Equal(http.StatusNoContent))
+
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed).To(HaveLen(1))
+		Expect(disposed[0].Detail["reason"]).To(Equal("client_delete"))
+		Expect(disposed[0].CorrelationID).To(Equal("rr-terminal-001"))
+		Expect(disposed[0].UserID).To(Equal("sre@corp"))
+	})
+
+	It("UT-AF-2884-012b: idle-TTL teardown (no client action) audits followup_session_disposed with the honest unknown default", func() {
+		// Tiny idle timeout so the SDK's idle timer fires within the test
+		// budget; no DELETE, no lifetime cap — the disposed event must carry
+		// the unattributed-teardown default.
+		shortIdle := stack.buildWithTimeout(2 * time.Second)
+
+		_, sid := mcpInitializeFollowup(shortIdle, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 15*time.Second, 500*time.Millisecond).Should(BeNumerically(">=", 1))
+
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed[0].Detail["reason"]).To(Equal("unknown"),
+			"an un-hinted teardown must not claim a specific cause it cannot verify")
+		Expect(disposed[0].CorrelationID).To(Equal("rr-terminal-001"))
+	})
+
+	It("UT-AF-2884-018: follow-up disabled in config is rejected fail-closed with a typed error; interactive class unaffected", func() {
+		disabledCfg := *stack.cfg
+		disabledCfg.Enabled = false
+		disabledH, err := handler.NewMCPHandler(handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "v0.1.0",
+			Enabled:       true,
+			Auditor:       stack.auditor,
+			Followup:      &disabledCfg,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		rec, sid := mcpInitializeFollowup(disabledH, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(sid).To(BeEmpty())
+		Expect(rec.Body.String()).To(ContainSubstring("not available"))
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).ToNot(BeEmpty())
+		Expect(refusals[len(refusals)-1].Detail["reason"]).To(Equal("followup_unavailable"))
+
+		// Interactive class unaffected on the same handler.
+		interactiveSid := mcpInitialize(disabledH, user)
+		Expect(interactiveSid).NotTo(BeEmpty())
+	})
+
+	It("UT-AF-2884-013: the lifetime-cap reaper synthesizes the DELETE teardown with reason lifetime_cap", func() {
+		stack.capOption = 400 * time.Millisecond
+		h = stack.build()
+		if stoppable, ok := h.(handler.StoppableFollowupReaper); ok {
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		// The reaper tick is at least 1s; wait for the synthesized teardown.
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 8*time.Second, 250*time.Millisecond).Should(BeNumerically(">=", 1))
+
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed[0].Detail["reason"]).To(Equal("lifetime_cap"))
+		// The reaper's DELETE must not be relabeled client_delete.
+		Expect(disposed[0].Detail["reason"]).NotTo(Equal("client_delete"))
+	})
+
+	It("UT-AF-2884-013b: the lazy lifetime-cap backstop refuses queries on an expired session before the reaper tick", func() {
+		// Tiny cap; the reaper is stopped via the exported teardown hook so
+		// only the lazy backstop can refuse (CodeRabbit: control the reaper).
+		stack.capOption = 300 * time.Millisecond
+		h = stack.build()
+		if stoppable, ok := h.(handler.StoppableFollowupReaper); ok {
+			stoppable.StopFollowupReaper()
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		time.Sleep(400 * time.Millisecond)
+
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "still there?"}, user)
+		Expect(body).To(ContainSubstring("exceeded its lifetime cap"))
+
+		stack.answerer.mu.Lock()
+		prompts := len(stack.answerer.prompts)
+		stack.answerer.mu.Unlock()
+		Expect(prompts).To(Equal(0), "no context may be assembled for an expired session")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundCapRefusal := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "lifetime_cap_expired" {
+				foundCapRefusal = true
+			}
+		}
+		Expect(foundCapRefusal).To(BeTrue(), "the expired-cap refusal must be audited")
+	})
+
+	It("UT-AF-2884-014b [AU-3]: a different principal replaying a known session id is rejected and audited", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+
+		other := &auth.UserIdentity{Username: "other@corp", Groups: []string{"sre"}}
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened?"}, other)
+		Expect(body).To(ContainSubstring("belongs to another principal"))
+
+		stack.answerer.mu.Lock()
+		prompts := len(stack.answerer.prompts)
+		stack.answerer.mu.Unlock()
+		Expect(prompts).To(Equal(0), "no context may be assembled for a replaying principal")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		foundMismatch := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "principal_mismatch" {
+				foundMismatch = true
+				Expect(ev.UserID).To(Equal("other@corp"))
+			}
+		}
+		Expect(foundMismatch).To(BeTrue(), "the ownership rejection must be audited")
+
+		// A mismatched DELETE is rejected too — and must NOT leave a
+		// client_delete hint on a session it was refused to delete (a
+		// later idle teardown would otherwise be misattributed).
+		mismatchDelete := mcpDelete(h, sid, other)
+		Expect(mismatchDelete.Code).To(Equal(http.StatusBadRequest))
+		Expect(mismatchDelete.Body.String()).To(ContainSubstring("belongs to another principal"))
+
+		// The rightful principal is unaffected afterwards: dispose still
+		// carries the honest un-hinted reason, not client_delete.
+		Expect(mcpDelete(h, sid, user).Code).To(Equal(http.StatusNoContent))
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
+		disposed := stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed)
+		Expect(disposed[0].Detail["reason"]).To(Equal(followupDisposeReason("client_delete")),
+			"the rightful principal's own DELETE records the hint it earned")
+	})
+
+	It("UT-AF-2884-015: stub path (Bridge == nil) rejects follow-up fail-closed; interactive behavior unchanged", func() {
+		cfg := *stack.cfg
+		stubH, err := handler.NewMCPHandler(handler.MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "v0.1.0",
+			Enabled:       true,
+			Auditor:       stack.auditor,
+			Followup:      &cfg,
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		rec, sid := mcpInitializeFollowup(stubH, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(sid).To(BeEmpty())
+		Expect(rec.Body.String()).To(ContainSubstring("not available"))
+
+		// Interactive stub path unchanged: initialize works, tools/list is
+		// the interactive stub set.
+		interactiveSid := mcpInitialize(stubH, user)
+		Expect(interactiveSid).NotTo(BeEmpty())
+		_, body := mcpListTools(stubH, interactiveSid, user)
+		Expect(body).To(ContainSubstring("kubernaut_list_remediations"))
+	})
+
+	It("UT-AF-2884-016: concurrent duplicate initializes create exactly one session; the loser gets a typed rejection", func() {
+		var wg sync.WaitGroup
+		results := make(chan int, 2)
+		for range 2 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				rec, _ := mcpInitializeFollowup(h, "rr-terminal-001", user)
+				results <- rec.Code
+			}()
+		}
+		wg.Wait()
+		close(results)
+		codes := []int{}
+		for c := range results {
+			codes = append(codes, c)
+		}
+		Expect(codes).To(ContainElement(http.StatusOK))
+		Expect(codes).To(ContainElement(http.StatusBadRequest))
+		accepted := 0
+		for _, c := range codes {
+			if c == http.StatusOK {
+				accepted++
+			}
+		}
+		Expect(accepted).To(Equal(1), "exactly one session may be created (atomic claim)")
+
+		started := stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)
+		Expect(started).To(HaveLen(1))
+	})
+
+	It("UT-AF-2884-017: re-initialize after disposal succeeds (registry evicted via the teardown path)", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(mcpDelete(h, sid, user).Code).To(Equal(http.StatusNoContent))
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
+
+		// Repeated DELETE after disposal: stable 404, no dispose-audit spam.
+		Expect(mcpDelete(h, sid, user).Code).To(Equal(http.StatusNotFound))
+		Eventually(func() int {
+			return len(stack.auditor.eventsOfType(audit.EventFollowupSessionDisposed))
+		}, 2*time.Second, 100*time.Millisecond).Should(Equal(1))
+
+		rec, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusOK))
+		Expect(sid2).NotTo(BeEmpty())
+		Expect(sid2).NotTo(Equal(sid))
+	})
+
+	It("UT-AF-2884-019: an initialize that fails after the claim does not block the (principal, rr_id) pair", func() {
+		// A follow-up initialize the SDK refuses after session-creating
+		// dispatch (missing Accept header -> transport-level 406, no
+		// Mcp-Session-Id): the wrapper's request-scoped rollback must evict
+		// the placeholder so the pair is never blocked (the SDK's
+		// initialize-failed SessionClosed at streamable.go:764-769 is the
+		// convergence backstop for other failure modes).
+		badInit := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "c", "version": "1"},
+				"_meta": map[string]any{
+					"kubernaut_session_type":     "followup",
+					"kubernaut_followup_context": map[string]any{"rr_id": "rr-terminal-001"},
+				},
+			},
+		}
+		data, _ := json.Marshal(badInit)
+		req := httptest.NewRequest("POST", "/mcp", bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		// No Accept header: the SDK's streamable transport rejects with 406
+		// before assigning a session id.
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), user))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		Expect(rec.Header().Get("Mcp-Session-Id")).To(BeEmpty())
+		// No session header means no bind: no false started event either.
+		Expect(stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)).To(BeEmpty())
+
+		Eventually(func() int {
+			rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+			if rec2.Code == http.StatusOK && sid2 != "" {
+				return 1
+			}
+			return 0
+		}, 3*time.Second, 100*time.Millisecond).Should(Equal(1), "the (principal, rr_id) pair must not be blocked by a failed initialize")
+	})
+
+	It("UT-AF-2884-019b: a typed initialize failure that still assigns a session id emits no started event and does not block the pair", func() {
+		// clientInfo as a number: the transport assigns the session id
+		// (streamable.go:1860-1862) BEFORE the typed RPC handler rejects the
+		// params — the exact false-started race CodeRabbit flagged.
+		typedBad := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      9,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities":    map[string]any{},
+				"clientInfo":      123,
+				"_meta": map[string]any{
+					"kubernaut_session_type":     "followup",
+					"kubernaut_followup_context": map[string]any{"rr_id": "rr-terminal-001"},
+				},
+			},
+		}
+		data, _ := json.Marshal(typedBad)
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), user))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		// The SDK may or may not surface the session id on the error
+		// response; either way no started event may be emitted.
+		Expect(stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)).To(BeEmpty(),
+			"a typed initialize failure must not emit a false started event")
+
+		// The pair is not blocked: a valid initialize succeeds right after
+		// (the SDK's initialize-failure cleanup evicted the binding).
+		Eventually(func() int {
+			rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+			if rec2.Code == http.StatusOK && sid2 != "" {
+				return 1
+			}
+			return 0
+		}, 3*time.Second, 100*time.Millisecond).Should(Equal(1))
+	})
+
+	It("UT-AF-2884-010 [AC-4]: session_id never forwards to KA; the query answers over the follow-up path only", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		code, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what was the outcome?"}, user)
+		Expect(code).To(Equal(http.StatusOK))
+		Expect(body).To(ContainSubstring("The remediation completed successfully."))
+
+		stack.answerer.mu.Lock()
+		Expect(stack.answerer.prompts).To(HaveLen(1))
+		prompt := stack.answerer.prompts[0].ContextPrompt
+		stack.answerer.mu.Unlock()
+		Expect(prompt).To(ContainSubstring("rr-terminal-001"))
+		Expect(prompt).NotTo(ContainSubstring(sid), "AC-4: the KA session id must never reach the follow-up answerer prompt")
+	})
+
+	It("UT-AF-2884-014 [AC-4/AC-6]: a query whose rr_id differs from the session binding is refused and audited", func() {
+		stack.resolver.phases["rr-other-002"] = "Completed"
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-other-002", "question": "what happened here?"}, user)
+		Expect(body).To(ContainSubstring("does not match"))
+
+		stack.answerer.mu.Lock()
+		prompts := len(stack.answerer.prompts)
+		stack.answerer.mu.Unlock()
+		Expect(prompts).To(Equal(0), "no context may be assembled for the foreign RR")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).ToNot(BeEmpty())
+		found := false
+		for _, ev := range refusals {
+			if ev.Detail["reason"] == "rr_id_mismatch" {
+				found = true
+			}
+		}
+		Expect(found).To(BeTrue(), "the mismatch refusal must be audited")
+	})
+
+	It("UT-AF-2884-009 [AU-2/AU-3, ASVS V7]: Q&A events carry rr_id correlation, principal and sanitized text", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		secret := "password=supersecret123"
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what happened? " + secret}, user)
+		Expect(body).To(ContainSubstring("completed successfully"))
+
+		received := stack.auditor.eventsOfType(audit.EventFollowupQueryReceived)
+		Expect(received).To(HaveLen(1))
+		Expect(received[0].CorrelationID).To(Equal("rr-terminal-001"))
+		Expect(received[0].UserID).To(Equal("sre@corp"))
+		Expect(received[0].Detail["question"]).NotTo(ContainSubstring("supersecret123"),
+			"sanitization must be applied BEFORE the audit write (#2839 lesson)")
+
+		delivered := stack.auditor.eventsOfType(audit.EventFollowupAnswerDelivered)
+		Expect(delivered).To(HaveLen(1))
+		Expect(delivered[0].Detail["answer"]).To(ContainSubstring("completed successfully"))
+	})
+
+	It("UT-AF-2884-007 [AC-6]: an out-of-scope question is refused; no answer is delivered to the client", func() {
+		stack.answerer.answer = toolspkg.FollowupAnswer{OutOfScope: true}
+		h = stack.build()
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		_, body := mcpCallTool(h, sid, toolspkg.FollowupQueryToolName,
+			map[string]any{"rr_id": "rr-terminal-001", "question": "what is the weather?"}, user)
+		Expect(body).To(ContainSubstring("outside the recorded scope"))
+		Expect(body).NotTo(ContainSubstring("The remediation completed successfully."))
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).ToNot(BeEmpty())
+	})
+})

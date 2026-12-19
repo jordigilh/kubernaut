@@ -120,6 +120,7 @@ Read-only postmortem and compliance access: workflow catalog, effectiveness metr
 | List available workflows | `kubernaut_list_workflows` | *(raw MCP bridge only)* |
 | Read effectiveness metrics for a remediation or workflow | `kubernaut_get_effectiveness` | |
 | Read the audit trail of a remediation | `kubernaut_get_audit_trail` | |
+| Ask a terminal remediation a follow-up question from recorded context (#2884) | `kubernaut_followup_query` | *(raw MCP bridge only)* |
 
 Grant this area:
 
@@ -128,6 +129,7 @@ resourceNames:
   - "kubernaut_list_workflows"
   - "kubernaut_get_effectiveness"
   - "kubernaut_get_audit_trail"
+  - "kubernaut_followup_query"
 ```
 
 ### Alert triage

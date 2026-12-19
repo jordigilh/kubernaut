@@ -2316,6 +2316,11 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendFollowupSessionStartedPayload'
+            - $ref: '#/components/schemas/ApifrontendFollowupQueryReceivedPayload'
+            - $ref: '#/components/schemas/ApifrontendFollowupAnswerDeliveredPayload'
+            - $ref: '#/components/schemas/ApifrontendFollowupOutOfScopeRefusedPayload'
+            - $ref: '#/components/schemas/ApifrontendFollowupSessionDisposedPayload'
             - $ref: '#/components/schemas/DatastorageRatelimitDeniedPayload'
             - $ref: '#/components/schemas/GatewayConfigReloadedPayload'
             - $ref: '#/components/schemas/GatewayConfigRejectedPayload'
@@ -2510,6 +2515,13 @@ components:
               'apifrontend.console.execution_verification_read': '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
               'apifrontend.console.execution_history_list_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
               'apifrontend.console.execution_history_get_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
+              # #2884 (BR-INTERACTIVE-012): AF-managed terminal-remediation
+              # follow-up session lifecycle and Q&A capture.
+              'apifrontend.followup.session_started': '#/components/schemas/ApifrontendFollowupSessionStartedPayload'
+              'apifrontend.followup.query_received': '#/components/schemas/ApifrontendFollowupQueryReceivedPayload'
+              'apifrontend.followup.answer_delivered': '#/components/schemas/ApifrontendFollowupAnswerDeliveredPayload'
+              'apifrontend.followup.out_of_scope_refused': '#/components/schemas/ApifrontendFollowupOutOfScopeRefusedPayload'
+              'apifrontend.followup.session_disposed': '#/components/schemas/ApifrontendFollowupSessionDisposedPayload'
               # Issue #2285: CA hot-reload audit-trail parity (GAP-11 onReload
               # callback wired into the 8 remaining StartCAFileWatcher callers;
               # gateway.config.{reloaded,rejected} and
@@ -9009,6 +9021,101 @@ components:
         protocol_version:
           type: string
           description: MCP protocol version negotiated
+
+    ApifrontendFollowupSessionStartedPayload:
+      type: object
+      required: [event_type, rr_id, mcp_session_id]
+      description: Follow-up session started event payload (apifrontend.followup.session_started) — a constrained follow-up session opened for a terminal remediation (#2884, BR-INTERACTIVE-012, AU-2/AU-3, SOC2 CC7.2)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.followup.session_started']
+          description: Event type for discriminator (matches parent event_type)
+        rr_id:
+          type: string
+          description: RemediationRequest name the session is bound to (correlation id)
+        mcp_session_id:
+          type: string
+          description: MCP session identifier
+        terminal_phase:
+          type: string
+          description: The RR's terminal phase at initialize time
+
+    ApifrontendFollowupQueryReceivedPayload:
+      type: object
+      required: [event_type, rr_id, question]
+      description: Follow-up query received event payload (apifrontend.followup.query_received) — a sanitized follow-up question was received (#2884, BR-INTERACTIVE-012, AU-2/AU-3)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.followup.query_received']
+          description: Event type for discriminator (matches parent event_type)
+        rr_id:
+          type: string
+          description: RemediationRequest name the question targets (correlation id)
+        question:
+          type: string
+          description: The sanitized question text (sanitization applied before the audit write)
+
+    ApifrontendFollowupAnswerDeliveredPayload:
+      type: object
+      required: [event_type, rr_id, answer, context_as_of]
+      description: Follow-up answer delivered event payload (apifrontend.followup.answer_delivered) — a sanitized answer delivered from the as-of-terminal recorded context (#2884, BR-INTERACTIVE-012, AU-2/AU-3)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.followup.answer_delivered']
+          description: Event type for discriminator (matches parent event_type)
+        rr_id:
+          type: string
+          description: RemediationRequest name the answer belongs to (correlation id)
+        question:
+          type: string
+          description: The sanitized question text
+        answer:
+          type: string
+          description: The sanitized answer text
+        context_as_of:
+          type: string
+          description: The as-of-terminal timestamp labeling the context the answer came from
+
+    ApifrontendFollowupOutOfScopeRefusedPayload:
+      type: object
+      required: [event_type, rr_id, reason]
+      description: "Follow-up refusal event payload (apifrontend.followup.out_of_scope_refused) — a follow-up request was refused: out-of-scope question, initialize-gate rejection, per-call SAR denial, principal mismatch, or expired lifetime cap (#2884, BR-INTERACTIVE-012, AU-12)"
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.followup.out_of_scope_refused']
+          description: Event type for discriminator (matches parent event_type)
+        rr_id:
+          type: string
+          description: RemediationRequest name when known (correlation id; empty for pre-binding refusals)
+        reason:
+          type: string
+          description: The refusal reason (out_of_scope, not_terminal, sar_denied, followup_unavailable, unauthenticated, missing_rr_id, session_initializing, session_exists, principal_mismatch, lifetime_cap_expired, rr_id_mismatch, question_too_large)
+        question:
+          type: string
+          description: The sanitized question text when a question was supplied
+
+    ApifrontendFollowupSessionDisposedPayload:
+      type: object
+      required: [event_type, rr_id, mcp_session_id, reason]
+      description: Follow-up session disposed event payload (apifrontend.followup.session_disposed) — the follow-up session was torn down (client DELETE, lifetime cap, or unattributed idle/initialize-failure cleanup; #2884, BR-INTERACTIVE-012, BR-OPS-013, AU-2)
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.followup.session_disposed']
+          description: Event type for discriminator (matches parent event_type)
+        rr_id:
+          type: string
+          description: RemediationRequest name the session was bound to (correlation id)
+        mcp_session_id:
+          type: string
+          description: MCP session identifier
+        reason:
+          type: string
+          description: The teardown reason hint (client_delete, lifetime_cap, or unknown for un-hinted teardowns)
 
     ApifrontendSeverityTriageCompletedPayload:
       type: object
