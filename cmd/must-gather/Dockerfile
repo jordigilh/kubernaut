@@ -49,9 +49,20 @@ RUN dnf install -y jq python3-pyyaml || \
      chmod +x /usr/local/bin/jq) && \
     dnf clean all
 
+# Install gitleaks for the post-sanitization verification gate
+# (Issue #2839 / #2878 gitleaks-as-gate): an upstream-maintained secret
+# scanner fail-closes the bundle when the masking heuristics miss a
+# credential. Pinned version; single static binary.
+ARG TARGETARCH
+ENV GITLEAKS_VERSION=8.30.1
+RUN curl -L "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${TARGETARCH}.tar.gz" \
+    | tar -xz -C /usr/local/bin gitleaks && \
+    chmod +x /usr/local/bin/gitleaks
+
 # Verify tools are available (skip kubectl version check due to runtime issues in build context)
 RUN jq --version && \
     python3 -c "import yaml; print('pyyaml', yaml.__version__)" && \
+    gitleaks version && \
     tar --version && \
     gzip --version && \
     test -x /usr/local/bin/kubectl

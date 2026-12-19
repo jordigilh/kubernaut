@@ -834,7 +834,7 @@ EOF
     # bundle. Content patterns apply to mapping keys; masked keys are
     # idempotent.
     mkdir -p "${MOCK_COLLECTION_DIR}/config"
-    cat > "${MOCK_COLLECTION_DIR}/config/cm.yaml" <<EOF'
+    cat > "${MOCK_COLLECTION_DIR}/config/cm.yaml" <<'EOF'
 kind: ConfigMap
 metadata:
   name: app-config
@@ -914,7 +914,8 @@ EOF
     assert_file_contains "${f}" "name: demo"
     assert_file_contains "${f}" "automountServiceAccountToken: false"
     assert_file_contains "${f}" "token_expiration_time: 3600"
-=======
+}
+
 @test "UT-MG-2820-001 BR-PLATFORM-001.9: redaction preserves JSON log records" {
     local sample="${MOCK_COLLECTION_DIR}/sample.log"
     cat > "$sample" <<'JSON'

@@ -271,6 +271,27 @@ if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
     echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
 fi
 
+# Issue #2839 / #2878 (gitleaks-as-gate): scanner-backed verification.
+# The masking pre-pass is best-effort; the GUARANTEE is that an
+# upstream-maintained secret scanner finds nothing in the sanitized
+# tree. Any finding fails closed -- no archive ships
+# (BR-PLATFORM-001.9; FedRAMP AU-9). The report is redacted
+# (--redact) and written OUTSIDE the collection dir (mktemp) so it is
+# never archived; the --no-sanitize path skips this gate and remains
+# documented as internal-only.
+if [ "${SANITIZE_ENABLED}" = "true" ]; then
+    GITLEAKS_REPORT=$(mktemp)
+    if ! gitleaks detect --no-git --source "${COLLECTION_DIR}" \
+        --config "${SANITIZERS_DIR}/gitleaks.toml" \
+        --report-format json --report-path "${GITLEAKS_REPORT}" \
+        --redact --no-banner > /dev/null 2>&1; then
+        echo "ERROR: secret scanner (gitleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${GITLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    fi
+    rm -f "${GITLEAKS_REPORT}"
+fi
+
 # Generate collection metadata
 echo ""
 echo "Generating collection metadata..."

@@ -335,6 +335,35 @@ EOF
     [ -z "${tarball}" ]
 }
 
+@test "IT-MG-2839-006 [BR-PLATFORM-001.9]: gitleaks gate aborts the run when masking misses a credential" {
+    # Business Outcome (Issue #2839 / #2878 gitleaks-as-gate): the masking
+    # pre-pass is best-effort; the GUARANTEE is the scanner gate. A bare
+    # high-entropy credential with no keyword prefix (nothing in the
+    # masking rule set matches it) must fail the run closed -- no archive
+    # ships (FedRAMP AU-9). NOTE: a realistic key is used, not
+    # AKIAIOSFODNN7EXAMPLE -- that is the AWS documentation key, which
+    # gitleaks deliberately allowlists upstream.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    cat > "${TEST_TEMP_DIR}/mock-pod-log.txt" <<EOF
+2026-01-04T12:00:00Z INFO service started
+2026-01-04T12:00:01Z WARN backup credentials configured AKIAJ2XNE5FLM3Q4ZB7K
+EOF
+
+    run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+
+    # Fail-closed: the scanner found what masking missed
+    assert_failure
+    [[ "${output}" == *"secret scanner"* ]]
+    local tarball
+    tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+    [ -z "${tarball}" ]
+}
+
 # ========================================
 # Business Outcome: Structured Output
 # ========================================
