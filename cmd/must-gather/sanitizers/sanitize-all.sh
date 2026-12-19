@@ -132,12 +132,17 @@ sanitize_file() {
             elif [ "${struct_fmt}" = "yaml" ] \
                 && grep -E '(^|[[:space:]])#' "${temp_file}" 2>/dev/null \
                     | sed -E 's/automountServiceAccountToken|password_validation_failures|token_expiration_time//g' \
-                    | grep -qiE \
+                    | grep -iE \
                         -e "(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)[\"'\\]*[[:space:]]*[=:]" \
                         -e "(postgresql|postgres|mysql|mongodb|redis|amqp)://[^:/@[:space:]]+:[^@[:space:]]+@" \
                         -e "(^|[^A-Za-z0-9])bearer[[:space:]]+[A-Za-z0-9._+'/=-]{20,}" \
                         -e "(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+" \
-                        -e "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"; then
+                        -e "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" > /dev/null; then
+                # Note: no grep -q -- it exits at the first match and
+                # SIGPIPEs the upstream grep/sed under pipefail, turning a
+                # true match into a false "no match" on large manifests
+                # (CodeRabbit r4988187739/r4988917101). The full stream is
+                # consumed and the output discarded instead.
                 # CodeRabbit r4985857299 + r4987802106/09/7812886: the
                 # parser DROPS comments, so a credential-bearing comment
                 # is invisible to both the walker and the identity dump,
