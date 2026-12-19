@@ -328,33 +328,42 @@ def redact(node):
     """Recursively redact a parsed document.
 
     Sibling-aware rules (Tekton name/value params, Secret kind/data) use
-    the mapping being iterated, which is `node` in this frame.
+    the mapping being iterated, which is `node` in this frame. Content
+    patterns also apply to mapping KEYS (architecture review
+    6423493779): a ConfigMap data member NAMED sk-proj-... carries the
+    credential in the key, invisible to value-only masking. Masked keys
+    are idempotent (mask literals do not rematch).
     """
     if isinstance(node, dict):
         kind = node.get("kind")
         out = {}
         for key, value in node.items():
             key_str = str(key)
+            # Decisions use the ORIGINAL key; the written key has secret
+            # literals masked.
+            new_key = mask_string(key_str) if isinstance(key, str) else key
             if isinstance(key_str, str) and EXCLUDED_KEYS.match(key_str):
-                out[key] = redact(value)
+                out[new_key] = redact(value)
             elif (
                 kind == "Secret"
                 and key_str in ("data", "stringData")
                 and isinstance(value, dict)
             ):
                 mask = MASK_BASE64 if key_str == "data" else MASK_PASSWORD
-                out[key] = {
-                    k: mask if isinstance(v, str) else redact(v)
+                out[new_key] = {
+                    mask_string(k) if isinstance(k, str) else k: (
+                        mask if isinstance(v, str) else redact(v)
+                    )
                     for k, v in value.items()
                 }
             elif isinstance(key_str, str) and PASSWORD_KEYS.search(key_str):
-                out[key] = MASK_PASSWORD
+                out[new_key] = MASK_PASSWORD
             elif isinstance(key_str, str) and TOKEN_KEYS.search(key_str):
-                out[key] = MASK_TOKEN
+                out[new_key] = MASK_TOKEN
             elif key_str == "value" and _sensitive_param_context(node):
-                out[key] = MASK_PASSWORD
+                out[new_key] = MASK_PASSWORD
             else:
-                out[key] = redact(value)
+                out[new_key] = redact(value)
         return out
     if isinstance(node, list):
         return [redact(item) for item in node]

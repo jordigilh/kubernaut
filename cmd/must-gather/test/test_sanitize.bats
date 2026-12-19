@@ -782,13 +782,6 @@ EOF
     cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.json" <<EOF
 {"password":"FirstSecret99!","password":"SecondSecret88!"}
 EOF
-    cat > "${MOCK_COLLECTION_DIR}/datastorage/esc.json" <<'EOF'
-{"pass\u0077ord":"HiddenCredential99","password":"x"}
-EOF
-    cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" <<EOF
-password: FirstYamlSecret77!
-password: SecondYamlSecret66!
-EOF
 
     run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
 
@@ -798,6 +791,68 @@ EOF
     # (and gather.sh's gate prevents any archive over them)
     assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.json" "FirstSecret99"
     [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
+@test "UT-MG-2839-009b [BR-PLATFORM-001.9]: escaped duplicate JSON keys abort the run independently" {
+    # CodeRabbit r4988186890: the sanitizer aborts at the FIRST duplicate
+    # file it finds, so each duplicate shape is tested in ISOLATION. This
+    # is the escaped-key file alone: the decoder resolves pass\u0077ord to
+    # password (a duplicate), and the free-text fallback could never
+    # decode it -- fail closed.
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/esc.json" <<'EOF'
+{"pass\u0077ord":"HiddenCredential99","password":"x"}
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    assert_failure
+    [[ "${output}" == *"duplicate mapping members"* ]]
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/esc.json" "HiddenCredential99"
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
+@test "UT-MG-2839-009c [BR-PLATFORM-001.9]: duplicate YAML keys abort the run independently" {
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" <<EOF
+password: FirstYamlSecret77!
+password: SecondYamlSecret66!
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    assert_failure
+    [[ "${output}" == *"duplicate mapping members"* ]]
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/dup.yaml" "FirstYamlSecret77"
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
+@test "UT-MG-2839-012 [BR-PLATFORM-001.9]: secret literals in mapping keys are masked" {
+    # Business Outcome (architecture review 6423493779): a ConfigMap data
+    # member NAMED sk-proj-... carries the credential in the KEY --
+    # value-only masking leaves it readable in an otherwise successful
+    # bundle. Content patterns apply to mapping keys; masked keys are
+    # idempotent.
+    mkdir -p "${MOCK_COLLECTION_DIR}/config"
+    cat > "${MOCK_COLLECTION_DIR}/config/cm.yaml" <<EOF'
+kind: ConfigMap
+metadata:
+  name: app-config
+data:
+  sk-proj-abc123def456ghi: api-key-material
+  normal: postgresql://admin:KeyCred99@db/app
+  password: normal-key
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local f="${MOCK_COLLECTION_DIR}/config/cm.yaml"
+    assert_file_not_contains "${f}" "abc123def456ghi"
+    assert_file_not_contains "${f}" "KeyCred99"
+    assert_file_contains "${f}" "sk-proj-[REDACTED]: api-key-material"
+    assert_file_contains "${f}" "normal: postgresql://[REDACTED]:[REDACTED]@db/app"
+    assert_file_contains "${f}" "password: '********'"
 }
 
 @test "UT-MG-2839-011 [BR-PLATFORM-001.9]: YAML merge keys keep structural redaction and explicit overrides" {
