@@ -40,13 +40,17 @@ RUN curl -LO "https://dl.k8s.io/release/v1.38.0/bin/linux/${TARGETARCH}/kubectl"
     chmod +x kubectl && \
     mv kubectl /usr/local/bin/kubectl
 
-# Install jq (JSON) and python3-pyyaml (YAML) for structural redaction
-# (from UBI10 repos where available, with a direct-download fallback for jq)
+# Install jq (JSON) and python3-pyyaml (YAML) for structural redaction.
+# CodeRabbit r4989011455: PyYAML is installed as its own REQUIRED dnf
+# step -- combining it with jq let a jq resolution failure abort the
+# whole transaction (leaving PyYAML uninstalled, failing the build at
+# `import yaml` later); the direct-download fallback applies to jq only.
 ARG TARGETARCH
-RUN dnf install -y jq python3-pyyaml || \
-    (if [ "${TARGETARCH}" = "arm64" ]; then JQ_ARCH="arm64"; else JQ_ARCH="amd64"; fi && \
-     curl -L "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${JQ_ARCH}" -o /usr/local/bin/jq && \
-     chmod +x /usr/local/bin/jq) && \
+RUN dnf install -y python3-pyyaml && \
+    (dnf install -y jq || \
+     (if [ "${TARGETARCH}" = "arm64" ]; then JQ_ARCH="arm64"; else JQ_ARCH="amd64"; fi && \
+      curl -L "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${JQ_ARCH}" -o /usr/local/bin/jq && \
+      chmod +x /usr/local/bin/jq)) && \
     dnf clean all
 
 # Install gitleaks for the post-sanitization verification gate

@@ -946,6 +946,70 @@ EOF
     assert_file_contains "${b}" 'password="'
 }
 
+@test "UT-MG-2839-013 [BR-PLATFORM-001.9]: keys that redact to the same placeholder do not overwrite each other" {
+    # Business Outcome (CodeRabbit r4989011468): two distinct input keys
+    # can mask to the SAME placeholder (two email-named ConfigMap
+    # members -> both '@[REDACTED]'; two token-named members -> both
+    # '[REDACTED]'). A plain dict insertion would silently DROP the
+    # first value -- a data-integrity loss in the shipped bundle.
+    # Colliding keys get a deterministic '__N' suffix; masked output is
+    # idempotent (the suffixed placeholder cannot rematch a pattern).
+    mkdir -p "${MOCK_COLLECTION_DIR}/config"
+    cat > "${MOCK_COLLECTION_DIR}/config/collide.yaml" <<'EOF'
+kind: ConfigMap
+metadata:
+  name: collide
+data:
+  alice@example.com: first-value
+  bob@example.org: second-value
+  sk-proj-aaa111bbb222ccc: third-value
+  sk-proj-ddd444eee555fff: fourth-value
+  plain: survives
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local f="${MOCK_COLLECTION_DIR}/config/collide.yaml"
+    # Both members survive -- nothing silently dropped
+    assert_file_contains "${f}" "first-value"
+    assert_file_contains "${f}" "second-value"
+    assert_file_contains "${f}" "third-value"
+    assert_file_contains "${f}" "fourth-value"
+    assert_file_contains "${f}" "plain: survives"
+    # Placeholders disambiguated deterministically (PyYAML quotes keys
+    # containing the @ / [ markers)
+    assert_file_contains "${f}" "'@[REDACTED]'"
+    assert_file_contains "${f}" "'@[REDACTED]__1'"
+    assert_file_contains "${f}" "sk-proj-[REDACTED]:"
+    assert_file_contains "${f}" "sk-proj-[REDACTED]__1:"
+}
+
+@test "UT-MG-2839-014 [BR-PLATFORM-001.9]: duplicate keys inside an inline merge source abort the run" {
+    # Business Outcome (CodeRabbit r4989011472): the superclass flattens
+    # an INLINE merge source (<<: {a: 1, a: 2}) without the dupe-reject
+    # override, so the first member collapsed silently last-wins and a
+    # fail-closed hole remained open (probe: exit 0, 'a: 2' only, pre-fix).
+    # Each merge source is now checked for duplicates among its OWN
+    # explicit keys; a legal explicit override of a merged key at the
+    # outer level still passes (UT-MG-2839-011).
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/mergedup.yaml" <<'EOF'
+kind: ConfigMap
+metadata:
+  name: merge-dup
+data:
+  <<: {opaque: MergeDupA, opaque: MergeDupB}
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+
+    assert_failure
+    [[ "${output}" == *"duplicate mapping members"* ]]
+    assert_file_contains "${MOCK_COLLECTION_DIR}/datastorage/mergedup.yaml" "MergeDupA"
+    [ "$(count_files "${MOCK_COLLECTION_DIR}" "*.sanitizing")" -eq 0 ]
+}
+
 @test "UT-MG-2820-001 BR-PLATFORM-001.9: redaction preserves JSON log records" {
     local sample="${MOCK_COLLECTION_DIR}/sample.log"
     cat > "$sample" <<'JSON'

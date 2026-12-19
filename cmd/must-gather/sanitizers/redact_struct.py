@@ -191,7 +191,12 @@ def _apply_rules(text):
     out = BEARER_STANDALONE_RE.sub(lambda m: m.group(1) + MASK_TOKEN, out)
     out = KV_PASSWORD_RE.sub(_kv_mask(MASK_PASSWORD), out)
     out = KV_TOKEN_RE.sub(_kv_mask(MASK_TOKEN), out)
-    out = EMAIL_RE.sub("@[REDACTED]", out)
+    # CodeRabbit r4989011466: the unanchored email pattern retries the
+    # same character run from every offset -- quadratic on long
+    # base64-like values. '@' is a hard prerequisite for any match, so
+    # skip the substitution entirely when the segment has none.
+    if "@" in out:
+        out = EMAIL_RE.sub("@[REDACTED]", out)
     return out
 
 
@@ -415,6 +420,21 @@ def _sensitive_param_context(node):
     return False
 
 
+def _unique_key(out, key):
+    """CodeRabbit r4989011468: distinct input keys can redact to the
+    SAME placeholder (two email-named ConfigMap members -> both
+    '@[REDACTED]'; two token-named keys -> both '[REDACTED]'), and the
+    second insertion would silently drop the first value. Append a
+    deterministic counter on collision. The suffix cannot rematch a
+    content pattern, so masked output stays idempotent."""
+    if key in out:
+        n = 1
+        while "%s__%d" % (key, n) in out:
+            n += 1
+        key = "%s__%d" % (key, n)
+    return key
+
+
 def redact(node):
     """Recursively redact a parsed document.
 
@@ -431,8 +451,9 @@ def redact(node):
         for key, value in node.items():
             key_str = str(key)
             # Decisions use the ORIGINAL key; the written key has secret
-            # literals masked.
+            # literals masked, disambiguated on collision (r4989011468).
             new_key = mask_string(key_str) if isinstance(key, str) else key
+            new_key = _unique_key(out, new_key)
             if isinstance(key_str, str) and EXCLUDED_KEYS.match(key_str):
                 out[new_key] = redact(value)
             elif (
@@ -441,12 +462,13 @@ def redact(node):
                 and isinstance(value, dict)
             ):
                 mask = MASK_BASE64 if key_str == "data" else MASK_PASSWORD
-                out[new_key] = {
-                    mask_string(k) if isinstance(k, str) else k: (
+                sub = {}
+                for k, v in value.items():
+                    sub_key = mask_string(k) if isinstance(k, str) else k
+                    sub[_unique_key(sub, sub_key)] = (
                         mask if isinstance(v, str) else redact(v)
                     )
-                    for k, v in value.items()
-                }
+                out[new_key] = sub
             elif isinstance(key_str, str) and PASSWORD_KEYS.search(key_str):
                 out[new_key] = MASK_PASSWORD
             elif isinstance(key_str, str) and TOKEN_KEYS.search(key_str):
@@ -472,6 +494,8 @@ class _DuplicateMembers(ValueError):
     r4987802096/r4987814291)."""
 
 
+
+
 def _reject_json_dupes(pairs):
     """JSON objects must not silently collapse duplicate members: the
     parser keeps only the last, the original bytes keep the first, and
@@ -486,21 +510,40 @@ def _reject_json_dupes(pairs):
 class _DupeRejectLoader(yaml.SafeLoader):
     """PyYAML has the same last-wins collapse as the JSON decoder; the
     same rejection applies (sibling sweep of r4985857295). Merge keys
-    (<<) are skipped here and flattened by the superclass -- building
-    the merge key object raises, and falling back would leave merged
-    Secret values unmasked (CodeRabbit r4987802099)."""
+    (<<) are skipped in the duplicate pre-check of the OUTER mapping
+    and flattened by the superclass, which is where the walker sees the
+    merged values (CodeRabbit r4987802099). An explicit key overriding
+    a merged key is valid YAML and must not raise.
+
+    CodeRabbit r4989011472: the superclass flattens an INLINE merge
+    source (<<: {a: 1, a: 2}) without invoking this override on it, so
+    its duplicate explicit keys collapsed silently. Each merge source
+    mapping (and each member of a merge SEQUENCE) is therefore checked
+    recursively for duplicates among its OWN explicit keys --
+    per-mapping-node uniqueness, so a legal explicit override of a
+    merged key at the outer level still passes (pinned in
+    UT-MG-2839-011)."""
 
     _MERGE_TAG = "tag:yaml.org,2002:merge"
 
     def construct_mapping(self, node, deep=False):
+        self._check_dupes(node, deep)
+        return super().construct_mapping(node, deep=deep)
+
+    def _check_dupes(self, node, deep):
         keys = []
-        for k_node, _ in node.value:
+        for k_node, v_node in node.value:
             if k_node.tag == self._MERGE_TAG:
+                if isinstance(v_node, yaml.MappingNode):
+                    self._check_dupes(v_node, deep)
+                elif isinstance(v_node, yaml.SequenceNode):
+                    for item in v_node.value:
+                        if isinstance(item, yaml.MappingNode):
+                            self._check_dupes(item, deep)
                 continue
             keys.append(str(self.construct_object(k_node, deep=deep)))
         if len(keys) != len(set(keys)):
             raise _DuplicateMembers("duplicate mapping key")
-        return super().construct_mapping(node, deep=deep)
 
 
 def load_documents(text, fmt):

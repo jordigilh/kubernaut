@@ -340,7 +340,11 @@ echo "Scanning for files to sanitize..."
 # discarded -- and `set -e` killed the substitution subshell before the
 # status capture could run, leaving the status EMPTY, which slips past a
 # numeric -ne 0 test). Abort on a missing OR nonzero status.
+# CodeRabbit r4989011477: both temp list files are registered for EXIT
+# cleanup at allocation time -- sanitize_file's fail-closed exits and
+# sweep-removal failures previously leaked them into /tmp.
 DISCOVERY_LIST_FILE=$(mktemp)
+trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"' EXIT
 DISCOVERY_STATUS=0
 find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0 > "${DISCOVERY_LIST_FILE}" || DISCOVERY_STATUS=$?
 if [ -z "${DISCOVERY_STATUS}" ] || [ "${DISCOVERY_STATUS}" -ne 0 ]; then

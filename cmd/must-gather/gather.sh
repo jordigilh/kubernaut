@@ -223,6 +223,33 @@ echo ""
 echo "Phase 9: Metrics Collection..."
 bash "${COLLECTORS_DIR}/metrics.sh" "${COLLECTION_DIR}" || echo "Warning: Metrics collection had errors"
 
+# Generate collection metadata
+# CodeRabbit r4989011458: written BEFORE the sanitization phase so the
+# sanitizer and the gitleaks gate both cover it -- cluster_name (from the
+# kubectl context) and collection_flags (--since value) are operator input
+# and must not reach the archive unscanned. Trade-off recorded:
+# collection_duration_seconds measures the COLLECTION phase only (it
+# excludes sanitization/scanner time); total run time remains in the logs.
+echo ""
+echo "Generating collection metadata..."
+END_TIME=$(date +%s)
+DURATION=$((END_TIME - START_TIME))
+
+cat > "${COLLECTION_DIR}/collection-metadata.json" <<EOF
+{
+  "collection_time": "$(date --rfc-3339=seconds)",
+  "kubernaut_version": "v1.0.0",
+  "must_gather_version": "v1.0.0",
+  "kubernetes_version": "$(kubectl version --short 2>/dev/null | grep Server | cut -d' ' -f3 || echo 'unknown')",
+  "cluster_name": "$(kubectl config current-context 2>/dev/null || echo 'unknown')",
+  "collection_duration_seconds": ${DURATION},
+  "namespaces_collected": $(printf '%s\n' "${KUBERNAUT_NAMESPACES[@]}" | jq -R . | jq -s .),
+  "sanitization_enabled": ${SANITIZE_ENABLED},
+  "collection_flags": ["--since=${SINCE_DURATION}"],
+  "errors": []
+}
+EOF
+
 # Sanitization (if enabled)
 # Issue #2839: fail-closed -- a sanitizer failure must abort the run with no
 # archive. The previous `|| echo Warning` let a failed sanitization phase
@@ -276,42 +303,42 @@ fi
 # upstream-maintained secret scanner finds nothing in the sanitized
 # tree. Any finding fails closed -- no archive ships
 # (BR-PLATFORM-001.9; FedRAMP AU-9). The report is redacted
-# (--redact) and written OUTSIDE the collection dir (mktemp) so it is
-# never archived; the --no-sanitize path skips this gate and remains
+# (--redact) and written OUTSIDE the collection dir so it is never
+# archived; the --no-sanitize path skips this gate and remains
 # documented as internal-only.
+# CodeRabbit r4989011456: gitleaks re-creates the report file with the
+# process umask mode, discarding mktemp's 0600 -- so the report lives
+# in a private mktemp -d (0700) directory instead, which blocks other
+# local users whatever mode gitleaks assigns. Kept only on failure
+# (operator triage); removed on success.
+# CodeRabbit r4989011461: gitleaks exits 1 both for confirmed findings
+# and for scanner errors (bad config, unreadable source). The report
+# file distinguishes them: findings produce a JSON array with >= 1
+# entry, errors produce no report -- so operators get the correct
+# diagnosis while BOTH outcomes stay fail-closed.
 if [ "${SANITIZE_ENABLED}" = "true" ]; then
-    GITLEAKS_REPORT=$(mktemp)
-    if ! gitleaks detect --no-git --source "${COLLECTION_DIR}" \
+    GITLEAKS_DIR=$(mktemp -d)
+    GITLEAKS_REPORT="${GITLEAKS_DIR}/report.json"
+    GITLEAKS_STATUS=0
+    gitleaks detect --no-git --source "${COLLECTION_DIR}" \
         --config "${SANITIZERS_DIR}/gitleaks.toml" \
         --report-format json --report-path "${GITLEAKS_REPORT}" \
-        --redact --no-banner > /dev/null 2>&1; then
-        echo "ERROR: secret scanner (gitleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${GITLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+        --redact --no-banner > /dev/null 2>&1 || GITLEAKS_STATUS=$?
+    if [ "${GITLEAKS_STATUS}" -ne 0 ]; then
+        GITLEAKS_FINDINGS=0
+        if [ -s "${GITLEAKS_REPORT}" ]; then
+            GITLEAKS_FINDINGS=$(jq 'length' "${GITLEAKS_REPORT}" 2>/dev/null || echo 0)
+        fi
+        if [ "${GITLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
+            echo "ERROR: secret scanner (gitleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${GITLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+        else
+            echo "ERROR: secret scanner (gitleaks) failed to run (exit ${GITLEAKS_STATUS}; no findings report was produced). Refusing to ship without scanner verification."
+        fi
         echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
         exit 1
     fi
-    rm -f "${GITLEAKS_REPORT}"
+    rm -rf "${GITLEAKS_DIR}"
 fi
-
-# Generate collection metadata
-echo ""
-echo "Generating collection metadata..."
-END_TIME=$(date +%s)
-DURATION=$((END_TIME - START_TIME))
-
-cat > "${COLLECTION_DIR}/collection-metadata.json" <<EOF
-{
-  "collection_time": "$(date --rfc-3339=seconds)",
-  "kubernaut_version": "v1.0.0",
-  "must_gather_version": "v1.0.0",
-  "kubernetes_version": "$(kubectl version --short 2>/dev/null | grep Server | cut -d' ' -f3 || echo 'unknown')",
-  "cluster_name": "$(kubectl config current-context 2>/dev/null || echo 'unknown')",
-  "collection_duration_seconds": ${DURATION},
-  "namespaces_collected": $(printf '%s\n' "${KUBERNAUT_NAMESPACES[@]}" | jq -R . | jq -s .),
-  "sanitization_enabled": ${SANITIZE_ENABLED},
-  "collection_flags": ["--since=${SINCE_DURATION}"],
-  "errors": []
-}
-EOF
 
 # Generate checksums
 echo ""
