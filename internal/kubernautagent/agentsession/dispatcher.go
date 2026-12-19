@@ -479,7 +479,7 @@ func (d *Dispatcher) cancelOnDelete(as *agentsessionv1.AgentSession) {
 	if as.Spec.RemediationID == "" {
 		return
 	}
-	if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID); err != nil { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+	if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, ""); err != nil { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
 		if !errors.Is(err, session.ErrSessionNotFound) {
 			d.logger.Error(err, "failed to cancel investigation on AgentSession deletion",
 				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
@@ -490,10 +490,22 @@ func (d *Dispatcher) cancelOnDelete(as *agentsessionv1.AgentSession) {
 		"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
 }
 
+// timeoutCancelReason is the curated (SI-11) deadline-exceeded cause #2814
+// threads into BOTH terminal writes cancelOnTimeout can produce: the direct
+// Failed write below, and -- when this replica happens to be running the
+// in-memory session -- the force-cancel TerminalHook's Cancelled write,
+// which would otherwise land as a sparse status with no reason and force
+// postmortems to reconstruct the cause from the owning RR plus agent logs
+// (SOC2 CC7.2).
+const timeoutCancelReason = "investigation exceeded its TimesOutAt deadline"
+
 // cancelOnTimeout self-enforces an expired Spec.TimesOutAt deadline (#2170,
 // DD-AA-KA-001 Amendment N): best-effort stops this replica's in-memory
 // investigation goroutine if it happens to be the one running it, then
-// unconditionally writes a terminal Failed Status directly -- unlike
+// attempts a direct terminal Failed Status write -- a no-op if the
+// force-cancel's OnTerminal hook already landed a terminal Cancelled+reason
+// write for this same deadline (#2814 addendum: whichever write this replica
+// is positioned to make, the reason is recorded either way). Unlike
 // cancelOnDelete, the AgentSession CRD still exists here, so writing the
 // terminal status directly (rather than routing through the
 // dispatched-map/OnTerminal-hook machinery, which assumes an in-memory
@@ -501,7 +513,7 @@ func (d *Dispatcher) cancelOnDelete(as *agentsessionv1.AgentSession) {
 // KA replica restart wipes the in-memory map that owned it.
 func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.AgentSession) {
 	if as.Spec.RemediationID != "" {
-		if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID); err != nil && !errors.Is(err, session.ErrSessionNotFound) { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+		if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, timeoutCancelReason); err != nil && !errors.Is(err, session.ErrSessionNotFound) { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
 			d.logger.Error(err, "failed to cancel in-memory investigation on TimesOutAt expiry",
 				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
 		}
@@ -515,7 +527,7 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		now := metav1.Now()
 		fresh.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		fresh.Status.CompletedAt = &now
-		fresh.Status.Error = "investigation exceeded its TimesOutAt deadline"
+		fresh.Status.Error = timeoutCancelReason
 	})
 	d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
 		"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)
@@ -803,7 +815,7 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 			"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
 		return
 	}
-	d.writeTerminalStatus(context.Background(), entry.key, snap.SessionID, snap.Status, snap.Result, snap.Err, snap.EvidenceStatus)
+	d.writeTerminalStatus(context.Background(), entry.key, snap)
 	if snap.Status != session.StatusUserDriving {
 		d.unregisterDispatched(snap.RemediationID, snap.SessionID)
 	}

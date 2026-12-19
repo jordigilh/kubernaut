@@ -225,7 +225,7 @@ func (m *Manager) terminateSession(id, eventType, action string) error {
 	// StatusCancelled just like handleInvestigationFailure/Success --
 	// covers both CancelInvestigation and SuspendInvestigation, which
 	// share this implementation.
-	m.fireTerminalHook(id, correlationID, StatusCancelled, nil, nil)
+	m.fireTerminalHook(id, correlationID, StatusCancelled, nil, nil, "")
 	return nil
 }
 

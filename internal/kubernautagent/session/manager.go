@@ -53,6 +53,13 @@ type TerminalSnapshot struct {
 	// Result is intentionally absent. It is derived from Result or the typed
 	// InvestigationError at the terminal transition boundary.
 	EvidenceStatus *katypes.EvidenceStatus
+	// CancelReason is the curated (SI-11), user-facing reason a
+	// force-cancel carried (#2814): e.g. the TimesOutAt deadline cause from
+	// Dispatcher.cancelOnTimeout. Empty for an operator-initiated cancel
+	// (terminateSession) and AgentSession-deletion cleanup
+	// (cancelOnDelete), where there is no failure cause to record and the
+	// pre-#2814 sparse status is correct.
+	CancelReason string
 }
 
 // TerminalHookFunc is invoked exactly once for the single call site that
@@ -114,7 +121,9 @@ func (m *Manager) SetInteractiveUpgradeHook(fn InteractiveUpgradeHookFunc) {
 // snapshot built from the session's post-commit state. correlationID is
 // passed explicitly (rather than re-read from sess) since callers already
 // hold it from the same critical section that committed the transition.
-func (m *Manager) fireTerminalHook(id, correlationID string, status Status, result *katypes.InvestigationResult, err error) {
+// cancelReason is the curated #2814 reason threaded through from
+// ForceCancelByRemediationID; "" for every other call site.
+func (m *Manager) fireTerminalHook(id, correlationID string, status Status, result *katypes.InvestigationResult, err error, cancelReason string) {
 	if m.terminalHook == nil {
 		return
 	}
@@ -125,6 +134,7 @@ func (m *Manager) fireTerminalHook(id, correlationID string, status Status, resu
 		Result:         result,
 		Err:            err,
 		EvidenceStatus: terminalEvidenceStatus(result, err),
+		CancelReason:   cancelReason,
 	})
 }
 
@@ -375,7 +385,7 @@ func (m *Manager) handleInvestigationFailure(bgCtx context.Context, id, correlat
 		EventType: audit.EventTypeSessionFailed, Action: audit.ActionSessionFailed,
 		Outcome: audit.OutcomeFailure, SessionID: id, CorrelationID: correlationID,
 	}, fnErr)
-	m.fireTerminalHook(id, correlationID, StatusFailed, result, fnErr)
+	m.fireTerminalHook(id, correlationID, StatusFailed, result, fnErr, "")
 }
 
 // handleInvestigationSuccess determines the session's terminal status from
@@ -418,5 +428,5 @@ func (m *Manager) handleInvestigationSuccess(bgCtx context.Context, id, correlat
 	if sess, getErr := m.store.Get(id); getErr == nil {
 		finalStatus, finalResult = sess.Status, sess.Result
 	}
-	m.fireTerminalHook(id, correlationID, finalStatus, finalResult, nil)
+	m.fireTerminalHook(id, correlationID, finalStatus, finalResult, nil, "")
 }

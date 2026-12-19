@@ -6267,7 +6267,7 @@ components:
     AIAgentSessionCancelledPayload:
       type: object
       required: [event_type, event_id, session_id]
-      description: Session cancelled event payload (aiagent.session.cancelled) - Emitted when an operator cancels an active investigation (SOC2 CC7.2, BR-AUDIT-070)
+      description: 'Session cancelled event payload (aiagent.session.cancelled) - Emitted when a session reaches StatusCancelled: an operator cancel (terminateSession), or an automated force-cancel (#2170 AgentSession deletion cleanup or Spec.TimesOutAt deadline self-enforcement) (SOC2 CC7.2, BR-AUDIT-070)'
       properties:
         event_type:
           type: string
@@ -6279,6 +6279,9 @@ components:
         session_id:
           type: string
           description: Investigation session identifier
+        reason:
+          type: string
+          description: Curated cancel reason (#2814, FedRAMP AU-3) - present only when the cancel carried a failure cause (e.g. the TimesOutAt deadline self-enforcement path); operator-initiated cancels and deletion cleanup omit it
 
     AIAgentSessionSuspendedPayload:
       type: object
