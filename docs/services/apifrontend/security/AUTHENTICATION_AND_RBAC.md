@@ -174,6 +174,21 @@ Bind them to your IdP groups via ClusterRoleBindings (see
 [`test/fixtures/demo/rbac/console-bindings.yaml`](../../../../test/fixtures/demo/rbac/console-bindings.yaml)
 for a worked example). All checks are deny-by-default.
 
+Note on the execution-history reads: the Console's audit-reconstructed
+execution-history endpoints (`/api/v1/console/execution-history` and its
+`{executionID}` subresource, #2837) are enforced per-request with their own
+capability names — `kubernaut_list_workflow_execution_history` /
+`kubernaut_get_workflow_execution_history` — deliberately distinct from the
+live execution-read capabilities (`kubernaut_list_workflow_executions` /
+`kubernaut_get_workflow_execution`, #2766): a live-only grant must never widen
+a reconstruction read and vice versa. No operator-rendered role carries the
+history pair today (the only ClusterRole that does, a test-only e2e-harness
+role named `kubernaut-console-execution-history-reader`, exists in tests
+only); unless/until the operator adds them, grant them manually with a
+ClusterRole whose single rule is `kubernaut.ai` / `tools` / `use` with both
+capability names in resourceNames (deny-by-default without it — the
+documented default).
+
 ### Enforcement Code Paths
 
 | Path | Code | Description |
