@@ -35,11 +35,15 @@ const followupTimelineLimit = 200
 func buildFollowupConfig(ctx context.Context, d *handlerDeps) (*handler.FollowupConfig, error) {
 	fcfg := d.Cfg.MCP.Followup
 	if !fcfg.Enabled {
-		return nil, nil //nolint:nilnil // nil config is the documented fail-closed degradation: the follow-up class stays disabled
+		// Explicit disabled config (not nil): the dispatcher must exist so a
+		// follow-up initialize receives the typed unavailable refusal instead
+		// of silently succeeding as an interactive session (UT-AF-2884-018).
+		return &handler.FollowupConfig{Enabled: false}, nil
 	}
 	if d.Cfg.Agent.LLM.Provider == "" {
-		// Answering requires the triager LLM; no provider = disabled.
-		return nil, nil //nolint:nilnil // nil handler is the documented fail-closed degradation, see buildConsoleAuditLifecycleHandler
+		// Answering requires the triager LLM; no provider = disabled, with
+		// the same typed-refusal contract.
+		return &handler.FollowupConfig{Enabled: false}, nil //nolint:nilnil // documented disabled state, not an error
 	}
 	if d.Backends == nil {
 		return nil, fmt.Errorf("follow-up wiring requires the K8s typed client")
@@ -87,6 +91,10 @@ func buildFollowupConfig(ctx context.Context, d *handlerDeps) (*handler.Followup
 			Auditor:          d.Auditor,
 			MaxQuestionBytes: fcfg.MaxQuestionBytes,
 		},
+		// Bridge-parity execution limits (CodeRabbit: apply MCP tool limits).
+		ToolTimeout:        d.Cfg.MCP.ToolTimeout,
+		UserLimiter:        d.UserLimiter,
+		MaxConcurrentTools: 10,
 	}, nil
 }
 
@@ -116,18 +124,23 @@ type dsFollowupTimeline struct {
 	client ds.Client
 }
 
-func (s *dsFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string) ([]tools.FollowupTimelineEvent, string, error) {
+func (s *dsFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]tools.FollowupTimelineEvent, error) {
 	page, err := s.client.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{
 		CorrelationID: rrID,
 		Limit:         followupTimelineLimit,
 	})
 	if err != nil {
-		return nil, "", fmt.Errorf("query correlation audit events: %w", err)
+		return nil, fmt.Errorf("query correlation audit events: %w", err)
 	}
 	events := make([]tools.FollowupTimelineEvent, 0, len(page.Events))
-	var asOf time.Time
 	for _, ev := range page.Events {
 		if strings.HasPrefix(ev.EventType, "followup.") {
+			continue
+		}
+		// Bound the timeline by the remediation's recorded terminal
+		// timestamp: later events must not enter the as-of-terminal context
+		// (CodeRabbit: the terminal timestamp is the authoritative cutoff).
+		if !notAfter.IsZero() && ev.Timestamp.After(notAfter) {
 			continue
 		}
 		events = append(events, tools.FollowupTimelineEvent{
@@ -136,9 +149,6 @@ func (s *dsFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string) 
 			ObservedAt: ev.Timestamp.UTC().Format(time.RFC3339),
 			Summary:    ev.Action + " " + ev.Outcome,
 		})
-		if ev.Timestamp.After(asOf) {
-			asOf = ev.Timestamp
-		}
 	}
-	return events, asOf.UTC().Format(time.RFC3339), nil
+	return events, nil
 }

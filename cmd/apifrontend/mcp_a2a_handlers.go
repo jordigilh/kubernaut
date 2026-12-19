@@ -56,8 +56,13 @@ func buildMCPHandler(ctx context.Context, d *handlerDeps) (http.Handler, func() 
 
 	followupCfg, err := buildFollowupConfig(ctx, d)
 	if err != nil {
-		d.Logger.Error(err, "follow-up session class wiring failed; class disabled fail-closed")
-		followupCfg = nil
+		d.Logger.Error(err, "follow-up session class wiring failed; class disabled fail-closed with typed refusals")
+		// Explicit disabled config (not nil): a nil config would make
+		// NewMCPHandler skip the dispatcher entirely, letting a follow-up
+		// initialize fall through to the interactive server and succeed.
+		// The disabled dispatcher rejects follow-up initializes with the
+		// typed unavailable error (CodeRabbit: keep the typed refusal).
+		followupCfg = &handler.FollowupConfig{Enabled: false}
 	}
 
 	h, err := handler.NewMCPHandler(handler.MCPConfig{ //nolint:contextcheck // the follow-up lifetime-cap reaper is a background process; its synthesized DELETEs deliberately carry a fresh background context (SPIKE.md Q3 preconditions)

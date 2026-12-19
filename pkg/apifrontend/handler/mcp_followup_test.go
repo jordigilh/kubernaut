@@ -42,16 +42,19 @@ type stubFollowupResolver struct {
 // terminalRR builds a terminal RemediationRequest fixture for the typed
 // fake client (ADR-057: controller namespace).
 func terminalRR(namespace, name string) *remediationv1.RemediationRequest {
+	completed := metav1.Now()
 	return &remediationv1.RemediationRequest{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: remediationv1.RemediationRequestSpec{
 			TargetResource: remediationv1.ResourceIdentifier{
-				Kind: "Deployment",
-				Name: "api-server",
+				Kind:      "Deployment",
+				Name:      "api-server",
+				Namespace: "payments",
 			},
 		},
 		Status: remediationv1.RemediationRequestStatus{
 			OverallPhase: remediationv1.RemediationPhase("Completed"),
+			CompletedAt:   &completed,
 		},
 	}
 }
@@ -121,7 +124,6 @@ func (s *followupTestStack) buildWithTimeout(sessionTimeout time.Duration) http.
 				events: []toolspkg.FollowupTimelineEvent{
 					{EventType: "workflow.executed", ActorID: "agent", ObservedAt: "2026-12-19T10:14:02Z", Summary: "execute completed"},
 				},
-				asOf: "2026-12-19T10:14:02Z",
 			},
 			Answerer: s.answerer,
 			Auditor:  s.auditor,
@@ -152,11 +154,11 @@ func (s *followupTestStack) buildWithTimeout(sessionTimeout time.Duration) http.
 // stubTimeline stubs the correlation audit timeline source.
 type stubTimeline struct {
 	events []toolspkg.FollowupTimelineEvent
-	asOf   string
+	err    error
 }
 
-func (t *stubTimeline) FollowupTimeline(_ context.Context, _ string) ([]toolspkg.FollowupTimelineEvent, string, error) {
-	return t.events, t.asOf, nil
+func (t *stubTimeline) FollowupTimeline(_ context.Context, _ string, _ time.Time) ([]toolspkg.FollowupTimelineEvent, error) {
+	return t.events, t.err
 }
 
 // mcpInitializeFollowup performs the follow-up initialize handshake with the
@@ -413,6 +415,9 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 	It("UT-AF-2884-013: the lifetime-cap reaper synthesizes the DELETE teardown with reason lifetime_cap", func() {
 		stack.capOption = 400 * time.Millisecond
 		h = stack.build()
+		if stoppable, ok := h.(handler.StoppableFollowupReaper); ok {
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
 		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
 		Expect(sid).NotTo(BeEmpty())
 
@@ -428,10 +433,14 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 	})
 
 	It("UT-AF-2884-013b: the lazy lifetime-cap backstop refuses queries on an expired session before the reaper tick", func() {
-		// Tiny cap; the reaper's tick is floored at 1s, so a query at
-		// ~500ms sees only the lazy backstop, not the synthesized teardown.
+		// Tiny cap; the reaper is stopped via the exported teardown hook so
+		// only the lazy backstop can refuse (CodeRabbit: control the reaper).
 		stack.capOption = 300 * time.Millisecond
 		h = stack.build()
+		if stoppable, ok := h.(handler.StoppableFollowupReaper); ok {
+			stoppable.StopFollowupReaper()
+			DeferCleanup(stoppable.StopFollowupReaper)
+		}
 		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
 		Expect(sid).NotTo(BeEmpty())
 
@@ -601,6 +610,8 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		Expect(rec.Header().Get("Mcp-Session-Id")).To(BeEmpty())
+		// No session header means no bind: no false started event either.
+		Expect(stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)).To(BeEmpty())
 
 		Eventually(func() int {
 			rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
@@ -609,6 +620,48 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 			}
 			return 0
 		}, 3*time.Second, 100*time.Millisecond).Should(Equal(1), "the (principal, rr_id) pair must not be blocked by a failed initialize")
+	})
+
+	It("UT-AF-2884-019b: a typed initialize failure that still assigns a session id emits no started event and does not block the pair", func() {
+		// clientInfo as a number: the transport assigns the session id
+		// (streamable.go:1860-1862) BEFORE the typed RPC handler rejects the
+		// params — the exact false-started race CodeRabbit flagged.
+		typedBad := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      9,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities":    map[string]any{},
+				"clientInfo":      123,
+				"_meta": map[string]any{
+					"kubernaut_session_type":     "followup",
+					"kubernaut_followup_context": map[string]any{"rr_id": "rr-terminal-001"},
+				},
+			},
+		}
+		data, _ := json.Marshal(typedBad)
+		req := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader(data))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), user))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		// The SDK may or may not surface the session id on the error
+		// response; either way no started event may be emitted.
+		Expect(stack.auditor.eventsOfType(audit.EventFollowupSessionStarted)).To(BeEmpty(),
+			"a typed initialize failure must not emit a false started event")
+
+		// The pair is not blocked: a valid initialize succeeds right after
+		// (the SDK's initialize-failure cleanup evicted the binding).
+		Eventually(func() int {
+			rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
+			if rec2.Code == http.StatusOK && sid2 != "" {
+				return 1
+			}
+			return 0
+		}, 3*time.Second, 100*time.Millisecond).Should(Equal(1))
 	})
 
 	It("UT-AF-2884-010 [AC-4]: session_id never forwards to KA; the query answers over the follow-up path only", func() {

@@ -99,9 +99,16 @@ type FollowupRemediationRecord struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Phase     string `json:"phase"`
-	Kind      string `json:"kind,omitempty"`
-	Target    string `json:"target,omitempty"`
-	Signal    string `json:"signal,omitempty"`
+	// TerminalAt is the RR's recorded terminal timestamp (Status.CompletedAt)
+	// — the authoritative as-of-terminal label and timeline cutoff.
+	TerminalAt time.Time `json:"-"`
+	// TargetNamespace is the recorded target resource's namespace (empty for
+	// cluster-scoped targets) — distinct from Namespace, the RR's controller
+	// namespace (ADR-057).
+	TargetNamespace string `json:"target_namespace,omitempty"`
+	Kind            string `json:"kind,omitempty"`
+	Target          string `json:"target,omitempty"`
+	Signal          string `json:"signal,omitempty"`
 }
 
 // FollowupTarget is one recorded target from the remediation record. The
@@ -115,8 +122,10 @@ type FollowupTarget struct {
 // FollowupTimelineSource reads the correlation-scoped audit timeline for a
 // remediation. Production wiring uses the same audit store the console's
 // #2749 correlation read consumes (BR-AUDIT-005 reconstruction contract).
+// notAfter bounds the timeline: events recorded after the remediation's
+// terminal timestamp must not enter the as-of-terminal context.
 type FollowupTimelineSource interface {
-	FollowupTimeline(ctx context.Context, rrID string) ([]FollowupTimelineEvent, string, error)
+	FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]FollowupTimelineEvent, error)
 }
 
 // FollowupConfig carries the tool handler's dependencies.
@@ -180,43 +189,52 @@ func resolveTerminalRemediationRecord(ctx context.Context, k8sClient client.Clie
 	if !IsTerminalPhase(phase) {
 		return FollowupRemediationRecord{}, fmt.Errorf("remediation %q is not terminal (phase %q): follow-up sessions require a terminal remediation", name, phase)
 	}
-	return FollowupRemediationRecord{
+	rec := FollowupRemediationRecord{
 		Namespace: ns,
 		Name:      name,
 		Phase:     phase,
 		Kind:      rr.Spec.TargetResource.Kind,
 		Target:    rr.Spec.TargetResource.Name,
-	}, nil
+		// CodeRabbit: preserve the recorded target namespace — the target
+		// resource's own namespace, not the controller namespace.
+		TargetNamespace: rr.Spec.TargetResource.Namespace,
+	}
+	if rr.Status.CompletedAt != nil {
+		rec.TerminalAt = rr.Status.CompletedAt.Time
+	}
+	return rec, nil
 }
 
 // AssembleFollowupContext builds the as-of-terminal context envelope from
 // recorded data only: RR record + correlation-scoped audit timeline, scope
-// list from the remediation record's recorded targets.
+// list from the remediation record's recorded targets. The terminal
+// timestamp is the RR's recorded Status.CompletedAt — the authoritative
+// as-of-terminal label; a terminal RR without one fails closed rather than
+// fabricating a zero timestamp (CodeRabbit: do not fabricate).
 func AssembleFollowupContext(ctx context.Context, cfg FollowupConfig, rec FollowupRemediationRecord) (*FollowupContext, error) {
+	if rec.TerminalAt.IsZero() {
+		return nil, fmt.Errorf("remediation %q has no recorded terminal timestamp: the follow-up context cannot be labeled as-of-terminal", rec.Name)
+	}
 	fc := &FollowupContext{
 		RRID: rec.Name,
 		Remediation: FollowupRemediationRecord{
-			Namespace: rec.Namespace,
-			Name:      rec.Name,
-			Phase:     rec.Phase,
-			Kind:      rec.Kind,
-			Target:    rec.Target,
+			Namespace:       rec.Namespace,
+			Name:            rec.Name,
+			Phase:           rec.Phase,
+			TerminalAt:      rec.TerminalAt,
+			TargetNamespace: rec.TargetNamespace,
+			Kind:            rec.Kind,
+			Target:          rec.Target,
 		},
 		RecordedScope: recordedTargets(rec),
 	}
+	fc.AsOfTerminal = rec.TerminalAt.UTC().Format(time.RFC3339)
 	if cfg.Timeline != nil {
-		timeline, asOf, err := cfg.Timeline.FollowupTimeline(ctx, rec.Name)
+		timeline, err := cfg.Timeline.FollowupTimeline(ctx, rec.Name, rec.TerminalAt)
 		if err != nil {
 			return nil, fmt.Errorf("assemble follow-up timeline for %q: %w", rec.Name, err)
 		}
 		fc.Timeline = timeline
-		fc.AsOfTerminal = asOf
-	}
-	if fc.AsOfTerminal == "" {
-		// Defensive default: label with the terminal phase itself when the
-		// timeline source supplies no timestamp; never present live data as
-		// current (as-of-terminal labeling is a hard contract).
-		fc.AsOfTerminal = time.Time{}.UTC().Format(time.RFC3339)
 	}
 	return fc, nil
 }
@@ -229,7 +247,7 @@ func recordedTargets(rec FollowupRemediationRecord) []FollowupTarget {
 		targets = append(targets, FollowupTarget{
 			Kind:      rec.Kind,
 			Name:      rec.Target,
-			Namespace: rec.Namespace,
+			Namespace: rec.TargetNamespace,
 		})
 	}
 	return targets
@@ -319,13 +337,21 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 
 	if answer.OutOfScope || strings.TrimSpace(answer.Text) == "OUT_OF_SCOPE" {
 		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
-			"question":       sanitization.SanitizeForLog(question),
-			"context_as_of":  fc.AsOfTerminal,
+			"question":      sanitization.SanitizeForLog(question),
+			"context_as_of": fc.AsOfTerminal,
 		})
 		return FollowupQueryResult{
 			RRID: rrID, AsOfTerminal: fc.AsOfTerminal,
 			Refused: true, RefusalReason: "the question is outside the recorded scope of this remediation",
 		}, nil
+	}
+
+	// An empty answer is a failure, not a success: the supported OpenAI
+	// adapter can return empty content with FinishReasonSafety on
+	// content_filter responses (CodeRabbit) — it must not be audited or
+	// delivered as a delivered answer.
+	if strings.TrimSpace(answer.Text) == "" {
+		return FollowupQueryResult{}, fmt.Errorf("the follow-up model returned an empty answer")
 	}
 
 	sanitizedAnswer := sanitization.SanitizeForLog(answer.Text)

@@ -26,9 +26,11 @@ package handler
 //     context key so the reason hint is not clobbered.
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"iter"
@@ -39,9 +41,11 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"golang.org/x/sync/semaphore"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
@@ -69,10 +73,10 @@ type followupContextKey struct{}
 type followupRequestClass struct {
 	IsFollowup bool
 	RRID       string
-	// ReqID is the client's JSON-RPC request id, echoed on typed
-	// initialize rejections (JSON-RPC 2.0 §5.1: null ids are reserved for
-	// undetectable ids — post-impl review finding 7).
-	ReqID any
+	// ReqID is the client's JSON-RPC request id (raw bytes preserved —
+	// integers must not round-trip through float64), echoed on typed
+	// initialize rejections (JSON-RPC 2.0 §5.1).
+	ReqID json.RawMessage
 	// CapDeadline is the hard lifetime-cap deadline, evaluated lazily at
 	// tool-call time. The go-sdk runs tool handlers on the initialize-time
 	// connection context (verified: session-bound tool calls observe the
@@ -117,6 +121,15 @@ type FollowupConfig struct {
 	Logger logr.Logger
 	// QueryDeps carries the follow-up query tool dependencies.
 	QueryDeps tools.FollowupConfig
+	// ToolTimeout bounds the follow-up query execution (mirrors the
+	// bridge's per-tool timeout; CodeRabbit: apply MCP tool limits).
+	ToolTimeout time.Duration
+	// UserLimiter applies the per-user tool-call rate limit (mirrors the
+	// bridge's UserLimiter).
+	UserLimiter *ratelimit.UserLimiter
+	// MaxConcurrentTools bounds concurrent follow-up query executions
+	// (mirrors the bridge's semaphore; default 1).
+	MaxConcurrentTools int
 }
 
 // FollowupRRResolver validates a follow-up initialize request's rr_id: it
@@ -319,28 +332,48 @@ func (s *followupEventStore) SessionClosed(ctx context.Context, sessionID string
 
 // jsonrpcRequest is the minimal JSON-RPC shape for the initialize peek.
 type jsonrpcRequest struct {
-	Method string `json:"method"`
-	ID     any    `json:"id"`
+	Method string          `json:"method"`
+	ID     json.RawMessage `json:"id"`
 	Params struct {
 		Meta map[string]any `json:"_meta"`
 	} `json:"params"`
 }
 
+// followupBodyReplay replays the bytes consumed by the peek and streams the
+// unread tail through, keeping the original body's closer (CodeRabbit:
+// preserve unread bytes and the original read error handling).
+type followupBodyReplay struct {
+	io.Reader
+	io.Closer
+}
+
 // peekFollowupInitialize parses a bounded body to detect a follow-up
-// initialize request and restores a re-readable body. Returns nil for every
-// request it cannot classify as follow-up (interactive class; byte-identical
-// behavior): malformed or unreadable bodies pass through to the SDK, which
-// owns protocol error reporting — the wrapper never rejects what it cannot
+// initialize request and restores a re-readable body that preserves the
+// unread tail. Returns nil for every request it cannot classify as
+// follow-up (interactive class; byte-identical behavior): malformed,
+// unreadable or oversized bodies pass through to the SDK/router, which own
+// protocol and limit errors — the wrapper never rejects what it cannot
 // classify.
 func peekFollowupInitialize(r *http.Request) *followupRequestClass {
 	if r.Method != http.MethodPost || r.Header.Get("Mcp-Session-Id") != "" {
 		return nil
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxFollowupInitializePeekBytes))
-	if body != nil {
-		r.Body = io.NopCloser(bytes.NewReader(body))
+	var buf bytes.Buffer
+	n, err := io.CopyN(&buf, r.Body, maxFollowupInitializePeekBytes+1)
+	r.Body = &followupBodyReplay{
+		Reader: io.MultiReader(&buf, r.Body),
+		Closer: r.Body,
 	}
-	if err != nil || len(body) == 0 {
+	if err != nil && !errors.Is(err, io.EOF) {
+		return nil
+	}
+	if n > maxFollowupInitializePeekBytes {
+		// Oversized: the router's own body limit owns the rejection; the
+		// replay preserves everything so the SDK sees the full body.
+		return nil
+	}
+	body := buf.Bytes()
+	if len(body) == 0 {
 		return nil
 	}
 	var req jsonrpcRequest
@@ -385,7 +418,11 @@ func followupServerFor(cfg *FollowupConfig) *mcp.Server {
 		Name:    "kubernaut-apifrontend",
 		Version: "0.0.0",
 	}, nil)
-	registerFollowupTools(srv, cfg)
+	maxConcurrent := cfg.MaxConcurrentTools
+	if maxConcurrent < 1 {
+		maxConcurrent = 1
+	}
+	registerFollowupTools(srv, cfg, semaphore.NewWeighted(int64(maxConcurrent)))
 	return srv
 }
 
@@ -450,6 +487,18 @@ func (w *followupDispatchHandler) Stop() {
 	w.stopOnce.Do(func() { close(w.stop) })
 }
 
+// StopFollowupReaper halts the follow-up lifetime-cap reaper. NewMCPHandler
+// returns the dispatcher as its http.Handler; callers that rebuild handlers
+// (tests) should type-assert this interface and stop the reaper goroutine
+// instead of leaking it.
+func (w *followupDispatchHandler) StopFollowupReaper() { w.Stop() }
+
+// StoppableFollowupReaper is the teardown hook NewMCPHandler's handler
+// implements when the follow-up class is wired.
+type StoppableFollowupReaper interface {
+	StopFollowupReaper()
+}
+
 // throwawayResponseRecorder discards the synthesized DELETE response.
 type throwawayResponseRecorder struct{}
 
@@ -459,11 +508,18 @@ func (*throwawayResponseRecorder) WriteHeader(int)           {}
 
 // followupResponseWriter intercepts the Mcp-Session-Id response header set
 // by the SDK during a follow-up initialize to populate the reverse index
-// and emit followup.session_started once (single-shot, session-scoped).
+// (single-shot, session-scoped), and buffers the response body so the
+// request-completion hook can distinguish a successful initialize from a
+// JSON-RPC error response (the transport assigns the session id before the
+// RPC handler decodes the params — streamable.go:1860-1862).
 type followupResponseWriter struct {
 	http.ResponseWriter
-	onSessionID func(sessionID string)
+	onSessionID       func(sessionID string)
+	capturedSessionID string
+	body              bytes.Buffer
 }
+
+const followupMaxBodyCaptureBytes = 1 << 20
 
 func (w *followupResponseWriter) WriteHeader(status int) {
 	w.maybeCapture()
@@ -472,13 +528,19 @@ func (w *followupResponseWriter) WriteHeader(status int) {
 
 func (w *followupResponseWriter) Write(b []byte) (int, error) {
 	w.maybeCapture()
-	// The bytes written are the go-sdk's JSON-RPC response envelope
+	// Bounded capture for the completion hook's error scan; the pass-through
+	// is unaffected.
+	if w.body.Len() < followupMaxBodyCaptureBytes {
+		w.body.Write(b)
+	}
+	// The bytes written below are the go-sdk's JSON-RPC response envelope
 	// (Content-Type: application/json, negotiated via the MCP Accept
 	// header) — never an HTML context. The wrapper does not reflect raw
 	// request bytes into the response; the flagged flow is the SDK's
 	// protocol echo (initialize result echoing client metadata), which
 	// browsers do not execute as HTML from a JSON content type.
-	return w.ResponseWriter.Write(b) // codeql[go/reflected-xss]
+	// codeql[go/reflected-xss]
+	return w.ResponseWriter.Write(b)
 }
 
 func (w *followupResponseWriter) maybeCapture() {
@@ -489,18 +551,51 @@ func (w *followupResponseWriter) maybeCapture() {
 	if sid != "" {
 		cb := w.onSessionID
 		w.onSessionID = nil // single shot
+		w.capturedSessionID = sid
 		cb(sid)
 	}
+}
+
+// responseHasJSONRPCError reports whether a buffered response body carries
+// a JSON-RPC error object — for plain JSON envelopes and for SSE bodies
+// (each data: line is one JSON-RPC message).
+func responseHasJSONRPCError(body []byte) bool {
+	scanner := bufio.NewScanner(bytes.NewReader(body))
+	scanner.Buffer(make([]byte, 0, 64*1024), followupMaxBodyCaptureBytes)
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		line = bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		var msg struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(line, &msg) == nil && len(msg.Error) > 0 && !bytes.Equal(msg.Error, []byte("null")) {
+			return true
+		}
+	}
+	// Plain JSON envelope (non-SSE).
+	if !bytes.Contains(body, []byte("data:")) {
+		var msg struct {
+			Error json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(body, &msg) == nil && len(msg.Error) > 0 && !bytes.Equal(msg.Error, []byte("null")) {
+			return true
+		}
+	}
+	return false
 }
 
 // followupInitializeError writes the typed JSON-RPC rejection for a failed
 // follow-up initialize (non-terminal rr_id, disabled config, SAR denial,
 // reuse conflict). The SDK has no initialize hook, so the wrapper owns the
 // error envelope (SPIKE.md Q1 deviation note); the client's request id is
-// echoed so a strict client can correlate the rejection.
-func followupInitializeError(w http.ResponseWriter, reqID any, msg string) {
-	if reqID == nil {
-		reqID = 0
+// echoed (raw bytes preserved) so a strict client can correlate the
+// rejection.
+func followupInitializeError(w http.ResponseWriter, reqID json.RawMessage, msg string) {
+	if len(reqID) == 0 {
+		reqID = json.RawMessage("0")
 	}
 	body, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -558,23 +653,33 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	sessionBound := false
 	reqCtx := req.Context()
 	frw.onSessionID = func(sessionID string) { //nolint:contextcheck // request-scoped ResponseWriter interception; the wrapped request's context is the correct audit ctx
+		// Bind on the assigned session id — the header proves the SDK
+		// created the session, which the failed-initialize cleanup then
+		// evicts via SessionClosed.
 		w.registry.bind(principal, class.RRID, sessionID)
 		sessionBound = true
-		if w.cfg.Auditor != nil {
-			w.cfg.Auditor.Emit(reqCtx, &audit.Event{
-				Type:          audit.EventFollowupSessionStarted,
-				CorrelationID: class.RRID,
-				UserID:        principal,
-				Detail: map[string]string{
-					"session_class":  "followup",
-					"mcp_session_id": sessionID,
-					"rr_id":          class.RRID,
-					"terminal_phase": phase,
-				},
-			})
-		}
 	}
+	// The started event is emitted only after the wrapped request completes
+	// WITHOUT a JSON-RPC error: the transport sets Mcp-Session-Id before the
+	// RPC handler decodes the params (streamable.go:1860-1862), so a typed
+	// initialize failure (e.g. malformed clientInfo) would otherwise emit a
+	// false started event that no cleanup can retract (CodeRabbit).
 	defer func() {
+		if sessionBound && !responseHasJSONRPCError(frw.body.Bytes()) {
+			if w.cfg.Auditor != nil {
+				w.cfg.Auditor.Emit(reqCtx, &audit.Event{
+					Type:          audit.EventFollowupSessionStarted,
+					CorrelationID: class.RRID,
+					UserID:        principal,
+					Detail: map[string]string{
+						"session_class":  "followup",
+						"mcp_session_id": frw.capturedSessionID,
+						"rr_id":          class.RRID,
+						"terminal_phase": phase,
+					},
+				})
+			}
+		}
 		if !sessionBound {
 			w.registry.rollback(principal, class.RRID)
 		}
@@ -596,8 +701,13 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 // is inert because AF populates no auth.TokenInfo — SPIKE.md Q3 — and tool
 // handlers observe the initialize-time identity, so without this check a
 // different authorized principal replaying a known Mcp-Session-Id would be
-// audited as the initializer). Unknown session ids and interactive sessions
-// pass through to the SDK unchanged. Returns false when the request was
+// audited as the initializer). For known follow-up sessions it ALSO
+// re-runs the per-tool SAR with the CURRENT request identity — the
+// initialize-time groups observed by tool handlers can go stale when
+// credentials are refreshed with the granting group removed (CodeRabbit:
+// use the current request identity for per-call SAR); the SAR cache TTL
+// bounds the cost. Unknown session ids and interactive sessions pass
+// through to the SDK unchanged. Returns false when the request was
 // rejected.
 func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter, req *http.Request) bool {
 	// The reaper's synthesized DELETE carries its own marker and no
@@ -615,39 +725,59 @@ func (w *followupDispatchHandler) checkSessionOwnership(resp http.ResponseWriter
 	}
 	requestPrincipal := w.principalFrom(req)
 	if requestPrincipal == boundPrincipal {
+		// Current-identity SAR re-authorization (group revocation must take
+		// effect within the SAR cache TTL, not the session lifetime).
+		if user := auth.UserIdentityFromContext(req.Context()); user != nil && w.cfg.Authorizer != nil {
+			allowed, err := w.cfg.Authorizer.Check(req.Context(), user.Username, user.Groups, tools.FollowupQueryToolName)
+			if err != nil || !allowed {
+				w.emitOwnershipRefusal(req, requestPrincipal, sid, boundPrincipal, "sar_denied")
+				followupInitializeError(resp, reqIDFromRequest(req), "follow-up query not granted to this principal")
+				return false
+			}
+		}
 		return true
 	}
-	if w.cfg.Auditor != nil {
-		w.cfg.Auditor.Emit(req.Context(), &audit.Event{
-			Type: audit.EventFollowupOutOfScopeRefused,
-			UserID: requestPrincipal,
-			Detail: map[string]string{
-				"session_class":  "followup",
-				"reason":         "principal_mismatch",
-				"mcp_session_id": sid,
-				"bound_principal": boundPrincipal,
-			},
-		})
-	}
+	w.emitOwnershipRefusal(req, requestPrincipal, sid, boundPrincipal, "principal_mismatch")
 	followupInitializeError(resp, reqIDFromRequest(req), "the follow-up session belongs to another principal")
 	return false
 }
 
-// reqIDFromRequest extracts the client's JSON-RPC request id for typed
-// error envelopes (best-effort: unparseable bodies get the 0 fallback).
-func reqIDFromRequest(req *http.Request) any {
-	body, err := io.ReadAll(io.LimitReader(req.Body, maxFollowupInitializePeekBytes))
-	if body != nil {
-		req.Body = io.NopCloser(bytes.NewReader(body))
+// emitOwnershipRefusal audits a session-bound rejection with both
+// principals for attribution (AU-3/AU-12).
+func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, requestPrincipal, sid, boundPrincipal, reason string) {
+	if w.cfg.Auditor == nil {
+		return
 	}
-	if err != nil || len(body) == 0 {
-		return 0
+	w.cfg.Auditor.Emit(req.Context(), &audit.Event{
+		Type: audit.EventFollowupOutOfScopeRefused,
+		UserID: requestPrincipal,
+		Detail: map[string]string{
+			"session_class":   "followup",
+			"reason":          reason,
+			"mcp_session_id":  sid,
+			"bound_principal": boundPrincipal,
+		},
+	})
+}
+
+// reqIDFromRequest extracts the client's JSON-RPC request id for typed
+// error envelopes (raw bytes preserved; best-effort: unparseable bodies get
+// the 0 fallback).
+func reqIDFromRequest(req *http.Request) json.RawMessage {
+	var buf bytes.Buffer
+	n, err := io.CopyN(&buf, req.Body, maxFollowupInitializePeekBytes+1)
+	req.Body = &followupBodyReplay{
+		Reader: io.MultiReader(&buf, req.Body),
+		Closer: req.Body,
+	}
+	if (err != nil && !errors.Is(err, io.EOF)) || n == 0 || n > maxFollowupInitializePeekBytes {
+		return json.RawMessage("0")
 	}
 	var rpc struct {
-		ID any `json:"id"`
+		ID json.RawMessage `json:"id"`
 	}
-	if err := json.Unmarshal(body, &rpc); err != nil {
-		return 0
+	if err := json.Unmarshal(buf.Bytes(), &rpc); err != nil {
+		return json.RawMessage("0")
 	}
 	return rpc.ID
 }
@@ -752,8 +882,11 @@ func emitFollowupToolRefusal(ctx context.Context, emitter audit.Emitter, rrID, u
 
 // registerFollowupTools registers the single follow-up tool on the
 // follow-up server. Every excluded tool is simply absent (unknown-tool
-// rejection at the surface, AC-6 fail-closed).
-func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
+// rejection at the surface, AC-6 fail-closed). The execution limits mirror
+// the interactive bridge's wrapTool contract (CodeRabbit: apply MCP tool
+// limits): per-user rate limiting, a per-call timeout, and a concurrency
+// semaphore.
+func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig, sem *semaphore.Weighted) {
 	// The name literal (not the const) keeps the rbacdocs registry scanner
 	// (ProductionAuthorizableTools) able to discover the tool; UT-AF-2884-008
 	// pins the literal to tools.FollowupQueryToolName (tools/list must
@@ -779,6 +912,17 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
 				return toolErrorResult("follow-up query not granted to this principal"), nil, nil //nolint:nilerr // typed denial envelope, see wrapTool
 			}
 		}
+		// Per-user tool-call rate limiting (bridge parity).
+		if cfg.UserLimiter != nil && !cfg.UserLimiter.AllowToolCall(username) {
+			return toolErrorResult("rate limit exceeded for follow-up queries; retry later"), nil, nil
+		}
+		// Per-call timeout + concurrency semaphore (bridge parity).
+		toolCtx, cancel := context.WithTimeout(ctx, cfg.toolTimeout())
+		defer cancel()
+		if err := sem.Acquire(toolCtx, 1); err != nil {
+			return toolErrorResult("follow-up query throttled; retry later"), nil, nil
+		}
+		defer sem.Release(1)
 		// Lazy lifetime-cap backstop (review finding 8): refuse queries on
 		// sessions past their CapDeadline even before the reaper's next
 		// tick. Evaluated here (call time) because tool handlers see the
@@ -789,7 +933,7 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
 			return toolErrorResult("the follow-up session exceeded its lifetime cap and is being disposed; re-initialize after disposal"), nil, nil
 		}
 		sessionRRID := followupSessionRRIDFromContext(ctx)
-		result, err := tools.HandleFollowupQuery(ctx, cfg.QueryDeps, input, sessionRRID, username)
+		result, err := tools.HandleFollowupQuery(toolCtx, cfg.QueryDeps, input, sessionRRID, username)
 		if err != nil {
 			return toolErrorResult(err.Error()), nil, nil //nolint:nilerr // typed error envelope, see wrapTool
 		}
@@ -801,4 +945,13 @@ func registerFollowupTools(srv *mcp.Server, cfg *FollowupConfig) {
 			Content: []mcp.Content{&mcp.TextContent{Text: string(payload)}},
 		}, nil, nil
 	})
+}
+
+// toolTimeout resolves the follow-up tool's execution bound (bridge
+// GetToolTimeoutFor parity: zero falls back to a sane default).
+func (cfg *FollowupConfig) toolTimeout() time.Duration {
+	if cfg.ToolTimeout > 0 {
+		return cfg.ToolTimeout
+	}
+	return 2 * time.Minute
 }

@@ -10454,6 +10454,456 @@ func (s *ApifrontendConsoleWorkflowListReadPayloadResultState) UnmarshalText(dat
 	}
 }
 
+// Follow-up answer delivered event payload (apifrontend.followup.answer_delivered) — a sanitized
+// answer delivered from the as-of-terminal recorded context (#2884, BR-INTERACTIVE-012, AU-2/AU-3).
+// Ref: #/components/schemas/ApifrontendFollowupAnswerDeliveredPayload
+type ApifrontendFollowupAnswerDeliveredPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendFollowupAnswerDeliveredPayloadEventType `json:"event_type"`
+	// RemediationRequest name the answer belongs to (correlation id).
+	RrID string `json:"rr_id"`
+	// The sanitized question text.
+	Question OptString `json:"question"`
+	// The sanitized answer text.
+	Answer string `json:"answer"`
+	// The as-of-terminal timestamp labeling the context the answer came from.
+	ContextAsOf string `json:"context_as_of"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetEventType() ApifrontendFollowupAnswerDeliveredPayloadEventType {
+	return s.EventType
+}
+
+// GetRrID returns the value of RrID.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetRrID() string {
+	return s.RrID
+}
+
+// GetQuestion returns the value of Question.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetQuestion() OptString {
+	return s.Question
+}
+
+// GetAnswer returns the value of Answer.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetAnswer() string {
+	return s.Answer
+}
+
+// GetContextAsOf returns the value of ContextAsOf.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) GetContextAsOf() string {
+	return s.ContextAsOf
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetEventType(val ApifrontendFollowupAnswerDeliveredPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrID sets the value of RrID.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetRrID(val string) {
+	s.RrID = val
+}
+
+// SetQuestion sets the value of Question.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetQuestion(val OptString) {
+	s.Question = val
+}
+
+// SetAnswer sets the value of Answer.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetAnswer(val string) {
+	s.Answer = val
+}
+
+// SetContextAsOf sets the value of ContextAsOf.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) SetContextAsOf(val string) {
+	s.ContextAsOf = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendFollowupAnswerDeliveredPayloadEventType string
+
+const (
+	ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered ApifrontendFollowupAnswerDeliveredPayloadEventType = "apifrontend.followup.answer_delivered"
+)
+
+// AllValues returns all ApifrontendFollowupAnswerDeliveredPayloadEventType values.
+func (ApifrontendFollowupAnswerDeliveredPayloadEventType) AllValues() []ApifrontendFollowupAnswerDeliveredPayloadEventType {
+	return []ApifrontendFollowupAnswerDeliveredPayloadEventType{
+		ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendFollowupAnswerDeliveredPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendFollowupAnswerDeliveredPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendFollowupAnswerDeliveredPayloadEventType(data) {
+	case ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered:
+		*s = ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Follow-up refusal event payload (apifrontend.followup.out_of_scope_refused) — a follow-up
+// request was refused: out-of-scope question, initialize-gate rejection, per-call SAR denial,
+// principal mismatch, or expired lifetime cap (#2884, BR-INTERACTIVE-012, AU-12).
+// Ref: #/components/schemas/ApifrontendFollowupOutOfScopeRefusedPayload
+type ApifrontendFollowupOutOfScopeRefusedPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendFollowupOutOfScopeRefusedPayloadEventType `json:"event_type"`
+	// RemediationRequest name when known (correlation id; empty for pre-binding refusals).
+	RrID string `json:"rr_id"`
+	// The refusal reason (out_of_scope, not_terminal, sar_denied, followup_unavailable, unauthenticated,
+	// missing_rr_id, session_initializing, session_exists, principal_mismatch, lifetime_cap_expired,
+	// rr_id_mismatch, question_too_large).
+	Reason string `json:"reason"`
+	// The sanitized question text when a question was supplied.
+	Question OptString `json:"question"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetEventType() ApifrontendFollowupOutOfScopeRefusedPayloadEventType {
+	return s.EventType
+}
+
+// GetRrID returns the value of RrID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetRrID() string {
+	return s.RrID
+}
+
+// GetReason returns the value of Reason.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetReason() string {
+	return s.Reason
+}
+
+// GetQuestion returns the value of Question.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetQuestion() OptString {
+	return s.Question
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetEventType(val ApifrontendFollowupOutOfScopeRefusedPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrID sets the value of RrID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetRrID(val string) {
+	s.RrID = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetReason(val string) {
+	s.Reason = val
+}
+
+// SetQuestion sets the value of Question.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetQuestion(val OptString) {
+	s.Question = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendFollowupOutOfScopeRefusedPayloadEventType string
+
+const (
+	ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused ApifrontendFollowupOutOfScopeRefusedPayloadEventType = "apifrontend.followup.out_of_scope_refused"
+)
+
+// AllValues returns all ApifrontendFollowupOutOfScopeRefusedPayloadEventType values.
+func (ApifrontendFollowupOutOfScopeRefusedPayloadEventType) AllValues() []ApifrontendFollowupOutOfScopeRefusedPayloadEventType {
+	return []ApifrontendFollowupOutOfScopeRefusedPayloadEventType{
+		ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendFollowupOutOfScopeRefusedPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendFollowupOutOfScopeRefusedPayloadEventType(data) {
+	case ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused:
+		*s = ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Follow-up query received event payload (apifrontend.followup.query_received) — a sanitized
+// follow-up question was received (#2884, BR-INTERACTIVE-012, AU-2/AU-3).
+// Ref: #/components/schemas/ApifrontendFollowupQueryReceivedPayload
+type ApifrontendFollowupQueryReceivedPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendFollowupQueryReceivedPayloadEventType `json:"event_type"`
+	// RemediationRequest name the question targets (correlation id).
+	RrID string `json:"rr_id"`
+	// The sanitized question text (sanitization applied before the audit write).
+	Question string `json:"question"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendFollowupQueryReceivedPayload) GetEventType() ApifrontendFollowupQueryReceivedPayloadEventType {
+	return s.EventType
+}
+
+// GetRrID returns the value of RrID.
+func (s *ApifrontendFollowupQueryReceivedPayload) GetRrID() string {
+	return s.RrID
+}
+
+// GetQuestion returns the value of Question.
+func (s *ApifrontendFollowupQueryReceivedPayload) GetQuestion() string {
+	return s.Question
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendFollowupQueryReceivedPayload) SetEventType(val ApifrontendFollowupQueryReceivedPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrID sets the value of RrID.
+func (s *ApifrontendFollowupQueryReceivedPayload) SetRrID(val string) {
+	s.RrID = val
+}
+
+// SetQuestion sets the value of Question.
+func (s *ApifrontendFollowupQueryReceivedPayload) SetQuestion(val string) {
+	s.Question = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendFollowupQueryReceivedPayloadEventType string
+
+const (
+	ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived ApifrontendFollowupQueryReceivedPayloadEventType = "apifrontend.followup.query_received"
+)
+
+// AllValues returns all ApifrontendFollowupQueryReceivedPayloadEventType values.
+func (ApifrontendFollowupQueryReceivedPayloadEventType) AllValues() []ApifrontendFollowupQueryReceivedPayloadEventType {
+	return []ApifrontendFollowupQueryReceivedPayloadEventType{
+		ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendFollowupQueryReceivedPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendFollowupQueryReceivedPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendFollowupQueryReceivedPayloadEventType(data) {
+	case ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived:
+		*s = ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Follow-up session disposed event payload (apifrontend.followup.session_disposed) — the follow-up
+// session was torn down (client DELETE, lifetime cap, or unattributed idle/initialize-failure
+// cleanup;.
+// Ref: #/components/schemas/ApifrontendFollowupSessionDisposedPayload
+type ApifrontendFollowupSessionDisposedPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendFollowupSessionDisposedPayloadEventType `json:"event_type"`
+	// RemediationRequest name the session was bound to (correlation id).
+	RrID string `json:"rr_id"`
+	// MCP session identifier.
+	McpSessionID string `json:"mcp_session_id"`
+	// The teardown reason hint (client_delete, lifetime_cap, or unknown for un-hinted teardowns).
+	Reason string `json:"reason"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendFollowupSessionDisposedPayload) GetEventType() ApifrontendFollowupSessionDisposedPayloadEventType {
+	return s.EventType
+}
+
+// GetRrID returns the value of RrID.
+func (s *ApifrontendFollowupSessionDisposedPayload) GetRrID() string {
+	return s.RrID
+}
+
+// GetMcpSessionID returns the value of McpSessionID.
+func (s *ApifrontendFollowupSessionDisposedPayload) GetMcpSessionID() string {
+	return s.McpSessionID
+}
+
+// GetReason returns the value of Reason.
+func (s *ApifrontendFollowupSessionDisposedPayload) GetReason() string {
+	return s.Reason
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendFollowupSessionDisposedPayload) SetEventType(val ApifrontendFollowupSessionDisposedPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrID sets the value of RrID.
+func (s *ApifrontendFollowupSessionDisposedPayload) SetRrID(val string) {
+	s.RrID = val
+}
+
+// SetMcpSessionID sets the value of McpSessionID.
+func (s *ApifrontendFollowupSessionDisposedPayload) SetMcpSessionID(val string) {
+	s.McpSessionID = val
+}
+
+// SetReason sets the value of Reason.
+func (s *ApifrontendFollowupSessionDisposedPayload) SetReason(val string) {
+	s.Reason = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendFollowupSessionDisposedPayloadEventType string
+
+const (
+	ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed ApifrontendFollowupSessionDisposedPayloadEventType = "apifrontend.followup.session_disposed"
+)
+
+// AllValues returns all ApifrontendFollowupSessionDisposedPayloadEventType values.
+func (ApifrontendFollowupSessionDisposedPayloadEventType) AllValues() []ApifrontendFollowupSessionDisposedPayloadEventType {
+	return []ApifrontendFollowupSessionDisposedPayloadEventType{
+		ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendFollowupSessionDisposedPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendFollowupSessionDisposedPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendFollowupSessionDisposedPayloadEventType(data) {
+	case ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed:
+		*s = ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Follow-up session started event payload (apifrontend.followup.session_started) — a constrained
+// follow-up session opened for a terminal remediation (#2884, BR-INTERACTIVE-012, AU-2/AU-3, SOC2
+// CC7.2).
+// Ref: #/components/schemas/ApifrontendFollowupSessionStartedPayload
+type ApifrontendFollowupSessionStartedPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendFollowupSessionStartedPayloadEventType `json:"event_type"`
+	// RemediationRequest name the session is bound to (correlation id).
+	RrID string `json:"rr_id"`
+	// MCP session identifier.
+	McpSessionID string `json:"mcp_session_id"`
+	// The RR's terminal phase at initialize time.
+	TerminalPhase OptString `json:"terminal_phase"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendFollowupSessionStartedPayload) GetEventType() ApifrontendFollowupSessionStartedPayloadEventType {
+	return s.EventType
+}
+
+// GetRrID returns the value of RrID.
+func (s *ApifrontendFollowupSessionStartedPayload) GetRrID() string {
+	return s.RrID
+}
+
+// GetMcpSessionID returns the value of McpSessionID.
+func (s *ApifrontendFollowupSessionStartedPayload) GetMcpSessionID() string {
+	return s.McpSessionID
+}
+
+// GetTerminalPhase returns the value of TerminalPhase.
+func (s *ApifrontendFollowupSessionStartedPayload) GetTerminalPhase() OptString {
+	return s.TerminalPhase
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendFollowupSessionStartedPayload) SetEventType(val ApifrontendFollowupSessionStartedPayloadEventType) {
+	s.EventType = val
+}
+
+// SetRrID sets the value of RrID.
+func (s *ApifrontendFollowupSessionStartedPayload) SetRrID(val string) {
+	s.RrID = val
+}
+
+// SetMcpSessionID sets the value of McpSessionID.
+func (s *ApifrontendFollowupSessionStartedPayload) SetMcpSessionID(val string) {
+	s.McpSessionID = val
+}
+
+// SetTerminalPhase sets the value of TerminalPhase.
+func (s *ApifrontendFollowupSessionStartedPayload) SetTerminalPhase(val OptString) {
+	s.TerminalPhase = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendFollowupSessionStartedPayloadEventType string
+
+const (
+	ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted ApifrontendFollowupSessionStartedPayloadEventType = "apifrontend.followup.session_started"
+)
+
+// AllValues returns all ApifrontendFollowupSessionStartedPayloadEventType values.
+func (ApifrontendFollowupSessionStartedPayloadEventType) AllValues() []ApifrontendFollowupSessionStartedPayloadEventType {
+	return []ApifrontendFollowupSessionStartedPayloadEventType{
+		ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendFollowupSessionStartedPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendFollowupSessionStartedPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendFollowupSessionStartedPayloadEventType(data) {
+	case ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted:
+		*s = ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // K8s impersonation created event payload (apifrontend.impersonation.created) — impersonated
 // client created for user (SOC2 CC6.1, Issue.
 // Ref: #/components/schemas/ApifrontendImpersonationCreatedPayload
@@ -14306,6 +14756,11 @@ type AuditEventEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
+	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
+	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
+	ApifrontendFollowupOutOfScopeRefusedPayload           ApifrontendFollowupOutOfScopeRefusedPayload
+	ApifrontendFollowupSessionDisposedPayload             ApifrontendFollowupSessionDisposedPayload
 	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
@@ -14498,6 +14953,11 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData            AuditEventEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData             AuditEventEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendFollowupSessionStartedPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.followup.session_started"
+	ApifrontendFollowupQueryReceivedPayloadAuditEventEventData                       AuditEventEventDataType = "apifrontend.followup.query_received"
+	ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.followup.answer_delivered"
+	ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData                   AuditEventEventDataType = "apifrontend.followup.out_of_scope_refused"
+	ApifrontendFollowupSessionDisposedPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.followup.session_disposed"
 	DatastorageRatelimitDeniedPayloadAuditEventEventData                             AuditEventEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventEventData                                  AuditEventEventDataType = "gateway.config.rejected"
@@ -15154,6 +15614,31 @@ func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryListReadPayload
 // IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendFollowupSessionStartedPayload reports whether AuditEventEventData is ApifrontendFollowupSessionStartedPayload.
+func (s AuditEventEventData) IsApifrontendFollowupSessionStartedPayload() bool {
+	return s.Type == ApifrontendFollowupSessionStartedPayloadAuditEventEventData
+}
+
+// IsApifrontendFollowupQueryReceivedPayload reports whether AuditEventEventData is ApifrontendFollowupQueryReceivedPayload.
+func (s AuditEventEventData) IsApifrontendFollowupQueryReceivedPayload() bool {
+	return s.Type == ApifrontendFollowupQueryReceivedPayloadAuditEventEventData
+}
+
+// IsApifrontendFollowupAnswerDeliveredPayload reports whether AuditEventEventData is ApifrontendFollowupAnswerDeliveredPayload.
+func (s AuditEventEventData) IsApifrontendFollowupAnswerDeliveredPayload() bool {
+	return s.Type == ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData
+}
+
+// IsApifrontendFollowupOutOfScopeRefusedPayload reports whether AuditEventEventData is ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s AuditEventEventData) IsApifrontendFollowupOutOfScopeRefusedPayload() bool {
+	return s.Type == ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData
+}
+
+// IsApifrontendFollowupSessionDisposedPayload reports whether AuditEventEventData is ApifrontendFollowupSessionDisposedPayload.
+func (s AuditEventEventData) IsApifrontendFollowupSessionDisposedPayload() bool {
+	return s.Type == ApifrontendFollowupSessionDisposedPayloadAuditEventEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventEventData is DatastorageRatelimitDeniedPayload.
@@ -18067,6 +18552,111 @@ func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData(v Ap
 	return s
 }
 
+// SetApifrontendFollowupSessionStartedPayload sets AuditEventEventData to ApifrontendFollowupSessionStartedPayload.
+func (s *AuditEventEventData) SetApifrontendFollowupSessionStartedPayload(v ApifrontendFollowupSessionStartedPayload) {
+	s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventEventData
+	s.ApifrontendFollowupSessionStartedPayload = v
+}
+
+// GetApifrontendFollowupSessionStartedPayload returns ApifrontendFollowupSessionStartedPayload and true boolean if AuditEventEventData is ApifrontendFollowupSessionStartedPayload.
+func (s AuditEventEventData) GetApifrontendFollowupSessionStartedPayload() (v ApifrontendFollowupSessionStartedPayload, ok bool) {
+	if !s.IsApifrontendFollowupSessionStartedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupSessionStartedPayload, true
+}
+
+// NewApifrontendFollowupSessionStartedPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendFollowupSessionStartedPayload.
+func NewApifrontendFollowupSessionStartedPayloadAuditEventEventData(v ApifrontendFollowupSessionStartedPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendFollowupSessionStartedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupQueryReceivedPayload sets AuditEventEventData to ApifrontendFollowupQueryReceivedPayload.
+func (s *AuditEventEventData) SetApifrontendFollowupQueryReceivedPayload(v ApifrontendFollowupQueryReceivedPayload) {
+	s.Type = ApifrontendFollowupQueryReceivedPayloadAuditEventEventData
+	s.ApifrontendFollowupQueryReceivedPayload = v
+}
+
+// GetApifrontendFollowupQueryReceivedPayload returns ApifrontendFollowupQueryReceivedPayload and true boolean if AuditEventEventData is ApifrontendFollowupQueryReceivedPayload.
+func (s AuditEventEventData) GetApifrontendFollowupQueryReceivedPayload() (v ApifrontendFollowupQueryReceivedPayload, ok bool) {
+	if !s.IsApifrontendFollowupQueryReceivedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupQueryReceivedPayload, true
+}
+
+// NewApifrontendFollowupQueryReceivedPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendFollowupQueryReceivedPayload.
+func NewApifrontendFollowupQueryReceivedPayloadAuditEventEventData(v ApifrontendFollowupQueryReceivedPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendFollowupQueryReceivedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupAnswerDeliveredPayload sets AuditEventEventData to ApifrontendFollowupAnswerDeliveredPayload.
+func (s *AuditEventEventData) SetApifrontendFollowupAnswerDeliveredPayload(v ApifrontendFollowupAnswerDeliveredPayload) {
+	s.Type = ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData
+	s.ApifrontendFollowupAnswerDeliveredPayload = v
+}
+
+// GetApifrontendFollowupAnswerDeliveredPayload returns ApifrontendFollowupAnswerDeliveredPayload and true boolean if AuditEventEventData is ApifrontendFollowupAnswerDeliveredPayload.
+func (s AuditEventEventData) GetApifrontendFollowupAnswerDeliveredPayload() (v ApifrontendFollowupAnswerDeliveredPayload, ok bool) {
+	if !s.IsApifrontendFollowupAnswerDeliveredPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupAnswerDeliveredPayload, true
+}
+
+// NewApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendFollowupAnswerDeliveredPayload.
+func NewApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData(v ApifrontendFollowupAnswerDeliveredPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendFollowupAnswerDeliveredPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupOutOfScopeRefusedPayload sets AuditEventEventData to ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s *AuditEventEventData) SetApifrontendFollowupOutOfScopeRefusedPayload(v ApifrontendFollowupOutOfScopeRefusedPayload) {
+	s.Type = ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData
+	s.ApifrontendFollowupOutOfScopeRefusedPayload = v
+}
+
+// GetApifrontendFollowupOutOfScopeRefusedPayload returns ApifrontendFollowupOutOfScopeRefusedPayload and true boolean if AuditEventEventData is ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s AuditEventEventData) GetApifrontendFollowupOutOfScopeRefusedPayload() (v ApifrontendFollowupOutOfScopeRefusedPayload, ok bool) {
+	if !s.IsApifrontendFollowupOutOfScopeRefusedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupOutOfScopeRefusedPayload, true
+}
+
+// NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendFollowupOutOfScopeRefusedPayload.
+func NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData(v ApifrontendFollowupOutOfScopeRefusedPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendFollowupOutOfScopeRefusedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupSessionDisposedPayload sets AuditEventEventData to ApifrontendFollowupSessionDisposedPayload.
+func (s *AuditEventEventData) SetApifrontendFollowupSessionDisposedPayload(v ApifrontendFollowupSessionDisposedPayload) {
+	s.Type = ApifrontendFollowupSessionDisposedPayloadAuditEventEventData
+	s.ApifrontendFollowupSessionDisposedPayload = v
+}
+
+// GetApifrontendFollowupSessionDisposedPayload returns ApifrontendFollowupSessionDisposedPayload and true boolean if AuditEventEventData is ApifrontendFollowupSessionDisposedPayload.
+func (s AuditEventEventData) GetApifrontendFollowupSessionDisposedPayload() (v ApifrontendFollowupSessionDisposedPayload, ok bool) {
+	if !s.IsApifrontendFollowupSessionDisposedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupSessionDisposedPayload, true
+}
+
+// NewApifrontendFollowupSessionDisposedPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendFollowupSessionDisposedPayload.
+func NewApifrontendFollowupSessionDisposedPayloadAuditEventEventData(v ApifrontendFollowupSessionDisposedPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendFollowupSessionDisposedPayload(v)
+	return s
+}
+
 // SetDatastorageRatelimitDeniedPayload sets AuditEventEventData to DatastorageRatelimitDeniedPayload.
 func (s *AuditEventEventData) SetDatastorageRatelimitDeniedPayload(v DatastorageRatelimitDeniedPayload) {
 	s.Type = DatastorageRatelimitDeniedPayloadAuditEventEventData
@@ -19131,6 +19721,11 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
+	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
+	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
+	ApifrontendFollowupOutOfScopeRefusedPayload           ApifrontendFollowupOutOfScopeRefusedPayload
+	ApifrontendFollowupSessionDisposedPayload             ApifrontendFollowupSessionDisposedPayload
 	DatastorageRatelimitDeniedPayload                     DatastorageRatelimitDeniedPayload
 	GatewayConfigReloadedPayload                          GatewayConfigReloadedPayload
 	GatewayConfigRejectedPayload                          GatewayConfigRejectedPayload
@@ -19323,6 +19918,11 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData                   AuditEventRequestEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData                    AuditEventRequestEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.followup.session_started"
+	ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData                              AuditEventRequestEventDataType = "apifrontend.followup.query_received"
+	ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.followup.answer_delivered"
+	ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData                          AuditEventRequestEventDataType = "apifrontend.followup.out_of_scope_refused"
+	ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.followup.session_disposed"
 	DatastorageRatelimitDeniedPayloadAuditEventRequestEventData                                    AuditEventRequestEventDataType = "datastorage.ratelimit.denied"
 	GatewayConfigReloadedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.reloaded"
 	GatewayConfigRejectedPayloadAuditEventRequestEventData                                         AuditEventRequestEventDataType = "gateway.config.rejected"
@@ -19979,6 +20579,31 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryListRead
 // IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendFollowupSessionStartedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupSessionStartedPayload.
+func (s AuditEventRequestEventData) IsApifrontendFollowupSessionStartedPayload() bool {
+	return s.Type == ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendFollowupQueryReceivedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupQueryReceivedPayload.
+func (s AuditEventRequestEventData) IsApifrontendFollowupQueryReceivedPayload() bool {
+	return s.Type == ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendFollowupAnswerDeliveredPayload reports whether AuditEventRequestEventData is ApifrontendFollowupAnswerDeliveredPayload.
+func (s AuditEventRequestEventData) IsApifrontendFollowupAnswerDeliveredPayload() bool {
+	return s.Type == ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendFollowupOutOfScopeRefusedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s AuditEventRequestEventData) IsApifrontendFollowupOutOfScopeRefusedPayload() bool {
+	return s.Type == ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendFollowupSessionDisposedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupSessionDisposedPayload.
+func (s AuditEventRequestEventData) IsApifrontendFollowupSessionDisposedPayload() bool {
+	return s.Type == ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData
 }
 
 // IsDatastorageRatelimitDeniedPayload reports whether AuditEventRequestEventData is DatastorageRatelimitDeniedPayload.
@@ -22889,6 +23514,111 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionHistoryGetRead
 func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionHistoryGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleExecutionHistoryGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupSessionStartedPayload sets AuditEventRequestEventData to ApifrontendFollowupSessionStartedPayload.
+func (s *AuditEventRequestEventData) SetApifrontendFollowupSessionStartedPayload(v ApifrontendFollowupSessionStartedPayload) {
+	s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData
+	s.ApifrontendFollowupSessionStartedPayload = v
+}
+
+// GetApifrontendFollowupSessionStartedPayload returns ApifrontendFollowupSessionStartedPayload and true boolean if AuditEventRequestEventData is ApifrontendFollowupSessionStartedPayload.
+func (s AuditEventRequestEventData) GetApifrontendFollowupSessionStartedPayload() (v ApifrontendFollowupSessionStartedPayload, ok bool) {
+	if !s.IsApifrontendFollowupSessionStartedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupSessionStartedPayload, true
+}
+
+// NewApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendFollowupSessionStartedPayload.
+func NewApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData(v ApifrontendFollowupSessionStartedPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendFollowupSessionStartedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupQueryReceivedPayload sets AuditEventRequestEventData to ApifrontendFollowupQueryReceivedPayload.
+func (s *AuditEventRequestEventData) SetApifrontendFollowupQueryReceivedPayload(v ApifrontendFollowupQueryReceivedPayload) {
+	s.Type = ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData
+	s.ApifrontendFollowupQueryReceivedPayload = v
+}
+
+// GetApifrontendFollowupQueryReceivedPayload returns ApifrontendFollowupQueryReceivedPayload and true boolean if AuditEventRequestEventData is ApifrontendFollowupQueryReceivedPayload.
+func (s AuditEventRequestEventData) GetApifrontendFollowupQueryReceivedPayload() (v ApifrontendFollowupQueryReceivedPayload, ok bool) {
+	if !s.IsApifrontendFollowupQueryReceivedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupQueryReceivedPayload, true
+}
+
+// NewApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendFollowupQueryReceivedPayload.
+func NewApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData(v ApifrontendFollowupQueryReceivedPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendFollowupQueryReceivedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupAnswerDeliveredPayload sets AuditEventRequestEventData to ApifrontendFollowupAnswerDeliveredPayload.
+func (s *AuditEventRequestEventData) SetApifrontendFollowupAnswerDeliveredPayload(v ApifrontendFollowupAnswerDeliveredPayload) {
+	s.Type = ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData
+	s.ApifrontendFollowupAnswerDeliveredPayload = v
+}
+
+// GetApifrontendFollowupAnswerDeliveredPayload returns ApifrontendFollowupAnswerDeliveredPayload and true boolean if AuditEventRequestEventData is ApifrontendFollowupAnswerDeliveredPayload.
+func (s AuditEventRequestEventData) GetApifrontendFollowupAnswerDeliveredPayload() (v ApifrontendFollowupAnswerDeliveredPayload, ok bool) {
+	if !s.IsApifrontendFollowupAnswerDeliveredPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupAnswerDeliveredPayload, true
+}
+
+// NewApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendFollowupAnswerDeliveredPayload.
+func NewApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData(v ApifrontendFollowupAnswerDeliveredPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendFollowupAnswerDeliveredPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupOutOfScopeRefusedPayload sets AuditEventRequestEventData to ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s *AuditEventRequestEventData) SetApifrontendFollowupOutOfScopeRefusedPayload(v ApifrontendFollowupOutOfScopeRefusedPayload) {
+	s.Type = ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData
+	s.ApifrontendFollowupOutOfScopeRefusedPayload = v
+}
+
+// GetApifrontendFollowupOutOfScopeRefusedPayload returns ApifrontendFollowupOutOfScopeRefusedPayload and true boolean if AuditEventRequestEventData is ApifrontendFollowupOutOfScopeRefusedPayload.
+func (s AuditEventRequestEventData) GetApifrontendFollowupOutOfScopeRefusedPayload() (v ApifrontendFollowupOutOfScopeRefusedPayload, ok bool) {
+	if !s.IsApifrontendFollowupOutOfScopeRefusedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupOutOfScopeRefusedPayload, true
+}
+
+// NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendFollowupOutOfScopeRefusedPayload.
+func NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData(v ApifrontendFollowupOutOfScopeRefusedPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendFollowupOutOfScopeRefusedPayload(v)
+	return s
+}
+
+// SetApifrontendFollowupSessionDisposedPayload sets AuditEventRequestEventData to ApifrontendFollowupSessionDisposedPayload.
+func (s *AuditEventRequestEventData) SetApifrontendFollowupSessionDisposedPayload(v ApifrontendFollowupSessionDisposedPayload) {
+	s.Type = ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData
+	s.ApifrontendFollowupSessionDisposedPayload = v
+}
+
+// GetApifrontendFollowupSessionDisposedPayload returns ApifrontendFollowupSessionDisposedPayload and true boolean if AuditEventRequestEventData is ApifrontendFollowupSessionDisposedPayload.
+func (s AuditEventRequestEventData) GetApifrontendFollowupSessionDisposedPayload() (v ApifrontendFollowupSessionDisposedPayload, ok bool) {
+	if !s.IsApifrontendFollowupSessionDisposedPayload() {
+		return v, false
+	}
+	return s.ApifrontendFollowupSessionDisposedPayload, true
+}
+
+// NewApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendFollowupSessionDisposedPayload.
+func NewApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData(v ApifrontendFollowupSessionDisposedPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendFollowupSessionDisposedPayload(v)
 	return s
 }
 

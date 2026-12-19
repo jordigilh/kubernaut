@@ -23,9 +23,7 @@ import (
 // llmFollowupAnswerer runs the constrained follow-up LLM call.
 type llmFollowupAnswerer struct {
 	llm model.LLM
-}
-
-// NewLLMFollowupAnswerer builds a FollowupAnswerer over the configured
+}// NewLLMFollowupAnswerer builds a FollowupAnswerer over the configured
 // triager LLM model. A nil model yields a nil interface: the follow-up
 // class is then disabled fail-closed at wiring time.
 func NewLLMFollowupAnswerer(llm model.LLM) FollowupAnswerer {

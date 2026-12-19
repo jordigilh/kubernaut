@@ -121,25 +121,27 @@ type itFollowupTimeline struct {
 	ds *itFollowupDS
 }
 
-func (t *itFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string) ([]tools.FollowupTimelineEvent, string, error) {
+func (t *itFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]tools.FollowupTimelineEvent, error) {
 	page, err := t.ds.QueryCorrelationAuditEvents(ctx, ds.CorrelationAuditQuery{CorrelationID: rrID, Limit: 200})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	events := make([]tools.FollowupTimelineEvent, 0, len(page.Events))
-	asOf := ""
 	for _, ev := range page.Events {
+		if strings.HasPrefix(ev.EventType, "followup.") {
+			continue
+		}
+		if !notAfter.IsZero() && ev.Timestamp.After(notAfter) {
+			continue
+		}
 		events = append(events, tools.FollowupTimelineEvent{
 			EventType:  ev.EventType,
 			ActorID:    ev.ActorID,
 			ObservedAt: ev.Timestamp.UTC().Format(time.RFC3339),
 			Summary:    ev.Action,
 		})
-		if ts := ev.Timestamp.UTC().Format(time.RFC3339); ts > asOf {
-			asOf = ts
-		}
 	}
-	return events, asOf, nil
+	return events, nil
 }
 
 var _ = Describe("IT-AF-2884: follow-up session class through the production dispatch path", func() {
@@ -174,10 +176,11 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 
 	createTerminalRR := func() {
 		rrNS = defaultFixture
+		completed := metav1.NewTime(time.Now().UTC().Add(-time.Minute))
 		rr := &remediationv1.RemediationRequest{
 			ObjectMeta: metav1.ObjectMeta{Namespace: rrNS, Name: itFollowupRRID},
 			Spec: remediationv1.RemediationRequestSpec{
-				TargetResource: remediationv1.ResourceIdentifier{Kind: "Deployment", Name: "api-server"},
+				TargetResource: remediationv1.ResourceIdentifier{Kind: "Deployment", Name: "api-server", Namespace: defaultFixture},
 				// CRD validation (envtest applies the published schema):
 				// these spec fields are required for every RR.
 				SignalFingerprint: strings.Repeat("a", 64),
@@ -192,6 +195,7 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		Expect(k8sClient.Create(context.Background(), rr)).To(Succeed())
 		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), rr)).To(Succeed()) })
 		rr.Status.OverallPhase = remediationv1.RemediationPhase("Completed")
+		rr.Status.CompletedAt = &completed
 		Expect(k8sClient.Status().Update(context.Background(), rr)).To(Succeed())
 	}
 

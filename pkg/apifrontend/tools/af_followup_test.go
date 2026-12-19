@@ -10,10 +10,14 @@ package tools_test
 import (
 	"context"
 	"strings"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
@@ -42,14 +46,22 @@ func (a *recordingFollowupAnswerer) AnswerFollowup(_ context.Context, req toolsp
 // stubFollowupTimelineSource stubs the correlation audit read.
 type stubFollowupTimelineSource struct {
 	events []toolspkg.FollowupTimelineEvent
-	asOf   string
 	err    error
 }
 
-func (s *stubFollowupTimelineSource) FollowupTimeline(_ context.Context, _ string) ([]toolspkg.FollowupTimelineEvent, string, error) {
-	return s.events, s.asOf, s.err
+func (s *stubFollowupTimelineSource) FollowupTimeline(_ context.Context, _ string, _ time.Time) ([]toolspkg.FollowupTimelineEvent, error) {
+	return s.events, s.err
 }
 
+// followupTerminalRR builds a terminal RR fixture with a fixed recorded
+// terminal timestamp (Status.CompletedAt) so as-of-terminal assertions are
+// deterministic.
+func followupTerminalRR(namespace, name string) *remediationv1.RemediationRequest {
+	rr := newTypedRR(namespace, name, "Completed")
+	completed := metav1.NewTime(time.Date(2026, 12, 19, 10, 14, 2, 0, time.UTC))
+	rr.Status.CompletedAt = &completed
+	return rr
+}
 var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 	var (
 		auditor *fakeFollowupAuditor
@@ -66,10 +78,9 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 				EventType: "workflow.executed", ActorID: "agent",
 				ObservedAt: "2026-12-19T10:14:02Z", Summary: "execute completed",
 			}},
-			asOf: "2026-12-19T10:14:02Z",
 		}
 		cfg = toolspkg.FollowupConfig{
-			K8sClient: newTypedFakeClient(newTypedRR("kubernaut-system", "rr-done-001", "Completed")),
+			K8sClient: newTypedFakeClient(followupTerminalRR("kubernaut-system", "rr-done-001")),
 			Namespace: "kubernaut-system",
 			Timeline:  timeline,
 			Answerer:  answerer,
@@ -140,12 +151,12 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			Expect(prompt).To(ContainSubstring("Recorded targets"))
 		})
 
-		It("labels a missing timeline timestamp defensively (never presents live data as current)", func() {
-			timeline.asOf = ""
-			result, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
-				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what?"}, "rr-done-001", "sre@corp")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(result.AsOfTerminal).NotTo(BeEmpty())
+		It("fails closed when a terminal RR has no recorded terminal timestamp (no fabricated zero date)", func() {
+			cfg.K8sClient = newTypedFakeClient(newTypedRR("kubernaut-system", "rr-done-002", "Completed"))
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-002", Question: "what?"}, "rr-done-002", "sre@corp")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("no recorded terminal timestamp"))
 		})
 	})
 
@@ -185,6 +196,18 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			Expect(err).NotTo(HaveOccurred())
 			Expect(result.Refused).To(BeTrue())
 			Expect(result.Answer).To(BeEmpty())
+		})
+	})
+
+	Describe("UT-AF-2884-007b: an empty model answer is rejected, not delivered", func() {
+		It("returns an error when the answerer yields no text (content-filter shape)", func() {
+			answerer.answer = toolspkg.FollowupAnswer{}
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what?"}, "rr-done-001", "sre@corp")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("empty answer"))
+			// Nothing delivered and nothing audited as delivered.
+			Expect(followupEvents(auditor, audit.EventFollowupAnswerDelivered)).To(BeEmpty())
 		})
 	})
 

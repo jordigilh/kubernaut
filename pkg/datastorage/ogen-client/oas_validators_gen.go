@@ -6434,6 +6434,166 @@ func (s ApifrontendConsoleWorkflowListReadPayloadResultState) Validate() error {
 	}
 }
 
+func (s *ApifrontendFollowupAnswerDeliveredPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendFollowupAnswerDeliveredPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.followup.answer_delivered":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendFollowupOutOfScopeRefusedPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.followup.out_of_scope_refused":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendFollowupQueryReceivedPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendFollowupQueryReceivedPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.followup.query_received":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendFollowupSessionDisposedPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendFollowupSessionDisposedPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.followup.session_disposed":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
+func (s *ApifrontendFollowupSessionStartedPayload) Validate() error {
+	if s == nil {
+		return validate.ErrNilPointer
+	}
+
+	var failures []validate.FieldError
+	if err := func() error {
+		if err := s.EventType.Validate(); err != nil {
+			return err
+		}
+		return nil
+	}(); err != nil {
+		failures = append(failures, validate.FieldError{
+			Name:  "event_type",
+			Error: err,
+		})
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+	return nil
+}
+
+func (s ApifrontendFollowupSessionStartedPayloadEventType) Validate() error {
+	switch s {
+	case "apifrontend.followup.session_started":
+		return nil
+	default:
+		return errors.Errorf("invalid value: %v", s)
+	}
+}
+
 func (s *ApifrontendImpersonationCreatedPayload) Validate() error {
 	if s == nil {
 		return validate.ErrNilPointer
@@ -8374,6 +8534,31 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
+	case ApifrontendFollowupSessionStartedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupSessionStartedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupQueryReceivedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupAnswerDeliveredPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupOutOfScopeRefusedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupSessionDisposedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
 		if err := s.DatastorageRatelimitDeniedPayload.Validate(); err != nil {
 			return err
@@ -9252,6 +9437,31 @@ func (s AuditEventRequestEventData) Validate() error {
 		return nil
 	case ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleExecutionHistoryGetReadPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupSessionStartedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupQueryReceivedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupAnswerDeliveredPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupOutOfScopeRefusedPayload.Validate(); err != nil {
+			return err
+		}
+		return nil
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupSessionDisposedPayload.Validate(); err != nil {
 			return err
 		}
 		return nil
