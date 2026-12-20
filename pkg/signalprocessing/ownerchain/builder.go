@@ -56,6 +56,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	signalprocessingv1alpha1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 // MaxOwnerChainDepth per BR-SP-100: Stop at max depth 5
@@ -83,7 +84,7 @@ type Builder struct {
 func NewBuilder(c client.Reader, logger logr.Logger) *Builder {
 	return &Builder{
 		client: c,
-		logger: logger.WithName("ownerchain"),
+		logger: logger,
 	}
 }
 
@@ -105,6 +106,7 @@ func (b *Builder) BuildWithAPIVersion(ctx context.Context, namespace, apiVersion
 }
 
 func (b *Builder) build(ctx context.Context, namespace, apiVersion, kind, name string, requireExplicitGVK bool) ([]signalprocessingv1alpha1.OwnerChainEntry, error) {
+	logger := kubelog.FromContextOr(ctx, b.logger).WithName("ownerchain")
 	var chain []signalprocessingv1alpha1.OwnerChainEntry
 
 	currentNamespace := namespace
@@ -117,23 +119,23 @@ func (b *Builder) build(ctx context.Context, namespace, apiVersion, kind, name s
 
 	// Traverse ownerReferences (max 5 levels per BR-SP-100)
 	for i := 0; i < MaxOwnerChainDepth; i++ {
-		b.logger.V(1).Info("Traversing owner chain level",
+		logger.V(1).Info("Traversing owner chain level",
 			"depth", i, "kind", currentKind, "current_name", currentName, "current_namespace", currentNamespace)
 
 		ownerRef, err := b.getControllerOwnerWithGVK(ctx, currentNamespace, currentAPIVersion, currentKind, currentName, requireExplicitGVK)
 		if err != nil {
 			if errors.Is(err, ErrNoControllerOwner) {
-				b.logger.V(1).Info("No controller owner found, chain complete",
-					"kind", currentKind, "name", currentName)
+				logger.V(1).Info("No controller owner found, chain complete",
+					"kind", currentKind, "current_name", currentName)
 				break // No more owners - chain complete
 			}
 			// Log error but return partial chain (graceful degradation)
 			// Per ERROR_HANDLING_PHILOSOPHY.md: Category E - Partial Data
-			b.logger.Info("Error fetching owner, returning partial chain",
+			logger.Info("Error fetching owner, returning partial chain",
 				"error", err, "currentKind", currentKind, "currentName", currentName)
 			break
 		}
-		b.logger.V(1).Info("Found controller owner",
+		logger.V(1).Info("Found controller owner",
 			"ownerKind", ownerRef.Kind, "ownerName", ownerRef.Name)
 
 		// Cluster-scoped resources have empty namespace
@@ -155,7 +157,7 @@ func (b *Builder) build(ctx context.Context, namespace, apiVersion, kind, name s
 		currentName = ownerRef.Name
 	}
 
-	b.logger.Info("Owner chain built",
+	logger.Info("Owner chain built",
 		"length", len(chain),
 		"source", kind+"/"+name)
 

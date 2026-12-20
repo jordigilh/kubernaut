@@ -1,7 +1,7 @@
 # Logging Standard - Kubernaut Services
 
-**Version**: v2.1
-**Last Updated**: December 15, 2026
+**Version**: v2.2
+**Last Updated**: December 20, 2026
 **Status**: APPROVED & STANDARDIZED
 **Scope**: All 10 Services
 **Standard**: `go.uber.org/zap` via `pkg/log` (logr.Logger interface)
@@ -9,6 +9,13 @@
 **Hot-Reload**: Supported via `zap.AtomicLevel` + `FileWatcher` except for APIFrontend, which requires a restart
 
 ---
+
+## v2.2 Changes (Issue #2820)
+
+Application lines for a remediation use its RemediationRequest name.
+A service's HTTP request ID has a separate field. See [Correlation IDs](#4-correlation-ids)
+and the [service matrix](../testing/2820/TEST_PLAN.md#44-scenario-matrix-on-behalf-of-an-rr-per-service)
+for the rollout and exceptions.
 
 ## v2.1 Changes (Issue #2820, DD-METRICS-002 v1.7)
 
@@ -273,47 +280,24 @@ logger.Error("Query failed", zap.Error(err))
 
 ---
 
-### **4. Correlation IDs** (Distributed Tracing)
+### **4. Correlation IDs**
 
-**Integration**: See [LOG_CORRELATION_ID_STANDARD.md](./LOG_CORRELATION_ID_STANDARD.md)
+On an RR reconcile the name is known at entry. On a child reconcile,
+fetch the object first and read its RR reference. Pass the derived
+context to helpers, including cancellation and error handling.
 
 ```go
-// pkg/correlation/correlation.go
-package correlation
-
-import "context"
-
-type correlationIDKey struct{}
-
-func NewCorrelationID() string {
-    return fmt.Sprintf("req-%s-%s",
-        time.Now().Format("20060102150405"),
-        uuid.New().String()[:8])
-}
-
-func WithCorrelationID(ctx context.Context, id string) context.Context {
-    return context.WithValue(ctx, correlationIDKey{}, id)
-}
-
-func FromContext(ctx context.Context) string {
-    if id, ok := ctx.Value(correlationIDKey{}).(string); ok {
-        return id
-    }
-    return "unknown"
-}
+// Imports: kubelog from pkg/log and log from controller-runtime/pkg/log
+ctx = kubelog.WithCorrelationID(ctx, req.Name)
+logger := log.FromContext(ctx)
+logger.Info("Initializing new RemediationRequest")
 ```
 
-**Usage**:
-```go
-// Extract correlation ID from context
-correlationID := correlation.FromContext(ctx)
-
-logger.Info("Processing request",
-    zap.String("correlation_id", correlationID),
-    zap.String("path", r.URL.Path),
-    zap.String("method", r.Method),
-)
-```
+Use `kubelog.WithRequestID(ctx, requestID)` for the per-request ID.
+Both helpers leave the context unchanged on empty input. Each field
+belongs at a single boundary. Avoid adding it again on a child logger.
+For audit echoes and background work, see the
+[correlation standard](LOG_CORRELATION_ID_STANDARD.md).
 
 ---
 
@@ -376,7 +360,7 @@ Also don't pass `error` to `Error(err, ...)` with a non-nil `err` (zapr already 
 
 | Field Name | Type | Description | Example |
 |------------|------|-------------|---------|
-| `correlation_id` | string | Request tracing ID | `req-20251006-abc123` |
+| `correlation_id` | string | RR metadata.name on RR-scoped lines, audit correlation value for event echoes as defined in the correlation standard | `rr-example` |
 | `request_id` | string | per-HTTP-request id of the logging service (Gateway UUID, apifrontend `X-Request-ID` or UUID, chi `RequestID` in DataStorage, Kubernaut Agent, FleetMetadataCache); `security_event` records carry their request id here | `5b0c3f7e-...` |
 | `user_id` | string | User identifier | `user-12345` |
 | `namespace` | string | Kubernetes namespace | `production` |
@@ -435,10 +419,10 @@ logger.Info("Signal processed",
 7. Helm `values.yaml` exposes `<service>.logging.level` with default `"INFO"`
 8. `values.schema.json` validates level is one of `DEBUG|INFO|WARN|ERROR`
 
-### For Structured Logging (unchanged from v1.0):
+### For Structured Logging:
 
 1. Use type-safe fields (`zap.String()`, `zap.Int()`, etc.)
-2. Include correlation IDs in all request-scoped logs
+2. Include the RR name on RR-scoped application lines and the request ID where available
 3. Include error context: `log.Error(err, "message", "key", value)`
 4. Check log level before expensive debug operations
 5. Use standardized field names (see Common Field Names below)
@@ -474,5 +458,5 @@ logger.Info("Signal processed",
 
 **Document Status**: Complete & Approved
 **Standard**: `go.uber.org/zap` via config file
-**Last Updated**: December 15, 2026
-**Version**: 2.1
+**Last Updated**: December 20, 2026
+**Version**: 2.2

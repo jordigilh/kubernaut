@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis"
@@ -152,6 +153,7 @@ func (c *AuditClient) RecordAnalysisComplete(ctx context.Context, analysis *aian
 
 	// Fire-and-forget (per Risk #4 / DD-AUDIT-002)
 	if err := c.store.StoreAudit(ctx, event); err != nil {
+		// This line echoes one audit event, including its legacy fallback ID.
 		c.log.Error(err, "Failed to write audit event",
 			"event_type", event.EventType,
 			"correlation_id", event.CorrelationID,
@@ -222,10 +224,10 @@ func buildAnalysisCompletePayload(analysis *aianalysisv1.AIAnalysis) *ogenclient
 func (c *AuditClient) RecordPhaseTransition(ctx context.Context, analysis *aianalysisv1.AIAnalysis, from, to string) {
 	// Idempotency check: Only record if phase actually changed
 	if from == to {
-		c.log.V(1).Info("Skipping phase transition audit - phase unchanged",
+		kubelog.FromContextOr(ctx, c.log).V(1).Info("Skipping phase transition audit - phase unchanged",
 			"phase", from,
-			"name", analysis.Name,
-			"namespace", analysis.Namespace)
+			"analysis_name", analysis.Name,
+			"analysis_namespace", analysis.Namespace)
 		return
 	}
 
@@ -252,7 +254,7 @@ func (c *AuditClient) RecordPhaseTransition(ctx context.Context, analysis *aiana
 	event.EventData = ogenclient.NewAIAnalysisPhaseTransitionPayloadAuditEventRequestEventData(*payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write phase transition audit")
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write phase transition audit")
 	}
 }
 
@@ -287,7 +289,7 @@ func (c *AuditClient) RecordError(ctx context.Context, analysis *aianalysisv1.AI
 	// Per ADR-034: Error details stored in event_data for query-ability
 
 	if storeErr := c.store.StoreAudit(ctx, event); storeErr != nil {
-		c.log.Error(storeErr, "Failed to write error audit")
+		kubelog.FromContextOr(ctx, c.log).Error(storeErr, "Failed to write error audit")
 	}
 }
 
@@ -328,7 +330,7 @@ func (c *AuditClient) RecordAIAgentCall(ctx context.Context, analysis *aianalysi
 	event.EventData = ogenclient.NewAuditEventRequestEventDataAianalysisAiagentCallAuditEventRequestEventData(*payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write AI agent call audit")
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write AI agent call audit")
 	}
 }
 
@@ -377,7 +379,7 @@ func (c *AuditClient) RecordApprovalDecision(ctx context.Context, analysis *aian
 	event.EventData = ogenclient.NewAIAnalysisApprovalDecisionPayloadAuditEventRequestEventData(*payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write approval decision audit")
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write approval decision audit")
 	}
 }
 
@@ -436,7 +438,7 @@ func (c *AuditClient) RecordRegoEvaluation(ctx context.Context, analysis *aianal
 	event.EventData = ogenclient.NewAIAnalysisRegoEvaluationPayloadAuditEventRequestEventData(*payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write Rego evaluation audit")
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write Rego evaluation audit")
 	}
 }
 
@@ -563,7 +565,7 @@ func (c *AuditClient) RecordAIAgentSubmit(ctx context.Context, analysis *aianaly
 	event.EventData = ogenclient.NewAuditEventRequestEventDataAianalysisAiagentSubmitAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write AI agent submit audit", "sessionID", sessionID)
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write AI agent submit audit", "sessionID", sessionID)
 	}
 }
 
@@ -596,7 +598,7 @@ func (c *AuditClient) RecordAIAgentResult(ctx context.Context, analysis *aianaly
 	resultEvent.EventData = ogenclient.NewAuditEventRequestEventDataAianalysisAiagentResultAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, resultEvent); err != nil {
-		c.log.Error(err, "Failed to write AI agent result audit")
+		kubelog.FromContextOr(ctx, c.log).Error(err, "Failed to write AI agent result audit")
 	}
 
 	// Backward compatibility: emit aiagent.call event (DD-AUDIT-003)

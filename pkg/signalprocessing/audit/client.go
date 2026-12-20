@@ -33,6 +33,7 @@ import (
 	signalprocessingv1alpha1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 )
 
 // Event type constants (per DD-AUDIT-003 and ADR-034 Table 3)
@@ -85,8 +86,12 @@ type AuditClient struct {
 func NewAuditClient(store audit.AuditStore, log logr.Logger) *AuditClient {
 	return &AuditClient{
 		store: store,
-		log:   log.WithName("audit"),
+		log:   log,
 	}
+}
+
+func (c *AuditClient) loggerFor(ctx context.Context) logr.Logger {
+	return kubelog.FromContextOr(ctx, c.log).WithName("audit")
 }
 
 // RecordSignalProcessed records signal processing completion event.
@@ -97,7 +102,7 @@ func (c *AuditClient) RecordSignalProcessed(ctx context.Context, sp *signalproce
 	// Production architecture: SignalProcessing CRs MUST have parent RemediationRequest
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping signal processed audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping signal processed audit - no RemediationRequestRef")
 		return
 	}
 
@@ -125,7 +130,8 @@ func (c *AuditClient) RecordSignalProcessed(ctx context.Context, sp *signalproce
 
 	// Fire-and-forget (per ADR-038)
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write audit event",
+		// Echo the audit event ID even if the caller has no associated RR.
+		c.log.WithName("audit").Error(err, "Failed to write audit event",
 			"event_type", event.EventType,
 			"correlation_id", event.CorrelationID,
 		)
@@ -240,7 +246,7 @@ func (c *AuditClient) RecordPhaseTransition(ctx context.Context, sp *signalproce
 
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping phase transition audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping phase transition audit - no RemediationRequestRef")
 		return
 	}
 	audit.SetCorrelationID(event, sp.Spec.RemediationRequestRef.Name)
@@ -254,7 +260,7 @@ func (c *AuditClient) RecordPhaseTransition(ctx context.Context, sp *signalproce
 	event.EventData = api.NewAuditEventRequestEventDataSignalprocessingPhaseTransitionAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write phase transition audit")
+		c.loggerFor(ctx).Error(err, "Failed to write phase transition audit")
 	}
 }
 
@@ -354,7 +360,7 @@ func (c *AuditClient) RecordClassificationDecision(ctx context.Context, sp *sign
 	// Per DD-AUDIT-004: Zero unstructured data in audit events
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping classification audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping classification audit - no RemediationRequestRef")
 		return
 	}
 
@@ -380,7 +386,7 @@ func (c *AuditClient) RecordClassificationDecision(ctx context.Context, sp *sign
 	event.EventData = api.NewAuditEventRequestEventDataSignalprocessingClassificationDecisionAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write classification audit")
+		c.loggerFor(ctx).Error(err, "Failed to write classification audit")
 	}
 }
 
@@ -390,7 +396,7 @@ func (c *AuditClient) RecordClassificationDecision(ctx context.Context, sp *sign
 func (c *AuditClient) RecordBusinessClassification(ctx context.Context, sp *signalprocessingv1alpha1.SignalProcessing) {
 	// Skip if no business classification
 	if sp.Status.BusinessClassification == nil {
-		c.log.V(1).Info("Skipping business classification audit - no business classification")
+		c.loggerFor(ctx).V(1).Info("Skipping business classification audit - no business classification")
 		return
 	}
 
@@ -430,7 +436,7 @@ func (c *AuditClient) RecordBusinessClassification(ctx context.Context, sp *sign
 
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping business classification audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping business classification audit - no RemediationRequestRef")
 		return
 	}
 	audit.SetCorrelationID(event, sp.Spec.RemediationRequestRef.Name)
@@ -444,7 +450,7 @@ func (c *AuditClient) RecordBusinessClassification(ctx context.Context, sp *sign
 	event.EventData = api.NewAuditEventRequestEventDataSignalprocessingBusinessClassifiedAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write business classification audit")
+		c.loggerFor(ctx).Error(err, "Failed to write business classification audit")
 	}
 }
 
@@ -481,7 +487,7 @@ func (c *AuditClient) RecordEnrichmentComplete(ctx context.Context, sp *signalpr
 
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping enrichment audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping enrichment audit - no RemediationRequestRef")
 		return
 	}
 	audit.SetCorrelationID(event, sp.Spec.RemediationRequestRef.Name)
@@ -495,7 +501,7 @@ func (c *AuditClient) RecordEnrichmentComplete(ctx context.Context, sp *signalpr
 	event.EventData = api.NewAuditEventRequestEventDataSignalprocessingEnrichmentCompletedAuditEventRequestEventData(payload)
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write enrichment audit")
+		c.loggerFor(ctx).Error(err, "Failed to write enrichment audit")
 	}
 }
 
@@ -521,7 +527,7 @@ func (c *AuditClient) RecordError(ctx context.Context, sp *signalprocessingv1alp
 
 	// Graceful degradation: skip audit if no RemediationRequestRef (test edge cases)
 	if sp.Spec.RemediationRequestRef.Name == "" {
-		c.log.V(1).Info("Skipping error audit - no RemediationRequestRef")
+		c.loggerFor(ctx).V(1).Info("Skipping error audit - no RemediationRequestRef")
 		return
 	}
 	audit.SetCorrelationID(event, sp.Spec.RemediationRequestRef.Name)
@@ -535,7 +541,7 @@ func (c *AuditClient) RecordError(ctx context.Context, sp *signalprocessingv1alp
 	event.EventData = api.NewAuditEventRequestEventDataSignalprocessingErrorOccurredAuditEventRequestEventData(payload)
 
 	if storeErr := c.store.StoreAudit(ctx, event); storeErr != nil {
-		c.log.Error(storeErr, "Failed to write error audit")
+		c.loggerFor(ctx).Error(storeErr, "Failed to write error audit")
 	}
 }
 
@@ -576,6 +582,6 @@ func (c *AuditClient) RecordConfigReloaded(ctx context.Context, component string
 	}
 
 	if err := c.store.StoreAudit(ctx, event); err != nil {
-		c.log.Error(err, "Failed to write config reload audit", "component", component)
+		c.log.WithName("audit").Error(err, "Failed to write config reload audit", "component", component)
 	}
 }

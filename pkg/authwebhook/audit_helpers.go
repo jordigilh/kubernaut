@@ -23,7 +23,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
-	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -128,7 +128,7 @@ func storeAuditBestEffort(ctx context.Context, store audit.AuditStore, event *ap
 	budgetedCtx, cancel := admissionAuditCtx(ctx)
 	defer cancel()
 	if err := store.StoreAudit(budgetedCtx, event); err != nil {
-		logger := ctrl.Log.WithName(loggerName)
+		logger := log.FromContext(ctx).WithName(loggerName)
 		logger.Error(err, "Audit event storage failed (non-blocking)", "eventType", eventType)
 	}
 }

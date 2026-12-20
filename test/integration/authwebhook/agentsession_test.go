@@ -150,6 +150,22 @@ var _ = Describe("#2244 AgentSession Admission Existence Gate (BR-AA-KA-065.13)"
 		}
 	}
 
+	It("IT-AW-2820-010 [BR-LOG-003, BR-AUDIT-005] keeps AgentSession admissions on their own RR", func() {
+		out := admissionLogs.Start()
+		webhook := &admission.Webhook{Handler: asHandler}
+		parents := make(map[string]string)
+		for range 2 {
+			rr := buildRR(uniqueID("it-rr-logs"))
+			Expect(k8sClient.Create(ctx, rr)).To(Succeed())
+			DeferCleanup(func() { Expect(k8sClient.Delete(ctx, rr)).To(Succeed()) })
+			as := buildAS(uniqueID("it-as-logs"), rr.Name)
+			parents[as.Name] = rr.Name
+			resp := webhook.Handle(ctx, asCreateAdmissionRequest(as, uniqueID("it-create")))
+			Expect(resp.Allowed).To(BeTrue(), "%v", resp.Result)
+		}
+		out.ExpectJourney("authwebhook", parents, "AgentSession admitted")
+	})
+
 	It("IT-AS-2244-001: CREATE is allowed and admitted audit persisted when RemediationRequestRef resolves to a real RR in etcd", func() {
 		rrName := uniqueID("it-rr-exists")
 		rr := buildRR(rrName)

@@ -57,6 +57,7 @@ import (
 	signalprocessingv1alpha1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/fleet"
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/pkg/shared/scope"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/cache"
@@ -81,6 +82,10 @@ type K8sEnricher struct {
 	clusterRegistry   registry.ClusterQuerier // BR-FLEET-003 (#1511): nil = no cluster classification labels
 }
 
+func (e *K8sEnricher) loggerFor(ctx context.Context) logr.Logger {
+	return kubelog.FromContextOr(ctx, e.logger).WithName("k8s-enricher")
+}
+
 // NewK8sEnricher creates a new K8s context enricher.
 // Per IMPLEMENTATION_PLAN_V1.21.md Day 3 specification.
 //
@@ -95,7 +100,7 @@ func NewK8sEnricher(c client.Client, apiReader client.Reader, logger logr.Logger
 	return &K8sEnricher{
 		client:            c,
 		apiReader:         apiReader,
-		logger:            logger.WithName("k8s-enricher"),
+		logger:            logger,
 		cache:             cache.NewTTLCache(cacheTTL),
 		metrics:           m,
 		ownerChainBuilder: ownerchain.NewBuilder(c, logger), // BR-SP-100: Full owner chain traversal
@@ -154,7 +159,7 @@ func (e *K8sEnricher) Enrich(ctx context.Context, signal *signalprocessingv1alph
 	// independently of the workload enrichment path (local or remote) above --
 	// applied uniformly as a post-processing step so every enrichment branch
 	// gets the same graceful-degradation behavior for free.
-	e.populateClusterContext(result, signal)
+	e.populateClusterContext(ctx, result, signal)
 
 	return result, nil
 }
@@ -205,13 +210,13 @@ func (e *K8sEnricher) enrichByKind(ctx context.Context, signal *signalprocessing
 // cluster degrades gracefully (Cluster stays nil, no error) rather than
 // failing enrichment -- unlike severity, cluster classification is an
 // optional targeting dimension, not a correctness gate.
-func (e *K8sEnricher) populateClusterContext(result *signalprocessingv1alpha1.KubernetesContext, signal *signalprocessingv1alpha1.SignalData) {
+func (e *K8sEnricher) populateClusterContext(ctx context.Context, result *signalprocessingv1alpha1.KubernetesContext, signal *signalprocessingv1alpha1.SignalData) {
 	if e.clusterRegistry == nil || signal.ClusterID == "" || result == nil {
 		return
 	}
 	info, ok := e.clusterRegistry.Get(signal.ClusterID)
 	if !ok {
-		e.logger.V(1).Info("cluster not registered in fleet, skipping cluster classification labels",
+		e.loggerFor(ctx).V(1).Info("cluster not registered in fleet, skipping cluster classification labels",
 			"clusterID", signal.ClusterID)
 		return
 	}
@@ -233,12 +238,12 @@ func (e *K8sEnricher) enrichPodSignal(ctx context.Context, signal *signalprocess
 	if err != nil {
 		if apierrors.IsNotFound(err) {
 			// BR-SP-001: Enter degraded mode when target resource not found
-			e.logger.Info("Target pod not found, entering degraded mode", "name", signal.TargetResource.Name)
+			e.loggerFor(ctx).Info("Target pod not found, entering degraded mode", "target_name", signal.TargetResource.Name)
 			result.DegradedMode = true
 			e.metrics.RecordEnrichmentError("not_found")
 			return result, nil
 		}
-		e.logger.Error(err, "Failed to fetch pod", "name", signal.TargetResource.Name)
+		e.loggerFor(ctx).Error(err, "Failed to fetch pod", "target_name", signal.TargetResource.Name)
 		e.metrics.RecordEnrichmentError("api_error")
 		return nil, fmt.Errorf("failed to fetch pod: %w", err)
 	}
@@ -254,7 +259,7 @@ func (e *K8sEnricher) enrichPodSignal(ctx context.Context, signal *signalprocess
 	if e.ownerChainBuilder != nil {
 		ownerChain, err := e.ownerChainBuilder.Build(ctx, signal.TargetResource.Namespace, signal.TargetResource.Kind, signal.TargetResource.Name)
 		if err != nil {
-			e.logger.V(1).Info("Owner chain build failed", "error", err)
+			e.loggerFor(ctx).V(1).Info("Owner chain build failed", "error", err)
 		} else {
 			result.OwnerChain = ownerChain
 		}
@@ -292,12 +297,12 @@ func enrichWorkloadSignal[T metav1.Object](
 	obj, err := getter(ctx, signal.TargetResource.Namespace, signal.TargetResource.Name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			e.logger.Info(fmt.Sprintf("Target %s not found, entering degraded mode", noun), "name", signal.TargetResource.Name)
+			e.loggerFor(ctx).Info(fmt.Sprintf("Target %s not found, entering degraded mode", noun), "target_name", signal.TargetResource.Name)
 			result.DegradedMode = true
 			e.metrics.RecordEnrichmentError("not_found")
 			return result, nil
 		}
-		e.logger.Error(err, fmt.Sprintf("Failed to fetch %s", noun), "name", signal.TargetResource.Name)
+		e.loggerFor(ctx).Error(err, fmt.Sprintf("Failed to fetch %s", noun), "target_name", signal.TargetResource.Name)
 		e.metrics.RecordEnrichmentError("api_error")
 		return nil, fmt.Errorf("failed to fetch %s: %w", noun, err)
 	}
@@ -348,7 +353,7 @@ func (e *K8sEnricher) enrichNodeSignal(ctx context.Context, signal *signalproces
 	node, err := e.getNode(ctx, signal.TargetResource.Name)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			e.logger.Info("Node not found, entering degraded mode", "node", signal.TargetResource.Name)
+			e.loggerFor(ctx).Info("Node not found, entering degraded mode", "node", signal.TargetResource.Name)
 			e.metrics.RecordEnrichmentError("not_found")
 			result.DegradedMode = true
 			return result, nil
@@ -370,8 +375,8 @@ func (e *K8sEnricher) enrichNodeSignal(ctx context.Context, signal *signalproces
 // returns degraded context instead of attempting to fetch empty namespace name.
 func (e *K8sEnricher) enrichNamespaceOnly(ctx context.Context, signal *signalprocessingv1alpha1.SignalData, result *signalprocessingv1alpha1.KubernetesContext) (*signalprocessingv1alpha1.KubernetesContext, error) {
 	if signal.TargetResource.Namespace == "" {
-		e.logger.Info("Cluster-scoped unknown kind, entering degraded mode",
-			"kind", signal.TargetResource.Kind, "name", signal.TargetResource.Name)
+		e.loggerFor(ctx).Info("Cluster-scoped unknown kind, entering degraded mode",
+			"kind", signal.TargetResource.Kind, "target_name", signal.TargetResource.Name)
 		result.DegradedMode = true
 		return result, nil
 	}
@@ -406,7 +411,7 @@ func (e *K8sEnricher) getNamespace(ctx context.Context, name string) (*corev1.Na
 			// SP-CACHE-001: Cached namespace has no kubernaut.ai/* labels — likely stale.
 			// Evict and re-fetch from API server to pick up labels that may have propagated.
 			e.cache.Delete(cacheKey)
-			e.logger.V(1).Info("Evicted stale namespace cache entry (no kubernaut.ai labels)", "namespace", name)
+			e.loggerFor(ctx).V(1).Info("Evicted stale namespace cache entry (no kubernaut.ai labels)", "target_namespace", name)
 		} else {
 			e.cache.Delete(cacheKey)
 		}
@@ -521,10 +526,10 @@ func (e *K8sEnricher) enrichRemote(ctx context.Context, signal *signalprocessing
 	}
 	gvk, err := remoteTargetGVK(signal)
 	if err != nil {
-		e.logger.Error(err, "Remote target GVK is unavailable, entering degraded mode",
+		e.loggerFor(ctx).Error(err, "Remote target GVK is unavailable, entering degraded mode",
 			"clusterID", signal.ClusterID,
 			"kind", signal.TargetResource.Kind,
-			"name", signal.TargetResource.Name)
+			"target_name", signal.TargetResource.Name)
 		result.DegradedMode = true
 		e.metrics.RecordEnrichmentError("remote_gvk_unavailable")
 		return result, nil
@@ -532,7 +537,7 @@ func (e *K8sEnricher) enrichRemote(ctx context.Context, signal *signalprocessing
 
 	reader, err := e.readerFactory.ReaderFor(ctx, signal.ClusterID)
 	if err != nil {
-		e.logger.Error(err, "Failed to get reader for remote cluster, entering degraded mode",
+		e.loggerFor(ctx).Error(err, "Failed to get reader for remote cluster, entering degraded mode",
 			"clusterID", signal.ClusterID)
 		result.DegradedMode = true
 		e.metrics.RecordEnrichmentError("remote_reader_unavailable")
@@ -562,8 +567,8 @@ func (e *K8sEnricher) fetchRemoteNamespaceContext(ctx context.Context, reader cl
 	nsMeta := &metav1.PartialObjectMetadata{}
 	nsMeta.SetGroupVersionKind(schema.GroupVersionKind{Version: "v1", Kind: "Namespace"})
 	if nsErr := reader.Get(ctx, types.NamespacedName{Name: signal.TargetResource.Namespace}, nsMeta); nsErr != nil {
-		e.logger.V(1).Info("Remote namespace fetch failed, continuing without namespace context",
-			"namespace", signal.TargetResource.Namespace, "clusterID", signal.ClusterID, "error", nsErr)
+		e.loggerFor(ctx).V(1).Info("Remote namespace fetch failed, continuing without namespace context",
+			"target_namespace", signal.TargetResource.Namespace, "clusterID", signal.ClusterID, "error", nsErr)
 		return
 	}
 	result.Namespace = &signalprocessingv1alpha1.NamespaceContext{
@@ -588,8 +593,8 @@ func (e *K8sEnricher) fetchRemoteWorkloadContext(ctx context.Context, reader cli
 		Name:      signal.TargetResource.Name,
 	}
 	if wErr := reader.Get(ctx, key, workloadMeta); wErr != nil {
-		e.logger.Info("Remote workload not found, entering degraded mode",
-			"kind", signal.TargetResource.Kind, "name", signal.TargetResource.Name,
+		e.loggerFor(ctx).Info("Remote workload not found, entering degraded mode",
+			"kind", signal.TargetResource.Kind, "target_name", signal.TargetResource.Name,
 			"clusterID", signal.ClusterID, "error", wErr)
 		result.DegradedMode = true
 		e.metrics.RecordEnrichmentError("remote_not_found")
@@ -613,11 +618,11 @@ func (e *K8sEnricher) buildRemoteOwnerChain(ctx context.Context, reader client.R
 	if signal.TargetResource.Kind != kindPod {
 		return
 	}
-	remoteBuilder := ownerchain.NewBuilder(reader, e.logger)
+	remoteBuilder := ownerchain.NewBuilder(reader, e.loggerFor(ctx))
 	chain, chainErr := remoteBuilder.BuildWithAPIVersion(ctx, signal.TargetResource.Namespace,
 		gvk.GroupVersion().String(), signal.TargetResource.Kind, signal.TargetResource.Name)
 	if chainErr != nil {
-		e.logger.V(1).Info("Remote owner chain build failed", "error", chainErr)
+		e.loggerFor(ctx).V(1).Info("Remote owner chain build failed", "error", chainErr)
 		return
 	}
 	result.OwnerChain = chain

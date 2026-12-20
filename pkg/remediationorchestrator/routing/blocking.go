@@ -429,7 +429,7 @@ func (r *RoutingEngine) fingerprintHistory(ctx context.Context, logger logr.Logg
 	for i, item := range filtered {
 		logger.Info("RR in history",
 			"index", i,
-			"name", item.Name,
+			"historyRR", item.Name,
 			"phase", item.Status.OverallPhase,
 			"createdAt", item.CreationTimestamp.Format("15:04:05"),
 			"isIncoming", item.UID == rr.UID)
@@ -446,23 +446,23 @@ func countConsecutiveFailures(logger logr.Logger, history []remediationv1.Remedi
 	for i := range history {
 		item := &history[i]
 		if item.UID == incomingUID {
-			logger.Info("Skipping incoming RR", "name", item.Name)
+			logger.Info("Skipping incoming RR", "historyRR", item.Name)
 			continue
 		}
 
 		switch {
 		case item.Status.OverallPhase == remediationv1.PhaseFailed || item.Status.OverallPhase == remediationv1.PhaseBlocked:
 			consecutiveFailures++
-			logger.Info("Counted failed/blocked RR", "name", item.Name, "phase", item.Status.OverallPhase, "consecutiveFailures", consecutiveFailures)
+			logger.Info("Counted failed/blocked RR", "historyRR", item.Name, "phase", item.Status.OverallPhase, "consecutiveFailures", consecutiveFailures)
 		case item.Status.OverallPhase == remediationv1.PhaseCompleted && item.Status.GetCompletionStatus().Outcome == "Inconclusive":
 			consecutiveFailures++
-			logger.Info("Counted Completed+Inconclusive RR as functional failure", "name", item.Name, "consecutiveFailures", consecutiveFailures)
+			logger.Info("Counted Completed+Inconclusive RR as functional failure", "historyRR", item.Name, "consecutiveFailures", consecutiveFailures)
 		case item.Status.OverallPhase == remediationv1.PhaseCompleted:
-			logger.Info("Found completed RR with successful outcome - breaking chain", "name", item.Name, "outcome", item.Status.GetCompletionStatus().Outcome, "consecutiveFailures", consecutiveFailures)
+			logger.Info("Found completed RR with successful outcome - breaking chain", "historyRR", item.Name, "outcome", item.Status.GetCompletionStatus().Outcome, "consecutiveFailures", consecutiveFailures)
 			return consecutiveFailures
 		default:
 			// Ignore RRs in other phases (Pending, Processing, etc.) - they're not terminal yet
-			logger.Info("Ignoring non-terminal RR", "name", item.Name, "phase", item.Status.OverallPhase)
+			logger.Info("Ignoring non-terminal RR", "historyRR", item.Name, "phase", item.Status.OverallPhase)
 		}
 	}
 	return consecutiveFailures
@@ -784,9 +784,9 @@ func (r *RoutingEngine) CheckUnmanagedResource(
 		if errors.Is(err, scope.ErrInvalidIdentity) {
 			logger.Error(err, "Target resource identity is missing or invalid — blocking RR (fail-closed)",
 				"cluster", clusterCtx,
-				"namespace", rr.Spec.TargetResource.Namespace,
+				"targetNamespace", rr.Spec.TargetResource.Namespace,
 				"kind", rr.Spec.TargetResource.Kind,
-				"name", rr.Spec.TargetResource.Name)
+				"targetName", rr.Spec.TargetResource.Name)
 			return unmanagedBlockCondition(rr, fmt.Sprintf(
 				"Target resource identity for %s/%s/%s (cluster=%s) is missing or invalid: %v. "+
 					"The RemediationRequest must carry spec.targetResource.apiVersion (e.g. \"apps/v1\"); "+
@@ -797,9 +797,9 @@ func (r *RoutingEngine) CheckUnmanagedResource(
 
 		logger.Error(err, "Scope validation failed — blocking RR (fail-closed)",
 			"cluster", clusterCtx,
-			"namespace", rr.Spec.TargetResource.Namespace,
+			"targetNamespace", rr.Spec.TargetResource.Namespace,
 			"kind", rr.Spec.TargetResource.Kind,
-			"name", rr.Spec.TargetResource.Name)
+			"targetName", rr.Spec.TargetResource.Name)
 
 		return unmanagedBlockCondition(rr, fmt.Sprintf(
 			"Scope validation error for %s/%s/%s (cluster=%s): %v. "+
@@ -820,7 +820,7 @@ func (r *RoutingEngine) CheckUnmanagedResource(
 		"cluster", clusterCtx,
 		"targetNamespace", rr.Spec.TargetResource.Namespace,
 		"kind", rr.Spec.TargetResource.Kind,
-		"name", rr.Spec.TargetResource.Name,
+		"targetName", rr.Spec.TargetResource.Name,
 		"backoff", backoffDuration,
 		"blockedUntil", blockedUntil.Format(time.RFC3339))
 

@@ -201,7 +201,7 @@ func (c *WorkflowExecutionCreator) CreateWithResult(
 ) (string, bool, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"aiAnalysis", ai.Name,
 	)
 
@@ -229,7 +229,7 @@ func (c *WorkflowExecutionCreator) CreateWithResult(
 			logger.Error(err, "Refusing to reuse WorkflowExecution from another RemediationRequest incarnation")
 			return "", false, err
 		}
-		logger.Info("WorkflowExecution already exists, reusing", "name", name)
+		logger.Info("WorkflowExecution already exists, reusing", "childName", name)
 		return name, false, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -265,7 +265,7 @@ func (c *WorkflowExecutionCreator) CreateWithResult(
 	rrconditions.SetWorkflowExecutionReady(rr, true, fmt.Sprintf("WorkflowExecution CRD %s created successfully", name), c.metrics)
 
 	logger.Info("Created WorkflowExecution CRD",
-		"name", name,
+		"childName", name,
 		"workflowId", ai.Status.RCAResult.SelectedWorkflow.WorkflowID,
 		"executionBundle", ai.Status.RCAResult.SelectedWorkflow.ExecutionBundle,
 		"targetResource", we.Spec.TargetResource,
