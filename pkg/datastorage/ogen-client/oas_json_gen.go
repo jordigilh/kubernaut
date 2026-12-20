@@ -5984,12 +5984,19 @@ func (s *AIAgentSessionCancelledPayload) encodeFields(e *jx.Encoder) {
 		e.FieldStart("session_id")
 		e.Str(s.SessionID)
 	}
+	{
+		if s.Reason.Set {
+			e.FieldStart("reason")
+			s.Reason.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfAIAgentSessionCancelledPayload = [3]string{
+var jsonFieldsNameOfAIAgentSessionCancelledPayload = [4]string{
 	0: "event_type",
 	1: "event_id",
 	2: "session_id",
+	3: "reason",
 }
 
 // Decode decodes AIAgentSessionCancelledPayload from json.
@@ -6034,6 +6041,16 @@ func (s *AIAgentSessionCancelledPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"session_id\"")
+			}
+		case "reason":
+			if err := func() error {
+				s.Reason.Reset()
+				if err := s.Reason.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"reason\"")
 			}
 		default:
 			return d.Skip()
@@ -26883,6 +26900,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("session_id")
 				e.Str(s.SessionID)
 			}
+			{
+				if s.Reason.Set {
+					e.FieldStart("reason")
+					s.Reason.Encode(e)
+				}
+			}
 		}
 	case AIAgentSessionSuspendedPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -33908,6 +33931,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("session_id")
 				e.Str(s.SessionID)
+			}
+			{
+				if s.Reason.Set {
+					e.FieldStart("reason")
+					s.Reason.Encode(e)
+				}
 			}
 		}
 	case AIAgentSessionSuspendedPayloadAuditEventRequestEventData:

@@ -3859,8 +3859,10 @@ func (s *AIAgentSessionAccessDeniedPayloadEventType) UnmarshalText(data []byte) 
 	}
 }
 
-// Session cancelled event payload (aiagent.session.cancelled) - Emitted when an operator cancels an
-// active investigation (SOC2 CC7.2, BR-AUDIT-070).
+// Session cancelled event payload (aiagent.session.cancelled) - Emitted when a session reaches
+// StatusCancelled: an operator cancel (terminateSession), or an automated force-cancel (#2170
+// AgentSession deletion cleanup or Spec.TimesOutAt deadline self-enforcement) (SOC2 CC7.2,
+// BR-AUDIT-070).
 // Ref: #/components/schemas/AIAgentSessionCancelledPayload
 type AIAgentSessionCancelledPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -3869,6 +3871,10 @@ type AIAgentSessionCancelledPayload struct {
 	EventID string `json:"event_id"`
 	// Investigation session identifier.
 	SessionID string `json:"session_id"`
+	// Curated cancel reason (#2814, FedRAMP AU-3) - present only when the cancel carried a failure cause
+	// (e.g. the TimesOutAt deadline self-enforcement path); operator-initiated cancels and deletion
+	// cleanup omit it.
+	Reason OptString `json:"reason"`
 }
 
 // GetEventType returns the value of EventType.
@@ -3886,6 +3892,11 @@ func (s *AIAgentSessionCancelledPayload) GetSessionID() string {
 	return s.SessionID
 }
 
+// GetReason returns the value of Reason.
+func (s *AIAgentSessionCancelledPayload) GetReason() OptString {
+	return s.Reason
+}
+
 // SetEventType sets the value of EventType.
 func (s *AIAgentSessionCancelledPayload) SetEventType(val AIAgentSessionCancelledPayloadEventType) {
 	s.EventType = val
@@ -3899,6 +3910,11 @@ func (s *AIAgentSessionCancelledPayload) SetEventID(val string) {
 // SetSessionID sets the value of SessionID.
 func (s *AIAgentSessionCancelledPayload) SetSessionID(val string) {
 	s.SessionID = val
+}
+
+// SetReason sets the value of Reason.
+func (s *AIAgentSessionCancelledPayload) SetReason(val OptString) {
+	s.Reason = val
 }
 
 // Event type for discriminator (matches parent event_type).
