@@ -344,29 +344,34 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
         -c "${SANITIZERS_DIR}/betterleaks.toml" \
         -o "${BETTERLEAKS_REPORT}" \
         --redact --silent > /dev/null 2>&1 || BETTERLEAKS_STATUS=$?
-    # Success requires ALL of: exit 0, a readable report, and
-    # scan.state "complete" -- a clean-looking exit code alone is not
-    # trusted (defense against future scanner-version drift); a
-    # "complete" report that still carries findings is likewise rejected
-    # -- every signal must agree before the bundle may ship. Both jq
-    # calls carry a || fallback so a malformed/partial report cannot
-    # abort this block under `set -e` and swallow the operator
-    # diagnosis below (post-implementation review finding).
-    # CodeRabbit PR #2898: a report whose findings field is not an
-    # array (missing, null, wrong type) must be diagnosed as a scanner
-    # error, never as a clean scan -- so the state is only read from a
-    # validated report, and an unparseable/shape-invalid report yields
-    # an empty state, which fails closed.
+    # Success requires ALL of: exit 0, a fully parsed report whose
+    # findings field is an array and whose scan.state is "complete",
+    # and a findings count of exactly 0 -- a clean-looking exit code
+    # alone is not trusted (defense against future scanner-version
+    # drift). Each jq read is guarded by its exit status inside an
+    # `if` (set -e safe): jq exits 0 only when the WHOLE report
+    # parsed, and partial output printed before a parse failure is
+    # discarded (CodeRabbit PR #2898 round 2: `$(jq ... || echo x)`
+    # preserved pre-failure output). A report whose findings field is
+    # missing/null/non-array yields an empty state, and the count is
+    # only read from a validated report. The failure predicate uses
+    # STRING comparisons only -- a `[ x -gt 0 ]` integer test on a
+    # malformed value errors with exit 2, which an `if` treats as
+    # FALSE, silently routing to the success branch (probe-verified).
     BETTERLEAKS_FINDINGS=""
     BETTERLEAKS_STATE=""
     if [ -s "${BETTERLEAKS_REPORT}" ]; then
-        BETTERLEAKS_STATE=$(jq -r 'if (.findings | type) == "array" then (.scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo "")
-        if [ -n "${BETTERLEAKS_STATE}" ]; then
-            BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
+        if BL_JQ_OUT=$(jq -r 'if (.findings | type) == "array" then (.scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+            BETTERLEAKS_STATE="${BL_JQ_OUT}"
+        fi
+        if BL_JQ_OUT=$(jq -r 'if (.findings | type) == "array" then (.findings | length) else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+            BETTERLEAKS_FINDINGS="${BL_JQ_OUT}"
         fi
     fi
-    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
-        if [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null && [ "${BETTERLEAKS_STATE}" = "complete" ]; then
+    # An empty (unparsed/invalid) findings count can never equal "0",
+    # so every unknown collapses into the fail-closed branch below.
+    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
+        if [ "${BETTERLEAKS_STATE}" = "complete" ] && [ -n "${BETTERLEAKS_FINDINGS}" ] && [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
             echo "ERROR: secret scanner (betterleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${BETTERLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
         else
             echo "ERROR: secret scanner (betterleaks) verification did not complete (exit ${BETTERLEAKS_STATUS}; no complete findings report was produced). Refusing to ship without scanner verification."

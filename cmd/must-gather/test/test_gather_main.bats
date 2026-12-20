@@ -400,12 +400,32 @@ EOF
 2026-01-04T12:00:01Z WARN backup credentials configured ${leak_key}
 EOF
 
+    # A PATH shim records the environment the scanner process actually
+    # sees (CodeRabbit PR #2898 round 2): the run-level assertions
+    # alone cannot tell whether `env -u` neutralized the inherited
+    # variables, since a findings report reaches the findings diagnosis
+    # regardless of the scanner's exit status.
+    mkdir -p "${TEST_TEMP_DIR}/shim-bin"
+    cat > "${TEST_TEMP_DIR}/shim-bin/betterleaks" <<EOF
+#!/bin/bash
+echo "VALIDATE=\${BETTERLEAKS_VALIDATE:-UNSET}" >> "${TEST_TEMP_DIR}/shim-env.log"
+echo "ANALYZE=\${BETTERLEAKS_ANALYZE:-UNSET}" >> "${TEST_TEMP_DIR}/shim-env.log"
+exec /usr/local/bin/betterleaks "\$@"
+EOF
+    chmod +x "${TEST_TEMP_DIR}/shim-bin/betterleaks"
+    rm -f "${TEST_TEMP_DIR}/shim-env.log"
+    export PATH="${TEST_TEMP_DIR}/shim-bin:${PATH}"
+
     export BETTERLEAKS_VALIDATE=true
     export BETTERLEAKS_ANALYZE=true
 
     run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
 
     command -v betterleaks >/dev/null
+    # The gate must invoke the scanner with BOTH provider-mode
+    # variables unset despite them being exported here.
+    grep -q "VALIDATE=UNSET" "${TEST_TEMP_DIR}/shim-env.log"
+    grep -q "ANALYZE=UNSET" "${TEST_TEMP_DIR}/shim-env.log"
     assert_failure
     [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
     local tarball
