@@ -40,8 +40,8 @@ type ExportAuditEventsParams struct {
 	// Redaction Rules:
 	//
 	//  - Emails: user@domain.com → u***@d***.com
-	//  - IP Addresses: 192.168.1.1 → 192...*
-	//  - Phone Numbers: +1-555-1234 → +1--*
+	//  - IP Addresses: 192.168.1.1 → `192.***.***.***`
+	//  - Phone Numbers: +1-555-1234 → `+1-***-****`
 	//
 	// Fields Redacted:
 	//
