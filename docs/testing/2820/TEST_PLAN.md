@@ -5,11 +5,11 @@
 
 **Test Plan Identifier**: TP-2820-v1.0
 **Feature**: Every Kubernaut service writes one flat JSONL schema (`timestamp`, `level`, `service`, `message`, `schema_version`, plus `correlation_id` = RemediationRequest name on RR-scoped lines), must-gather collects it as per-service `.jsonl`, and one DuckDB query over a fullpipeline run returns an RR's lines from every journey service in time order
-**Version**: 1.2b
+**Version**: 1.3a
 **Created**: 2026-12-14
 **Author**: VfourTwenty
-**Status**: Approved (owner review on PR 0, 2026-12-14); updated by each PR of the series, PR 1 in v1.1, PR 2a in v1.2a and PR 2b in v1.2b
-**Branch**: `docs/2820-pr0-test-plan` (v1.0), `feat/2820-pr1-log-schema` (v1.1), PR 2a (v1.2a), PR 2b (v1.2b)
+**Status**: Approved (owner review on PR 0, 2026-12-14); updated by each PR of the series, PR 1 in v1.1, PR 2a in v1.2a, PR 2b in v1.2b and PR 3a in v1.3a
+**Branch**: `docs/2820-pr0-test-plan` (v1.0), `feat/2820-pr1-log-schema` (v1.1), PR 2a (v1.2a), PR 2b (v1.2b), PR 3a (v1.3a)
 **Code baseline**: `main` @ `4a591857b` (every `file:line` in this plan was checked against it, unless a PR section names its own base)
 
 ---
@@ -97,7 +97,7 @@ Every High or Certain risk has at least one test in the Mitigation column; none 
 
 - **Routing klog / net/http / go-redis / otel output through logr**: separate follow-up issue. PR 4 only splits these lines out.
 - **A retention-based collection recipe** (owner Q4: none in this issue). DD Validation §4 applies to retention-based recipes only.
-- **LOG_CORRELATION_ID_STANDARD / LOGGING_STANDARD edits**: not in PR 0. PR 1 amends `msg`→`message`, the stale `LoggingConfig` example, the field table (+ `schema_version`, `request_id`), with version bumps. PR 3a amends value semantics (RR name, `request_id` = per-request id, no minted `req-` ids), `kubernaut.io`→`kubernaut.ai` label spelling (`LOG_CORRELATION_ID_STANDARD.md:250` vs `pkg/datastorage/reconstruction/builder.go:42`), and LOGGING_STANDARD `:273`/`:352`, again with version bumps.
+- **LOG_CORRELATION_ID_STANDARD / LOGGING_STANDARD edits**: not in PR 0. PR 1 amends `msg`→`message`, the stale `LoggingConfig` example, the field table (+ `schema_version`, `request_id`), with version bumps. PR 3a amends value semantics (RR name, `request_id` = per-request id, no minted `req-` ids), fixes the [label spelling](../../architecture/LOG_CORRELATION_ID_STANDARD.md#crd-based-propagation) to match `pkg/datastorage/reconstruction/builder.go` and updates [Correlation IDs](../../architecture/LOGGING_STANDARD.md#4-correlation-ids) and [Line Schema](../../architecture/LOGGING_STANDARD.md#line-schema-dd-metrics-002). Both standards have version bumps.
 - **#2834 CC8.1 sweep**: unrelated.
 - **`pkg/apifrontend/logging` helpers without a production caller** (`FromContext`, `WithStandardFields`, `WithSessionID`): left alone here, flagged separately. Only `NewLogger`/`Sync`/`globalZapLogger` are removed in PR 2b.
 
@@ -420,7 +420,27 @@ No integration test on `4a591857b` proves that a log-level hot-reload gates log 
 
 **PR 3 CC7.2 gate**: scoped to RO/SP/AA in PR 3a (their per-hop ITs) because the other services still write NULL correlation during the waves. The audit-channel reconstruction tests stay green in every PR 3 wave (DD Validation §3): `test/integration/datastorage/full_reconstruction_integration_test.go` (BR-AUDIT-005 v2.0), `test/integration/datastorage/reconstruction_integration_test.go`, `test/e2e/datastorage/21_reconstruction_api_test.go`. The full log-channel CC7.2 reconstruction is E2E-FP-2820-001 in PR 4.
 
-Harness and setup details (suites, fault injection, env, logger install) are planned in that PR's own test-plan update.
+#### 8.5.1 PR 3a harness and boundaries (base `ebdbabd`)
+
+Use `pkg/log.NewControllerLogger` and the existing per-spec capture.
+For each service require a known application message for each of two
+independent object names. Select records by the object's or parent's name,
+including nested fields. Ignore `correlation_id` during selection. Reject
+duplicate keys on the original JSON and check each selected line against
+its own RR. Framework errors and child lookups before a parent is known
+remain untagged.
+
+| Suite under `test/integration/` | Input and observable result |
+|---|---|
+| remediationorchestrator/approvalsafety | Persist two RRs in envtest and invoke the same reconciler. Require each initialization message and the Pending status on both objects. UT-RO-2820-010 also checks RAR approval, audit identity and EA creation. |
+| signalprocessing | Two RRs with controller-owned signals and target pods. Require owner-chain and policy records after enrichment. |
+| aianalysis/capacityretry | Start two investigations against envtest. Verify the AgentSession creation lines against the independent AIAnalysis and RR names. |
+| authwebhook | Two AgentSession CREATE admissions with distinct parent lookups. UT-AW-2820-010 covers the production NR DELETE handler, including standalone notifications, and checks both catalog controls. |
+
+The shared helpers short-circuit empty input. They rely on callers to set
+each key once. Unit tests inspect real encoded lines including a deliberate
+duplicate. Per-event audit echoes retain the event's correlation ID.
+PRs 3b and 3c add their own harness details.
 
 ### 8.6 PR 4 — collection, conformance, join
 
@@ -580,6 +600,21 @@ This plan, the Ginkgo UT/IT/E2E specs and bats specs listed in §8, the DuckDB q
 
 Per-PR commands go in each PR's test-plan update (`make test`, `make test-integration-<service>`, `bats cmd/must-gather/test/…`, `make test-e2e-fullpipeline`).
 
+PR 3a
+
+```bash
+go test -race ./pkg/log ./test/shared/logschema ./test/shared/controllerlogs \
+  ./internal/controller/{remediationorchestrator,signalprocessing,aianalysis} \
+  ./pkg/remediationorchestrator/{creator,routing} ./pkg/authwebhook \
+  ./pkg/signalprocessing/... ./pkg/aianalysis/...
+# Set KUBEBUILDER_ASSETS for the two standalone envtest packages.
+go test -count=1 ./test/integration/remediationorchestrator/approvalsafety ./test/integration/aianalysis/capacityretry
+# Full integration infrastructure and audit regression checks
+make test-integration-remediationorchestrator test-integration-signalprocessing
+make test-integration-aianalysis test-integration-authwebhook
+make test-integration-datastorage test-e2e-datastorage
+```
+
 PR 2a
 
 ```bash
@@ -618,7 +653,12 @@ go test ./pkg/log/... ./test/shared/logschema/... ./pkg/shared/auth/... ./cmd/ga
 | Audit-store loggers (2b implemented) | RO/NT/EM `buildAuditStore` | `cmd/{remediationorchestrator,notification,effectivenessmonitor}/main.go` (§6.3 #19–#21) | IT-RO-2820-003, IT-NOT-2820-003, IT-EM-2820-003 |
 | FMC host logger | `cmd/fleetmetadatacache/main.go` `run()` | newHostLogger | IT-FMC-2820-001 |
 | apifrontend loggers | `cmd/apifrontend/main.go` `setupConfigAndLogger` | Bootstrap errors and ctrl.SetLogger in setupConfigAndLogger, using pkg/log for the startup logger | IT-AF-2820-001 |
-| Correlation helper + ctx logger | each reconciler / handler entry (§4.4) | `pkg/log` helper, per service | IT-RO/SP/AA/AW-2820-010 (3a), IT-WE/NOT/EM/AF-2820-010 (3b), IT-GW/KA/DS-2820-010 (3c) |
+| RR and HTTP request helpers (3a) | pkg/log | WithCorrelationID and WithRequestID in context.go | UT-LOG-2820-060/061 |
+| RR and RAR (3a) | RO controller entry points | reconcile_loop.go and remediation_approval_request.go | IT-RO-2820-010, UT-RO-2820-010 |
+| SignalProcessing (3a) | SP Reconcile | signalprocessing_controller.go after Get | IT-SP-2820-010 |
+| AIAnalysis (3a) | AA Reconcile | aianalysis_controller.go after Get | IT-AA-2820-010 |
+| Admission (3a) | authwebhook Handle methods | pkg/authwebhook handlers for RR, RAR, WE, AgentSession and NR | IT-AW-2820-010, UT-AW-2820-010 |
+| Remaining correlation | each reconciler / handler entry (§4.4) | pkg/log helper per service | IT-WE/NOT/EM/AF-2820-010 (3b), IT-GW/KA/DS-2820-010 (3c) |
 | DS per-correlation batch line | `/api/v1/audit/events/batch` handler | `pkg/datastorage/server/audit_events_batch_handler.go` `persistAuditEventsBatch` | IT-DS-2820-010 |
 | must-gather `.jsonl` collector + sanitizer | must-gather image entrypoint | `cmd/must-gather/gather.sh`, `collectors/logs.sh`, `sanitizers/sanitize-all.sh` | E2E-FP-2820-001, E2E-FP-2820-002 (shell has no IT tier, bats UT-MG-2820-010..016 cover the logic) |
 
@@ -671,3 +711,4 @@ PR 1 applied every §15.1 and §15.2 row in the commit that needed it: §15.1 wi
 | 1.1 | 2026-12-15 | PR 1: owner's PR 0 review nits (§4.3 `logFields()` cited at `:477`, WorkflowExecution is WE throughout, the JSON-key password sanitizer rule left to #2839 so UT-MG-2820-001/-010 no longer claim it); PR 1 duplicate-key renames recorded in §4.3; §8.1 status column and harness/setup (§8.1.1); §9.1 Given/When/Then for PR 1; §13 PR 1 commands; §14 CHECKPOINT W for PR 1; §7 statuses for the PR 1 IDs |
 | 1.2a | 2026-12-17 | PR 2a — Controller schema, production loaders and reload callbacks. Manager specs need the full infrastructure. |
 | 1.2b | 2026-12-18 | PR 2b — Audit, FMC and AF wiring, MCP event fields and sanitizer regression coverage. |
+| 1.3a | 2026-12-20 | PR 3a — RR context, helper and per-hop coverage for RO, SP, AA and authwebhook. |
