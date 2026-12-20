@@ -123,7 +123,9 @@ type FollowupTarget struct {
 // remediation. Production wiring uses the same audit store the console's
 // #2749 correlation read consumes (BR-AUDIT-005 reconstruction contract).
 // notAfter bounds the timeline: events recorded after the remediation's
-// terminal timestamp must not enter the as-of-terminal context.
+// terminal timestamp enter the as-of-terminal context only when they are the
+// terminal transition's own events (a bounded grace window with type-level
+// terminal-boundary association — see followup.CorrelationFollowupTimeline).
 type FollowupTimelineSource interface {
 	FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]FollowupTimelineEvent, error)
 }

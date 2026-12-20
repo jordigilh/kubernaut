@@ -171,3 +171,137 @@ The four unsatisfied-requirement rows (A4, A5, A3-residual, I1-partial) are the 
 recorded accepted/mitigated dispositions — the fresh-eyes reviewer, holding only the raw
 findings, correctly identifies them as residuals; they are closed under the three-way rule
 with the PR-body receipts (items 3/4/5) and the named residuals above.
+
+## Round-3 addendum — I1 follow-up (CodeRabbit reply 4990552625 on head 894ac0147)
+
+Carriers: the bot's substantive reply on thread 4990075063 (2026-12-19T23:58Z), plus the
+original I1 ai-agent-prompt field (restated as the spec of record in §I1 above).
+
+**Issue (verbatim):** "The grace window includes prompt terminal events, but the finding
+is not fully addressed. At `pkg/apifrontend/followup/timeline.go` Line 83 and Line 154,
+the filter also admits unrelated correlation events within five minutes after
+`CompletedAt`. The test excludes an event at +6 hours, but it does not check an unrelated
+event inside the grace window. Please associate post-terminal events with the terminal
+transition, and add a test that excludes an unrelated event within that window. I am not
+marking the finding as addressed."
+
+**Prompt field (original I1, still standing):** terminal audit events describing
+completion and verification included; unrelated later events excluded; authoritative
+terminal timestamp preserved; post-terminal events explicitly associated with the
+terminal boundary.
+
+### Discrete requirements
+
+| # | Requirement |
+|---|---|
+| R1 | Post-CompletedAt events are admitted ONLY when associated with the terminal transition (type-level association: the RO's terminal-emission event types) |
+| R2 | Terminal-transition events (completion/verification family) remain included inside the window |
+| R3 | Unrelated in-window events are excluded — named probe: an unrelated event at CompletedAt+1min |
+| R4 | Unrelated beyond-window events remain excluded (existing +6h probe stays) |
+| R5 | Authoritative terminal timestamp preserved: events at/before CompletedAt admitted regardless of type; the as-of label unchanged |
+| R6 | Boundaries: exactly-at-CompletedAt admitted (any type); exactly-at-window-edge terminal event admitted; unrelated event exactly at window edge excluded; notAfter zero ⇒ no filtering (existing behavior) |
+| R7 | The exclusion test the bot asked for exists and pins R3 |
+
+### Fix
+
+Association = a type allowlist of the event types the RO emits synchronously AFTER
+committing terminal status (receipts: verifying_handler.go:122-128 and :197 —
+`EmitVerificationCompletedAudit`, `EmitCompletionAudit`; audit_events.go:272/:299/:447;
+manager.go constants):
+
+- `orchestrator.lifecycle.completed` (all outcomes incl. failure/dry-run/timed-out —
+  BuildFailureEvent shares the type)
+- `orchestrator.lifecycle.verification_completed`
+- `orchestrator.lifecycle.verification_timed_out`
+
+`timelineScan` gains `notAfter` alongside `cutoff`. In `absorb`: an event strictly after
+`notAfter` and ≤ cutoff is admitted only if its type is in the allowlist; an event
+strictly after cutoff is excluded as today; events ≤ notAfter are untouched.
+`orchestrator.lifecycle.transitioned` is deliberately NOT in the allowlist: it is shared
+by every phase transition and cancellation stage (blocking.go:300, cancellation.go:161/:423,
+terminal_transitions.go:313), so a type-level rule cannot separate a terminal Verifying→
+Completed transition from an unrelated one — admitting it would re-open the exact defect
+the bot names. Pre-CompletedAt transition events remain admitted (R5), so the transition
+record is only lost when its emission timestamp lands strictly after the commit instant,
+which the completion/verification pair already covers.
+
+**Accepted residual (plan-review r1 finding 1, option (b) chosen over (a)):** the
+Cancelled terminal path emits ONLY `orchestrator.lifecycle.transitioned` (PhaseCancelled)
+after setting CompletedAt (cancellation.go:415-423) — no completion/verification pair
+exists there — so its emission lands strictly after notAfter and is excluded in-window.
+Pre-PR main excluded it too (the cutoff was CompletedAt exactly; the grace window is this
+PR's own addition), and the entire pre-CompletedAt cancellation cascade
+(emitCancellationLifecycleAudit stages) remains admitted, so the answerer keeps the
+cancellation history minus the final transition echo. The exclusion is
+boundary-nondeterministic in a harmless way: the emission fires before the status commit
+(cancellation.go:423-424) and both timestamps are second-precision, so on a same-second
+tie the echo is ≤ notAfter and admitted (R5), while a strictly-later emission is excluded
+(pinned by R8). Option (a) — emitting
+`orchestrator.lifecycle.completed` post-commit in completeCancellation, mirroring
+timeout_handling.go:116-119 — was rejected: it expands the diff into the RO's audit
+emission paths (DD-AUDIT-003 catalog + RO test surface) mid-review-loop, beyond the AF
+finding's scope. The residual is PINNED by a probe (R8): an in-window
+`orchestrator.lifecycle.transitioned` event is excluded — also the pinning test for the
+allowlist design itself (plan-review r1 finding 3), so a future allowlist addition cannot
+pass silently.
+
+Constants are imported from `pkg/remediationorchestrator/audit` (no cycle: that package
+imports only datastorage ogen-client, pkg/audit, shared/*). Tests pin the literal wire
+strings (fixture ground-truth: the persisted `event_type` values, not our constants).
+
+### Sibling sweep
+
+The grace-window logic exists in exactly one place (timeline.go absorb — grep
+`FollowupTerminalGraceWindow`: definition, its test, and no other consumer). The IT uses
+the same production adapter. Stale prose to update: timeline.go file-header discipline
+bullet, `FollowupTerminalGraceWindow` doc, `FollowupTimeline` doc, and
+`tools.FollowupTimelineSource` interface doc (af_followup.go:125-126 says "events
+recorded after the terminal timestamp must not enter" — now false for the
+terminal-transition family).
+
+### Coverage map (round-3 rows; results filled before push)
+
+| # | Requirement | Code location | Probe / evidence | Observed result |
+|---|---|---|---|---|
+| R1 | Post-terminal admission restricted to terminal-transition types | pkg/apifrontend/followup/timeline.go absorb | UT: unrelated in-window event excluded | 14/14 specs green (`go test ./pkg/apifrontend/followup/... -count=1`) |
+| R2 | Terminal family included in-window | same | UT: completed + verification_completed + verification_timed_out at +30/+45/+50s included (ConsistOf) | green, same run |
+| R3 | Unrelated in-window excluded | same | UT: `workflow.executed` at +1min excluded | green, same run |
+| R4 | Beyond-window still excluded | same | existing +6h probe (kept, e-terminal/e-grace-edge retyped to terminal family) | green, same run |
+| R5 | ≤ CompletedAt untouched; zero notAfter unfiltered | same | UT: unrelated event exactly at CompletedAt included; zero-notAfter spec admits +72h/−1h | green, same run |
+| R6 | Boundary instants | same | UT: terminal type exactly at window edge in; unrelated type exactly at window edge out | green, same run |
+| R7 | Bot-requested exclusion test | timeline_test.go | the R3 spec is the named test | green, same run |
+| R8 | In-window `orchestrator.lifecycle.transitioned` excluded (Cancelled-path residual pinned; allowlist design pinned — plan-review r1 findings 1+3) | timeline_test.go | UT: transitioned event at +1min excluded | green, same run |
+| D10 | Stale prose (timeline.go header/window/FollowupTimeline docs; af_followup interface doc; audit_events.go:488 stale "orchestrator.lifecycle.failed" comment — BuildFailureEvent emits lifecycle.completed, manager.go:614 — plan-review r2 finding 2) | both files + audit_events.go | doc diff | committed; verified by post-implementation review (all five targets read in full) |
+
+Test-fixture retyping (plan-review r1 finding 2): the `ev()` helper gains an event-type
+parameter; BOTH `e-terminal` (+30s) and `e-grace-edge` (exactly at window edge) get
+terminal-transition types (both are post-notAfter, so both flip under the new rule);
+the I1 spec's expected count is re-derived. The A2 +1h events (timeline_test.go:110/:170)
+stay excluded under both rules — no change. (Realized as a `tev` helper rather than a
+parameter change: only two fixtures needed typing.)
+
+### Fresh-eyes dispositions (post-implementation, finding-only context)
+
+- Edge 1 (approval/manual-review allowlist holes): refuted by trace —
+  `BuildApprovalDecisionEvent` fires at RAR decision time
+  (remediation_approval_request.go:195), which precedes the parent RR's terminal commit,
+  so approval events are ≤ notAfter and admitted under R5; `BuildManualReviewEvent` has
+  no production caller.
+- Edge 2 (requeue-delayed emission could exceed 5m): refuted — emission is same-pass
+  after the tracking commit (verifying_handler.go:122-128); the requeue path (:119)
+  emits nothing. Gap is milliseconds.
+- Edge 3 (zero-notAfter admits everything): refuted as a production edge —
+  AssembleFollowupContext fails closed on a zero terminal timestamp
+  (af_followup.go:217-218); the zero-notAfter spec pins defensive behavior only.
+- Edge 4 (stale citation verifying_handler.go:116-126): fixed — window doc now cites
+  :122-128 and :195-197.
+- Edge 5 (console #2749 read lacks the grace window): pre-existing, deliberate,
+  console-lane (A1 boundary receipt).
+- Edge 6 (fixture page-limit literal coupling to FollowupTimelinePageLimit): fixed —
+  fixtures now use the constant.
+- Edge 7 (two match disciplines in absorb): informational — both comments explain their
+  own rule.
+- Edge 8 (dedup ordering after eligibility filters): informational — correct for
+  prepend-shift duplicates.
+- Cancelled-path residual (fresh-eyes list-1 item 7): the documented accepted residual
+  above — pinned by R8, not a regression (pre-PR main excluded the same event).

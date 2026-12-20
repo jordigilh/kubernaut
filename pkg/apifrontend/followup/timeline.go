@@ -17,7 +17,9 @@ package followup
 //     pinned at audit_events_builder.go:199-200): pages accumulate until the
 //     oldest event of a page predates the cutoff (+ grace window), with
 //     EventID dedup (concurrent newer-than-cutoff inserts shift offsets and
-//     re-serve already-scanned events — duplicates, never skips).
+//     re-serve already-scanned events — duplicates, never skips). Strictly
+//     after the terminal timestamp, only the terminalTransitionEventTypes
+//     family is admitted (terminal-boundary association).
 //   - Fail-closed scan bound: 100 pages × 200 events = 20,000 events,
 //     mirroring #2749's MaxCaseScanPages × MaxPageLimit exactly. Exhaustion
 //     is a typed error, never silent truncation.
@@ -27,6 +29,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -41,12 +45,30 @@ const FollowupTimelinePageLimit = 200
 const FollowupTimelineMaxPages = 100
 
 // FollowupTerminalGraceWindow bounds how long after the RR's CompletedAt
-// the terminal transition's own audit events (completion/verification)
-// are still associated with the terminal snapshot. The RO emits those
-// events synchronously after committing the terminal status
-// (verifying_handler.go:116-126, effectiveness_tracking.go:160-172), so a
-// bounded window admits them while excluding unrelated later events.
+// the terminal transition's own audit events are still associated with the
+// terminal snapshot. The RO emits those events in the same reconcile pass
+// that commits the terminal status (verifying_handler.go:122-128 and :195-197,
+// effectiveness_tracking.go:160-172), so a bounded window admits them while
+// excluding unrelated later events.
 const FollowupTerminalGraceWindow = 5 * time.Minute
+
+// terminalTransitionEventTypes are the audit event types the RO emits
+// synchronously AFTER committing terminal status (verifying_handler.go:122-128
+// and :197; audit_events.go:272/:299/:447; BuildFailureEvent shares
+// EventTypeLifecycleCompleted so every terminal outcome — Remediated,
+// NoActionRequired, Failed, DryRun, VerificationTimedOut — is covered).
+// Only these types are associated with the terminal boundary inside the grace
+// window (CodeRabbit round-3, thread 4990075063): an unrelated correlation
+// event inside the window is excluded. orchestrator.lifecycle.transitioned is
+// deliberately absent — it is shared by every phase transition and
+// cancellation stage (blocking.go:300, cancellation.go:161/:423,
+// terminal_transitions.go:313), so a type-level rule cannot separate a
+// terminal transition from an unrelated one.
+var terminalTransitionEventTypes = map[string]bool{
+	roaudit.EventTypeLifecycleCompleted:             true,
+	roaudit.EventTypeLifecycleVerificationCompleted: true,
+	roaudit.EventTypeLifecycleVerificationTimedOut:  true,
+}
 
 // ErrFollowupTimelineScanBound is returned when the correlation exceeds
 // the bounded scan (fail-closed, consistent with #2749's StateUnavailable).
@@ -72,11 +94,13 @@ func NewCorrelationFollowupTimeline(client ds.Client) *CorrelationFollowupTimeli
 }
 
 // FollowupTimeline assembles the as-of-terminal timeline for a remediation.
-// notAfter is the RR's recorded terminal timestamp (Status.CompletedAt);
-// the grace window extends it for the terminal transition's own events.
-// The whole-correlation case scan requires paging the entire correlation
-// (bounded), so the cutoff filters which events are ACCUMULATED, not when
-// paging stops — mirroring #2749's resolveCase discipline.
+// notAfter is the RR's recorded terminal timestamp (Status.CompletedAt); the
+// grace window extends it for the terminal transition's own events, and only
+// the terminalTransitionEventTypes family is admitted strictly after notAfter
+// (terminal-boundary association). The whole-correlation case scan requires
+// paging the entire correlation (bounded), so the cutoff filters which events
+// are ACCUMULATED, not when paging stops — mirroring #2749's resolveCase
+// discipline.
 func (t *CorrelationFollowupTimeline) FollowupTimeline(ctx context.Context, rrID string, notAfter time.Time) ([]tools.FollowupTimelineEvent, error) {
 	cutoff := notAfter
 	if !cutoff.IsZero() {
@@ -84,6 +108,7 @@ func (t *CorrelationFollowupTimeline) FollowupTimeline(ctx context.Context, rrID
 	}
 
 	scan := &timelineScan{
+		notAfter: notAfter,
 		cutoff:   cutoff,
 		seen:     make(map[string]bool),
 		events:   make([]tools.FollowupTimelineEvent, 0),
@@ -105,6 +130,7 @@ func (t *CorrelationFollowupTimeline) FollowupTimeline(ctx context.Context, rrID
 
 // timelineScan carries one correlation scan's accumulator state.
 type timelineScan struct {
+	notAfter time.Time
 	cutoff   time.Time
 	seen     map[string]bool
 	events   []tools.FollowupTimelineEvent
@@ -152,6 +178,12 @@ func (s *timelineScan) absorb(result ds.CorrelationAuditPage) {
 			continue
 		}
 		if !s.cutoff.IsZero() && ev.Timestamp.After(s.cutoff) {
+			continue
+		}
+		if !s.notAfter.IsZero() && ev.Timestamp.After(s.notAfter) && !terminalTransitionEventTypes[ev.EventType] {
+			// Inside the grace window but not associated with the terminal
+			// transition: excluded (CodeRabbit round-3, thread 4990075063).
+			// Events at or before CompletedAt are admitted regardless of type.
 			continue
 		}
 		if s.seen[ev.EventID] {

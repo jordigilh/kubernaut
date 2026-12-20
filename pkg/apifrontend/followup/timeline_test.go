@@ -52,13 +52,22 @@ func (f *fakeTimelineDS) QueryCorrelationAuditEvents(_ context.Context, opts ds.
 
 func ev(id string, ts time.Time, caseRef string) ds.CorrelationAuditEvent {
 	return ds.CorrelationAuditEvent{
-		EventID:    id,
-		Timestamp:  ts,
-		EventType:  "workflow.executed",
-		Action:     "execute",
-		Outcome:    "success",
+		EventID:     id,
+		Timestamp:   ts,
+		EventType:   "workflow.executed",
+		Action:      "execute",
+		Outcome:     "success",
 		Attribution: ds.AuditAttribution{CaseRef: caseRef},
 	}
+}
+
+// tev pins the persisted event_type wire strings of the RO's terminal-emission
+// family (fixture ground-truth: pkg/remediationorchestrator/audit/manager.go
+// constants — the timeline's terminal-transition allowlist keys on these).
+func tev(id string, ts time.Time, eventType string) ds.CorrelationAuditEvent {
+	e := ev(id, ts, "case-1")
+	e.EventType = eventType
+	return e
 }
 
 var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
@@ -72,25 +81,72 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 	})
 
 	Describe("I1: the terminal-transition grace window", func() {
-		It("includes the terminal transition's own events and excludes unrelated later events", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+		It("admits only the terminal transition's own events in-window and excludes unrelated in-window and later events", func() {
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
 				Events: []ds.CorrelationAuditEvent{
-					ev("e-terminal", terminal.Add(30*time.Second), "case-1"), // completion event, post-CompletedAt
-					ev("e-exact", terminal, "case-1"),                        // exactly at CompletedAt
-					ev("e-grace-edge", terminal.Add(followup.FollowupTerminalGraceWindow), "case-1"), // exactly at the window edge
-					ev("e-late", terminal.Add(6 * time.Hour), "case-1"),      // unrelated later operator event
+					tev("e-completed", terminal.Add(30*time.Second), "orchestrator.lifecycle.completed"),        // terminal family, post-CompletedAt
+					tev("e-verify", terminal.Add(45*time.Second), "orchestrator.lifecycle.verification_completed"), // terminal family, post-CompletedAt
+					tev("e-timedout", terminal.Add(50*time.Second), "orchestrator.lifecycle.verification_timed_out"), // terminal family, post-CompletedAt
+					ev("e-exact", terminal, "case-1"),                        // exactly at CompletedAt: admitted regardless of type
+					tev("e-grace-edge", terminal.Add(followup.FollowupTerminalGraceWindow), "orchestrator.lifecycle.completed"), // terminal family, exactly at the window edge
+					ev("e-unrelated-window", terminal.Add(1*time.Minute), "case-1"), // unrelated in-window: excluded (CodeRabbit 4990552625)
+					tev("e-transitioned-window", terminal.Add(1*time.Minute), "orchestrator.lifecycle.transitioned"), // shared transition type: excluded in-window (round-3 residual pin)
+					ev("e-late", terminal.Add(6*time.Hour), "case-1"),      // unrelated later event
 				},
-				Total: 4, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
+				Total: 8, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
 			}}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
 
 			events, err := adapter.FollowupTimeline(context.Background(), "rr-1", terminal)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(events).To(HaveLen(3), "terminal +30s, both boundary instants in, +6h out")
+			Expect(events).To(HaveLen(5), "three terminal-family events + both boundary instants in; unrelated in-window, transitioned in-window, and +6h out")
+			got := []string{}
+			for _, e := range events {
+				got = append(got, e.EventType)
+			}
+			Expect(got).To(ConsistOf(
+				"orchestrator.lifecycle.completed",
+				"orchestrator.lifecycle.verification_completed",
+				"orchestrator.lifecycle.verification_timed_out",
+				"orchestrator.lifecycle.completed",
+				"workflow.executed",
+			))
+		})
+
+		It("excludes an unrelated event exactly at the window edge while terminal-family events at the edge are admitted", func() {
+			edge := terminal.Add(followup.FollowupTerminalGraceWindow)
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
+				Events: []ds.CorrelationAuditEvent{
+					tev("t-edge", edge, "orchestrator.lifecycle.completed"),
+					ev("u-edge", edge, "case-1"),
+					ev("u-before", terminal.Add(-time.Minute), "case-1"),
+				},
+				Total: 3, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
+			}}}
+			adapter = followup.NewCorrelationFollowupTimeline(fake)
+
+			events, err := adapter.FollowupTimeline(context.Background(), "rr-1", terminal)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(events).To(HaveLen(2), "terminal family at the edge in, unrelated at the edge out, pre-terminal in")
+		})
+
+		It("admits everything when no terminal timestamp is known (zero notAfter)", func() {
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
+				Events: []ds.CorrelationAuditEvent{
+					ev("late", terminal.Add(72*time.Hour), "case-1"),
+					ev("early", terminal.Add(-time.Hour), "case-1"),
+				},
+				Total: 2, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
+			}}}
+			adapter = followup.NewCorrelationFollowupTimeline(fake)
+
+			events, err := adapter.FollowupTimeline(context.Background(), "rr-1", time.Time{})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(events).To(HaveLen(2), "without a terminal timestamp there is no cutoff and no terminal association")
 		})
 
 		It("labels an empty timeline without error (the as-of label comes from the RR, not the events)", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
 				Events: []ds.CorrelationAuditEvent{}, Total: 0, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true,
 			}}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
@@ -106,7 +162,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 			for i := 0; i < 200; i++ {
 				older = append(older, ev(fmt.Sprintf("old-%d", i), terminal.Add(-time.Duration(i+1)*time.Minute), "case-1"))
 			}
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{
 				{Events: []ds.CorrelationAuditEvent{ev("new-post", terminal.Add(time.Hour), "case-1")}, Total: 201, Limit: 200, Offset: 0, HasMore: true, PaginationKnown: true},
 				{Events: older, Total: 201, Limit: 200, Offset: 200, HasMore: false, PaginationKnown: true},
 			}}
@@ -119,7 +175,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 
 		It("skips already-seen EventIDs (prepend-shift duplicates)", func() {
 			dup := ev("dup-1", terminal.Add(-time.Minute), "case-1")
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{
 				{Events: []ds.CorrelationAuditEvent{ev("a", terminal.Add(-2*time.Minute), "case-1"), dup}, Total: 5, Limit: 200, Offset: 0, HasMore: true, PaginationKnown: true},
 				{Events: []ds.CorrelationAuditEvent{dup, ev("b", terminal.Add(-3*time.Minute), "case-1")}, Total: 5, Limit: 200, Offset: 200, HasMore: false, PaginationKnown: true},
 			}}
@@ -146,7 +202,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 		})
 
 		It("fails closed when pagination metadata is untrustworthy", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
 				Events: []ds.CorrelationAuditEvent{ev("a", terminal.Add(-time.Minute), "case-1")}, Total: 0, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: false,
 			}}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
@@ -157,7 +213,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 
 		It("sees a deterministic snapshot regardless of newer inserts (repeated query)", func() {
 			older := ev("old-1", terminal.Add(-time.Minute), "case-1")
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{
 				{Events: []ds.CorrelationAuditEvent{older}, Total: 1, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true},
 			}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
@@ -176,7 +232,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 
 	Describe("A8: whole-correlation case isolation", func() {
 		It("refuses a correlation spanning two case refs (fail-closed, no assembly)", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{
 				{Events: []ds.CorrelationAuditEvent{ev("a", terminal.Add(-time.Minute), "case-1"), ev("b", terminal.Add(-2*time.Minute), "case-2")}, Total: 2, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true},
 			}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
@@ -186,7 +242,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 		})
 
 		It("assembles a single-case correlation normally", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{
 				{Events: []ds.CorrelationAuditEvent{ev("a", terminal.Add(-time.Minute), "case-1"), ev("b", terminal.Add(-2*time.Minute), "case-1")}, Total: 2, Limit: 200, Offset: 0, HasMore: false, PaginationKnown: true},
 			}}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
@@ -196,7 +252,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 			Expect(events).To(HaveLen(2))
 		})
 		It("excludes the follow-up class's own Q&A events from the assembled context (prefix match covers the persisted apifrontend. prefix)", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
 				Events: []ds.CorrelationAuditEvent{
 					ev("a", terminal.Add(-time.Minute), "case-1"),
 					{EventID: "q1", Timestamp: terminal.Add(-30 * time.Second), EventType: "apifrontend.followup.query_received", Action: "query", Outcome: "success"},
@@ -213,7 +269,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 		})
 
 		It("does not exclude other services' followup-prefixed types (exact-prefix match only)", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, pages: []ds.CorrelationAuditPage{{
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, pages: []ds.CorrelationAuditPage{{
 				Events: []ds.CorrelationAuditEvent{
 					{EventID: "c1", Timestamp: terminal.Add(-time.Minute), EventType: "apifrontend.console.followup_hint", Action: "read", Outcome: "success"},
 					{EventID: "k1", Timestamp: terminal.Add(-30 * time.Second), EventType: "kubernaut_agent.followup_note", Action: "note", Outcome: "success"},
@@ -230,7 +286,7 @@ var _ = Describe("shared follow-up timeline adapter (#2884)", func() {
 
 	Describe("query error propagation", func() {
 		It("wraps the underlying DS error", func() {
-			fake := &fakeTimelineDS{pageLimit: 200, queryErr: errors.New("boom")}
+			fake := &fakeTimelineDS{pageLimit: followup.FollowupTimelinePageLimit, queryErr: errors.New("boom")}
 			adapter = followup.NewCorrelationFollowupTimeline(fake)
 			_, err := adapter.FollowupTimeline(context.Background(), "rr-1", terminal)
 			Expect(err).To(HaveOccurred())
