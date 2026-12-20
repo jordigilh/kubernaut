@@ -332,21 +332,38 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
     BETTERLEAKS_DIR=$(mktemp -d)
     BETTERLEAKS_REPORT="${BETTERLEAKS_DIR}/report.json"
     BETTERLEAKS_STATUS=0
-    betterleaks fs "${COLLECTION_DIR}" \
+    # env -u (mirroring the TAR_OPTIONS neutralization below): betterleaks
+    # binds --validate/--analyze to the BETTERLEAKS_VALIDATE /
+    # BETTERLEAKS_ANALYZE environment variables, so an inherited value
+    # enables provider mode (network calls) even though the flags are
+    # absent -- and with validation on, a finding can even exit 0
+    # (probe-verified with v2.0.3). Clear both for this invocation to
+    # enforce the offline requirement (CodeRabbit PR #2898).
+    env -u BETTERLEAKS_VALIDATE -u BETTERLEAKS_ANALYZE \
+        betterleaks fs "${COLLECTION_DIR}" \
         -c "${SANITIZERS_DIR}/betterleaks.toml" \
         -o "${BETTERLEAKS_REPORT}" \
         --redact --silent > /dev/null 2>&1 || BETTERLEAKS_STATUS=$?
     # Success requires ALL of: exit 0, a readable report, and
     # scan.state "complete" -- a clean-looking exit code alone is not
-    # trusted (defense against future scanner-version drift). Both jq
+    # trusted (defense against future scanner-version drift); a
+    # "complete" report that still carries findings is likewise rejected
+    # -- every signal must agree before the bundle may ship. Both jq
     # calls carry a || fallback so a malformed/partial report cannot
     # abort this block under `set -e` and swallow the operator
     # diagnosis below (post-implementation review finding).
-    BETTERLEAKS_FINDINGS=0
+    # CodeRabbit PR #2898: a report whose findings field is not an
+    # array (missing, null, wrong type) must be diagnosed as a scanner
+    # error, never as a clean scan -- so the state is only read from a
+    # validated report, and an unparseable/shape-invalid report yields
+    # an empty state, which fails closed.
+    BETTERLEAKS_FINDINGS=""
     BETTERLEAKS_STATE=""
     if [ -s "${BETTERLEAKS_REPORT}" ]; then
-        BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
-        BETTERLEAKS_STATE=$(jq -r '.scan.state // ""' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo "")
+        BETTERLEAKS_STATE=$(jq -r 'if (.findings | type) == "array" then (.scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo "")
+        if [ -n "${BETTERLEAKS_STATE}" ]; then
+            BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
+        fi
     fi
     if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
         if [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null && [ "${BETTERLEAKS_STATE}" = "complete" ]; then

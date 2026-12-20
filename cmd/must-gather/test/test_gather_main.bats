@@ -378,6 +378,41 @@ EOF
     [ -z "${tarball}" ]
 }
 
+@test "IT-MG-2891-001 [BR-PLATFORM-001.9]: gate stays fail-closed when provider-mode env vars are inherited" {
+    # Business Outcome (CodeRabbit PR #2898): betterleaks binds
+    # --validate/--analyze to the BETTERLEAKS_VALIDATE / BETTERLEAKS_ANALYZE
+    # environment variables, so an inherited value enables provider mode
+    # (network calls to credential providers) even though the gate passes
+    # no such flag -- and with validation on, a finding can even exit 0
+    # (probe-verified with v2.0.3). The gate invocation must neutralize
+    # both variables: the planted leak still fails closed with the
+    # findings diagnosis, proving the scan ran offline regardless of the
+    # operator's environment.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    local leak_key="AKIA""J2XNE5FLM3Q4ZB7K"
+    cat > "${TEST_TEMP_DIR}/mock-pod-log.txt" <<EOF
+2026-01-04T12:00:00Z INFO service started
+2026-01-04T12:00:01Z WARN backup credentials configured ${leak_key}
+EOF
+
+    export BETTERLEAKS_VALIDATE=true
+    export BETTERLEAKS_ANALYZE=true
+
+    run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+
+    command -v betterleaks >/dev/null
+    assert_failure
+    [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
+    local tarball
+    tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+    [ -z "${tarball}" ]
+}
+
 # ========================================
 # Business Outcome: Structured Output
 # ========================================
