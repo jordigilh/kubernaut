@@ -814,33 +814,62 @@ func sensitiveNameMember(keyNode, valueNode *yaml.Node) bool {
 // name looks sensitive (password_hint: ..., value: ...) or a Tekton-style
 // name: member whose VALUE looks sensitive
 // (- name: REDIS_PASSWORD / value: ...). Aliases are resolved, and merge
-// sources are consulted (PyYAML flattening parity: a name inherited via
-// <<: is a sibling for this purpose).
+// sources are consulted with YAML merge PRECEDENCE: an explicit member
+// shadows same-named merged members at every level (PyYAML flattening
+// parity -- an explicit `name: automountServiceAccountToken` overrides a
+// merged `name: REDIS_PASSWORD`, so the sibling value is not masked).
 func (w *yamlWalker) sensitiveParamContext(node *yaml.Node) bool {
-	return w.sensitiveCtx(node, map[*yaml.Node]bool{})
+	return w.sensitiveCtx(node, map[*yaml.Node]bool{}, map[string]bool{})
 }
 
-func (w *yamlWalker) sensitiveCtx(node *yaml.Node, inProgress map[*yaml.Node]bool) bool {
+func (w *yamlWalker) sensitiveCtx(node *yaml.Node, inProgress map[*yaml.Node]bool, shadowed map[string]bool) bool {
 	if node.Kind != yaml.MappingNode || inProgress[node] {
 		return false
 	}
 	inProgress[node] = true
 	defer delete(inProgress, node)
+
+	// Explicit keys of THIS mapping shadow same-named members in its
+	// merge sources (and transitively below).
+	explicit := map[string]bool{}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keyNode := node.Content[i]
+		if keyNode.Kind == yaml.ScalarNode && keyNode.Tag != mergeTag {
+			explicit[keyNode.Value] = true
+		}
+	}
+	childShadow := map[string]bool{}
+	for k := range shadowed {
+		childShadow[k] = true
+	}
+	for k := range explicit {
+		childShadow[k] = true
+	}
+
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		valueNode := resolveAlias(node.Content[i+1])
 		if keyNode.Tag == mergeTag {
-			// Merge SEQUENCES contribute their members in order, the
-			// way the base loader flattened them (CodeRabbit PR #2893
-			// round 3: a sensitive name arriving via <<: [*p] counts).
-			for _, target := range mergeTargets(node.Content[i+1]) {
-				if w.sensitiveCtx(target, inProgress) {
-					return true
-				}
+			if w.sensitiveMergeSources(node.Content[i+1], childShadow, inProgress) {
+				return true
 			}
 			continue
 		}
+		if shadowed[keyNode.Value] {
+			continue // an outer explicit member overrides this merged one
+		}
 		if sensitiveSiblingKey(keyNode, valueNode) {
+			return true
+		}
+	}
+	return false
+}
+
+// sensitiveMergeSources reports whether any merge source (flattened in
+// order) contributes a sensitive sibling under the given shadow set.
+func (w *yamlWalker) sensitiveMergeSources(valueNode *yaml.Node, childShadow map[string]bool, inProgress map[*yaml.Node]bool) bool {
+	for _, target := range mergeTargets(valueNode) {
+		if w.sensitiveCtx(target, inProgress, childShadow) {
 			return true
 		}
 	}

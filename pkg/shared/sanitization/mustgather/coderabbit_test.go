@@ -342,4 +342,21 @@ var _ = Describe("CodeRabbit #2893 round-3 pins (BR-PLATFORM-001.9)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).NotTo(ContainSubstring("merged99"))
 	})
+
+	It("honors explicit-member precedence over merged Tekton names (PyYAML flatten parity)", func() {
+		// Round-5 follow-up: an explicit name OVERRIDES a merged one, so
+		// a protected literal name with a merged sensitive name must NOT
+		// mask the sibling value (PyYAML flatten semantics).
+		input := "p: &p {name: REDIS_PASSWORD}\nparams:\n  - <<: *p\n    name: automountServiceAccountToken\n    value: plain99\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring("value: plain99"),
+			"the explicit protected name wins over the merged sensitive one")
+		// The sensitive explicit name still masks even with a merged
+		// non-sensitive one (both directions pinned).
+		input = "p: &p {name: replicas}\nparams:\n  - <<: *p\n    name: REDIS_PASSWORD\n    value: secret99\n"
+		out, _, err = mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("secret99"))
+	})
 })
