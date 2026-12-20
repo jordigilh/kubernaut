@@ -626,13 +626,19 @@ func (w *yamlWalker) subtreeRefusesBinary(node *yaml.Node, kind string, seen map
 	}
 }
 
-// binaryInMappingChildren scans a mapping's member values for opaque
-// binaries; Secret data/stringData members inherit the effective kind.
+// binaryInMappingChildren scans a mapping's member KEYS and values for
+// opaque binaries; Secret data/stringData members inherit the effective
+// kind. Keys are scanned too: a binary-tagged key in a nested mapping
+// would otherwise escape both the skip-path scan and the normal
+// checkKeyTag gate (CodeRabbit PR #2893 round 4).
 func (w *yamlWalker) binaryInMappingChildren(node *yaml.Node, kind string, seen map[*yaml.Node]bool) bool {
 	eff := effectiveKind(node, kind, map[*yaml.Node]bool{})
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		valueNode := node.Content[i+1]
+		if keyNode.Kind == yaml.ScalarNode && keyNode.Tag == binaryTag {
+			return true
+		}
 		if keyNode.Tag == mergeTag {
 			for _, target := range mergeTargets(valueNode) {
 				if w.subtreeRefusesBinary(target, eff, seen) {

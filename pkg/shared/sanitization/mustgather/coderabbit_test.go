@@ -268,6 +268,13 @@ var _ = Describe("CodeRabbit #2893 round-3 pins (BR-PLATFORM-001.9)", func() {
 		_, outcome, err = mustgather.RedactYAML("!mytag k: [!!binary c2Vrcml0]\n", false)
 		Expect(err).To(HaveOccurred())
 		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		// A binary-tagged KEY in the nested mapping refuses too, in
+		// both modes (round-4 follow-up: the scan skipped keys).
+		for _, mode := range []bool{false, true} {
+			_, outcome, err = mustgather.RedactYAML("!mytag k:\n  !!binary c2Vrcml0: value\n", mode)
+			Expect(err).To(HaveOccurred(), "identity=%v", mode)
+			Expect(outcome).To(Equal(mustgather.OutcomeOK), "exit-3 refusal path, identity=%v", mode)
+		}
 		_, outcome, err = mustgather.RedactYAML("!mytag k:\n  nested: {x: 1}\nname: ok\n", false)
 		Expect(err).To(HaveOccurred())
 		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure)) // clean subtree: deferred exit 2
