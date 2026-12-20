@@ -22,6 +22,14 @@ import (
 // timeout-less: every constructor enforces a non-zero default. These
 // specs pin that mitigation behaviorally so it cannot silently regress.
 //
+// The probes call StoreBatch with context.Background() — no context
+// deadline — so the ONLY bound on the stalled-body drain is the
+// constructor's http.Client timeout. A single synchronous call is made
+// per spec (no Eventually retry), the elapsed time is asserted in a
+// tight window around the expected bound, and the returned error is
+// asserted to be the DECODE rejection (wrong Content-Type), not a
+// generic transport failure.
+//
 // Business Requirement: BR-STORAGE-033 / BR-AUDIT-005. Controls: FedRAMP
 // AU-3, SOC2 CC7.2.
 
@@ -54,10 +62,13 @@ func newDrainGuardClient(url string, timeout time.Duration) (audit.DataStorageCl
 }
 
 var _ = Describe("OpenAPIClientAdapter drain guard (#2897)", func() {
-	// UT-KA-2897-001: with an explicit timeout, a stalled upstream with a
-	// rejected Content-Type still surfaces the decode error promptly — the
-	// drain cannot outlive the http.Client timeout.
-	It("UT-KA-2897-001: decode error on stalled body returns within the explicit timeout", func() {
+	// UT-KA-2897-001: with an explicit 150ms timeout, a stalled upstream
+	// with a rejected Content-Type surfaces the decode error at ~150ms —
+	// the client timeout kills the drain and the already-determined decode
+	// rejection is delivered. A fast client-side failure (<100ms) or a
+	// different bound (>1s) would fail the elapsed window; a non-decode
+	// error would fail the error assertion.
+	It("UT-KA-2897-001: decode error on stalled body returns at the explicit timeout bound", func() {
 		srv := stallingServer()
 		defer srv.Close()
 
@@ -65,17 +76,22 @@ var _ = Describe("OpenAPIClientAdapter drain guard (#2897)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		start := time.Now()
-		Eventually(func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			return client.StoreBatch(ctx, []*ogenclient.AuditEventRequest{probeEvent()})
-		}, 2*time.Second, 50*time.Millisecond).Should(HaveOccurred())
-		Expect(time.Since(start)).To(BeNumerically("<", 2*time.Second))
+		err = client.StoreBatch(context.Background(), []*ogenclient.AuditEventRequest{probeEvent()})
+		elapsed := time.Since(start)
+
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("unexpected Content-Type: text/html"),
+			"the error must be the decode rejection, not a generic failure")
+		Expect(elapsed).To(BeNumerically(">=", 100*time.Millisecond),
+			"an earlier return means a client-side failure, not the timeout-bounded drain")
+		Expect(elapsed).To(BeNumerically("<", 1*time.Second),
+			"a later return means something other than the 150ms client timeout bounded the drain")
 	})
 
 	// UT-KA-2897-002: with a zero timeout, the constructor's 5s default
-	// must apply — the call returns after ~5s, proving the default bound
-	// (not a fast failure) governed the drain.
+	// applies — the call returns at ~5s with the same decode error, proving
+	// the default bound (not a fast failure, not another deadline) governed
+	// the drain.
 	It("UT-KA-2897-002: zero timeout falls back to the constructor default and stays bounded", func() {
 		srv := stallingServer()
 		defer srv.Close()
@@ -84,13 +100,14 @@ var _ = Describe("OpenAPIClientAdapter drain guard (#2897)", func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		start := time.Now()
-		Eventually(func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			return client.StoreBatch(ctx, []*ogenclient.AuditEventRequest{probeEvent()})
-		}, 10*time.Second, 100*time.Millisecond).Should(HaveOccurred())
+		err = client.StoreBatch(context.Background(), []*ogenclient.AuditEventRequest{probeEvent()})
 		elapsed := time.Since(start)
-		Expect(elapsed).To(BeNumerically(">=", 4*time.Second), "the 5s constructor default must have been applied")
-		Expect(elapsed).To(BeNumerically("<", 10*time.Second))
+
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("unexpected Content-Type: text/html"))
+		Expect(elapsed).To(BeNumerically(">=", 4*time.Second),
+			"an earlier return means the 5s constructor default was not applied")
+		Expect(elapsed).To(BeNumerically("<", 7*time.Second),
+			"a later return means something other than the 5s default bounded the drain")
 	})
 })
