@@ -479,7 +479,7 @@ func (d *Dispatcher) cancelOnDelete(as *agentsessionv1.AgentSession) {
 	if as.Spec.RemediationID == "" {
 		return
 	}
-	if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID); err != nil { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+	if _, err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, ""); err != nil { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
 		if !errors.Is(err, session.ErrSessionNotFound) {
 			d.logger.Error(err, "failed to cancel investigation on AgentSession deletion",
 				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
@@ -490,22 +490,42 @@ func (d *Dispatcher) cancelOnDelete(as *agentsessionv1.AgentSession) {
 		"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
 }
 
+// timeoutCancelReason is the curated (SI-11) deadline-exceeded cause #2814
+// threads into BOTH terminal writes cancelOnTimeout can produce: the direct
+// Failed write below, and -- when this replica happens to be running the
+// in-memory session -- the force-cancel TerminalHook's Cancelled write,
+// which would otherwise land as a sparse status with no reason and force
+// postmortems to reconstruct the cause from the owning RR plus agent logs
+// (SOC2 CC7.2).
+const timeoutCancelReason = "investigation exceeded its TimesOutAt deadline"
+
 // cancelOnTimeout self-enforces an expired Spec.TimesOutAt deadline (#2170,
 // DD-AA-KA-001 Amendment N): best-effort stops this replica's in-memory
 // investigation goroutine if it happens to be the one running it, then
-// unconditionally writes a terminal Failed Status directly -- unlike
+// attempts a direct terminal Failed Status write -- a no-op if the
+// force-cancel's OnTerminal hook already landed a terminal Cancelled+reason
+// write for this same deadline (#2814 addendum: whichever write this replica
+// is positioned to make, the reason is recorded either way). Unlike
 // cancelOnDelete, the AgentSession CRD still exists here, so writing the
 // terminal status directly (rather than routing through the
 // dispatched-map/OnTerminal-hook machinery, which assumes an in-memory
 // session this replica dispatched) is both simpler and correct even after a
 // KA replica restart wipes the in-memory map that owned it.
 func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.AgentSession) {
+	// Evidence for the direct fallback (#2896 finding 1) comes from the
+	// capture ForceCancelByRemediationID took under the cancellation lock --
+	// see timeoutFallbackEvidence.
+	lookupSessionID := as.Status.SessionID
+	var cancelled []session.CancelledSession
 	if as.Spec.RemediationID != "" {
-		if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID); err != nil && !errors.Is(err, session.ErrSessionNotFound) { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+		var err error
+		cancelled, err = d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, timeoutCancelReason) //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+		if err != nil && !errors.Is(err, session.ErrSessionNotFound) {
 			d.logger.Error(err, "failed to cancel in-memory investigation on TimesOutAt expiry",
 				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
 		}
 	}
+	evidence := d.timeoutFallbackEvidence(as, cancelled)
 
 	key := crclient.ObjectKeyFromObject(as)
 	d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) {
@@ -515,10 +535,63 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		now := metav1.Now()
 		fresh.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		fresh.Status.CompletedAt = &now
-		fresh.Status.Error = "investigation exceeded its TimesOutAt deadline"
+		// The reason write is unconditional; the evidence copy is gated on a
+		// second attempt-identity check against the freshly-fetched CR: a
+		// dispatch-Lease recovery can have replaced this attempt (A) with a
+		// new one (B) between the event snapshot and this fetch, and A's
+		// classification must not land on B's record (CodeRabbit e14b0cf52
+		// review, TOCTOU guard).
+		fresh.Status.Error = timeoutCancelReason
+		if evidence != nil && fresh.Status.SessionID == lookupSessionID {
+			fresh.Status.EvidenceStatus = mapEvidenceStatus(evidence)
+		}
 	})
 	d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
 		"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)
+}
+
+// timeoutFallbackEvidence resolves the evidence classification for
+// cancelOnTimeout's direct Failed write (#2896 finding 1). The authoritative
+// source is the capture ForceCancelByRemediationID takes under the
+// cancellation lock: a pre-cancel lookup can miss a result the worker commits
+// in the window before the cancel, and a post-cancel re-read can observe the
+// worker's storePartialResult replacement. When this force-cancel captured
+// nothing for this attempt (session already terminal here -- the
+// owner-committed interleaving of UT-AA-2814-003 -- or no remediation ID),
+// it falls back to the store lookup; no in-flight cancel can mutate a
+// session this force-cancel did not stop. Attempt-identity match: the
+// evidence is only used when the captured session IS this AgentSession's own
+// attempt (Status.SessionID) -- never a previous attempt's result left
+// behind after a dispatch-Lease recovery started a new session ID
+// (misattribution guard). Cross-replica, no stored session exists here and
+// nil is returned (documented limitation: nothing to preserve on a replica
+// that never held the session).
+func (d *Dispatcher) timeoutFallbackEvidence(as *agentsessionv1.AgentSession, cancelled []session.CancelledSession) *katypes.EvidenceStatus {
+	lookupSessionID := as.Status.SessionID
+	if lookupSessionID == "" || as.Spec.RemediationID == "" {
+		return nil
+	}
+	// A matching snapshot is AUTHORITATIVE, nil result included: the
+	// cancelled worker's post-cancel storePartialResult write can populate
+	// a result that was not present at cancellation time, so a nil capture
+	// must not fall through to the store (CodeRabbit review of 9c7456f26).
+	for _, c := range cancelled {
+		if c.SessionID == lookupSessionID {
+			if c.Result == nil {
+				return nil
+			}
+			return c.Result.EvidenceStatus
+		}
+	}
+	// No matching snapshot (session already terminal here before this
+	// force-cancel -- the owner-committed interleaving of UT-AA-2814-003 --
+	// or no remediation ID): no in-flight cancel can mutate such a session,
+	// so the store lookup is safe.
+	if sess, err := d.sessions.GetSession(lookupSessionID); err == nil && sess != nil &&
+		sess.Metadata["remediation_id"] == as.Spec.RemediationID && sess.Result != nil {
+		return sess.Result.EvidenceStatus
+	}
+	return nil
 }
 
 func isTerminalPhase(p agentsessionv1.AgentSessionPhase) bool {
@@ -803,7 +876,7 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 			"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
 		return
 	}
-	d.writeTerminalStatus(context.Background(), entry.key, snap.SessionID, snap.Status, snap.Result, snap.Err, snap.EvidenceStatus)
+	d.writeTerminalStatus(context.Background(), entry.key, snap)
 	if snap.Status != session.StatusUserDriving {
 		d.unregisterDispatched(snap.RemediationID, snap.SessionID)
 	}
