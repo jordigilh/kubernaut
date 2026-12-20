@@ -78,11 +78,17 @@ var (
 	// bearerStandalone: a standalone `bearer <value>` with a 20+ char
 	// credential. The value alternatives keep their quote delimiters so
 	// the replacement can re-emit them (plain, backslash-escaped, or
-	// unterminated), matching the free-text rule's behavior in logs.
+	// unterminated). The classes exclude newlines: the old free-text
+	// rules were sed (line-based) and never crossed a line boundary, so
+	// an unterminated quoted form masks to end of LINE, not end of
+	// document. The escaped form's CLOSING delimiter is optional
+	// (redact_struct.py parity: an unterminated escaped bearer still
+	// masks; a present closer is consumed as content and re-emitted by
+	// splitBearerQuotes).
 	bearerStandaloneRe = regexp.MustCompile(
 		`(?i)\b(bearer[ \t]+)` +
-			`(\\"(?:[^"\\]|\\.){20,}\\"?` +
-			`|"(?:[^"\\]|\\.){20,}"?` +
+			`(\\"(?:[^"\\\n\r]|\\.){20,}` +
+			`|"(?:[^"\\\n\r]|\\.){20,}"?` +
 			`|[A-Za-z0-9._+'/=-]{20,})`)
 
 	// Key-side ["'\\]* absorbs the quote characters of embedded
@@ -295,23 +301,34 @@ func maskConnectionStrings(text string) string {
 	})
 }
 
-// maskURLUserinfo masks the userinfo of a connection-string candidate
-// after validating it with net/url. ok is false when the candidate does
-// not parse (caller falls back to the greedy mask). A candidate with no
-// userinfo credentials is left untouched (parity with the old rule,
-// which required user:pass@).
+// maskURLUserinfo parses a connection-string candidate and masks its
+// userinfo after validating it with net/url. ok is false when the
+// candidate does not parse (caller falls back to the greedy mask). A
+// candidate with no userinfo credentials is left untouched (parity with
+// the old rule, which required user:pass@).
 //
 // The splice is byte-level (scheme://[REDACTED]:[REDACTED]@<rest of the
 // candidate verbatim>) so the mask keeps its literal shape --
 // url.UserPassword would percent-encode the brackets -- and the
 // un-redacted host/path/query bytes survive exactly as collected.
+//
+// Idempotency: a candidate whose userinfo is ALREADY the mask literal
+// (the square brackets break url.Parse on re-runs) returns unchanged, so
+// a second sanitize pass never destroys the host/path/query context the
+// first pass preserved (round-4 review finding 2).
 func maskURLUserinfo(candidate string) (string, bool) {
+	if alreadyMaskedURLUserinfo(candidate) {
+		return candidate, true
+	}
 	u, err := url.Parse(candidate)
 	if err != nil {
 		return "", false
 	}
 	if u.User == nil || !strings.Contains(u.User.String(), ":") {
 		return candidate, true // parses; nothing to mask
+	}
+	if u.User.String() == MaskToken+":"+MaskToken {
+		return candidate, true // already masked
 	}
 	schemeEnd := strings.Index(candidate, "://")
 	if schemeEnd < 0 {
@@ -334,6 +351,29 @@ func maskURLUserinfo(candidate string) (string, bool) {
 	}
 	userinfoEnd := authorityStart + lastAt
 	return candidate[:authorityStart] + MaskToken + ":" + MaskToken + "@" + candidate[userinfoEnd+1:], true
+}
+
+// alreadyMaskedURLUserinfo reports whether the candidate's authority
+// userinfo is exactly the mask literal (used when url.Parse rejects the
+// bracketed mask, i.e. on a re-mask pass).
+func alreadyMaskedURLUserinfo(candidate string) bool {
+	schemeEnd := strings.Index(candidate, "://")
+	if schemeEnd < 0 {
+		return false
+	}
+	authorityStart := schemeEnd + 3
+	authorityEnd := len(candidate)
+	for i := authorityStart; i < len(candidate); i++ {
+		if candidate[i] == '/' || candidate[i] == '?' || candidate[i] == '#' {
+			authorityEnd = i
+			break
+		}
+	}
+	lastAt := strings.LastIndexByte(candidate[authorityStart:authorityEnd], '@')
+	if lastAt < 0 {
+		return false
+	}
+	return candidate[authorityStart:authorityStart+lastAt] == MaskToken+":"+MaskToken
 }
 
 // Credential-value open states for the protected-literal forward walk.

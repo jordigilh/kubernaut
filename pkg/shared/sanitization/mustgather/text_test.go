@@ -140,6 +140,9 @@ var _ = Describe("Must-gather content patterns (BR-PLATFORM-001.9)", func() {
 		Entry("already-masked token", `{"token":"[REDACTED]"}`),
 		Entry("already-masked connection string", "postgresql://[REDACTED]:[REDACTED]@db/app?owner=a@b"),
 		Entry("masked authorization header", "Authorization: [REDACTED]"),
+		Entry("masked connection string with @ in password",
+			"postgresql://[REDACTED]:[REDACTED]@host/db"),
+		Entry("unterminated escaped bearer mask is stable", `bearer \"[REDACTED]`),
 	)
 
 	DescribeTable("MaskFreeText is idempotent including the free-text-only gates",

@@ -56,6 +56,9 @@ verified through the shipped binary.
 - Free-text rule-9b residual (accepted): unterminated/unquoted `value:` members
   in unparseable Tekton fragments survive free text (identical to the old sed
   rules); the structural path masks them whenever the file parses.
+- Residual, acknowledged (not pinned by a dedicated cell): pattern-free bare
+  scalars under non-sensitive keys carry no credential shape and are masked by
+  neither engine — identical to the old rules; the gitleaks gate backstops.
 
 ## Review-loop execution record
 
@@ -63,8 +66,9 @@ verified through the shipped binary.
 |---|---|---|---|
 | 1 | e97d8134 | 8 (1 BLOCKER valueKvRe template misalignment, 1 HIGH multi-separator leak, 2 MEDIUM, 4 NIT) | all fixed in b9c8f36 |
 | 2 | b9c8f36 | 6 (1 MEDIUM !!binary pass-through leak, 2 LOW, 3 NIT) | 5 fixed in f4ea465; F6 (cosmetic separator residue, no leak) accepted |
-| 3 | f4ea465 | 4 (1 HIGH custom-tag verbatim leak, 2 MEDIUM, 1 NIT optional) | all 4 fixed in the round-3 commit |
-| 4 | (post-fix verification) | pending | — |
+| 3 | f4ea465 | 4 (1 HIGH custom-tag verbatim leak, 2 MEDIUM, 1 NIT optional) | all 4 fixed in 7e7b382 |
+| 4 | 7e7b382 | 2 (1 HIGH unterminated escaped bearer leak — mislabeled as parity in round 3, 1 MEDIUM connection-string re-mask idempotency) + verification that rounds 1-3 fixes hold | both fixed in the round-4 commit; guarantee line-trace otherwise clean |
+| 5 | (post-fix verification) | pending | — |
 
 Each round: full adversarial CodeRabbit-style subagent review grounded in facts via
 Engram MCP, empirical probes through the built binary, then fixes + discriminating
@@ -76,8 +80,8 @@ tests before the next round.
 - Ginkgo suites green (mustgather + redactor CLI + infrastructure fixture replay).
 - UT coverage: **90.2% of statements** in `pkg/shared/sanitization/mustgather`
   (≥90% gate; every covering scenario pins a CodeRabbit-round or bats-pinned
-  behavior; two parity residuals pinned deliberately — unterminated escaped
-  bearer, pattern-free bare scalars).
+  behavior; the rule-9b and pattern-free-bare-scalar residuals are documented
+  old-sed parity — see the behavioral contract above).
 - Counted bats in-container: **95/95 ok, 0 not-ok** (arm64 podman; counted with
   `awk '/^ok /{ok++} /^not ok /{n++}'` — empty grep output is never treated as success).
 - `go test -fuzz=FuzzMaskFreeText` — no panics across ~340k+ executions.

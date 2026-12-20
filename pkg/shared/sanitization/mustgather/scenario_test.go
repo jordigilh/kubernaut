@@ -75,14 +75,13 @@ var _ = Describe("Scenario coverage matrix (BR-PLATFORM-001.9)", func() {
 		Entry("escaped-quoted bearer keeps its delimiters",
 			`bearer \"QuotedBearerTok1234567890\"`,
 			`bearer \"[REDACTED]\"`),
-		Entry("unterminated escaped-quoted bearer is a documented parity residual",
-			// The original shell rule 2 and redact_struct.py both
-			// REQUIRED the closing \" to match the escaped form, so an
-			// unterminated escaped bearer shipped there too; the
-			// gitleaks gate backstops it. Pinned so a future change is
-			// deliberate.
+		Entry("unterminated escaped-quoted bearer masks with the opener kept (redact_struct.py parity)",
+			// The original python BEARER_STANDALONE_RE's closing
+			// delimiter was OPTIONAL and masked exactly this shape; the
+			// Go port initially required it (round-4 review finding 1)
+			// -- now fixed and pinned.
 			`bearer \"QuotedBearerTok1234567890`,
-			`bearer \"QuotedBearerTok1234567890`),
+			`bearer \"[REDACTED]`),
 		Entry("plain-quoted bearer keeps its quotes",
 			`bearer "QuotedBearerTok1234567890"`,
 			`bearer "[REDACTED]"`),
@@ -170,6 +169,19 @@ var _ = Describe("Scenario coverage matrix (BR-PLATFORM-001.9)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).NotTo(ContainSubstring(":pw@"))
 		Expect(out).To(ContainSubstring("postgresql://[REDACTED]:[REDACTED]@db/app"))
+	})
+
+	It("masks each mapping of a Secret data sequence", func() {
+		// Exotic but reachable: data as a sequence of mappings (or
+		// aliases to them) -- every member masks with the Secret-data
+		// mask, same as an inline mapping.
+		input := "creds: &c\n  username: YWRtaW4=\n  pw: c3VwZXI=\nkind: Secret\ndata: [*c, {tls.key: LS0tLS0=}]\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("YWRtaW4="))
+		Expect(out).NotTo(ContainSubstring("c3VwZXI="))
+		Expect(out).NotTo(ContainSubstring("LS0tLS0="))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
 	})
 
 	It("rejects non-scalar mapping keys via the free-text fallback", func() {
