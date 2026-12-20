@@ -69,7 +69,7 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 			return nil, ctx.Err()
 		}, map[string]string{"remediation_id": "rr-2814-007"})
 		Expect(err).NotTo(HaveOccurred())
-		ginkgo.DeferCleanup(func() { _ = mgr.ForceCancelByRemediationID("rr-2814-007", "") })
+		ginkgo.DeferCleanup(func() { _, _ = mgr.ForceCancelByRemediationID("rr-2814-007", "") })
 		Eventually(func() session.Status {
 			s, gerr := mgr.GetSession(sessID)
 			if gerr != nil || s == nil {
@@ -135,7 +135,7 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 			return nil, ctx.Err()
 		}, map[string]string{"remediation_id": "rr-2814-008"})
 		Expect(err).NotTo(HaveOccurred())
-		ginkgo.DeferCleanup(func() { _ = mgr.ForceCancelByRemediationID("rr-2814-008", "") })
+		ginkgo.DeferCleanup(func() { _, _ = mgr.ForceCancelByRemediationID("rr-2814-008", "") })
 		Eventually(func() session.Status {
 			s, gerr := mgr.GetSession(oldID)
 			if gerr != nil || s == nil {

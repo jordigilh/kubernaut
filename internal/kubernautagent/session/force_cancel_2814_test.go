@@ -59,7 +59,7 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 		// assertions fail mid-example (CodeRabbit: every goroutine needs an
 		// exit path; Shutdown alone skips non-terminal sessions).
 		DeferCleanup(func() {
-			_ = mgr.ForceCancelByRemediationID(rrID, "")
+			_, _ = mgr.ForceCancelByRemediationID(rrID, "")
 		})
 		Eventually(func() session.Status {
 			s, _ := mgr.GetSession(id)
@@ -76,7 +76,8 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 			const reason = "investigation exceeded its TimesOutAt deadline"
 			startBlocking("rr-2814-001")
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2814-001", reason)).To(Succeed())
+			_, ferr := mgr.ForceCancelByRemediationID("rr-2814-001", reason)
+			Expect(ferr).To(Succeed())
 
 			calls := hooks.Calls()
 			Expect(calls).To(HaveLen(1))
@@ -88,7 +89,8 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 		It("should leave CancelReason empty for an operator-initiated cancel (no reason given)", func() {
 			startBlocking("rr-2814-002")
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2814-002", "")).To(Succeed())
+			_, ferr := mgr.ForceCancelByRemediationID("rr-2814-002", "")
+			Expect(ferr).To(Succeed())
 
 			calls := hooks.Calls()
 			Expect(calls).To(HaveLen(1))
@@ -105,7 +107,8 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 			const reason = "investigation exceeded its TimesOutAt deadline"
 			startBlocking("rr-2814-003")
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2814-003", reason)).To(Succeed())
+			_, ferr := mgr.ForceCancelByRemediationID("rr-2814-003", reason)
+			Expect(ferr).To(Succeed())
 
 			var cancelled *audit.AuditEvent
 			for _, e := range auditSpy.Events() {
@@ -129,7 +132,8 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 			startBlocking("rr-2814-004")
 			const reason = "investigation exceeded its TimesOutAt deadline"
 
-			Expect(mgr.ForceCancelByRemediationID("rr-2814-004", reason)).To(Succeed())
+			_, ferr := mgr.ForceCancelByRemediationID("rr-2814-004", reason)
+			Expect(ferr).To(Succeed())
 
 			calls := hooks.Calls()
 			Expect(calls).To(HaveLen(2),
@@ -139,6 +143,56 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 				Expect(snap.CancelReason).To(Equal(reason),
 					"#2814: every force-cancelled sibling's terminal snapshot must carry the cause")
 			}
+		})
+	})
+
+	Describe("UT-KA-2814-007: ForceCancelByRemediationID returns the commit-time capture for the fallback (#2896 finding 1)", func() {
+		It("should return each cancelled session's ID and the result captured at the cancellation commit", func() {
+			// The direct timeout fallback must use THIS capture rather than a
+			// pre-cancel store lookup: the worker can commit classified
+			// evidence in the window between the lookup and the cancel, and
+			// can replace the stored result after the cancel via
+			// storePartialResult. The capture under the cancellation lock is
+			// the authoritative commit-time snapshot.
+			id := startBlocking("rr-2814-010")
+			Expect(store.Update(id, session.StatusUserDriving, &katypes.InvestigationResult{
+				RCASummary: "hold",
+				EvidenceStatus: &katypes.EvidenceStatus{
+					Version: "1",
+					Source:  katypes.EvidenceSourceMCP,
+					Outcome: katypes.EvidenceOutcomeSuccess,
+				},
+			}, nil)).To(Succeed())
+
+			cancelled, err := mgr.ForceCancelByRemediationID("rr-2814-010", "investigation exceeded its TimesOutAt deadline")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cancelled).To(HaveLen(1))
+			Expect(cancelled[0].SessionID).To(Equal(id))
+			Expect(cancelled[0].Result).NotTo(BeNil())
+			Expect(cancelled[0].Result.EvidenceStatus).NotTo(BeNil(),
+				"the capture must carry the commit-time evidence classification for the fallback")
+		})
+
+		It("should return one capture per sibling session", func() {
+			idA := startBlocking("rr-2814-011")
+			idB := startBlocking("rr-2814-011")
+			Expect(store.Update(idB, session.StatusUserDriving, &katypes.InvestigationResult{
+				RCASummary: "sibling b",
+			}, nil)).To(Succeed())
+
+			cancelled, err := mgr.ForceCancelByRemediationID("rr-2814-011", "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(cancelled).To(HaveLen(2))
+			byID := map[string]*katypes.InvestigationResult{}
+			for _, c := range cancelled {
+				byID[c.SessionID] = c.Result
+			}
+			Expect(byID).To(HaveKey(idA))
+			Expect(byID).To(HaveKey(idB))
+			Expect(byID[idB]).NotTo(BeNil(),
+				"each sibling's capture carries its own commit-time result, keyed by SessionID so the fallback can match its attempt")
+			Expect(byID[idA]).To(BeNil(),
+				"a session with no committed result captures nil, never another sibling's result")
 		})
 	})
 
@@ -159,7 +213,7 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 				return nil, ctx.Err()
 			}, map[string]string{"remediation_id": "rr-2814-009"})
 			Expect(err).NotTo(HaveOccurred())
-			DeferCleanup(func() { _ = mgr.ForceCancelByRemediationID("rr-2814-009", "") })
+			DeferCleanup(func() { _, _ = mgr.ForceCancelByRemediationID("rr-2814-009", "") })
 			Eventually(func() session.Status {
 				s, _ := mgr.GetSession(id)
 				if s == nil {

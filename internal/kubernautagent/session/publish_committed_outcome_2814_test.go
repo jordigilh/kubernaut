@@ -79,7 +79,7 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 		}, map[string]string{"remediation_id": "rr-2814-005"})
 		Expect(err).NotTo(HaveOccurred())
 		ginkgo.DeferCleanup(func() {
-			_ = mgr.ForceCancelByRemediationID("rr-2814-005", "")
+			_, _ = mgr.ForceCancelByRemediationID("rr-2814-005", "")
 		})
 		Eventually(func() Status {
 			s, _ := mgr.GetSession(id)
@@ -100,7 +100,8 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 
 		// The timeout force-cancel wins the interleaving: commits Cancelled
 		// WITH the curated reason and fires its own hook.
-		Expect(mgr.ForceCancelByRemediationID("rr-2814-005", "investigation exceeded its TimesOutAt deadline")).To(Succeed())
+		_, forceErr := mgr.ForceCancelByRemediationID("rr-2814-005", "investigation exceeded its TimesOutAt deadline")
+		Expect(forceErr).To(Succeed())
 		Expect(hooks.Snaps()).To(HaveLen(1))
 		Expect(hooks.Snaps()[0].CancelReason).NotTo(BeEmpty())
 		Expect(hooks.Snaps()[0].EvidenceStatus).NotTo(BeNil(),
@@ -131,7 +132,7 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 		// assertions fail (CodeRabbit: every goroutine needs an exit path;
 		// Shutdown alone skips UserDriving sessions).
 		ginkgo.DeferCleanup(func() {
-			_ = mgr.ForceCancelByRemediationID("rr-2814-006", "")
+			_, _ = mgr.ForceCancelByRemediationID("rr-2814-006", "")
 		})
 		Eventually(func() Status {
 			s, _ := mgr.GetSession(id)
