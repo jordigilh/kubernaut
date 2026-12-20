@@ -53,6 +53,13 @@ type TerminalSnapshot struct {
 	// Result is intentionally absent. It is derived from Result or the typed
 	// InvestigationError at the terminal transition boundary.
 	EvidenceStatus *katypes.EvidenceStatus
+	// CancelReason is the curated (SI-11), user-facing reason a
+	// force-cancel carried (#2814): e.g. the TimesOutAt deadline cause from
+	// Dispatcher.cancelOnTimeout. Empty for an operator-initiated cancel
+	// (terminateSession) and AgentSession-deletion cleanup
+	// (cancelOnDelete), where there is no failure cause to record and the
+	// pre-#2814 sparse status is correct.
+	CancelReason string
 }
 
 // TerminalHookFunc is invoked exactly once for the single call site that
@@ -114,7 +121,9 @@ func (m *Manager) SetInteractiveUpgradeHook(fn InteractiveUpgradeHookFunc) {
 // snapshot built from the session's post-commit state. correlationID is
 // passed explicitly (rather than re-read from sess) since callers already
 // hold it from the same critical section that committed the transition.
-func (m *Manager) fireTerminalHook(id, correlationID string, status Status, result *katypes.InvestigationResult, err error) {
+// cancelReason is the curated #2814 reason threaded through from
+// ForceCancelByRemediationID; "" for every other call site.
+func (m *Manager) fireTerminalHook(id, correlationID string, status Status, result *katypes.InvestigationResult, err error, cancelReason string) {
 	if m.terminalHook == nil {
 		return
 	}
@@ -125,6 +134,7 @@ func (m *Manager) fireTerminalHook(id, correlationID string, status Status, resu
 		Result:         result,
 		Err:            err,
 		EvidenceStatus: terminalEvidenceStatus(result, err),
+		CancelReason:   cancelReason,
 	})
 }
 
@@ -375,7 +385,7 @@ func (m *Manager) handleInvestigationFailure(bgCtx context.Context, id, correlat
 		EventType: audit.EventTypeSessionFailed, Action: audit.ActionSessionFailed,
 		Outcome: audit.OutcomeFailure, SessionID: id, CorrelationID: correlationID,
 	}, fnErr)
-	m.fireTerminalHook(id, correlationID, StatusFailed, result, fnErr)
+	m.fireTerminalHook(id, correlationID, StatusFailed, result, fnErr, "")
 }
 
 // handleInvestigationSuccess determines the session's terminal status from
@@ -408,15 +418,36 @@ func (m *Manager) handleInvestigationSuccess(bgCtx context.Context, id, correlat
 		EventType: audit.EventTypeSessionCompleted, Action: audit.ActionSessionCompleted,
 		Outcome: audit.OutcomeSuccess, SessionID: id, CorrelationID: correlationID,
 	}, nil)
-	// Re-read the committed session rather than trusting the local
-	// targetStatus: store.Update's #1390 deterministic-upgrade path can
-	// silently promote StatusCompleted -> StatusUserDriving (and mutate
-	// result.InteractiveHold) inside its own lock when a concurrent
-	// UpgradeToInteractive won the race -- the hook must report what was
-	// actually committed, not what this goroutine merely requested.
+	m.publishCommittedOutcome(id, correlationID, targetStatus, result)
+}
+
+// publishCommittedOutcome re-reads the committed session and fires the
+// TerminalHook with what was actually committed -- extracted from
+// handleInvestigationSuccess's tail so the #2814 CodeRabbit finding
+// (manager.go success re-read racing a concurrent timeout force-cancel) is
+// decided in one place. #1390 rationale: store.Update's deterministic-upgrade
+// path can silently promote StatusCompleted -> StatusUserDriving (and mutate
+// result.InteractiveHold) inside its own lock when a concurrent
+// UpgradeToInteractive won the race -- the hook must report what was actually
+// committed, not what this goroutine merely requested.
+//
+// If the re-read instead observes StatusCancelled, a concurrent
+// ForceCancelByRemediationID (e.g. the TimesOutAt self-enforcement,
+// cancelOnTimeout) won the interleaving AFTER this handler's own commit:
+// that call site fires its own hook WITH the curated #2814 CancelReason, so
+// publishing another snapshot from here would be both a duplicate and
+// reason-less -- and if it won the terminal AgentSession status write it
+// would drop the cause despite the reason-preservation guarantee. The
+// cancellation owner publishes; we stay silent.
+func (m *Manager) publishCommittedOutcome(id, correlationID string, targetStatus Status, result *katypes.InvestigationResult) {
 	finalStatus, finalResult := targetStatus, result
 	if sess, getErr := m.store.Get(id); getErr == nil {
 		finalStatus, finalResult = sess.Status, sess.Result
 	}
-	m.fireTerminalHook(id, correlationID, finalStatus, finalResult, nil)
+	if finalStatus == StatusCancelled {
+		m.logger.Info("concurrent force-cancel committed Cancelled after this handler's commit; the force-cancel owner publishes the terminal snapshot",
+			"session_id", id, "attempted_status", string(targetStatus))
+		return
+	}
+	m.fireTerminalHook(id, correlationID, finalStatus, finalResult, nil, "")
 }

@@ -747,6 +747,119 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.3/.4 dispatch + Status lifecycle",
 		})
 	})
 
+	Describe("UT-AA-2814-001 / BR-AA-KA-065.11 (issue #2814): a dispatched session whose TimesOutAt expires mid-investigation records the failure cause on the CR", func() {
+		It("should write the deadline-exceeded reason on the hook's Cancelled terminal write, not just a sparse phase", func() {
+			// #2814 repro shape: cancelOnTimeout force-cancels the in-memory
+			// session FIRST (#2170 stop-guarantee), which fires the
+			// TerminalHook's StatusCancelled write; cancelOnTimeout's own
+			// direct Failed write then no-ops on the now-terminal phase.
+			// Before the fix the winning write carried no reason at all
+			// ([completedAt, interactive, phase, sessionID] only), forcing
+			// postmortems to reconstruct the cause from the owning RR and
+			// agent logs (SOC2 CC7.2 gap).
+			block := make(chan struct{})
+			runner := &fakeInvestigationRunner{block: block}
+			d := agentsession.NewDispatcher(cli, testNamespace, "replica-a", mgr, runner, logr.Discard(), agentsession.WithResyncInterval(20*time.Millisecond))
+			wireHooks(mgr, d)
+
+			as := newPendingAgentSession("as-2814-1")
+			// Far-future deadline so the first reconcile dispatches normally;
+			// the test then flips it to the past (below) once the
+			// investigation is provably running, so the timeout path fires
+			// deterministically regardless of machine load.
+			deadline := metav1.NewTime(time.Now().Add(1 * time.Hour))
+			as.Spec.TimesOutAt = &deadline
+			Expect(cli.Create(ctx, as)).To(Succeed())
+			mustReconcile(ctx, d, as)
+			key := crclient.ObjectKeyFromObject(as)
+
+			// The investigation must actually be running before the deadline
+			// is enforced, so the force-cancel (hook) path wins the terminal
+			// write rather than cancelOnTimeout's own direct write.
+			Eventually(func() string {
+				got := &agentsessionv1.AgentSession{}
+				Expect(cli.Get(ctx, key, got)).To(Succeed())
+				return got.Status.SessionID
+			}, "2s", "10ms").ShouldNot(BeEmpty(), "the investigation must be dispatched and running before the deadline lapses")
+
+			// Flip the deadline to the past and drive the timeout reconcile
+			// exactly as the Manager's workqueue would. NOTE: production
+			// AgentSessionSpec is CEL-immutable (agentsession_types.go
+			// XValidation self == oldSelf), so this Update only simulates
+			// clock passage past a real deadline -- the state it produces
+			// (running investigation + already-expired TimesOutAt) is the
+			// production-reachable one the fake client cannot reach by
+			// waiting, without the flakiness of a real short deadline.
+			Expect(cli.Get(ctx, key, as)).To(Succeed())
+			pastDeadline := metav1.NewTime(time.Now().Add(-1 * time.Hour))
+			as.Spec.TimesOutAt = &pastDeadline
+			Expect(cli.Update(ctx, as)).To(Succeed())
+			mustReconcile(ctx, d, as)
+			defer close(block)
+
+			got := &agentsessionv1.AgentSession{}
+			Eventually(func() agentsessionv1.AgentSessionPhase {
+				Expect(cli.Get(ctx, key, got)).To(Succeed())
+				return got.Status.Phase
+			}, "2s", "10ms").Should(Equal(agentsessionv1.AgentSessionPhaseCancelled),
+				"the force-cancel hook's Cancelled write wins the terminal transition")
+			Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"),
+				"#2814: the terminal status must record WHY the session died, without needing the owning RR or agent logs (SOC2 CC7.2)")
+		})
+	})
+
+	Describe("UT-AA-2814-002 / BR-AA-KA-065.11 (issue #2814): the deadline is enforced by a replica that did NOT dispatch the session", func() {
+		It("should still record the reason when the enforcing replica wins the force-cancel and the dispatcher's hook writes the status", func() {
+			// Shared-Manager fixture exercising the hook-fan-out and
+			// dispatch-Lease guards: replica A dispatched and owns the Lease;
+			// replica B's reconcile observes the expired TimesOutAt and runs
+			// cancelOnTimeout, whose ForceCancelByRemediationID fires the
+			// hook; A's OnTerminal holds the dispatched-map entry and Lease,
+			// so A writes the terminal status. In a real multi-process
+			// deployment each replica owns its own Manager, so B would get
+			// ErrSessionNotFound and write Failed+reason DIRECTLY (same
+			// cancelOnTimeout code path as UT-AA-2170-TIMEOUT-001's direct
+			// write); this single-process fixture covers the fan-out variant
+			// where the enforcing and dispatching dispatcher differ. Both
+			// writers carry the same curated reason either way.
+			block := make(chan struct{})
+			runner := &fakeInvestigationRunner{block: block}
+			dispatcherA := agentsession.NewDispatcher(cli, testNamespace, "replica-a", mgr, runner, logr.Discard(), agentsession.WithResyncInterval(20*time.Millisecond))
+			dispatcherB := agentsession.NewDispatcher(cli, testNamespace, "replica-b", mgr, runner, logr.Discard(), agentsession.WithResyncInterval(20*time.Millisecond))
+			wireHooks(mgr, dispatcherA, dispatcherB)
+			defer close(block)
+
+			as := newPendingAgentSession("as-2814-2")
+			deadline := metav1.NewTime(time.Now().Add(1 * time.Hour))
+			as.Spec.TimesOutAt = &deadline
+			Expect(cli.Create(ctx, as)).To(Succeed())
+			mustReconcile(ctx, dispatcherA, as)
+			key := crclient.ObjectKeyFromObject(as)
+
+			Eventually(func() string {
+				got := &agentsessionv1.AgentSession{}
+				Expect(cli.Get(ctx, key, got)).To(Succeed())
+				return got.Status.SessionID
+			}, "2s", "10ms").ShouldNot(BeEmpty(), "replica A must have dispatched the investigation")
+
+			// Simulate clock passage past the deadline (see UT-AA-2814-001's
+			// CEL-immutability note), then let replica B enforce it.
+			Expect(cli.Get(ctx, key, as)).To(Succeed())
+			pastDeadline := metav1.NewTime(time.Now().Add(-1 * time.Hour))
+			as.Spec.TimesOutAt = &pastDeadline
+			Expect(cli.Update(ctx, as)).To(Succeed())
+			mustReconcile(ctx, dispatcherB, as)
+
+			got := &agentsessionv1.AgentSession{}
+			Eventually(func() agentsessionv1.AgentSessionPhase {
+				Expect(cli.Get(ctx, key, got)).To(Succeed())
+				return got.Status.Phase
+			}, "2s", "10ms").Should(Equal(agentsessionv1.AgentSessionPhaseCancelled))
+			Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"),
+				"#2814: the reason reaches the terminal status whichever dispatcher writes it")
+		})
+	})
+
 	Describe("IT-AA-KA-2233-001 (issue #2233): a user-driving session disconnected before producing any result completes with KA's synthesized \"no result\" placeholder instead of crashing the dispatcher", func() {
 		It("should not panic and should write Phase=Completed with AA's well-known no-result placeholder", func() {
 			// RCA (CI run 32524002195, E2E-FP-1456-001): the disconnect
