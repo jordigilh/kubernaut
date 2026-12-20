@@ -29,11 +29,12 @@ import (
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	sharedclock "github.com/jordigilh/kubernaut/pkg/clock"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	rarconditions "github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	"github.com/jordigilh/kubernaut/pkg/shared/workflowidentity"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -121,22 +122,21 @@ func (h *RemediationApprovalRequestAuthHandler) Handle(ctx context.Context, req 
 	ctx, cancel := admissionRequestBudget(ctx)
 	defer cancel()
 
-	// Pattern: Kubernaut Logging Standard (LOGGING_STANDARD.md)
-	// CRD controllers use ctrl.Log for structured logging
-	logger := ctrl.Log.WithName("rar-webhook")
-
-	// LOG: Webhook invocation
-	logger.Info("Webhook invoked",
-		"operation", req.Operation,
-		"namespace", req.Namespace,
-		"name", req.Name,
-	)
-
-	rar, oldRAR, resp, done := h.decodeRARRequest(logger, req)
-	if done {
-		return resp
+	rar, oldRAR, err := h.decodeRARRequest(req)
+	if rar != nil {
+		ctx = kubelog.WithCorrelationID(ctx, rar.Spec.RemediationRequestRef.Name)
 	}
-
+	logger := log.FromContext(ctx).WithName("rar-webhook")
+	logger.Info("Webhook invoked", "operation", req.Operation)
+	if err != nil {
+		message := "Failed to decode RemediationApprovalRequest"
+		if rar != nil {
+			message = "Failed to decode old RemediationApprovalRequest"
+		}
+		logger.Error(err, message)
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+	logDecisionStatus(logger, rar, oldRAR)
 	if oldRAR != nil && oldRAR.Status.Decision != remediationv1.ApprovalDecisionPending {
 		return h.handleTerminalRARUpdate(ctx, logger, rar, oldRAR, req)
 	}
@@ -440,14 +440,12 @@ func validAuditRecordedCondition(condition metav1.Condition, generation int64) b
 	}
 }
 
-// decodeRARRequest decodes the new (and, if present, old) RemediationApprovalRequest
-// objects from the admission request. done is true when an error response has
-// already been returned and the caller must stop processing.
-func (h *RemediationApprovalRequestAuthHandler) decodeRARRequest(logger logr.Logger, req admission.Request) (rar, oldRAR *remediationv1.RemediationApprovalRequest, resp admission.Response, done bool) {
+// decodeRARRequest retains a successfully decoded new object when the old
+// one is invalid so the admission error can still be attributed to the RR.
+func (h *RemediationApprovalRequestAuthHandler) decodeRARRequest(req admission.Request) (rar, oldRAR *remediationv1.RemediationApprovalRequest, err error) {
 	rar = &remediationv1.RemediationApprovalRequest{}
 	if err := json.Unmarshal(req.Object.Raw, rar); err != nil {
-		logger.Error(err, "Failed to decode RemediationApprovalRequest")
-		return nil, nil, admission.Errored(http.StatusBadRequest, fmt.Errorf("failed to decode RemediationApprovalRequest: %w", err)), true
+		return nil, nil, fmt.Errorf("failed to decode RemediationApprovalRequest: %w", err)
 	}
 
 	// SECURITY: Decode OLD object to determine if this is a truly NEW decision
@@ -456,11 +454,14 @@ func (h *RemediationApprovalRequestAuthHandler) decodeRARRequest(logger logr.Log
 	if len(req.OldObject.Raw) > 0 {
 		oldRAR = &remediationv1.RemediationApprovalRequest{}
 		if err := json.Unmarshal(req.OldObject.Raw, oldRAR); err != nil {
-			logger.Error(err, "Failed to decode old RemediationApprovalRequest")
-			return nil, nil, admission.Errored(http.StatusBadRequest, fmt.Errorf("failed to decode old RemediationApprovalRequest: %w", err)), true
+			return rar, nil, fmt.Errorf("failed to decode old RemediationApprovalRequest: %w", err)
 		}
 	}
 
+	return rar, oldRAR, nil
+}
+
+func logDecisionStatus(logger logr.Logger, rar, oldRAR *remediationv1.RemediationApprovalRequest) {
 	oldDecision, oldDecidedBy := "", ""
 	if oldRAR != nil {
 		oldDecision = string(oldRAR.Status.Decision)
@@ -472,8 +473,6 @@ func (h *RemediationApprovalRequestAuthHandler) decodeRARRequest(logger logr.Log
 		"oldDecision", oldDecision,
 		"oldDecidedBy", oldDecidedBy,
 	)
-
-	return rar, oldRAR, admission.Response{}, false
 }
 
 // checkWorkflowOverride validates a WorkflowOverride, if present, AFTER
@@ -519,7 +518,6 @@ func (h *RemediationApprovalRequestAuthHandler) emitApprovalAuditEvent(ctx conte
 	// This ensures all RAR audit events (webhook + orchestration) share the same correlation_id
 	parentRRName := rar.Spec.RemediationRequestRef.Name
 	logger.Info("Setting correlation_id for audit event",
-		"parentRRName", parentRRName,
 		"rarName", rar.Name,
 		"remediationRequestRef", rar.Spec.RemediationRequestRef)
 	audit.SetCorrelationID(auditEvent, parentRRName)
@@ -547,9 +545,7 @@ func (h *RemediationApprovalRequestAuthHandler) emitApprovalAuditEvent(ctx conte
 			"eventAction", auditEvent.EventAction)
 	}
 
-	// BUGFIX: Log correct correlationID (parent RR name, not RAR name)
 	logger.Info("Webhook audit event emitted",
-		"correlationID", parentRRName,
 		"rarName", rar.Name,
 		"eventAction", "approval_decided",
 	)

@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -41,6 +42,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	"sigs.k8s.io/controller-runtime/pkg/source"
@@ -160,16 +162,19 @@ type AIAnalysisReconciler struct {
 // Per reconciliation-phases.md v2.1: Recommending phase REMOVED in v1.8
 // BR-AI-017: Track service performance metrics
 func (r *AIAnalysisReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	log := r.Log.WithValues("aianalysis", req.NamespacedName)
-	log.Info("Reconciling AIAnalysis")
+	ctx = ctrllog.IntoContext(ctx, kubelog.FromContextOr(ctx, r.Log))
 
 	// 1. FETCH RESOURCE
 	analysis := &aianalysisv1.AIAnalysis{}
 	if err := r.Get(ctx, req.NamespacedName, analysis); err != nil {
+		ctrllog.FromContext(ctx, "aianalysis", req.NamespacedName).Info("AIAnalysis lookup failed")
 		// Category A: AIAnalysis Not Found (normal during deletion)
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
+	ctx = kubelog.WithCorrelationID(ctx, analysis.Spec.RemediationRequestRef.Name)
+	log := ctrllog.FromContext(ctx, "aianalysis", req.NamespacedName)
+	log.Info("Reconciling AIAnalysis")
 	if result, handled, err := r.reconcileParentCancellation(ctx, analysis, log); err != nil {
 		return result, err
 	} else if handled {
@@ -523,7 +528,7 @@ func aiAnalysisUpdatePredicate() predicate.Predicate {
 // Dispatcher.cancelOnDelete stops the in-flight investigation goroutine, both
 // reacting independently to the same delete signal.
 func (r *AIAnalysisReconciler) cascadeCancelAgentSession(ctx context.Context, analysis *aianalysisv1.AIAnalysis) {
-	log := r.Log.WithValues("aianalysis", analysis.Name)
+	log := ctrllog.FromContext(ctx, "aianalysis", analysis.Name)
 
 	if r.AgentSessionCreator == nil {
 		return

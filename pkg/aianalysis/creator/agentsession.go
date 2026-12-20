@@ -69,7 +69,7 @@ func NewAgentSessionCreator(c client.Client, s *runtime.Scheme) *AgentSessionCre
 func (c *AgentSessionCreator) GetOrCreate(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (*agentsessionv1.AgentSession, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"aianalysis", analysis.Name,
-		"namespace", analysis.Namespace,
+		"analysis_namespace", analysis.Namespace,
 	)
 
 	if analysis.Spec.RemediationRequestRef.Name == "" {
@@ -85,7 +85,7 @@ func (c *AgentSessionCreator) GetOrCreate(ctx context.Context, analysis *aianaly
 			logger.Error(err, "Refusing to reuse AgentSession from another AIAnalysis incarnation")
 			return nil, err
 		}
-		logger.V(1).Info("AgentSession already exists, reusing", "name", name)
+		logger.V(1).Info("AgentSession already exists, reusing", "agentSession", name)
 		return existing, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -120,7 +120,7 @@ func (c *AgentSessionCreator) GetOrCreate(ctx context.Context, analysis *aianaly
 
 	createErr := c.client.Create(ctx, as)
 	if createErr == nil {
-		logger.Info("Created AgentSession", "name", name)
+		logger.Info("Created AgentSession", "agentSession", name)
 		return as, nil
 	}
 	if !apierrors.IsAlreadyExists(createErr) {

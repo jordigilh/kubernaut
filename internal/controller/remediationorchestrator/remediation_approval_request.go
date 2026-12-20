@@ -44,6 +44,7 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	rarconditions "github.com/jordigilh/kubernaut/pkg/remediationapprovalrequest"
 	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
 	rometrics "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/metrics"
@@ -94,7 +95,6 @@ func NewRARReconciler(
 // TDD GREEN: Minimal implementation - only emit audit events on decision.
 // REFACTOR: Will enhance with sophisticated logic later.
 func (r *RARReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
 
 	// Fetch RAR from cache for initial check
 	rar := &remediationv1.RemediationApprovalRequest{}
@@ -118,6 +118,8 @@ func (r *RARReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 
 	// Get parent RemediationRequest name for correlation ID
 	parentRRName := rar.Spec.RemediationRequestRef.Name
+	ctx = kubelog.WithCorrelationID(ctx, parentRRName)
+	logger := log.FromContext(ctx)
 	if parentRRName == "" {
 		logger.Error(nil, "RAR missing parent RemediationRequest reference", "rar", rar.Name)
 		return ctrl.Result{}, nil
@@ -170,8 +172,7 @@ func (r *RARReconciler) buildAndStoreApprovalAudit(ctx context.Context, rar *rem
 	logger.Info("Emitting approval decision audit event",
 		"rar", rar.Name,
 		"decision", decision,
-		"decidedBy", decidedBy,
-		"correlationID", parentRRName)
+		"decidedBy", decidedBy)
 
 	eventContext := roaudit.ApprovalEventContext{
 		CorrelationID:      parentRRName, // correlation_id = parent RR name
@@ -219,8 +220,7 @@ func (r *RARReconciler) buildAndStoreApprovalAudit(ctx context.Context, rar *rem
 			"category", "orchestration",
 			"eventType", event.EventType,
 			"decision", decision,
-			"decidedBy", decidedBy,
-			"correlationID", parentRRName)
+			"decidedBy", decidedBy)
 	}
 
 	return event, auditErr, true

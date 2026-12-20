@@ -24,7 +24,6 @@ package authwebhook
 import (
 	"testing"
 
-	"github.com/go-logr/logr"
 	admissionv1 "k8s.io/api/admission/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -62,7 +61,6 @@ func FuzzDecodeRARRequest(f *testing.F) {
 	}
 
 	var h *RemediationApprovalRequestAuthHandler
-	logger := logr.Discard()
 
 	f.Fuzz(func(t *testing.T, rawObject, rawOldObject []byte) {
 		req := admission.Request{
@@ -73,6 +71,6 @@ func FuzzDecodeRARRequest(f *testing.F) {
 		}
 		// The only contract under test: decodeRARRequest must never panic,
 		// regardless of whether it accepts or rejects the payloads.
-		_, _, _, _ = h.decodeRARRequest(logger, req)
+		_, _, _ = h.decodeRARRequest(req)
 	})
 }

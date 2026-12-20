@@ -88,7 +88,13 @@ func (h *AnalyzingHandler) Name() string {
 //
 // Per reconciliation-phases.md v2.0: Transitions directly to Completed (no Recommending phase).
 func (h *AnalyzingHandler) Handle(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	h.log.Info("Processing Analyzing phase", "name", analysis.Name)
+	// Keep the request logger on a per-call copy. The original is shared by workers.
+	if logger, err := logr.FromContext(ctx); err == nil {
+		scoped := *h
+		scoped.log = logger.WithName("analyzing-handler")
+		h = &scoped
+	}
+	h.log.Info("Processing Analyzing phase", "analysis_name", analysis.Name)
 
 	// Track phase for audit logging (used for idempotency check)
 	oldPhase := analysis.Status.Phase
@@ -164,7 +170,7 @@ func (h *AnalyzingHandler) Handle(ctx context.Context, analysis *aianalysisv1.AI
 // Extracted from Handle (Wave 6 6c GREEN: funlen remediation) — pure code
 // motion, no behavior change.
 func (h *AnalyzingHandler) handleNoWorkflowSelected(ctx context.Context, analysis *aianalysisv1.AIAnalysis) {
-	h.log.Error(nil, "No workflow selected - investigation may have failed", "name", analysis.Name)
+	h.log.Error(nil, "No workflow selected - investigation may have failed", "analysis_name", analysis.Name)
 	analysis.Status.Phase = aianalysis.PhaseFailed
 	analysis.Status.ObservedGeneration = analysis.Generation // DD-CONTROLLER-001
 	analysis.Status.Message = "No workflow selected - investigation may have failed"
@@ -316,7 +322,7 @@ func (h *AnalyzingHandler) completeAnalyzingPhase(ctx context.Context, analysis 
 	}
 
 	h.log.Info("Analysis completed",
-		"name", analysis.Name,
+		"analysis_name", analysis.Name,
 		"approvalRequired", result.ApprovalRequired,
 	)
 }

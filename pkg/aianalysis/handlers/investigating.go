@@ -136,7 +136,13 @@ func NewInvestigatingHandler(getOrCreator AgentSessionGetOrCreator, log logr.Log
 // (no AgentSession exists yet for this AIAnalysis), a plain Get on every
 // reconcile thereafter -- so there is no separate submit-vs-poll branch.
 func (h *InvestigatingHandler) Handle(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	h.log.Info("Processing Investigating phase", "name", analysis.Name)
+	// Keep the request logger on a per-call copy. The original is shared by workers.
+	if logger, err := logr.FromContext(ctx); err == nil {
+		scoped := *h
+		scoped.log = logger.WithName("investigating-handler")
+		h = &scoped
+	}
+	h.log.Info("Processing Investigating phase", "analysis_name", analysis.Name)
 
 	// AA-KA-001: Idempotency is handled at controller level (phase_handlers.go)
 	// via AtomicStatusUpdate callback with APIReader refetch. No handler-level check needed.
@@ -621,7 +627,9 @@ func (h *InvestigatingHandler) handleError(ctx context.Context, analysis *aianal
 	analysis.Status.EnsureInvestigationMetadata().ConsecutiveFailures++
 
 	// P2.1: Check if error should be retried based on classification and attempt count
-	if h.errorClassifier.ShouldRetry(classification, int(analysis.Status.InvestigationMetadata.ConsecutiveFailures)) {
+	classifier := *h.errorClassifier
+	classifier.log = h.log
+	if classifier.ShouldRetry(classification, int(analysis.Status.InvestigationMetadata.ConsecutiveFailures)) {
 		return h.retryTransientError(analysis, err, classification)
 	}
 

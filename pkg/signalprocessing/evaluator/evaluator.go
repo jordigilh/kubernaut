@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	signalprocessingv1alpha1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/pkg/shared/hotreload"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
 )
@@ -92,7 +93,7 @@ type Evaluator struct {
 func New(policyPath string, logger logr.Logger) *Evaluator {
 	return &Evaluator{
 		policyPath: policyPath,
-		logger:     logger.WithName("evaluator"),
+		logger:     logger,
 	}
 }
 
@@ -155,7 +156,7 @@ func (e *Evaluator) LoadPolicy(policyContent string) error {
 	e.labelsQuery = &lblQ
 	e.clusterQuery = &clusterQ
 
-	e.logger.Info("Policy loaded", "policySize", len(policyContent))
+	e.logger.WithName("evaluator").Info("Policy loaded", "policySize", len(policyContent))
 	return nil
 }
 
@@ -169,10 +170,10 @@ func (e *Evaluator) StartHotReload(ctx context.Context) error {
 			if err := e.LoadPolicy(content); err != nil {
 				return fmt.Errorf("policy validation failed: %w", err)
 			}
-			e.logger.Info("Policy hot-reloaded", "hash", e.GetPolicyHash())
+			e.logger.WithName("evaluator").Info("Policy hot-reloaded", "hash", e.GetPolicyHash())
 			return nil
 		},
-		e.logger,
+		e.logger.WithName("evaluator"),
 	)
 	if err != nil {
 		return fmt.Errorf("failed to create file watcher: %w", err)
@@ -431,8 +432,9 @@ func (e *Evaluator) EvaluateCustomLabels(ctx context.Context, input PolicyInput)
 	query := e.labelsQuery
 	e.mu.RUnlock()
 
+	logger := kubelog.FromContextOr(ctx, e.logger).WithName("evaluator")
 	if query == nil {
-		e.logger.V(1).Info("Labels query not loaded, returning empty labels")
+		logger.V(1).Info("Labels query not loaded, returning empty labels")
 		return make(map[string][]string), nil
 	}
 
@@ -453,9 +455,9 @@ func (e *Evaluator) EvaluateCustomLabels(ctx context.Context, input PolicyInput)
 		return nil, fmt.Errorf("invalid rego output type: %w", err)
 	}
 
-	result = validateAndSanitizeLabels(result, e.logger)
+	result = validateAndSanitizeLabels(result, logger)
 
-	e.logger.Info("CustomLabels evaluated", "labelCount", len(result))
+	logger.Info("CustomLabels evaluated", "labelCount", len(result))
 	return result, nil
 }
 

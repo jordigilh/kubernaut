@@ -19,6 +19,7 @@ package aianalysis
 import (
 	"context"
 
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
@@ -40,7 +41,7 @@ import (
 //   - BR-AI-060: Graceful resource cleanup
 //   - BR-AI-050: Audit deletion events
 func (r *AIAnalysisReconciler) handleDeletion(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	log := r.Log.WithValues("name", analysis.Name)
+	log := kubelog.FromContextOr(ctx, r.Log).WithValues("analysis_name", analysis.Name)
 	log.Info("Handling AIAnalysis deletion")
 
 	// Cleanup logic: Record deletion audit event
@@ -60,5 +61,3 @@ func (r *AIAnalysisReconciler) handleDeletion(ctx context.Context, analysis *aia
 
 	return ctrl.Result{}, nil
 }
-
-
