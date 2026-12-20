@@ -187,7 +187,12 @@ role named `kubernaut-console-execution-history-reader`, exists in tests
 only); unless/until the operator adds them, grant them manually with a
 ClusterRole whose single rule is `kubernaut.ai` / `tools` / `use` with both
 capability names in resourceNames (deny-by-default without it — the
-documented default).
+documented default). The live execution-read endpoints (`/api/v1/console/executions`,
+its `{executionID}` subresource and the `{executionID}/verification`
+subresource, #2766) follow the same model with their own pair of capability
+names (`kubernaut_list_workflow_executions` / `kubernaut_get_workflow_execution`)
+and the same manual-grant stopgap; the only ClusterRole carrying them today,
+`kubernaut-console-execution-reader`, is likewise a test-only e2e-harness role.
 
 ### Enforcement Code Paths
 
