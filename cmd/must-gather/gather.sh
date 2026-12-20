@@ -223,14 +223,13 @@ echo ""
 echo "Phase 9: Metrics Collection..."
 bash "${COLLECTORS_DIR}/metrics.sh" "${COLLECTION_DIR}" || echo "Warning: Metrics collection had errors"
 
-# Sanitization (if enabled)
-if [ "${SANITIZE_ENABLED}" = "true" ]; then
-    echo ""
-    echo "Phase 10: Sanitizing sensitive data..."
-    bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}" || echo "Warning: Sanitization had errors"
-fi
-
 # Generate collection metadata
+# CodeRabbit r4989011458: written BEFORE the sanitization phase so the
+# sanitizer and the gitleaks gate both cover it -- cluster_name (from the
+# kubectl context) and collection_flags (--since value) are operator input
+# and must not reach the archive unscanned. Trade-off recorded:
+# collection_duration_seconds measures the COLLECTION phase only (it
+# excludes sanitization/scanner time); total run time remains in the logs.
 echo ""
 echo "Generating collection metadata..."
 END_TIME=$(date +%s)
@@ -251,6 +250,96 @@ cat > "${COLLECTION_DIR}/collection-metadata.json" <<EOF
 }
 EOF
 
+# Sanitization (if enabled)
+# Issue #2839: fail-closed -- a sanitizer failure must abort the run with no
+# archive. The previous `|| echo Warning` let a failed sanitization phase
+# ship a fully unsanitized bundle (BR-PLATFORM-001.9; FedRAMP AU-9 -- the
+# bundle carries audit-event data).
+if [ "${SANITIZE_ENABLED}" = "true" ]; then
+    echo ""
+    echo "Phase 10: Sanitizing sensitive data..."
+    if ! bash "${SANITIZERS_DIR}/sanitize-all.sh" "${COLLECTION_DIR}"; then
+        echo "ERROR: Sanitization failed. Aborting -- refusing to archive unsanitized diagnostic data."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    fi
+fi
+
+# Issue #2839 belt-and-suspenders: even with sanitization disabled, no
+# unsanitized original (*.pre-sanitize) or orphaned working copy
+# (*.sanitizing) may reach the checksums or the archive. sanitize-all.sh
+# sweeps its own leftovers; this catches anything created outside it.
+# CodeRabbit PR #2876: the sweep is fail-closed end to end -- a find or rm
+# failure aborts the run (an unremovable leftover must not let the run
+# proceed and later present the directory as swept), and only successful
+# removals are counted. Runs BEFORE checksum generation so SHA256SUMS
+# stays consistent with shipped content.
+PRESANITIZE_SWEEP_STATUS=0
+PRESANITIZE_COUNT=0
+PRESANITIZE_LIST_FILE=$(mktemp)
+find "${COLLECTION_DIR}" -type f \( -name "*.pre-sanitize" -o -name "*.sanitizing" \) -print0 > "${PRESANITIZE_LIST_FILE}" || PRESANITIZE_SWEEP_STATUS=$?
+if [ "${PRESANITIZE_SWEEP_STATUS}" -eq 0 ]; then
+    while IFS= read -r -d '' presan_file; do
+        if rm -f "${presan_file}"; then
+            PRESANITIZE_COUNT=$((PRESANITIZE_COUNT + 1))
+        else
+            echo "ERROR: could not remove unsanitized leftover ${presan_file}."
+            PRESANITIZE_SWEEP_STATUS=1
+        fi
+    done < "${PRESANITIZE_LIST_FILE}"
+fi
+rm -f "${PRESANITIZE_LIST_FILE}"
+if [ "${PRESANITIZE_SWEEP_STATUS}" -ne 0 ]; then
+    echo "ERROR: Failed to sweep ${COLLECTION_DIR} for unsanitized leftovers; refusing to continue."
+    echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+    exit 1
+fi
+if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
+    echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
+fi
+
+# Issue #2839 / #2878 (gitleaks-as-gate): scanner-backed verification.
+# The masking pre-pass is best-effort; the GUARANTEE is that an
+# upstream-maintained secret scanner finds nothing in the sanitized
+# tree. Any finding fails closed -- no archive ships
+# (BR-PLATFORM-001.9; FedRAMP AU-9). The report is redacted
+# (--redact) and written OUTSIDE the collection dir so it is never
+# archived; the --no-sanitize path skips this gate and remains
+# documented as internal-only.
+# CodeRabbit r4989011456: gitleaks re-creates the report file with the
+# process umask mode, discarding mktemp's 0600 -- so the report lives
+# in a private mktemp -d (0700) directory instead, which blocks other
+# local users whatever mode gitleaks assigns. Kept only on failure
+# (operator triage); removed on success.
+# CodeRabbit r4989011461: gitleaks exits 1 both for confirmed findings
+# and for scanner errors (bad config, unreadable source). The report
+# file distinguishes them: findings produce a JSON array with >= 1
+# entry, errors produce no report -- so operators get the correct
+# diagnosis while BOTH outcomes stay fail-closed.
+if [ "${SANITIZE_ENABLED}" = "true" ]; then
+    GITLEAKS_DIR=$(mktemp -d)
+    GITLEAKS_REPORT="${GITLEAKS_DIR}/report.json"
+    GITLEAKS_STATUS=0
+    gitleaks detect --no-git --source "${COLLECTION_DIR}" \
+        --config "${SANITIZERS_DIR}/gitleaks.toml" \
+        --report-format json --report-path "${GITLEAKS_REPORT}" \
+        --redact --no-banner > /dev/null 2>&1 || GITLEAKS_STATUS=$?
+    if [ "${GITLEAKS_STATUS}" -ne 0 ]; then
+        GITLEAKS_FINDINGS=0
+        if [ -s "${GITLEAKS_REPORT}" ]; then
+            GITLEAKS_FINDINGS=$(jq 'length' "${GITLEAKS_REPORT}" 2>/dev/null || echo 0)
+        fi
+        if [ "${GITLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
+            echo "ERROR: secret scanner (gitleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${GITLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+        else
+            echo "ERROR: secret scanner (gitleaks) failed to run (exit ${GITLEAKS_STATUS}; no findings report was produced). Refusing to ship without scanner verification."
+        fi
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    fi
+    rm -rf "${GITLEAKS_DIR}"
+fi
+
 # Generate checksums
 echo ""
 echo "Generating SHA256 checksums..."
@@ -260,9 +349,49 @@ bash "${UTILS_DIR}/checksum.sh" "${COLLECTION_DIR}" || echo "Warning: Checksum g
 echo ""
 echo "Creating compressed archive..."
 ARCHIVE_NAME="${COLLECTION_NAME}.tar.gz"
-tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
+# CodeRabbit fresh-eyes, PR #2876: this fallback is fail-open by design and
+# by pre-existing contract -- the uncompressed directory IS the deliverable
+# when tar fails. It is safe only because sanitize (fail-closed) and the
+# leftover sweep above have already run over this directory, so the
+# uncompressed content is sanitized. Say so explicitly.
+# CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS at creation too --
+# an inherited option (e.g. a conflicting quoting-style) can force creation
+# failure into the fail-open fallback below.
+env -u TAR_OPTIONS tar -czf "${DEST_DIR}/${ARCHIVE_NAME}" -C "${DEST_DIR}" "${COLLECTION_NAME}" 2>/dev/null || {
     echo "Warning: Failed to create archive, leaving uncompressed directory"
+    echo "WARNING: ${COLLECTION_DIR} is the deliverable. Leftover .pre-sanitize/.sanitizing files were swept before this point; with sanitization enabled (the default), its contents were sanitized as well. The archive-level verification below cannot run."
 }
+
+# Issue #2839 final gate: the shipped archive must contain zero unsanitized
+# .pre-sanitize/.sanitizing leftovers, and the gate itself must be able to
+# READ the archive -- an unreadable/truncated tar.gz fails closed too (a
+# listing that cannot be produced proves nothing about its contents).
+if [ -f "${DEST_DIR}/${ARCHIVE_NAME}" ]; then
+    # CodeRabbit PR #2876: neutralize inherited TAR_OPTIONS and pin the
+    # listing format -- an inherited --quoting-style=shell-always makes tar
+    # emit 'name.sanitizing' (quoted), defeating the suffix grep while
+    # still exiting 0.
+    ARCHIVE_LISTING_STATUS=0
+    ARCHIVE_LISTING=$(env -u TAR_OPTIONS tar --quoting-style=literal -tzf "${DEST_DIR}/${ARCHIVE_NAME}") || ARCHIVE_LISTING_STATUS=$?
+    if [ "${ARCHIVE_LISTING_STATUS}" -ne 0 ]; then
+        echo "ERROR: Failed to verify archive contents (archive unreadable -- tar error above). Refusing to ship; deleting archive."
+        if [ "${SANITIZE_ENABLED}" = "true" ]; then
+            echo "NOTE: the collection directory ${COLLECTION_DIR} was sanitized and swept before packaging; it remains usable -- re-archive it, do not recollect."
+        else
+            echo "WARNING: this run used --no-sanitize; ${COLLECTION_DIR} contains UNSANITIZED data. Do NOT share or repackage it without sanitizing."
+        fi
+        rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
+        exit 1
+    fi
+    # Note: no grep -q -- it exits on first match and SIGPIPEs tar on large
+    # listings, which pipefail would turn into a false "no match".
+    ARCHIVE_LEFTOVERS=$(printf '%s\n' "${ARCHIVE_LISTING}" | grep -E '\.(pre-sanitize|sanitizing)$' || true)
+    if [ -n "${ARCHIVE_LEFTOVERS}" ]; then
+        echo "ERROR: Archive contains unsanitized .pre-sanitize/.sanitizing files. Refusing to ship; deleting archive."
+        rm -f "${DEST_DIR}/${ARCHIVE_NAME}"
+        exit 1
+    fi
+fi
 
 # Final summary
 ARCHIVE_SIZE=$(du -h "${DEST_DIR}/${ARCHIVE_NAME}" 2>/dev/null | cut -f1 || echo "N/A")
