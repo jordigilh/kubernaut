@@ -520,6 +520,18 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 	}
 
 	key := crclient.ObjectKeyFromObject(as)
+	// #2814 CodeRabbit trivial finding: preserve the committed evidence
+	// classification in the direct fallback too, for the interleaving where
+	// the cancellation owner already committed Cancelled in memory on this
+	// replica but its hook's CR write has not landed (or lost) -- the
+	// fallback then carries BOTH the curated reason and the classification.
+	// Cross-replica, no stored result exists here and the field stays unset
+	// (documented limitation: nothing to preserve on a replica that never
+	// held the session).
+	var evidence *katypes.EvidenceStatus
+	if result := d.sessions.StoredResultByRemediationID(as.Spec.RemediationID); result != nil {
+		evidence = result.EvidenceStatus
+	}
 	d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) {
 		if isTerminalPhase(fresh.Status.Phase) {
 			return
@@ -528,6 +540,9 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		fresh.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		fresh.Status.CompletedAt = &now
 		fresh.Status.Error = timeoutCancelReason
+		if evidence != nil {
+			fresh.Status.EvidenceStatus = mapEvidenceStatus(evidence)
+		}
 	})
 	d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
 		"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)

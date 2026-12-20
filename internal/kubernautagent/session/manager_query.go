@@ -55,6 +55,29 @@ func (m *Manager) FindPendingByRemediationID(rrID string) (string, bool) {
 	return "", false
 }
 
+// StoredResultByRemediationID returns the stored InvestigationResult for the
+// most recent session matching the given remediation ID in ANY status,
+// including terminal ones (unlike FindByRemediationID, which only matches
+// StatusRunning). Returns nil when this replica holds no session for the
+// remediation -- e.g. after a restart, or on a replica that never dispatched
+// it (the cross-replica #2814 limitation: no evidence exists there to
+// preserve). #2814 CodeRabbit trivial finding: cancelOnTimeout's direct
+// Failed fallback uses this to preserve the committed evidence
+// classification alongside the curated reason, so the terminal AgentSession
+// record keeps the classification even when the cancellation owner's
+// hook write loses the CR race to the fallback.
+func (m *Manager) StoredResultByRemediationID(rrID string) *katypes.InvestigationResult {
+	m.store.mu.RLock()
+	defer m.store.mu.RUnlock()
+	var result *katypes.InvestigationResult
+	for _, sess := range m.store.sessions {
+		if sess.Metadata["remediation_id"] == rrID {
+			result = sess.Result
+		}
+	}
+	return result
+}
+
 // WaitForCompletionByRemediationID returns a channel that closes once the
 // most recent investigation goroutine for the given remediation_id has fully
 // finished mutating session state (including any storePartialResult fallback
