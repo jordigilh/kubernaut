@@ -388,6 +388,21 @@ func (w *yamlWalker) visitOnce(node *yaml.Node, kind string) bool {
 	return true
 }
 
+// preMask applies the pre-dispatch masking (comments + anchor) to a node
+// the merge branches would otherwise bypass: a merge KEY is never walked,
+// and the Secret-data merge branch resolves the alias before visiting it,
+// so the ORIGINAL alias node's comments/anchor never masked (CodeRabbit
+// PR #2893 round 4 follow-up). preDone marks the node so a later walk()
+// re-entry cannot re-rename its anchor.
+func (w *yamlWalker) preMask(node *yaml.Node) {
+	if node == nil || w.preDone[node] {
+		return
+	}
+	w.preDone[node] = true
+	w.maskComments(node)
+	w.maskAnchor(node)
+}
+
 func (w *yamlWalker) walk(node *yaml.Node, inheritedKind string) error {
 	if node == nil {
 		return nil
@@ -520,6 +535,13 @@ func (w *yamlWalker) walkMapping(node *yaml.Node, inheritedKind string) error {
 		// members did in redact_struct.py (PyYAML flattened merges, so
 		// the outer kind applied to merged values).
 		if keyNode.Tag == mergeTag {
+			// Merge keys' own comments and the ORIGINAL alias/value
+			// node's comments/anchor mask here: the resolved target is
+			// walked separately, and neither node passes through the
+			// generic member path below (CodeRabbit PR #2893 round-5
+			// follow-up).
+			w.preMask(keyNode)
+			w.preMask(valueNode)
 			if err := w.walkMergeMember(valueNode, kind); err != nil {
 				return err
 			}
@@ -739,7 +761,13 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 		keyNode := resolved.Content[i]
 		member := resolveAlias(resolved.Content[i+1])
 		if keyNode.Tag == mergeTag {
-			// merged members are Secret data too
+			// merged members are Secret data too; the merge key's and
+			// the ORIGINAL alias/value node's comments/anchor mask
+			// here -- walkSecretMembers operates on the RESOLVED
+			// target and never sees this node (CodeRabbit PR #2893
+			// round-5 follow-up).
+			w.preMask(keyNode)
+			w.preMask(resolved.Content[i+1])
 			if err := w.walkSecretMembers(member, kind, secretDataKey, visited); err != nil {
 				return err
 			}

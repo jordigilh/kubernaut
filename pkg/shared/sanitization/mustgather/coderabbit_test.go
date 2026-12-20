@@ -115,6 +115,43 @@ var _ = Describe("CodeRabbit #2893 review round pins (BR-PLATFORM-001.9)", func(
 		Expect(out).To(ContainSubstring("# token: [REDACTED]"))
 	})
 
+	It("masks comments on merge keys and merge alias values in both merge paths", func() {
+		// Round-4/5 follow-up: the merge branches skipped the merge-KEY
+		// comments, and the Secret-data branch resolved the alias
+		// before visiting it, so comments on the ORIGINAL alias node
+		// never masked (the resolved target is a different node).
+		// Generic mapping merge path: alias head comment + merge-key
+		// head comment + inline merge comment.
+		generic := "a: &a {x: 1}\nb:\n  <<:\n    # token: AliasHead99\n    *a\n"
+		out, _, err := mustgather.RedactYAML(generic, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("AliasHead99"))
+		Expect(out).To(ContainSubstring("# token: [REDACTED]"))
+		keyComment := "a: &a {x: 1}\nb:\n  # password: KeyHead99\n  <<: *a\n"
+		out, _, err = mustgather.RedactYAML(keyComment, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("KeyHead99"))
+		genericInline := "a: &a {x: 1}\nobj:\n  <<: *a # token: abcdefghijk\n  y: 2\n"
+		out, _, err = mustgather.RedactYAML(genericInline, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("abcdefghijk"))
+		// Secret-data merge path (maskSecretMapping): the discriminating
+		// pre-fix leak -- the alias node's comment shipped because the
+		// walker only visited the resolved target (bearer values below
+		// the 20-char threshold are not pattern-masked, so the comment
+		// must be reached and masked by attachment).
+		secret := "sec: &s {pw: p}\nkind: Secret\ndata:\n  <<:\n    # bearer SecAliasHead99tok12345678\n    *s\n"
+		out, _, err = mustgather.RedactYAML(secret, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("SecAliasHead99tok"))
+		Expect(out).To(ContainSubstring("# bearer [REDACTED]"))
+		secretInline := "m: &m {pw: c3VwZXI=}\nkind: Secret\ndata:\n  <<: *m # token: abcdefghijk\n"
+		out, _, err = mustgather.RedactYAML(secretInline, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("abcdefghijk"))
+		Expect(out).To(ContainSubstring("# token: [REDACTED]"))
+	})
+
 	It("rejects standard-tag scalars whose value does not validate against the tag", func() {
 		// Defect: yaml.v3's Node API does not validate `!!int
 		// sk-proj-...`; the allowlist trusted the tag name and skipped
