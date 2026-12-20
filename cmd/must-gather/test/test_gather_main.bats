@@ -360,9 +360,19 @@ EOF
 
     run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
 
-    # Fail-closed: the scanner found what masking missed
+    # Precondition (post-implementation review finding): the test must
+    # actually exercise the scanner -- a missing binary also fails
+    # closed, which assert_failure alone cannot distinguish from a real
+    # detection.
+    command -v betterleaks >/dev/null
+
+    # Fail-closed: the scanner found what masking missed. Assert the
+    # FINDINGS branch specifically -- both gate messages contain
+    # "secret scanner", so that alone does not discriminate (review
+    # finding: a regression routing findings to the error branch would
+    # otherwise still pass).
     assert_failure
-    [[ "${output}" == *"secret scanner"* ]]
+    [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
     local tarball
     tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
     [ -z "${tarball}" ]
