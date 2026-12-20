@@ -1350,7 +1350,7 @@ image-build: ## Build images for all services (native arch, arch-suffixed tag)
 		--build-arg APP_VERSION=$(APP_VERSION) \
 		--build-arg GIT_COMMIT=$(GIT_COMMIT) \
 		--build-arg BUILD_DATE=$(BUILD_DATE) \
-		-t $(IMAGE_REGISTRY)/must-gather:$(IMAGE_TAG)-$(IMAGE_ARCH) -f cmd/must-gather/Dockerfile cmd/must-gather/
+		-t $(IMAGE_REGISTRY)/must-gather:$(IMAGE_TAG)-$(IMAGE_ARCH) -f cmd/must-gather/Dockerfile .
 	@echo ""
 	@echo "✅ All images built ($(IMAGE_REGISTRY):$(IMAGE_TAG)-$(IMAGE_ARCH))."
 	@echo "   Push with: make image-push IMAGE_TAG=$(IMAGE_TAG)"
@@ -1481,7 +1481,7 @@ image-build-%: ## Build a single service image (specified arch via IMAGE_ARCH)
 	        --build-arg APP_VERSION=$(APP_VERSION) \
 	        --build-arg GIT_COMMIT=$(GIT_COMMIT) \
 	        --build-arg BUILD_DATE=$(BUILD_DATE) \
-	        -t $(IMAGE_REGISTRY)/must-gather:$(IMAGE_TAG)-$(IMAGE_ARCH) -f cmd/must-gather/Dockerfile cmd/must-gather/; \
+	        -t $(IMAGE_REGISTRY)/must-gather:$(IMAGE_TAG)-$(IMAGE_ARCH) -f cmd/must-gather/Dockerfile .; \
 	elif [ -n "$(IMAGE_DOCKERFILES_$*)" ]; then \
 	    echo "  Building $* [$(IMAGE_ARCH)]$(if $(IMAGE_TARGET), (target: $(IMAGE_TARGET)),)..."; \
 	    $(CONTAINER_TOOL) build --platform linux/$(IMAGE_ARCH) \

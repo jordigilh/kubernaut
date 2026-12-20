@@ -1,0 +1,197 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mustgather_test
+
+import (
+	"strings"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/shared/sanitization/mustgather"
+)
+
+// BR-PLATFORM-001.9: sensitive data is removed from diagnostic
+// collections before the bundle leaves the cluster (FedRAMP AU-9;
+// OWASP ASVS V8.3). Every scenario here pins a mask or boundary that the
+// #2839/#2876/#2880 review loops established adversarially.
+
+var _ = Describe("Must-gather content patterns (BR-PLATFORM-001.9)", func() {
+	DescribeTable("MaskStringValue masks credential shapes exactly",
+		func(input string, mustNotContain []string, mustContain []string) {
+			masked := mustgather.MaskStringValue(input)
+			for _, secret := range mustNotContain {
+				Expect(masked).NotTo(ContainSubstring(secret), "masked output: %s", masked)
+			}
+			for _, kept := range mustContain {
+				Expect(masked).To(ContainSubstring(kept), "masked output: %s", masked)
+			}
+		},
+		// --- passwords -------------------------------------------------
+		Entry("plain password assignment",
+			"password: CompanySecret2026!",
+			[]string{"CompanySecret2026!"}, []string{"password: ********"}),
+		Entry("JSON password member inside a string value",
+			`{"password":"hunter2short"}`,
+			[]string{"hunter2short"}, []string{`"password":"********"`}),
+		Entry("quoted YAML password with '' escapes",
+			"password: 'It''s a secret'",
+			[]string{"secret"}, []string{"'********'"}),
+		Entry("backslash-escaped embedded JSON password",
+			`log: {\"password\":\"topsecret123\"}`,
+			[]string{"topsecret123"}, []string{"********"}),
+		Entry("env-style compound password key",
+			"DB_PASSWORD=AnotherSecret123",
+			[]string{"AnotherSecret123"}, []string{"DB_PASSWORD=********"}),
+		Entry("aws secret access key",
+			"aws_secret_access_key=AbCdEf0123456789OvErLoNg",
+			[]string{"AbCdEf0123456789OvErLoNg"}, []string{"aws_secret_access_key=********"}),
+
+		// --- tokens / api keys -----------------------------------------
+		Entry("token assignment of any length",
+			"token: short",
+			[]string{"short"}, []string{"token: [REDACTED]"}),
+		Entry("compound token key (csrftoken)",
+			"csrftoken=abc123",
+			[]string{"abc123"}, []string{"csrftoken=[REDACTED]"}),
+		Entry("long bearer token standalone",
+			"bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.sig",
+			[]string{"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.sig"}, []string{"bearer [REDACTED]"}),
+		Entry("authorization header with bearer keeps the keyword",
+			"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.tokensig",
+			[]string{"eyJhbGciOiJIUzI1NiJ9.tokensig"}, []string{"Bearer [REDACTED]"}),
+		Entry("authorization header basic credentials",
+			"Authorization: Basic dXNlcjpwYXNzd29yZA==",
+			[]string{"dXNlcjpwYXNzd29yZA=="}, []string{"Authorization: [REDACTED]"}),
+		Entry("authorization header raw token any length",
+			`"authorization":"raw-token-value"`,
+			[]string{"raw-token-value"}, []string{`"authorization":"[REDACTED]"`}),
+		Entry("secret key literals",
+			"key sk-proj-abc123def456ghi789xyz and aws-key-789xyz user-key-789xyz",
+			[]string{"abc123def456ghi789xyz", "aws-key-789xyz", "user-key-789xyz"},
+			[]string{"sk-proj-[REDACTED]", "aws-key-[REDACTED]", "user-key-[REDACTED]"}),
+
+		// --- connection strings ----------------------------------------
+		Entry("connection string with @ inside the password (greedy parity)",
+			`connection_string: "postgresql://admin:MyP@ssw0rd@postgres:5432/db"`,
+			[]string{"MyP@ssw0rd"}, []string{`[REDACTED]:[REDACTED]@postgres:5432/db`}),
+		Entry("query-@ no longer masks host, path or query (r4989011464 fix)",
+			"db_url: postgresql://demo:pw@db/app?owner=a@b",
+			[]string{":pw@"},
+			[]string{"[REDACTED]:[REDACTED]@db/app?owner=a@b"}),
+		Entry("connection string without credentials is untouched",
+			"postgres://db:5432/app",
+			nil, []string{"postgres://db:5432/app"}),
+
+		// --- private keys ----------------------------------------------
+		Entry("complete private key block",
+			"-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n-----END RSA PRIVATE KEY-----",
+			[]string{"MIIEow"}, []string{mustgather.MaskPrivateKey}),
+		Entry("unterminated private key header masks to end",
+			"-----BEGIN PRIVATE KEY-----\nMIIEow no closing delimiter",
+			[]string{"MIIEow"}, []string{mustgather.MaskPrivateKey}),
+
+		// --- PII ---------------------------------------------------------
+		Entry("email addresses mask to @[REDACTED]",
+			"user john.doe@acme.com logged in",
+			[]string{"john.doe@acme.com"}, []string{"@[REDACTED]"}),
+
+		// --- protected literals -----------------------------------------
+		Entry("automountServiceAccountToken survives in field-name position",
+			"automountServiceAccountToken: false",
+			nil, []string{"automountServiceAccountToken: false"}),
+		Entry("metric keys survive",
+			"password_validation_failures: 3 token_expiration_time: 3600",
+			nil, []string{"password_validation_failures: 3", "token_expiration_time: 3600"}),
+		Entry("glued protected literal is a credential value and masks (r4985726122)",
+			"service_token=automountServiceAccountTokenCred",
+			[]string{"Cred"}, []string{"[REDACTED]"}),
+		Entry("protected literal inside an open quoted credential value masks (r4985857294)",
+			`password: "piper.password_validation_failures with space"`,
+			[]string{"with space", "piper."}, []string{"password: \"********\""}),
+
+		// --- context preservation ----------------------------------------
+		Entry("normal troubleshooting content is untouched",
+			"Signal processing failed: invalid severity level 192.168.1.100",
+			nil,
+			[]string{"Signal processing failed: invalid severity level 192.168.1.100"}),
+	)
+
+	DescribeTable("MaskStringValue is idempotent",
+		func(input string) {
+			once := mustgather.MaskStringValue(input)
+			Expect(mustgather.MaskStringValue(once)).To(Equal(once), "twice-masked output: %s", once)
+		},
+		Entry("already-masked password assignment", "password: ********"),
+		Entry("already-masked token", `{"token":"[REDACTED]"}`),
+		Entry("already-masked connection string", "postgresql://[REDACTED]:[REDACTED]@db/app?owner=a@b"),
+		Entry("masked authorization header", "Authorization: [REDACTED]"),
+	)
+})
+
+var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
+	It("applies the kind: Secret base64 gate (shell rule 7)", func() {
+		input := "kind: Secret\n  username: YWRtaW4=\n  tls.key: c3VwZXJzZWNyZXRwYXNzd29yZA==\n"
+		masked := mustgather.MaskFreeText(input)
+		Expect(masked).NotTo(ContainSubstring("YWRtaW4="))
+		Expect(masked).NotTo(ContainSubstring("c3VwZXJzZWNyZXRwYXNzd29yZA=="))
+		Expect(masked).To(ContainSubstring("[REDACTED-BASE64]"))
+	})
+
+	It("does not apply the Secret gate without kind: Secret", func() {
+		input := "  password: c3VwZXJzZWNyZXRwYXNzd29yZA==\n"
+		masked := mustgather.MaskFreeText(input)
+		// password key still masks via the KV rule; the base64-specific
+		// mask shape must NOT appear.
+		Expect(masked).NotTo(ContainSubstring("[REDACTED-BASE64]"))
+	})
+
+	It("applies the Tekton value: gate (shell rule 9b)", func() {
+		input := "name: REDIS_PASSWORD\nvalue: \"sup3rs3cr3t\"\n"
+		masked := mustgather.MaskFreeText(input)
+		Expect(masked).NotTo(ContainSubstring("sup3rs3cr3t"))
+		Expect(masked).To(ContainSubstring("********"))
+	})
+
+	It("masks a log line with JSON embedded as escaped text", func() {
+		input := `2026-01-04T12:00:02Z DEBUG Request: {\"apiKey\":\"user-key-789xyz\", \"endpoint\":\"https://api.holmes.ai\"}`
+		masked := mustgather.MaskFreeText(input)
+		Expect(masked).NotTo(ContainSubstring("user-key-789xyz"))
+		Expect(masked).To(ContainSubstring("api.holmes.ai"))
+	})
+
+	It("is idempotent on free text", func() {
+		input := "kind: Secret\n  password: cGFzc3dvcmQ=\ntoken: shortthing\n"
+		once := mustgather.MaskFreeText(input)
+		Expect(mustgather.MaskFreeText(once)).To(Equal(once))
+	})
+
+	It("keeps a protected literal in a bearer-value position out of the mask",
+		func() {
+			input := "automountServiceAccountToken: true\n  token: abc\n"
+			masked := mustgather.MaskFreeText(input)
+			Expect(masked).To(ContainSubstring("automountServiceAccountToken: true"))
+			Expect(masked).To(ContainSubstring("token: [REDACTED]"))
+		})
+})
+
+var _ = Describe("Email masking skips cleanly without @ (r4989011466)", func() {
+	It("leaves long @-free base64-like runs alone", func() {
+		input := strings.Repeat("YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXo", 40)
+		Expect(mustgather.MaskStringValue(input)).To(Equal(input))
+	})
+})

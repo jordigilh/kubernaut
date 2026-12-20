@@ -603,7 +603,9 @@ jobs:
           - service: must-gather
             dockerfile: cmd/must-gather/Dockerfile
             image_name: must-gather
-            context: cmd/must-gather
+            # DD-PLATFORM-013: repo-root context so the builder stage can
+            # COPY pkg/shared/sanitization and go.mod.
+            context: .
             build_args: --build-arg TARGETARCH=amd64
           # Test Fixtures (1)
           - service: mock-llm

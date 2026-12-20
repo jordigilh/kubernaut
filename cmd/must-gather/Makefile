@@ -21,6 +21,11 @@ PLATFORM ?= $(shell uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 # Paths
 TEST_DIR := test
 TEMPLATES_DIR := templates
+# DD-PLATFORM-013: the Dockerfile builds mg-redact from
+# pkg/shared/sanitization, so the build CONTEXT is the repo root (two
+# levels up from this Makefile, which lives in cmd/must-gather). Paths
+# inside the Dockerfile are relative to that root.
+REPO_ROOT := ../..
 
 help: ## Show this help message
 	@echo "Kubernaut Must-Gather - Available targets:"
@@ -31,7 +36,8 @@ build-local: ## Build image for native platform (auto-detected: amd64 or arm64)
 	@echo "Building $(PLATFORM) must-gather image for local development..."
 	podman build --platform linux/$(PLATFORM) \
 		-t $(LOCAL_IMAGE_NAME):test \
-		.
+		-f Dockerfile \
+		$(REPO_ROOT)
 	@echo "✅ Local $(PLATFORM) build complete!"
 
 build-multiarch: ## Build multi-arch image (AMD64 + ARM64) for CI/production
@@ -39,7 +45,8 @@ build-multiarch: ## Build multi-arch image (AMD64 + ARM64) for CI/production
 	podman build --platform linux/amd64,linux/arm64 \
 		-t $(IMAGE_REGISTRY)/$(IMAGE_NAME):$(IMAGE_TAG) \
 		-t $(IMAGE_REGISTRY)/$(IMAGE_NAME):$(IMAGE_LATEST) \
-		.
+		-f Dockerfile \
+		$(REPO_ROOT)
 	@echo "✅ Multi-arch build complete!"
 
 build: build-multiarch ## Alias for build-multiarch (default for CI)

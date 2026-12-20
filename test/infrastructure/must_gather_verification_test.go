@@ -69,7 +69,13 @@ var _ = Describe("Must-gather image inventory [BR-PLATFORM-001]", func() {
 				}
 				Expect(os.WriteFile(filepath.Join(collectors, name), []byte("#!/bin/sh\n"), permissions)).To(Succeed())
 			}
-			for _, name := range []string{"gather", "sanitizers/sanitize-all.sh", "kubectl"} {
+			for _, name := range []string{"gather", "sanitizers/sanitize-all.sh", "kubectl", "mg-redact"} {
+				if name == "mg-redact" {
+					// DD-PLATFORM-013: stand-in for the in-image Go redactor;
+					// satisfies the workflow's presence-and-mask probe.
+					Expect(os.WriteFile(filepath.Join(imageRoot, name), []byte("#!/bin/sh\ncat\necho 'token: [REDACTED]'\n"), 0755)).To(Succeed())
+					continue
+				}
 				Expect(os.WriteFile(filepath.Join(imageRoot, name), []byte("#!/bin/sh\n"), 0755)).To(Succeed())
 			}
 			Expect(os.WriteFile(filepath.Join(dir, "podman"), []byte(`#!/usr/bin/env bash
@@ -77,6 +83,7 @@ set -euo pipefail
 command="${@: -1}"
 command="${command//\/usr\/share\/must-gather/$CONTAINER_FIXTURE_ROOT}"
 command="${command//\/usr\/bin\/gather/$CONTAINER_FIXTURE_ROOT/gather}"
+command="${command//\/usr\/local\/bin\/mg-redact/$CONTAINER_FIXTURE_ROOT/mg-redact}"
 bash -e -o pipefail -c "$command"
 `), 0755)).To(Succeed())
 			GinkgoT().Setenv("PATH", dir+string(os.PathListSeparator)+imageRoot+string(os.PathListSeparator)+os.Getenv("PATH"))
