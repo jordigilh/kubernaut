@@ -495,6 +495,14 @@ func (m *Manager) ForceCancelByRemediationID(rrID, cancelReason string) error {
 	type cancelledSession struct {
 		id            string
 		correlationID string
+		// result preserves the session's stored InvestigationResult (when
+		// one exists, e.g. an interactive handoff that committed UserDriving
+		// with its evidence classification) so the authoritative Cancelled
+		// snapshot carries the EvidenceStatus incident reviewers need
+		// (CodeRabbit PR #2883 re-review: the cancellation owner is the sole
+		// publisher in the #2814 success-vs-cancel race, so it must not drop
+		// evidence the losing success path would have published).
+		result *katypes.InvestigationResult
 	}
 	var cancelled []cancelledSession
 	for id, sess := range m.store.sessions {
@@ -510,7 +518,7 @@ func (m *Manager) ForceCancelByRemediationID(rrID, cancelReason string) error {
 			close(sess.eventChan)
 			sess.eventChan = nil
 		}
-		cancelled = append(cancelled, cancelledSession{id: id, correlationID: rrID})
+		cancelled = append(cancelled, cancelledSession{id: id, correlationID: rrID, result: sess.Result})
 	}
 	m.store.mu.Unlock()
 
@@ -535,7 +543,9 @@ func (m *Manager) ForceCancelByRemediationID(rrID, cancelReason string) error {
 		// comment: firing the hook here (after unlock) is what makes this
 		// the authoritative terminal transition, regardless of whether the
 		// cancelled goroutine's own (now-rejected) completion race loses.
-		m.fireTerminalHook(c.id, c.correlationID, StatusCancelled, nil, nil, cancelReason)
+		// The stored result is passed through so terminalEvidenceStatus can
+		// carry its EvidenceStatus classification into the snapshot.
+		m.fireTerminalHook(c.id, c.correlationID, StatusCancelled, c.result, nil, cancelReason)
 	}
 	return nil
 }

@@ -70,12 +70,17 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 		mgr.SetTerminalHook(hooks.record)
 
 		// Seed a live session and commit it to UserDriving exactly as
-		// handleInvestigationSuccess would have just done.
+		// handleInvestigationSuccess would have just done, with a result
+		// carrying an evidence classification (CodeRabbit re-review: the
+		// authoritative cancellation snapshot must preserve it).
 		id, err := mgr.StartInvestigation(context.Background(), func(ctx context.Context) (*katypes.InvestigationResult, error) {
 			<-ctx.Done()
 			return nil, ctx.Err()
 		}, map[string]string{"remediation_id": "rr-2814-005"})
 		Expect(err).NotTo(HaveOccurred())
+		ginkgo.DeferCleanup(func() {
+			_ = mgr.ForceCancelByRemediationID("rr-2814-005", "")
+		})
 		Eventually(func() Status {
 			s, _ := mgr.GetSession(id)
 			if s == nil {
@@ -83,18 +88,28 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 			}
 			return s.Status
 		}, "2s", "10ms").Should(Equal(StatusRunning))
-		Expect(store.Update(id, StatusUserDriving, &katypes.InvestigationResult{RCASummary: "hold"}, nil)).To(Succeed())
+		committed := &katypes.InvestigationResult{
+			RCASummary: "hold",
+			EvidenceStatus: &katypes.EvidenceStatus{
+				Version: "1",
+				Source:  katypes.EvidenceSourceMCP,
+				Outcome: katypes.EvidenceOutcomeSuccess,
+			},
+		}
+		Expect(store.Update(id, StatusUserDriving, committed, nil)).To(Succeed())
 
 		// The timeout force-cancel wins the interleaving: commits Cancelled
 		// WITH the curated reason and fires its own hook.
 		Expect(mgr.ForceCancelByRemediationID("rr-2814-005", "investigation exceeded its TimesOutAt deadline")).To(Succeed())
 		Expect(hooks.Snaps()).To(HaveLen(1))
 		Expect(hooks.Snaps()[0].CancelReason).NotTo(BeEmpty())
+		Expect(hooks.Snaps()[0].EvidenceStatus).NotTo(BeNil(),
+			"#2814 re-review: the cancellation owner is the sole publisher, so it must carry the stored result's evidence classification into the terminal snapshot")
 
 		// NOW the success handler's re-read runs (the microsecond-late half
 		// of the race). It must not publish another -- reason-less --
 		// terminal snapshot for the already-cancelled session.
-		mgr.publishCommittedOutcome(id, "rr-2814-005", StatusUserDriving, &katypes.InvestigationResult{RCASummary: "hold"})
+		mgr.publishCommittedOutcome(id, "rr-2814-005", StatusUserDriving, committed)
 
 		snaps := hooks.Snaps()
 		Expect(snaps).To(HaveLen(1),
@@ -112,6 +127,12 @@ var _ = ginkgo.Describe("UT-KA-2814-005 / #2814 (CodeRabbit manager.go:431): suc
 			return nil, ctx.Err()
 		}, map[string]string{"remediation_id": "rr-2814-006"})
 		Expect(err).NotTo(HaveOccurred())
+		// Exit path for the blocked investigation goroutine even when
+		// assertions fail (CodeRabbit: every goroutine needs an exit path;
+		// Shutdown alone skips UserDriving sessions).
+		ginkgo.DeferCleanup(func() {
+			_ = mgr.ForceCancelByRemediationID("rr-2814-006", "")
+		})
 		Eventually(func() Status {
 			s, _ := mgr.GetSession(id)
 			if s == nil {

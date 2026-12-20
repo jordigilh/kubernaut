@@ -55,6 +55,12 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 			return nil, ctx.Err()
 		}, map[string]string{"remediation_id": rrID})
 		Expect(err).NotTo(HaveOccurred())
+		// Exit path for the blocked investigation goroutine even when
+		// assertions fail mid-example (CodeRabbit: every goroutine needs an
+		// exit path; Shutdown alone skips non-terminal sessions).
+		DeferCleanup(func() {
+			_ = mgr.ForceCancelByRemediationID(rrID, "")
+		})
 		Eventually(func() session.Status {
 			s, _ := mgr.GetSession(id)
 			if s == nil {
