@@ -86,6 +86,19 @@ const (
 	// (DD-INTERACTIVE-002, BR-INTERACTIVE-010).
 	EventInteractiveSignalFailed EventType = "interactive_signal.failed"
 
+	// AF-managed terminal-remediation follow-up session lifecycle (#2884,
+	// BR-INTERACTIVE-012). AU-2/AU-3: every follow-up Q&A exchange and
+	// lifecycle step is audit-captured with actor attribution and rr_id
+	// correlation; SOC2 CC7.2 reconstruction joins on the correlation id.
+	// Sanitization is applied BEFORE every audit write (the #2839 lesson at
+	// the capture path). AU-2 event set: started, received, delivered,
+	// refused, disposed.
+	EventFollowupSessionStarted    EventType = "followup.session_started"
+	EventFollowupQueryReceived     EventType = "followup.query_received"
+	EventFollowupAnswerDelivered   EventType = "followup.answer_delivered"
+	EventFollowupOutOfScopeRefused EventType = "followup.out_of_scope_refused"
+	EventFollowupSessionDisposed   EventType = "followup.session_disposed"
+
 	// Authenticated, read-only Console projections (Issue #2584,
 	// BR-AUDIT-005, DD-AF-018).
 	EventConsolePolicyScopeRead         EventType = "console.policy_scope_read"

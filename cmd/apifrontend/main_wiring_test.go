@@ -667,7 +667,7 @@ func TestBuildMCPHandler_ReturnsHandlerAndReadyChecker(t *testing.T) {
 		d.Authorizer = &allowAllToolAuthorizer{}
 	})
 
-	h, depsReady, err := buildMCPHandler(d)
+	h, depsReady, err := buildMCPHandler(context.Background(), d)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1125,7 +1125,7 @@ func TestBuildMCPHandler_ReturnsHandler(t *testing.T) {
 		d.Authorizer = &allowAllToolAuthorizer{}
 	})
 
-	h, _, err := buildMCPHandler(d)
+	h, _, err := buildMCPHandler(context.Background(), d)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -1198,7 +1198,7 @@ func TestBuildMCPHandler_WiresSessionInitializer(t *testing.T) {
 		}
 	})
 
-	h, _, err := buildMCPHandler(d)
+	h, _, err := buildMCPHandler(context.Background(), d)
 	if err != nil {
 		t.Fatalf("IT-AF-1293-W01: unexpected error: %v", err)
 	}

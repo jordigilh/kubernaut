@@ -120,6 +120,7 @@ Read-only postmortem and compliance access: workflow catalog, effectiveness metr
 | List available workflows | `kubernaut_list_workflows` | *(raw MCP bridge only)* |
 | Read effectiveness metrics for a remediation or workflow | `kubernaut_get_effectiveness` | |
 | Read the audit trail of a remediation | `kubernaut_get_audit_trail` | |
+| Ask a terminal remediation a follow-up question from recorded context (#2884) | `kubernaut_followup_query` | *(raw MCP bridge only)* |
 
 Grant this area:
 
@@ -128,6 +129,7 @@ resourceNames:
   - "kubernaut_list_workflows"
   - "kubernaut_get_effectiveness"
   - "kubernaut_get_audit_trail"
+  - "kubernaut_followup_query"
 ```
 
 ### Alert triage
@@ -189,6 +191,19 @@ role carries them today (the only ClusterRole that does, a test-only
 e2e-harness role named `kubernaut-console-execution-history-reader`, exists in
 tests only); unless/until the operator adds them, grant them manually
 with a ClusterRole whose single rule is `kubernaut.ai` / `tools` /
+`use` with both capability names in resourceNames (deny-by-default
+without it — the documented default).
+
+The two live execution-read capabilities (Issue #2766) are likewise
+console SAR capabilities, not agent tools: `kubernaut_list_workflow_executions`
+authorizes the live execution list read and `kubernaut_get_workflow_execution`
+authorizes the exact execution read and its verification subresource.
+They stay deliberately distinct from the audit-reconstructed history
+pair above: a live-only grant must never widen a reconstruction read
+and vice versa. No operator-rendered role carries them today (the only
+ClusterRole that does, a test-only e2e-harness role named `kubernaut-console-execution-reader`,
+exists in tests only); unless/until the operator adds them, grant them
+manually with a ClusterRole whose single rule is `kubernaut.ai` / `tools` /
 `use` with both capability names in resourceNames (deny-by-default
 without it — the documented default).
 

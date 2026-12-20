@@ -17036,6 +17036,1041 @@ func (s *ApifrontendConsoleWorkflowListReadPayloadResultState) UnmarshalJSON(dat
 }
 
 // Encode implements json.Marshaler.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_id")
+		e.Str(s.RrID)
+	}
+	{
+		if s.Question.Set {
+			e.FieldStart("question")
+			s.Question.Encode(e)
+		}
+	}
+	{
+		e.FieldStart("answer")
+		e.Str(s.Answer)
+	}
+	{
+		e.FieldStart("context_as_of")
+		e.Str(s.ContextAsOf)
+	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload = [6]string{
+	0: "event_type",
+	1: "rr_id",
+	2: "question",
+	3: "answer",
+	4: "context_as_of",
+	5: "mcp_session_id",
+}
+
+// Decode decodes ApifrontendFollowupAnswerDeliveredPayload from json.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupAnswerDeliveredPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.RrID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_id\"")
+			}
+		case "question":
+			if err := func() error {
+				s.Question.Reset()
+				if err := s.Question.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"question\"")
+			}
+		case "answer":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.Answer = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"answer\"")
+			}
+		case "context_as_of":
+			requiredBitSet[0] |= 1 << 4
+			if err := func() error {
+				v, err := d.Str()
+				s.ContextAsOf = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"context_as_of\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendFollowupAnswerDeliveredPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00011011,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload) {
+					name = jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupAnswerDeliveredPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendFollowupAnswerDeliveredPayloadEventType as json.
+func (s ApifrontendFollowupAnswerDeliveredPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendFollowupAnswerDeliveredPayloadEventType from json.
+func (s *ApifrontendFollowupAnswerDeliveredPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupAnswerDeliveredPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendFollowupAnswerDeliveredPayloadEventType(v) {
+	case ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered:
+		*s = ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered
+	default:
+		*s = ApifrontendFollowupAnswerDeliveredPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendFollowupAnswerDeliveredPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupAnswerDeliveredPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_id")
+		e.Str(s.RrID)
+	}
+	{
+		e.FieldStart("reason")
+		e.Str(s.Reason)
+	}
+	{
+		if s.Question.Set {
+			e.FieldStart("question")
+			s.Question.Encode(e)
+		}
+	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
+	{
+		if s.BoundPrincipal.Set {
+			e.FieldStart("bound_principal")
+			s.BoundPrincipal.Encode(e)
+		}
+	}
+	{
+		if s.ContextAsOf.Set {
+			e.FieldStart("context_as_of")
+			s.ContextAsOf.Encode(e)
+		}
+	}
+	{
+		if s.RequestedRrID.Set {
+			e.FieldStart("requested_rr_id")
+			s.RequestedRrID.Encode(e)
+		}
+	}
+	{
+		if s.RefusalCorrelation.Set {
+			e.FieldStart("refusal_correlation")
+			s.RefusalCorrelation.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [9]string{
+	0: "event_type",
+	1: "rr_id",
+	2: "reason",
+	3: "question",
+	4: "mcp_session_id",
+	5: "bound_principal",
+	6: "context_as_of",
+	7: "requested_rr_id",
+	8: "refusal_correlation",
+}
+
+// Decode decodes ApifrontendFollowupOutOfScopeRefusedPayload from json.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupOutOfScopeRefusedPayload to nil")
+	}
+	var requiredBitSet [2]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.RrID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_id\"")
+			}
+		case "reason":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.Reason = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"reason\"")
+			}
+		case "question":
+			if err := func() error {
+				s.Question.Reset()
+				if err := s.Question.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"question\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "bound_principal":
+			if err := func() error {
+				s.BoundPrincipal.Reset()
+				if err := s.BoundPrincipal.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"bound_principal\"")
+			}
+		case "context_as_of":
+			if err := func() error {
+				s.ContextAsOf.Reset()
+				if err := s.ContextAsOf.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"context_as_of\"")
+			}
+		case "requested_rr_id":
+			if err := func() error {
+				s.RequestedRrID.Reset()
+				if err := s.RequestedRrID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"requested_rr_id\"")
+			}
+		case "refusal_correlation":
+			if err := func() error {
+				s.RefusalCorrelation.Reset()
+				if err := s.RefusalCorrelation.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"refusal_correlation\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendFollowupOutOfScopeRefusedPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [2]uint8{
+		0b00000111,
+		0b00000000,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload) {
+					name = jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendFollowupOutOfScopeRefusedPayloadEventType as json.
+func (s ApifrontendFollowupOutOfScopeRefusedPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendFollowupOutOfScopeRefusedPayloadEventType from json.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupOutOfScopeRefusedPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendFollowupOutOfScopeRefusedPayloadEventType(v) {
+	case ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused:
+		*s = ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused
+	default:
+		*s = ApifrontendFollowupOutOfScopeRefusedPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendFollowupOutOfScopeRefusedPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendFollowupQueryReceivedPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendFollowupQueryReceivedPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_id")
+		e.Str(s.RrID)
+	}
+	{
+		e.FieldStart("question")
+		e.Str(s.Question)
+	}
+	{
+		if s.McpSessionID.Set {
+			e.FieldStart("mcp_session_id")
+			s.McpSessionID.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload = [4]string{
+	0: "event_type",
+	1: "rr_id",
+	2: "question",
+	3: "mcp_session_id",
+}
+
+// Decode decodes ApifrontendFollowupQueryReceivedPayload from json.
+func (s *ApifrontendFollowupQueryReceivedPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupQueryReceivedPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.RrID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_id\"")
+			}
+		case "question":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.Question = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"question\"")
+			}
+		case "mcp_session_id":
+			if err := func() error {
+				s.McpSessionID.Reset()
+				if err := s.McpSessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendFollowupQueryReceivedPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload) {
+					name = jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendFollowupQueryReceivedPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupQueryReceivedPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendFollowupQueryReceivedPayloadEventType as json.
+func (s ApifrontendFollowupQueryReceivedPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendFollowupQueryReceivedPayloadEventType from json.
+func (s *ApifrontendFollowupQueryReceivedPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupQueryReceivedPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendFollowupQueryReceivedPayloadEventType(v) {
+	case ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived:
+		*s = ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived
+	default:
+		*s = ApifrontendFollowupQueryReceivedPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendFollowupQueryReceivedPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupQueryReceivedPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendFollowupSessionDisposedPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendFollowupSessionDisposedPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_id")
+		e.Str(s.RrID)
+	}
+	{
+		e.FieldStart("mcp_session_id")
+		e.Str(s.McpSessionID)
+	}
+	{
+		e.FieldStart("reason")
+		e.Str(s.Reason)
+	}
+}
+
+var jsonFieldsNameOfApifrontendFollowupSessionDisposedPayload = [4]string{
+	0: "event_type",
+	1: "rr_id",
+	2: "mcp_session_id",
+	3: "reason",
+}
+
+// Decode decodes ApifrontendFollowupSessionDisposedPayload from json.
+func (s *ApifrontendFollowupSessionDisposedPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupSessionDisposedPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.RrID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_id\"")
+			}
+		case "mcp_session_id":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.McpSessionID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "reason":
+			requiredBitSet[0] |= 1 << 3
+			if err := func() error {
+				v, err := d.Str()
+				s.Reason = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"reason\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendFollowupSessionDisposedPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00001111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendFollowupSessionDisposedPayload) {
+					name = jsonFieldsNameOfApifrontendFollowupSessionDisposedPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendFollowupSessionDisposedPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupSessionDisposedPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendFollowupSessionDisposedPayloadEventType as json.
+func (s ApifrontendFollowupSessionDisposedPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendFollowupSessionDisposedPayloadEventType from json.
+func (s *ApifrontendFollowupSessionDisposedPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupSessionDisposedPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendFollowupSessionDisposedPayloadEventType(v) {
+	case ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed:
+		*s = ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed
+	default:
+		*s = ApifrontendFollowupSessionDisposedPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendFollowupSessionDisposedPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupSessionDisposedPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
+func (s *ApifrontendFollowupSessionStartedPayload) Encode(e *jx.Encoder) {
+	e.ObjStart()
+	s.encodeFields(e)
+	e.ObjEnd()
+}
+
+// encodeFields encodes fields.
+func (s *ApifrontendFollowupSessionStartedPayload) encodeFields(e *jx.Encoder) {
+	{
+		e.FieldStart("event_type")
+		s.EventType.Encode(e)
+	}
+	{
+		e.FieldStart("rr_id")
+		e.Str(s.RrID)
+	}
+	{
+		e.FieldStart("mcp_session_id")
+		e.Str(s.McpSessionID)
+	}
+	{
+		if s.TerminalPhase.Set {
+			e.FieldStart("terminal_phase")
+			s.TerminalPhase.Encode(e)
+		}
+	}
+}
+
+var jsonFieldsNameOfApifrontendFollowupSessionStartedPayload = [4]string{
+	0: "event_type",
+	1: "rr_id",
+	2: "mcp_session_id",
+	3: "terminal_phase",
+}
+
+// Decode decodes ApifrontendFollowupSessionStartedPayload from json.
+func (s *ApifrontendFollowupSessionStartedPayload) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupSessionStartedPayload to nil")
+	}
+	var requiredBitSet [1]uint8
+
+	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
+		switch string(k) {
+		case "event_type":
+			requiredBitSet[0] |= 1 << 0
+			if err := func() error {
+				if err := s.EventType.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"event_type\"")
+			}
+		case "rr_id":
+			requiredBitSet[0] |= 1 << 1
+			if err := func() error {
+				v, err := d.Str()
+				s.RrID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"rr_id\"")
+			}
+		case "mcp_session_id":
+			requiredBitSet[0] |= 1 << 2
+			if err := func() error {
+				v, err := d.Str()
+				s.McpSessionID = string(v)
+				if err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "terminal_phase":
+			if err := func() error {
+				s.TerminalPhase.Reset()
+				if err := s.TerminalPhase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"terminal_phase\"")
+			}
+		default:
+			return d.Skip()
+		}
+		return nil
+	}); err != nil {
+		return errors.Wrap(err, "decode ApifrontendFollowupSessionStartedPayload")
+	}
+	// Validate required fields.
+	var failures []validate.FieldError
+	for i, mask := range [1]uint8{
+		0b00000111,
+	} {
+		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
+			// Mask only required fields and check equality to mask using XOR.
+			//
+			// If XOR result is not zero, result is not equal to expected, so some fields are missed.
+			// Bits of fields which would be set are actually bits of missed fields.
+			missed := bits.OnesCount8(result)
+			for bitN := 0; bitN < missed; bitN++ {
+				bitIdx := bits.TrailingZeros8(result)
+				fieldIdx := i*8 + bitIdx
+				var name string
+				if fieldIdx < len(jsonFieldsNameOfApifrontendFollowupSessionStartedPayload) {
+					name = jsonFieldsNameOfApifrontendFollowupSessionStartedPayload[fieldIdx]
+				} else {
+					name = strconv.Itoa(fieldIdx)
+				}
+				failures = append(failures, validate.FieldError{
+					Name:  name,
+					Error: validate.ErrFieldRequired,
+				})
+				// Reset bit.
+				result &^= 1 << bitIdx
+			}
+		}
+	}
+	if len(failures) > 0 {
+		return &validate.Error{Fields: failures}
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s *ApifrontendFollowupSessionStartedPayload) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupSessionStartedPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendFollowupSessionStartedPayloadEventType as json.
+func (s ApifrontendFollowupSessionStartedPayloadEventType) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendFollowupSessionStartedPayloadEventType from json.
+func (s *ApifrontendFollowupSessionStartedPayloadEventType) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendFollowupSessionStartedPayloadEventType to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendFollowupSessionStartedPayloadEventType(v) {
+	case ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted:
+		*s = ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted
+	default:
+		*s = ApifrontendFollowupSessionStartedPayloadEventType(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendFollowupSessionStartedPayloadEventType) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendFollowupSessionStartedPayloadEventType) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode implements json.Marshaler.
 func (s *ApifrontendImpersonationCreatedPayload) Encode(e *jx.Encoder) {
 	e.ObjStart()
 	s.encodeFields(e)
@@ -28273,6 +29308,144 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
+	case ApifrontendFollowupSessionStartedPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.session_started")
+		{
+			s := s.ApifrontendFollowupSessionStartedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("mcp_session_id")
+				e.Str(s.McpSessionID)
+			}
+			{
+				if s.TerminalPhase.Set {
+					e.FieldStart("terminal_phase")
+					s.TerminalPhase.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.query_received")
+		{
+			s := s.ApifrontendFollowupQueryReceivedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("question")
+				e.Str(s.Question)
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.answer_delivered")
+		{
+			s := s.ApifrontendFollowupAnswerDeliveredPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				if s.Question.Set {
+					e.FieldStart("question")
+					s.Question.Encode(e)
+				}
+			}
+			{
+				e.FieldStart("answer")
+				e.Str(s.Answer)
+			}
+			{
+				e.FieldStart("context_as_of")
+				e.Str(s.ContextAsOf)
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.out_of_scope_refused")
+		{
+			s := s.ApifrontendFollowupOutOfScopeRefusedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("reason")
+				e.Str(s.Reason)
+			}
+			{
+				if s.Question.Set {
+					e.FieldStart("question")
+					s.Question.Encode(e)
+				}
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.BoundPrincipal.Set {
+					e.FieldStart("bound_principal")
+					s.BoundPrincipal.Encode(e)
+				}
+			}
+			{
+				if s.ContextAsOf.Set {
+					e.FieldStart("context_as_of")
+					s.ContextAsOf.Encode(e)
+				}
+			}
+			{
+				if s.RequestedRrID.Set {
+					e.FieldStart("requested_rr_id")
+					s.RequestedRrID.Encode(e)
+				}
+			}
+			{
+				if s.RefusalCorrelation.Set {
+					e.FieldStart("refusal_correlation")
+					s.RefusalCorrelation.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.session_disposed")
+		{
+			s := s.ApifrontendFollowupSessionDisposedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("mcp_session_id")
+				e.Str(s.McpSessionID)
+			}
+			{
+				e.FieldStart("reason")
+				e.Str(s.Reason)
+			}
+		}
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
 		e.FieldStart("event_type")
 		e.Str("datastorage.ratelimit.denied")
@@ -29119,6 +30292,21 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 				case "apifrontend.console.execution_history_get_read":
 					s.Type = ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
 					found = true
+				case "apifrontend.followup.session_started":
+					s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventEventData
+					found = true
+				case "apifrontend.followup.query_received":
+					s.Type = ApifrontendFollowupQueryReceivedPayloadAuditEventEventData
+					found = true
+				case "apifrontend.followup.answer_delivered":
+					s.Type = ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData
+					found = true
+				case "apifrontend.followup.out_of_scope_refused":
+					s.Type = ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData
+					found = true
+				case "apifrontend.followup.session_disposed":
+					s.Type = ApifrontendFollowupSessionDisposedPayloadAuditEventEventData
+					found = true
 				case "datastorage.ratelimit.denied":
 					s.Type = DatastorageRatelimitDeniedPayloadAuditEventEventData
 					found = true
@@ -29654,6 +30842,26 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		}
 	case ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData:
 		if err := s.ApifrontendConsoleExecutionHistoryGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupSessionStartedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupSessionStartedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupQueryReceivedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupAnswerDeliveredPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupOutOfScopeRefusedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventEventData:
+		if err := s.ApifrontendFollowupSessionDisposedPayload.Decode(d); err != nil {
 			return err
 		}
 	case DatastorageRatelimitDeniedPayloadAuditEventEventData:
@@ -35126,6 +36334,144 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
+	case ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.session_started")
+		{
+			s := s.ApifrontendFollowupSessionStartedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("mcp_session_id")
+				e.Str(s.McpSessionID)
+			}
+			{
+				if s.TerminalPhase.Set {
+					e.FieldStart("terminal_phase")
+					s.TerminalPhase.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.query_received")
+		{
+			s := s.ApifrontendFollowupQueryReceivedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("question")
+				e.Str(s.Question)
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.answer_delivered")
+		{
+			s := s.ApifrontendFollowupAnswerDeliveredPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				if s.Question.Set {
+					e.FieldStart("question")
+					s.Question.Encode(e)
+				}
+			}
+			{
+				e.FieldStart("answer")
+				e.Str(s.Answer)
+			}
+			{
+				e.FieldStart("context_as_of")
+				e.Str(s.ContextAsOf)
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.out_of_scope_refused")
+		{
+			s := s.ApifrontendFollowupOutOfScopeRefusedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("reason")
+				e.Str(s.Reason)
+			}
+			{
+				if s.Question.Set {
+					e.FieldStart("question")
+					s.Question.Encode(e)
+				}
+			}
+			{
+				if s.McpSessionID.Set {
+					e.FieldStart("mcp_session_id")
+					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.BoundPrincipal.Set {
+					e.FieldStart("bound_principal")
+					s.BoundPrincipal.Encode(e)
+				}
+			}
+			{
+				if s.ContextAsOf.Set {
+					e.FieldStart("context_as_of")
+					s.ContextAsOf.Encode(e)
+				}
+			}
+			{
+				if s.RequestedRrID.Set {
+					e.FieldStart("requested_rr_id")
+					s.RequestedRrID.Encode(e)
+				}
+			}
+			{
+				if s.RefusalCorrelation.Set {
+					e.FieldStart("refusal_correlation")
+					s.RefusalCorrelation.Encode(e)
+				}
+			}
+		}
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData:
+		e.FieldStart("event_type")
+		e.Str("apifrontend.followup.session_disposed")
+		{
+			s := s.ApifrontendFollowupSessionDisposedPayload
+			{
+				e.FieldStart("rr_id")
+				e.Str(s.RrID)
+			}
+			{
+				e.FieldStart("mcp_session_id")
+				e.Str(s.McpSessionID)
+			}
+			{
+				e.FieldStart("reason")
+				e.Str(s.Reason)
+			}
+		}
 	case DatastorageRatelimitDeniedPayloadAuditEventRequestEventData:
 		e.FieldStart("event_type")
 		e.Str("datastorage.ratelimit.denied")
@@ -35972,6 +37318,21 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 				case "apifrontend.console.execution_history_get_read":
 					s.Type = ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
 					found = true
+				case "apifrontend.followup.session_started":
+					s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.followup.query_received":
+					s.Type = ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.followup.answer_delivered":
+					s.Type = ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.followup.out_of_scope_refused":
+					s.Type = ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData
+					found = true
+				case "apifrontend.followup.session_disposed":
+					s.Type = ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData
+					found = true
 				case "datastorage.ratelimit.denied":
 					s.Type = DatastorageRatelimitDeniedPayloadAuditEventRequestEventData
 					found = true
@@ -36507,6 +37868,26 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		}
 	case ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData:
 		if err := s.ApifrontendConsoleExecutionHistoryGetReadPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupSessionStartedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupQueryReceivedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupAnswerDeliveredPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupOutOfScopeRefusedPayload.Decode(d); err != nil {
+			return err
+		}
+	case ApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData:
+		if err := s.ApifrontendFollowupSessionDisposedPayload.Decode(d); err != nil {
 			return err
 		}
 	case DatastorageRatelimitDeniedPayloadAuditEventRequestEventData:

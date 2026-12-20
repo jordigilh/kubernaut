@@ -183,6 +183,11 @@ var _ = Describe("RBAC tool name alignment", func() {
 		// name, this is also the A2A registration name -- one authorization
 		// identity per capability on both surfaces.
 		"kubernaut_list_alerts": true,
+		// #2884 (BR-INTERACTIVE-012): registered on the follow-up MCP server
+		// (mcp_followup.go) whenever the follow-up session class is wired;
+		// authorized through the same persona definitions on the per-tool SAR
+		// gate (parity-sync obligation, PR #2727).
+		"kubernaut_followup_query": true,
 	}
 
 	// A2A-only internal tools registered in pkg/apifrontend/agent/root.go.

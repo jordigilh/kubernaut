@@ -54,7 +54,13 @@ func newStatusHandler(client crclient.WithWatch, namespace string, logger logr.L
 func (h *StatusHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	req, rpcErr := parseStatusSubscribeRequest(r)
 	if rpcErr != nil {
-		writeJSONRPCError(w, nil, rpcErr.Code, rpcErr.Message)
+		// Echo the parsed request's id when validation got that far (a
+		// fully undecodable body has none — writeJSONRPCError writes null).
+		var id json.RawMessage
+		if req != nil {
+			id = req.ID
+		}
+		writeJSONRPCError(w, id, rpcErr.Code, rpcErr.Message)
 		return
 	}
 
@@ -493,18 +499,25 @@ func parseStatusSubscribeRequest(r *http.Request) (*StatusSubscribeRequest, *jso
 		return nil, &jsonRPCError{Code: errCodeInvalidRequest, Message: "invalid_request"}
 	}
 
+	// Validation failures still return the parsed request so the caller can
+	// echo the client's id (round-7 sibling sweep, PR #2887): a client must
+	// be able to correlate a rejection with its request even when the
+	// params were invalid.
 	if req.Method != "status/subscribe" {
-		return nil, &jsonRPCError{Code: errCodeMethodNotFound, Message: "method_not_found"}
+		return &req, &jsonRPCError{Code: errCodeMethodNotFound, Message: "method_not_found"}
 	}
 
 	if req.Params.RRID == "" {
-		return nil, &jsonRPCError{Code: errCodeInvalidParams, Message: "invalid_params"}
+		return &req, &jsonRPCError{Code: errCodeInvalidParams, Message: "invalid_params"}
 	}
 
 	return &req, nil
 }
 
-func writeJSONRPCError(w http.ResponseWriter, id any, code int, message string) {
+func writeJSONRPCError(w http.ResponseWriter, id json.RawMessage, code int, message string) {
+	if len(id) == 0 {
+		id = json.RawMessage("null")
+	}
 	resp := map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
@@ -515,7 +528,13 @@ func writeJSONRPCError(w http.ResponseWriter, id any, code int, message string) 
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusBadRequest)
-	if err := json.NewEncoder(w).Encode(resp); err != nil {
+	enc := json.NewEncoder(w)
+	// The client's request id round-trips byte-for-byte: no HTML escaping
+	// (json.Marshal rewrites "<" to "\u003c"), and RawMessage typing keeps
+	// large integers exact (an `any` id decodes to float64 and loses
+	// precision above 2^53 — CodeRabbit round-7 sibling sweep, PR #2887).
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(resp); err != nil {
 		http.Error(w, fmt.Sprintf("failed to encode error response: %v", err), http.StatusInternalServerError)
 	}
 }

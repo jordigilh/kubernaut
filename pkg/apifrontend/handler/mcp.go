@@ -39,6 +39,11 @@ type MCPConfig struct {
 	// InteractiveEnabled controls tool filtering in the stub path. When Bridge
 	// is non-nil, InteractiveEnabled is read from Bridge.InteractiveEnabled instead.
 	InteractiveEnabled bool
+	// Followup, when non-nil, enables the AF-managed terminal-remediation
+	// follow-up session class (#2884, BR-INTERACTIVE-012): a second
+	// mcp.Server behind the same StreamableHTTPHandler, selected at
+	// initialize via _meta["kubernaut_session_type"]="followup".
+	Followup *FollowupConfig
 }
 
 func (c MCPConfig) validate() error { //nolint:gocritic // hugeParam: value copy intentional for validation
@@ -86,21 +91,91 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 
 	auditor := cfg.Auditor
 
+	// Follow-up session class (#2884) and universal session ownership
+	// (I6/A6): the dispatcher — registry, EventStore wrapper and DELETE
+	// ownership gate — exists for EVERY MCP handler, so interactive
+	// sessions are bound to their initializing principal and the shared
+	// DELETE route enforces ownership even when follow-up is disabled or
+	// unconfigured. getServer is consulted only for session-creating
+	// requests and reads the class from the request context (SPIKE.md
+	// Q1/Q3 pins).
+	var dispatcher *followupDispatchHandler
+	getServer := func(_ *http.Request) *mcp.Server { return srv }
+	if cfg.Followup != nil {
+		fcfg := cfg.Followup
+		// AC-6 fail-closed: the follow-up class requires the SAR gate, the
+		// terminal-RR resolver and an active bridge, matching the
+		// interactive path's nil-Authorizer construction panic.
+		if fcfg.Enabled && fcfg.Authorizer == nil {
+			return nil, fmt.Errorf("follow-up session class requires an authorizer (fail-closed, AC-6)")
+		}
+		if fcfg.Enabled && fcfg.Resolver == nil {
+			return nil, fmt.Errorf("follow-up session class requires a terminal-RR resolver (fail-closed)")
+		}
+		// Fail-open observability guard: the disabled states (wiring
+		// failures, provider-empty, disabled config) still enforce the
+		// always-on gates — their typed refusals must be auditable, so a
+		// nil Auditor falls back to the handler-level auditor.
+		if fcfg.Auditor == nil {
+			fcfg.Auditor = auditor
+		}
+		dispatcher = &followupDispatchHandler{
+			followup:     followupServerFor(fcfg),
+			cfg:          fcfg,
+			registry:     newFollowupRegistry(),
+			bridgeActive: cfg.Bridge != nil,
+			stop:         make(chan struct{}),
+		}
+		interactive := srv
+		getServer = dispatcher.getServerClosure(interactive)
+	} else {
+		// No follow-up configuration: a disabled dispatcher still binds
+		// sessions and enforces DELETE ownership (I6's follow-up-disabled
+		// probe) — no follow-up server, no reaper. The handler-level
+		// auditor keeps its refusals auditable (no silent enforcement).
+		dispatcher = &followupDispatchHandler{
+			followup:     nil,
+			cfg:          &FollowupConfig{Enabled: false, Auditor: auditor},
+			registry:     newFollowupRegistry(),
+			bridgeActive: cfg.Bridge != nil,
+			stop:         make(chan struct{}),
+		}
+	}
+
+	// The registry-evicting wrapper now runs in EVERY state (the dispatcher
+	// always exists): without it, no teardown path would evict registry
+	// entries and the (principal, rr_id) pair — or an interactive owner
+	// entry — would leak. Emission of the disposed event stays conditional
+	// on the auditor.
 	if auditor != nil {
-		opts.EventStore = newAuditingEventStore(auditor)
+		store := newAuditingEventStore(auditor)
+		// The wrapper observes every Open (bind, both classes), Append
+		// (started event on successful initialize) and SessionClosed
+		// (idle TTL, synthesized cap DELETE, client DELETE) and emits
+		// followup.session_disposed exactly once via registry eviction.
+		opts.EventStore = &followupEventStore{inner: store, registry: dispatcher.registry, auditor: auditor}
+	} else {
+		opts.EventStore = &followupEventStore{inner: mcp.NewMemoryEventStore(nil), registry: dispatcher.registry}
 	}
 
 	// The SDK may call getServer while validating a request before it routes the
 	// request to an existing or new session. Keep this callback side-effect-free;
 	// auditingEventStore.Open observes the actual session stream lifecycle.
 	h := mcp.NewStreamableHTTPHandler(
-		func(_ *http.Request) *mcp.Server {
-			return srv
-		},
+		getServer,
 		opts,
 	)
 
-	return h, nil
+	dispatcher.inner = h
+	if dispatcher.cfg.LifetimeCap > 0 && dispatcher.cfg.Enabled {
+		// Guarded on Enabled (CodeRabbit round-7, thread 4989813345): a
+		// disabled dispatcher rejects every follow-up initialize at the
+		// availability gate, so nothing can ever bind and the reaper would
+		// sweep an empty registry forever. Production disabled configs set
+		// no cap, so this is defense-in-depth for hand-built configs.
+		dispatcher.startReaper()
+	}
+	return dispatcher, nil
 }
 
 func registerStubTools(srv *mcp.Server, cfg MCPConfig, interactiveEnabled bool) { //nolint:gocritic // hugeParam: called once at startup

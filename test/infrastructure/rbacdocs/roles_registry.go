@@ -128,13 +128,24 @@ func ProductionAuthorizableTools(repoRoot string) (map[string][]string, error) {
 
 // scanMCPBridge extracts the raw MCP bridge's registered tool names
 // (registerTool calls, shouldRegister gates, and mcp.AddTool Name fields)
-// from pkg/apifrontend/handler/mcp_bridge.go.
+// from pkg/apifrontend/handler/mcp_bridge.go and the follow-up session
+// class's registrations in mcp_followup.go (#2884: the follow-up server is
+// a second production MCP surface behind the same /mcp endpoint).
 func scanMCPBridge(repoRoot string, add func(name, surface string)) error {
-	bridge := filepath.Join(repoRoot, "pkg", "apifrontend", "handler", "mcp_bridge.go")
+	handlerDir := filepath.Join(repoRoot, "pkg", "apifrontend", "handler")
+	for _, file := range []string{"mcp_bridge.go", "mcp_followup.go"} {
+		if err := scanOneMCPFile(filepath.Join(handlerDir, file), add); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func scanOneMCPFile(path string, add func(name, surface string)) error {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, bridge, nil, 0)
+	file, err := parser.ParseFile(fset, path, nil, 0)
 	if err != nil {
-		return fmt.Errorf("failed to parse mcp_bridge.go: %w", err)
+		return fmt.Errorf("failed to parse %s: %w", path, err)
 	}
 	ast.Inspect(file, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
@@ -162,6 +173,7 @@ func scanMCPBridge(repoRoot string, add func(name, surface string)) error {
 	})
 	return nil
 }
+
 
 // scanAddToolName extracts the Name field from the &mcp.Tool{...}
 // composite literal passed as mcp.AddTool's second argument.
