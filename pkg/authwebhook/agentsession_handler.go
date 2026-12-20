@@ -25,11 +25,12 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	admissionv1 "k8s.io/api/admission/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -84,10 +85,13 @@ func (h *AgentSessionHandler) Handle(ctx context.Context, req admission.Request)
 // handleCreate denies CREATE when Spec.RemediationRequestRef does not
 // resolve to a real RemediationRequest in req.Namespace.
 func (h *AgentSessionHandler) handleCreate(ctx context.Context, req admission.Request) admission.Response {
-	logger := ctrl.Log.WithName("as-webhook").WithValues("operation", "CREATE", "name", req.Name, "namespace", req.Namespace)
-
 	as := &agentsessionv1alpha1.AgentSession{}
-	if err := json.Unmarshal(req.Object.Raw, as); err != nil {
+	err := json.Unmarshal(req.Object.Raw, as)
+	if err == nil {
+		ctx = kubelog.WithCorrelationID(ctx, as.Spec.RemediationRequestRef.Name)
+	}
+	logger := log.FromContext(ctx, "operation", "CREATE").WithName("as-webhook")
+	if err != nil {
 		logger.Error(err, "Failed to unmarshal AgentSession")
 		h.emitDeniedAudit(ctx, req, fmt.Sprintf("failed to unmarshal AgentSession: %v", err))
 		return admission.Denied(fmt.Sprintf("failed to unmarshal AgentSession: %v", err))

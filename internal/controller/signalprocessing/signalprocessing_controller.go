@@ -48,6 +48,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/source"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/pkg/shared/backoff"
 	"github.com/jordigilh/kubernaut/pkg/shared/events"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/metrics"
@@ -132,6 +133,8 @@ func (r *SignalProcessingReconciler) Reconcile(ctx context.Context, req ctrl.Req
 		return ctrl.Result{}, err
 	}
 
+	ctx = kubelog.WithCorrelationID(ctx, sp.Spec.RemediationRequestRef.Name)
+	logger = log.FromContext(ctx)
 	if handled, err := r.reconcileParentCancellation(ctx, sp, logger); err != nil {
 		return ctrl.Result{}, err
 	} else if handled {

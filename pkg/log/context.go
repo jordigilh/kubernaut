@@ -20,16 +20,23 @@ import (
 	"context"
 
 	"github.com/go-logr/logr"
+	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
 // WithCorrelationID attaches the RemediationRequest name once at the RR boundary.
 func WithCorrelationID(ctx context.Context, rrName string) context.Context {
-	return ctx
+	if rrName == "" {
+		return ctx
+	}
+	return ctrllog.IntoContext(ctx, ctrllog.FromContext(ctx, KeyCorrelationID, rrName))
 }
 
 // WithRequestID attaches a service's per-request identifier at ingress.
 func WithRequestID(ctx context.Context, requestID string) context.Context {
-	return ctx
+	if requestID == "" {
+		return ctx
+	}
+	return ctrllog.IntoContext(ctx, ctrllog.FromContext(ctx, KeyRequestID, requestID))
 }
 
 // FromContextOr keeps the injected component logger for callers outside a reconcile.

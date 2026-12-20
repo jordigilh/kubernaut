@@ -269,7 +269,7 @@ func (c *ApprovalCreator) Create(
 
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"aiAnalysis", ai.Name,
 	)
 
@@ -298,7 +298,7 @@ func (c *ApprovalCreator) Create(
 	}
 
 	logger.Info("Created RemediationApprovalRequest",
-		"name", name,
+		"childName", name,
 		"confidence", ai.Status.GetRCAResult().SelectedWorkflow.Confidence,
 		"requiredBy", rar.Spec.RequiredBy.Format(time.RFC3339),
 	)

@@ -25,7 +25,9 @@ import (
 	notificationv1 "github.com/jordigilh/kubernaut/api/notification/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	admissionv1 "k8s.io/api/admission/v1"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -75,6 +77,11 @@ func (h *NotificationRequestDeleteHandler) Handle(ctx context.Context, req admis
 	if err != nil {
 		return admission.Errored(http.StatusBadRequest, fmt.Errorf("failed to decode NotificationRequest: %w", err))
 	}
+
+	if ref := nr.Spec.RemediationRequestRef; ref != nil {
+		ctx = kubelog.WithCorrelationID(ctx, ref.Name)
+	}
+	log.FromContext(ctx).WithName("nr-webhook").Info("Validating NotificationRequest deletion")
 
 	// Extract authenticated user from admission request
 	authCtx, err := h.authenticator.ExtractUser(ctx, &req.AdmissionRequest)

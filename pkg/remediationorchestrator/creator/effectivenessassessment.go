@@ -175,7 +175,7 @@ func (c *EffectivenessAssessmentCreator) CreateEffectivenessAssessment(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 	)
 
 	// Generate deterministic name (one EA per RR)
@@ -185,7 +185,7 @@ func (c *EffectivenessAssessmentCreator) CreateEffectivenessAssessment(
 	existing := &eav1.EffectivenessAssessment{}
 	err := c.client.Get(ctx, client.ObjectKey{Name: name, Namespace: rr.Namespace}, existing)
 	if err == nil {
-		logger.Info("EffectivenessAssessment already exists, reusing", "name", name)
+		logger.Info("EffectivenessAssessment already exists, reusing", "childName", name)
 		return name, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -217,8 +217,7 @@ func (c *EffectivenessAssessmentCreator) CreateEffectivenessAssessment(
 	}
 
 	logger.Info("Created EffectivenessAssessment",
-		"name", name,
-		"correlationID", rr.Name,
+		"childName", name,
 		"signalTarget", fmt.Sprintf("%s/%s/%s", signalTarget.Namespace, signalTarget.Kind, signalTarget.Name),
 		"remediationTarget", fmt.Sprintf("%s/%s/%s", remediationTarget.Namespace, remediationTarget.Kind, remediationTarget.Name),
 		"stabilizationWindow", c.stabilizationWindow,

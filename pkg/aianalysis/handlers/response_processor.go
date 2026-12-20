@@ -127,6 +127,12 @@ func mapFromAgentSessionJSON(j *apiextensionsv1.JSON) map[string]interface{} {
 // BR-AI-009: Reset failure counter on successful API call
 // BR-KA-197: Check needs_human_review before proceeding
 func (p *ResponseProcessor) ProcessAgentSessionResult(ctx context.Context, analysis *aianalysisv1.AIAnalysis, res *agentsessionv1.AgentSessionResult) (ctrl.Result, error) {
+	// Keep the request logger on a per-call copy. The original is shared by workers.
+	if logger, err := logr.FromContext(ctx); err == nil {
+		scoped := *p
+		scoped.log = logger.WithName("response-processor")
+		p = &scoped
+	}
 	if res == nil {
 		return ctrl.Result{}, fmt.Errorf("agent session result is nil")
 	}

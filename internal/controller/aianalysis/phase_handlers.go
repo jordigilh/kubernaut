@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,7 +53,7 @@ import (
 //   - BR-AI-010: Initialize analysis and transition to Investigating
 //   - BR-AI-017: Track phase timing
 func (r *AIAnalysisReconciler) reconcilePending(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	log := r.Log.WithValues("phase", "Pending", "name", analysis.Name)
+	log := kubelog.FromContextOr(ctx, r.Log).WithValues("phase", "Pending", "analysis_name", analysis.Name)
 	log.Info("Processing Pending phase")
 
 	// Set StartedAt timestamp (per crd-schema.md)
@@ -96,7 +97,7 @@ func (r *AIAnalysisReconciler) reconcilePending(ctx context.Context, analysis *a
 //   - BR-AI-023: KA integration
 //   - BR-AI-017: Track phase timing
 func (r *AIAnalysisReconciler) reconcileInvestigating(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	log := r.Log.WithValues("phase", "Investigating", "analysis_name", analysis.Name)
+	log := kubelog.FromContextOr(ctx, r.Log).WithValues("phase", "Investigating", "analysis_name", analysis.Name)
 	log.Info("Processing Investigating phase")
 
 	invHandler := r.InvestigatingHandler.Load()
@@ -291,21 +292,18 @@ func (r *AIAnalysisReconciler) handleSchemaRejectedStatusUpdate(ctx context.Cont
 		analysis.Annotations[handlers.SchemaRejectionRetryCountAnnotation] = strconv.Itoa(count)
 
 		if updErr := r.Update(ctx, analysis); updErr != nil {
-			log.Error(updErr, "Failed to persist schema-rejection retry count annotation; will retry same attempt next reconcile",
-				"name", analysis.Name)
+			log.Error(updErr, "Failed to persist schema-rejection retry count annotation; will retry same attempt next reconcile")
 		}
 
 		delay := backoff.CalculateWithDefaults(int32(count))
-		log.Error(rejectionErr, "CRD schema rejected status update — retrying with backoff",
-			"name", analysis.Name, "attempt", count, "maxAttempts", handlers.MaxSchemaRejectionRetries, "backoff", delay)
+		log.Error(rejectionErr, "CRD schema rejected status update — retrying with backoff", "attempt", count, "maxAttempts", handlers.MaxSchemaRejectionRetries, "backoff", delay)
 		r.Recorder.Event(analysis, corev1.EventTypeWarning, "SchemaValidationFailed",
 			fmt.Sprintf("Status update rejected by CRD schema (attempt %d/%d), retrying in %s: %v",
 				count, handlers.MaxSchemaRejectionRetries, delay, rejectionErr))
 		return ctrl.Result{RequeueAfter: delay}, nil
 	}
 
-	log.Error(rejectionErr, "CRD schema rejected status update — retries exhausted, escalating to Failed",
-		"name", analysis.Name, "attempts", count-1)
+	log.Error(rejectionErr, "CRD schema rejected status update — retries exhausted, escalating to Failed", "attempts", count-1)
 	r.Recorder.Event(analysis, corev1.EventTypeWarning, "SchemaValidationFailed",
 		fmt.Sprintf("Status update permanently rejected by CRD schema after %d attempts, escalating to Failed: %v",
 			count-1, rejectionErr))
@@ -315,7 +313,7 @@ func (r *AIAnalysisReconciler) handleSchemaRejectedStatusUpdate(ctx context.Cont
 	// state we don't want to carry into the escalation write.
 	fresh := &aianalysisv1.AIAnalysis{}
 	if getErr := r.Get(ctx, client.ObjectKeyFromObject(analysis), fresh); getErr != nil {
-		log.Error(getErr, "Failed to refetch AIAnalysis for schema-rejection escalation", "name", analysis.Name)
+		log.Error(getErr, "Failed to refetch AIAnalysis for schema-rejection escalation")
 		return ctrl.Result{}, nil
 	}
 	now := metav1.Now()
@@ -327,7 +325,7 @@ func (r *AIAnalysisReconciler) handleSchemaRejectedStatusUpdate(ctx context.Cont
 	fresh.Status.ObservedGeneration = fresh.Generation
 
 	if updErr := r.Status().Update(ctx, fresh); updErr != nil {
-		log.Error(updErr, "Failed to escalate to Failed phase after schema-rejection retries exhausted", "name", analysis.Name)
+		log.Error(updErr, "Failed to escalate to Failed phase after schema-rejection retries exhausted")
 		return ctrl.Result{}, nil
 	}
 	*analysis = *fresh
@@ -352,8 +350,7 @@ func (r *AIAnalysisReconciler) clearSchemaRejectionRetryAnnotation(ctx context.C
 	}
 	delete(analysis.Annotations, handlers.SchemaRejectionRetryCountAnnotation)
 	if err := r.Update(ctx, analysis); err != nil {
-		log.Error(err, "Failed to clear stale schema-rejection retry-count annotation (best-effort)",
-			"name", analysis.Name)
+		log.Error(err, "Failed to clear stale schema-rejection retry-count annotation (best-effort)")
 	}
 }
 
@@ -394,7 +391,7 @@ func (r *AIAnalysisReconciler) finalizeInvestigatingTransition(ctx context.Conte
 //   - BR-AI-030: Rego policy evaluation
 //   - BR-AI-017: Track phase timing
 func (r *AIAnalysisReconciler) reconcileAnalyzing(ctx context.Context, analysis *aianalysisv1.AIAnalysis) (ctrl.Result, error) {
-	log := r.Log.WithValues("phase", "Analyzing", "name", analysis.Name)
+	log := kubelog.FromContextOr(ctx, r.Log).WithValues("phase", "Analyzing", "analysis_name", analysis.Name)
 	log.Info("Processing Analyzing phase")
 
 	// Use handler if wired in, otherwise stub for backward compatibility

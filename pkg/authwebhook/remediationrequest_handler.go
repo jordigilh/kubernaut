@@ -25,9 +25,10 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	roaudit "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/audit"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -137,10 +138,12 @@ func (h *RemediationRequestStatusHandler) Handle(ctx context.Context, req admiss
 
 	auditEvent.EventData = api.NewRemediationRequestWebhookAuditPayloadAuditEventRequestEventData(payload)
 
+	ctx = kubelog.WithCorrelationID(ctx, rr.Name)
+
 	// Store audit event asynchronously (buffered write)
 	// Audit failures are non-blocking but logged for observability
 	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
-		logger := ctrl.Log.WithName("rr-webhook")
+		logger := log.FromContext(ctx).WithName("rr-webhook")
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,
 			"eventAction", auditEvent.EventAction)

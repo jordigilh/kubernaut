@@ -43,6 +43,7 @@ import (
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	signalprocessingv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/config"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/creator"
 	"github.com/jordigilh/kubernaut/pkg/remediationorchestrator/helpers"
@@ -55,6 +56,7 @@ import (
 // Reconcile implements the reconciliation loop for RemediationRequest.
 // It handles phase transitions and delegates to appropriate handlers.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	ctx = kubelog.WithCorrelationID(ctx, req.Name)
 	logger := log.FromContext(ctx).WithValues("remediationRequest", req.NamespacedName)
 	startTime := time.Now()
 

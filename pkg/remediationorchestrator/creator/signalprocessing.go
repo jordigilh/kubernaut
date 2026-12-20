@@ -112,7 +112,7 @@ func signalProcessingTimesOutAt(rr *remediationv1.RemediationRequest) *metav1.Ti
 func (c *SignalProcessingCreator) Create(ctx context.Context, rr *remediationv1.RemediationRequest) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 	)
 
 	// Generate deterministic name
@@ -136,7 +136,7 @@ func (c *SignalProcessingCreator) Create(ctx context.Context, rr *remediationv1.
 			return "", err
 		}
 		// Already exists, return existing name
-		logger.Info("SignalProcessing already exists, reusing", "name", name)
+		logger.Info("SignalProcessing already exists, reusing", "childName", name)
 		return name, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -172,7 +172,7 @@ func (c *SignalProcessingCreator) Create(ctx context.Context, rr *remediationv1.
 	// Note: Reconciler will handle Status().Update() after this call
 	rrconditions.SetSignalProcessingReady(rr, true, fmt.Sprintf("SignalProcessing CRD %s created successfully", name), c.metrics)
 
-	logger.Info("Created SignalProcessing CRD", "name", name)
+	logger.Info("Created SignalProcessing CRD", "childName", name)
 	return name, nil
 }
 

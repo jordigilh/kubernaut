@@ -128,7 +128,7 @@ func (c *NotificationCreator) existingNotification(ctx context.Context, logger l
 	existing := &notificationv1.NotificationRequest{}
 	err := c.client.Get(ctx, client.ObjectKey{Name: name, Namespace: namespace}, existing)
 	if err == nil {
-		logger.Info(kind+" notification already exists, reusing", "name", name)
+		logger.Info(kind+" notification already exists, reusing", "childName", name)
 		return true, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -156,7 +156,7 @@ func (c *NotificationCreator) persistNotification(ctx context.Context, logger lo
 
 	if err := c.client.Create(ctx, nr); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			logger.Info(kind+" NotificationRequest already exists (concurrent create), reusing", "name", name)
+			logger.Info(kind+" NotificationRequest already exists (concurrent create), reusing", "childName", name)
 			return name, nil
 		}
 		logger.Error(err, "Failed to create "+kind+" NotificationRequest")
@@ -175,7 +175,7 @@ func (c *NotificationCreator) CreateApprovalNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"aiAnalysis", ai.Name,
 	)
 
@@ -211,7 +211,7 @@ func (c *NotificationCreator) CreateApprovalNotification(
 	}
 
 	logger.Info("Created approval NotificationRequest",
-		"name", result,
+		"childName", result,
 		"approvalReason", ai.Status.GetApproval().ApprovalReason,
 	)
 
@@ -354,7 +354,7 @@ func (c *NotificationCreator) CreateCompletionNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 	)
 
 	// Generate deterministic name
@@ -378,7 +378,7 @@ func (c *NotificationCreator) CreateCompletionNotification(
 	}
 
 	logger.Info("Created completion NotificationRequest",
-		"name", result,
+		"childName", result,
 		"workflowId", workflowID,
 	)
 
@@ -404,7 +404,7 @@ func (c *NotificationCreator) CreateCancellationNotification(
 
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 	)
 	name := fmt.Sprintf("nr-cancellation-%s", rr.Name)
 	exists, err := c.existingCancellationNotification(ctx, logger, name, rr)
@@ -427,7 +427,7 @@ func (c *NotificationCreator) CreateCancellationNotification(
 	if _, err := c.existingCancellationNotification(ctx, logger, name, rr); err != nil {
 		return "", err
 	}
-	logger.Info("Created cancellation NotificationRequest", "name", result)
+	logger.Info("Created cancellation NotificationRequest", "childName", result)
 	return result, nil
 }
 
@@ -447,10 +447,10 @@ func (c *NotificationCreator) existingCancellationNotification(
 		return false, fmt.Errorf("failed to check existing Cancellation NotificationRequest: %w", err)
 	}
 	if err := validateCancellationNotificationIdentity(existing, rr); err != nil {
-		logger.Error(err, "Existing Cancellation notification identity mismatch", "name", name)
+		logger.Error(err, "Existing Cancellation notification identity mismatch", "childName", name)
 		return false, fmt.Errorf("existing cancellation NotificationRequest identity mismatch: %w", err)
 	}
-	logger.Info("Cancellation notification already exists, reusing", "name", name)
+	logger.Info("Cancellation notification already exists, reusing", "childName", name)
 	return true, nil
 }
 
@@ -710,7 +710,7 @@ func (c *NotificationCreator) CreateBulkDuplicateNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"duplicateCount", rr.Status.GetRoutingStatus().DuplicateCount,
 	)
 
@@ -764,7 +764,7 @@ func (c *NotificationCreator) CreateBulkDuplicateNotification(
 		return "", err
 	}
 
-	logger.Info("Created bulk duplicate NotificationRequest", "name", result)
+	logger.Info("Created bulk duplicate NotificationRequest", "childName", result)
 
 	// BR-ORCH-035: Caller (reconciler) appends to rr.Status.CompletionStatus.NotificationRequestRefs
 	return result, nil
@@ -879,7 +879,7 @@ func (c *NotificationCreator) CreateEscalationNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"failurePhase", escCtx.FailurePhase,
 	)
 
@@ -923,7 +923,7 @@ func (c *NotificationCreator) CreateEscalationNotification(
 		return "", err
 	}
 
-	logger.Info("Created escalation NotificationRequest", "name", result)
+	logger.Info("Created escalation NotificationRequest", "childName", result)
 	return result, nil
 }
 
@@ -939,7 +939,7 @@ func (c *NotificationCreator) CreateBlockNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"blockReason", blockCtx.BlockReason,
 	)
 
@@ -984,7 +984,7 @@ func (c *NotificationCreator) CreateBlockNotification(
 		return "", err
 	}
 
-	logger.Info("Created block NotificationRequest", "name", result, "type", nrType, "priority", priority)
+	logger.Info("Created block NotificationRequest", "childName", result, "type", nrType, "priority", priority)
 	return result, nil
 }
 
@@ -1041,7 +1041,7 @@ func (c *NotificationCreator) CreateManualReviewNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"source", reviewCtx.Source,
 		"reason", reviewCtx.Reason,
 		"subReason", reviewCtx.SubReason,
@@ -1063,7 +1063,7 @@ func (c *NotificationCreator) CreateManualReviewNotification(
 			logger.Error(err, "Refusing to reuse manual-review notification from another RemediationRequest incarnation")
 			return "", fmt.Errorf("existing manual-review NotificationRequest identity mismatch: %w", err)
 		}
-		logger.Info("Manual review notification already exists, reusing", "name", name)
+		logger.Info("Manual review notification already exists, reusing", "childName", name)
 		return name, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -1083,7 +1083,7 @@ func (c *NotificationCreator) CreateManualReviewNotification(
 	}
 
 	logger.Info("Created manual review NotificationRequest",
-		"name", result,
+		"childName", result,
 		"priority", priority,
 	)
 
@@ -1380,7 +1380,7 @@ func (c *NotificationCreator) CreateSelfResolvedNotification(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"aiAnalysis", ai.Name,
 	)
 
@@ -1401,7 +1401,7 @@ func (c *NotificationCreator) CreateSelfResolvedNotification(
 		return "", err
 	}
 
-	logger.Info("Created self-resolved NotificationRequest", "name", result)
+	logger.Info("Created self-resolved NotificationRequest", "childName", result)
 	return result, nil
 }
 

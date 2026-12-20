@@ -26,8 +26,9 @@ import (
 	workflowexecutionv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	api "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -120,10 +121,12 @@ func (h *WorkflowExecutionAuthHandler) Handle(ctx context.Context, req admission
 
 	auditEvent := buildBlockClearedAuditEvent(wfe, authCtx.Username)
 
+	ctx = kubelog.WithCorrelationID(ctx, wfe.Spec.RemediationRequestRef.Name)
+
 	// Store audit event asynchronously (buffered write)
 	// Audit failures are non-blocking but logged for observability
 	if err := storeAuditBudgeted(ctx, h.auditStore, auditEvent); err != nil {
-		logger := ctrl.Log.WithName("wfe-webhook")
+		logger := log.FromContext(ctx).WithName("wfe-webhook")
 		logger.Error(err, "Audit event storage failed (non-blocking)",
 			"eventType", auditEvent.EventType,
 			"eventAction", auditEvent.EventAction)
