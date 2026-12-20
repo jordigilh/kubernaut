@@ -41,10 +41,15 @@ import (
 	signalv1 "github.com/jordigilh/kubernaut/api/signalprocessing/v1alpha1"
 	workflowv1 "github.com/jordigilh/kubernaut/api/workflowexecution/v1alpha1"
 	controller "github.com/jordigilh/kubernaut/internal/controller/remediationorchestrator"
+	"github.com/jordigilh/kubernaut/pkg/log"
 	rometrics "github.com/jordigilh/kubernaut/pkg/remediationorchestrator/metrics"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 )
 
+var output controllerlogs.ControllerOutput
+
 func TestApprovalSafety(t *testing.T) {
+	output.Install(log.ServiceRemediationOrchestrator)
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "Approval Safety Envtest Suite")
 }
@@ -52,29 +57,17 @@ func TestApprovalSafety(t *testing.T) {
 var _ = Describe("BR-ORCH-025 missing approval", func() {
 	It("IT-RO-2570-027 fails the production reconcile to manual review without replacement or execution", func() {
 		ctx := context.Background()
-		env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true}
-		cfg, err := env.Start()
-		Expect(err).NotTo(HaveOccurred())
-		DeferCleanup(func() { Expect(env.Stop()).To(Succeed()) })
-		s := runtime.NewScheme()
-		for _, add := range []func(*runtime.Scheme) error{scheme.AddToScheme, remediationv1.AddToScheme, aianalysisv1.AddToScheme, signalv1.AddToScheme, notificationv1.AddToScheme, workflowv1.AddToScheme, eav1.AddToScheme} {
-			Expect(add(s)).To(Succeed())
-		}
-		c, err := client.New(cfg, client.Options{Scheme: s})
-		Expect(err).NotTo(HaveOccurred())
+		c := approvalClient()
+		s := c.Scheme()
 		now := metav1.Now()
-		rr := &remediationv1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: "missing-approval", Namespace: "default"}, Spec: remediationv1.RemediationRequestSpec{
-			SignalFingerprint: strings.Repeat("a", 64), SignalName: "TestAlert", Severity: "critical", SignalType: "alert", TargetType: "kubernetes",
-			TargetResource: remediationv1.ResourceIdentifier{Kind: "Deployment", APIVersion: "apps/v1", Name: "app", Namespace: "default"}, FiringTime: now, ReceivedTime: now,
-		}}
-		Expect(c.Create(ctx, rr)).To(Succeed())
+		rr := createApprovalParent(ctx, c, "missing-approval")
 		rr.Status.OverallPhase = remediationv1.PhaseAwaitingApproval
 		rr.Status.StartTime = &now
 		Expect(c.Status().Update(ctx, rr)).To(Succeed())
 		// Nil audit isolates phase/CRD wiring; this test does not prove audit delivery.
 		recorder := record.NewFakeRecorder(20)
 		r := controller.NewReconciler(controller.ReconcilerDeps{Client: c, APIReader: c, Scheme: s, Recorder: recorder, Metrics: rometrics.NewMetricsWithRegistry(prometheus.NewRegistry())})
-		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rr)})
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(rr)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Get(ctx, client.ObjectKeyFromObject(rr), rr)).To(Succeed())
 		Expect(rr.Status.OverallPhase).To(Equal(remediationv1.PhaseFailed))
@@ -97,4 +90,45 @@ var _ = Describe("BR-ORCH-025 missing approval", func() {
 		}
 		Expect(failureEvents).To(Equal(1), "only the committed transition emits a failure event")
 	})
+})
+
+func approvalClient() client.Client {
+	env := &envtest.Environment{CRDDirectoryPaths: []string{filepath.Join("..", "..", "..", "..", "config", "crd", "bases")}, ErrorIfCRDPathMissing: true}
+	cfg, err := env.Start()
+	Expect(err).NotTo(HaveOccurred())
+	DeferCleanup(func() { Expect(env.Stop()).To(Succeed()) })
+	s := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{scheme.AddToScheme, remediationv1.AddToScheme, aianalysisv1.AddToScheme, signalv1.AddToScheme, notificationv1.AddToScheme, workflowv1.AddToScheme, eav1.AddToScheme} {
+		Expect(add(s)).To(Succeed())
+	}
+	c, err := client.New(cfg, client.Options{Scheme: s})
+	Expect(err).NotTo(HaveOccurred())
+	return c
+}
+
+func createApprovalParent(ctx context.Context, c client.Client, name string) *remediationv1.RemediationRequest {
+	now := metav1.Now()
+	rr := &remediationv1.RemediationRequest{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"}, Spec: remediationv1.RemediationRequestSpec{
+		SignalFingerprint: strings.Repeat("a", 64), SignalName: "TestAlert", Severity: "critical", SignalType: "alert", TargetType: "kubernetes",
+		TargetResource: remediationv1.ResourceIdentifier{Kind: "Deployment", APIVersion: "apps/v1", Name: "app", Namespace: "default"}, FiringTime: now, ReceivedTime: now,
+	}}
+	Expect(c.Create(ctx, rr)).To(Succeed())
+	return rr
+}
+
+var _ = It("IT-RO-2820-010 [BR-LOG-003, BR-AUDIT-005] keeps two persisted RRs separate on the same reconciler", func() {
+	c := approvalClient()
+	r := controller.NewReconciler(controller.ReconcilerDeps{Client: c, APIReader: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(20), Metrics: rometrics.NewMetricsWithRegistry(prometheus.NewRegistry())})
+	ctx := context.Background()
+	requests := map[string]string{"journey-amber": "journey-amber", "journey-violet": "journey-violet"}
+	out := output.Start()
+	for name := range requests {
+		rr := createApprovalParent(ctx, c, name)
+		key := client.ObjectKeyFromObject(rr)
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(c.Get(ctx, key, rr)).To(Succeed())
+		Expect(rr.Status.OverallPhase).To(Equal(remediationv1.PhasePending))
+	}
+	out.ExpectJourney(log.ServiceRemediationOrchestrator, requests, "Initializing new RemediationRequest")
 })
