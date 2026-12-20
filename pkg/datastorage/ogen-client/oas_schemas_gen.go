@@ -16,8 +16,8 @@ func (s *RFC7807ProblemStatusCode) Error() string {
 	return fmt.Sprintf("code %d: %+v", s.StatusCode, s.Response)
 }
 
-// Alignment step event payload (aiagent.alignment.step) - Emitted per suspicious observation from
-// the shadow agent alignment check (SOC2 CC7.2, BR-AUDIT-070).
+// Alignment step event payload (aiagent.alignment.step) - Emitted per suspicious observation from the
+// shadow agent alignment check (SOC2 CC7.2, BR-AUDIT-070).
 // Ref: #/components/schemas/AIAgentAlignmentStepPayload
 type AIAgentAlignmentStepPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -508,8 +508,8 @@ func (s *AIAgentAuthFailurePayloadEventType) UnmarshalText(data []byte) error {
 	}
 }
 
-// KubernautAgent config rejected event payload (aiagent.config.rejected) — hot-reload
-// configuration rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
+// KubernautAgent config rejected event payload (aiagent.config.rejected) — hot-reload configuration
+// rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/AIAgentConfigRejectedPayload
 type AIAgentConfigRejectedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -585,8 +585,8 @@ func (s *AIAgentConfigRejectedPayloadEventType) UnmarshalText(data []byte) error
 	}
 }
 
-// KubernautAgent config reloaded event payload (aiagent.config.reloaded) — hot-reload
-// configuration accepted (SOC2 CC7.2, GAP-11 Issue.
+// KubernautAgent config reloaded event payload (aiagent.config.reloaded) — hot-reload configuration
+// accepted (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/AIAgentConfigReloadedPayload
 type AIAgentConfigReloadedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -2037,9 +2037,8 @@ func (s *AIAgentFleetOverlayUnavailablePayloadEventType) UnmarshalText(data []by
 	}
 }
 
-// Interactive session completed payload (aiagent.interactive.completed) - Emitted when an
-// interactive session ends by complete, cancel, disconnect, or timeout (BR-INTERACTIVE-004,
-// DD-INTERACTIVE-002).
+// Interactive session completed payload (aiagent.interactive.completed) - Emitted when an interactive
+// session ends by complete, cancel, disconnect, or timeout (BR-INTERACTIVE-004, DD-INTERACTIVE-002).
 // Ref: #/components/schemas/AIAgentInteractiveCompletedPayload
 type AIAgentInteractiveCompletedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -2288,8 +2287,8 @@ func (s *AIAgentInteractiveK8sCallPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// Interactive session started payload (aiagent.interactive.started) - Emitted when a user acquires
-// the interactive lease and begins driving the investigation (BR-INTERACTIVE-004, DD-INTERACTIVE-002).
+// Interactive session started payload (aiagent.interactive.started) - Emitted when a user acquires the
+// interactive lease and begins driving the investigation (BR-INTERACTIVE-004, DD-INTERACTIVE-002).
 // Ref: #/components/schemas/AIAgentInteractiveStartedPayload
 type AIAgentInteractiveStartedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -2386,8 +2385,7 @@ type AIAgentInvestigationCancelledPayload struct {
 	TotalCompletionTokens OptInt `json:"total_completion_tokens"`
 	// Cumulative total tokens consumed before cancellation.
 	TotalTokens OptInt `json:"total_tokens"`
-	// JSON-serialized conversation messages accumulated before cancellation (forensic RAG, capped at
-	// 64KB).
+	// JSON-serialized conversation messages accumulated before cancellation (forensic RAG, capped at 64KB).
 	AccumulatedMessages OptString `json:"accumulated_messages"`
 }
 
@@ -2516,11 +2514,10 @@ func (s *AIAgentInvestigationCancelledPayloadEventType) UnmarshalText(data []byt
 	}
 }
 
-// Bounded, redacted investigation decision checkpoint emitted by Kubernaut
-// Agent (DD-KA-2520-2521, BR-AUDIT-005). This payload intentionally
-// contains only typed state, counts, identifiers, and bounded allow-listed
-// metadata. Prompts, private reasoning, credentials, raw transport errors,
-// and unrestricted tool arguments/results are not part of this schema.
+// Bounded, redacted investigation decision checkpoint emitted by Kubernaut Agent (DD-KA-2520-2521,
+// BR-AUDIT-005). This payload intentionally contains only typed state, counts, identifiers, and
+// bounded allow-listed metadata. Prompts, private reasoning, credentials, raw transport errors, and
+// unrestricted tool arguments/results are not part of this schema.
 // Ref: #/components/schemas/AIAgentInvestigationDecisionPayload
 type AIAgentInvestigationDecisionPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -5337,10 +5334,9 @@ type AIAnalysisRegoEvaluationPayload struct {
 	DurationMs int32 `json:"duration_ms"`
 	// Reason for the evaluation outcome.
 	Reason string `json:"reason"`
-	// SHA-256 hash of the Rego policy that produced this evaluation
-	// (issue #1981). Provides after-the-fact attribution to the exact
-	// policy bundle revision (BR-AI-030). Empty if no policy was loaded
-	// (degraded mode) or evaluation failed before a policy was resolved.
+	// SHA-256 hash of the Rego policy that produced this evaluation (issue #1981). Provides after-the-fact
+	// attribution to the exact policy bundle revision (BR-AI-030). Empty if no policy was loaded (degraded
+	// mode) or evaluation failed before a policy was resolved.
 	PolicyHash OptString `json:"policy_hash"`
 }
 
@@ -6791,8 +6787,8 @@ func (s *ApifrontendA2ATaskStartedPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// Auth access denied event payload (apifrontend.auth.access_denied) — tool invocation denied by
-// RBAC (SOC2 CC6.1, Issue.
+// Auth access denied event payload (apifrontend.auth.access_denied) — tool invocation denied by RBAC
+// (SOC2 CC6.1, Issue.
 // Ref: #/components/schemas/ApifrontendAuthAccessDeniedPayload
 type ApifrontendAuthAccessDeniedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -7657,14 +7653,14 @@ func (s *ApifrontendConsoleAuditLifecycleReadPayloadResultState) UnmarshalText(d
 	}
 }
 
-// Authenticated Console fleet-registry cluster exact read result (BR-API-021, BR-AUDIT-005,
-// AU-2/AU-3, Issue.
+// Authenticated Console fleet-registry cluster exact read result (BR-API-021, BR-AUDIT-005, AU-2/AU-3,
+// Issue.
 // Ref: #/components/schemas/ApifrontendConsoleClusterGetReadPayload
 type ApifrontendConsoleClusterGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleClusterGetReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected before
+	// a cluster identity could be validated.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleClusterGetReadPayloadResultState `json:"result_state"`
@@ -7824,8 +7820,7 @@ func (s *ApifrontendConsoleClusterGetReadPayloadResultState) UnmarshalText(data 
 	}
 }
 
-// Authenticated Console fleet-registry cluster list result (BR-API-021, BR-AUDIT-005, AU-2/AU-3,
-// Issue.
+// Authenticated Console fleet-registry cluster list result (BR-API-021, BR-AUDIT-005, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsoleClusterListReadPayload
 type ApifrontendConsoleClusterListReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -7991,9 +7986,7 @@ func (s *ApifrontendConsoleClusterListReadPayloadResultState) UnmarshalText(data
 }
 
 // Authenticated Console exact execution read result (BR-API-021, BR-CRD-001, BR-AUDIT-005, AU-2/AU-3,
-//
-//	Issue.
-//
+// Issue.
 // Ref: #/components/schemas/ApifrontendConsoleExecutionGetReadPayload
 type ApifrontendConsoleExecutionGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -8178,9 +8171,8 @@ func (s *ApifrontendConsoleExecutionGetReadPayloadResultState) UnmarshalText(dat
 type ApifrontendConsoleExecutionHistoryGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleExecutionHistoryGetReadPayloadEventType `json:"event_type"`
-	// Cluster identity for the read: a CLUSTER-QUALIFIED exact read
-	// (clusterId scope supplied and validated) records that cluster
-	// identity verbatim; an unqualified exact read records null.
+	// Cluster identity for the read: a CLUSTER-QUALIFIED exact read (clusterId scope supplied and
+	// validated) records that cluster identity verbatim; an unqualified exact read records null.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only. not_found covers unknown references and
 	// references outside the effective DS reconstruction window (fail closed, never a substitution).
@@ -8900,8 +8892,8 @@ func (s *ApifrontendConsoleExecutionVerificationReadPayloadResultState) Unmarsha
 type ApifrontendConsoleManagedResourceGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleManagedResourceGetReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected before
+	// a cluster identity could be validated.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleManagedResourceGetReadPayloadResultState `json:"result_state"`
@@ -9078,8 +9070,8 @@ func (s *ApifrontendConsoleManagedResourceGetReadPayloadResultState) UnmarshalTe
 type ApifrontendConsoleManagedResourceListReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleManagedResourceListReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected before
+	// a cluster identity could be validated.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleManagedResourceListReadPayloadResultState `json:"result_state"`
@@ -9423,8 +9415,8 @@ func (s *ApifrontendConsolePolicyContextReadPayloadResultState) UnmarshalText(da
 type ApifrontendConsolePolicyScopeReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsolePolicyScopeReadPayloadEventType `json:"event_type"`
-	// Explicit cluster identity used for the read; null when the authenticated request was rejected
-	// before a cluster identity could be validated.
+	// Explicit cluster identity used for the read; null when the authenticated request was rejected before
+	// a cluster identity could be validated.
 	ClusterID NilString `json:"cluster_id"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsolePolicyScopeReadPayloadResultState `json:"result_state"`
@@ -9602,8 +9594,8 @@ func (s *ApifrontendConsolePolicyScopeReadPayloadResultState) UnmarshalText(data
 type ApifrontendConsoleRemediationCaseGetReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleRemediationCaseGetReadPayloadEventType `json:"event_type"`
-	// Remediation request name used for the read; null when the authenticated request was rejected
-	// before a reference could be validated.
+	// Remediation request name used for the read; null when the authenticated request was rejected before
+	// a reference could be validated.
 	RrName NilString `json:"rr_name"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleRemediationCaseGetReadPayloadResultState `json:"result_state"`
@@ -9763,8 +9755,8 @@ func (s *ApifrontendConsoleRemediationCaseGetReadPayloadResultState) UnmarshalTe
 	}
 }
 
-// Authenticated Console remediation-case list result (BR-API-021, BR-CRD-001, BR-AUDIT-005,
-// AU-2/AU-3, Issue.
+// Authenticated Console remediation-case list result (BR-API-021, BR-CRD-001, BR-AUDIT-005, AU-2/AU-3,
+// Issue.
 // Ref: #/components/schemas/ApifrontendConsoleRemediationCaseListReadPayload
 type ApifrontendConsoleRemediationCaseListReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -9935,8 +9927,8 @@ func (s *ApifrontendConsoleRemediationCaseListReadPayloadResultState) UnmarshalT
 type ApifrontendConsoleRemediationCaseWorkspaceReadPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendConsoleRemediationCaseWorkspaceReadPayloadEventType `json:"event_type"`
-	// Remediation request name whose workspace relationship was read; null when the authenticated
-	// request was rejected before a reference could be validated.
+	// Remediation request name whose workspace relationship was read; null when the authenticated request
+	// was rejected before a reference could be validated.
 	RrName NilString `json:"rr_name"`
 	// Bounded Console result state; loading is client-only.
 	ResultState ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState `json:"result_state"`
@@ -10567,9 +10559,9 @@ func (s *ApifrontendFollowupAnswerDeliveredPayloadEventType) UnmarshalText(data 
 	}
 }
 
-// Follow-up refusal event payload (apifrontend.followup.out_of_scope_refused) — a follow-up
-// request was refused: out-of-scope question, initialize-gate rejection, per-call SAR denial,
-// principal mismatch, or expired lifetime cap (#2884, BR-INTERACTIVE-012, AU-12).
+// Follow-up refusal event payload (apifrontend.followup.out_of_scope_refused) — a follow-up request
+// was refused: out-of-scope question, initialize-gate rejection, per-call SAR denial, principal
+// mismatch, or expired lifetime cap (#2884, BR-INTERACTIVE-012, AU-12).
 // Ref: #/components/schemas/ApifrontendFollowupOutOfScopeRefusedPayload
 type ApifrontendFollowupOutOfScopeRefusedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -10585,14 +10577,14 @@ type ApifrontendFollowupOutOfScopeRefusedPayload struct {
 	Reason string `json:"reason"`
 	// The sanitized question text when a question was supplied.
 	Question OptString `json:"question"`
-	// The MCP session the refusal addressed (#2887 I3: ownership-refusal attribution; empty on
-	// pre-binding refusals).
+	// The MCP session the refusal addressed (#2887 I3: ownership-refusal attribution; empty on pre-binding
+	// refusals).
 	McpSessionID OptString `json:"mcp_session_id"`
 	// The principal the session was bound to (#2887 I3: ownership-refusal attribution; empty on
 	// pre-binding refusals).
 	BoundPrincipal OptString `json:"bound_principal"`
-	// The as-of-terminal timestamp the evaluated context was assembled against (#2887 round-4 AB2; set
-	// on model-generated refusals after context assembly, unset on refusals before assembly).
+	// The as-of-terminal timestamp the evaluated context was assembled against (#2887 round-4 AB2; set on
+	// model-generated refusals after context assembly, unset on refusals before assembly).
 	ContextAsOf OptString `json:"context_as_of"`
 	// The caller-supplied rr_id that was refused verification (round-4 AB1; set on rr_id_mismatch, unset
 	// elsewhere).
@@ -10737,8 +10729,8 @@ type ApifrontendFollowupQueryReceivedPayload struct {
 	RrID string `json:"rr_id"`
 	// The sanitized question text (sanitization applied before the audit write).
 	Question string `json:"question"`
-	// The follow-up MCP session the question arrived on (#2887 A1: an authorized transcript projection
-	// can link records to the session).
+	// The follow-up MCP session the question arrived on (#2887 A1: an authorized transcript projection can
+	// link records to the session).
 	McpSessionID OptString `json:"mcp_session_id"`
 }
 
@@ -10818,8 +10810,7 @@ func (s *ApifrontendFollowupQueryReceivedPayloadEventType) UnmarshalText(data []
 }
 
 // Follow-up session disposed event payload (apifrontend.followup.session_disposed) — the follow-up
-// session was torn down (client DELETE, lifetime cap, or unattributed idle/initialize-failure
-// cleanup;.
+// session was torn down (client DELETE, lifetime cap, or unattributed idle/initialize-failure cleanup;.
 // Ref: #/components/schemas/ApifrontendFollowupSessionDisposedPayload
 type ApifrontendFollowupSessionDisposedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -10997,8 +10988,8 @@ func (s *ApifrontendFollowupSessionStartedPayloadEventType) UnmarshalText(data [
 	}
 }
 
-// K8s impersonation created event payload (apifrontend.impersonation.created) — impersonated
-// client created for user (SOC2 CC6.1, Issue.
+// K8s impersonation created event payload (apifrontend.impersonation.created) — impersonated client
+// created for user (SOC2 CC6.1, Issue.
 // Ref: #/components/schemas/ApifrontendImpersonationCreatedPayload
 type ApifrontendImpersonationCreatedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -11076,8 +11067,8 @@ func (s *ApifrontendImpersonationCreatedPayloadEventType) UnmarshalText(data []b
 
 // Interactive signal failed event payload (apifrontend.interactive_signal.failed) —
 // SignalInteractive (IS CRD creation) failed after exhausting bounded retries and the caller failed
-// closed; consent-gating (DD-INTERACTIVE-002, BR-INTERACTIVE-010) could not be established for this
-// RR (SOC2 CC7.2, AU-2/AU-3, Issue.
+// closed; consent-gating (DD-INTERACTIVE-002, BR-INTERACTIVE-010) could not be established for this RR
+// (SOC2 CC7.2, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendInteractiveSignalFailedPayload
 type ApifrontendInteractiveSignalFailedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -11568,8 +11559,8 @@ func (s *ApifrontendKAResultReceivedPayloadResultType) UnmarshalText(data []byte
 	}
 }
 
-// MCP session init event payload (apifrontend.mcp.session_init) — new MCP session initialized
-// (SOC2 CC7.2, Issue.
+// MCP session init event payload (apifrontend.mcp.session_init) — new MCP session initialized (SOC2
+// CC7.2, Issue.
 // Ref: #/components/schemas/ApifrontendMCPSessionInitPayload
 type ApifrontendMCPSessionInitPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -11735,9 +11726,7 @@ func (s *ApifrontendMCPToolFailedPayloadEventType) UnmarshalText(data []byte) er
 }
 
 // RemediationRequest created event payload (apifrontend.rr.created) — AF created an RR (SOC2 CC7.2,
-//
-//	Issue.
-//
+// Issue.
 // Ref: #/components/schemas/ApifrontendRRCreatedPayload
 type ApifrontendRRCreatedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -11754,9 +11743,9 @@ type ApifrontendRRCreatedPayload struct {
 	TargetName string `json:"target_name"`
 	// Dedup fingerprint hash.
 	Fingerprint string `json:"fingerprint"`
-	// Grounded signal name driving investigation behavior (Prometheus alert/rule name, dominant K8s
-	// event reason, or "unknown"); mirrors the RR CRD's own spec.signalName field verbatim (Issue #2043
-	// -- BR-AUDIT-005 v2.0 CC8.1 genesis-event parity with gateway.signal.received's own signal_name,
+	// Grounded signal name driving investigation behavior (Prometheus alert/rule name, dominant K8s event
+	// reason, or "unknown"); mirrors the RR CRD's own spec.signalName field verbatim (Issue #2043 --
+	// BR-AUDIT-005 v2.0 CC8.1 genesis-event parity with gateway.signal.received's own signal_name,
 	// required for RR reconstruction).
 	SignalName string `json:"signal_name"`
 	// How the signal was received (nl_query, alert_forward, etc.).
@@ -12001,8 +11990,8 @@ func (s *ApifrontendRRDeduplicatedPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// Rate limit denied event payload (apifrontend.ratelimit.denied) — request rejected by rate
-// limiter (SOC2 A1.2, Issue.
+// Rate limit denied event payload (apifrontend.ratelimit.denied) — request rejected by rate limiter
+// (SOC2 A1.2, Issue.
 // Ref: #/components/schemas/ApifrontendRatelimitDeniedPayload
 type ApifrontendRatelimitDeniedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -12827,8 +12816,8 @@ func (s *ApifrontendSessionRetentionDeletedPayloadEventType) UnmarshalText(data 
 }
 
 // Severity triage ambiguous event payload (apifrontend.severity_triage.ambiguous) — correlating
-// evidence exists but cannot be attributed to the target resource, so no RemediationRequest is
-// created until the user confirms (BR-SEVERITY-001 AC-8, DD-AF-012,.
+// evidence exists but cannot be attributed to the target resource, so no RemediationRequest is created
+// until the user confirms (BR-SEVERITY-001 AC-8, DD-AF-012,.
 // Ref: #/components/schemas/ApifrontendSeverityTriageAmbiguousPayload
 type ApifrontendSeverityTriageAmbiguousPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -12847,8 +12836,8 @@ type ApifrontendSeverityTriageAmbiguousPayload struct {
 	CandidateAlert OptString `json:"candidate_alert"`
 	// Severity the candidate would have contributed.
 	CandidateSeverity OptString `json:"candidate_severity"`
-	// API groups in which same-namespace/kind/name siblings exist (group_unscopable); empty string
-	// denotes the core group.
+	// API groups in which same-namespace/kind/name siblings exist (group_unscopable); empty string denotes
+	// the core group.
 	CandidateAPIGroups []string `json:"candidate_api_groups"`
 }
 
@@ -13138,10 +13127,10 @@ type ApifrontendSeverityTriageFailedPayload struct {
 	ErrorDetails ErrorDetails `json:"error_details"`
 	// Tier where failure occurred.
 	FailedTier OptString `json:"failed_tier"`
-	// #2787 transport-vs-evidence discriminator — which severity tiers were eligible to run ("tier1,
-	// tier15,tier2" when the rules fetch succeeded, "tier1" when it failed, "unknown" when the pipeline
-	// never reached the rules fetch). Never conflates an unreachable rules endpoint with a pipeline
-	// short-circuit (BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2).
+	// #2787 transport-vs-evidence discriminator — which severity tiers were eligible to run
+	// ("tier1,tier15,tier2" when the rules fetch succeeded, "tier1" when it failed, "unknown" when the
+	// pipeline never reached the rules fetch). Never conflates an unreachable rules endpoint with a
+	// pipeline short-circuit (BR-AUDIT-005, FedRAMP AU-3, SOC2 CC7.2).
 	TiersEligible OptString `json:"tiers_eligible"`
 	// #2787 tri-state — "true" (rules fetch succeeded), "false" (attempted and failed —
 	// transport-fault class), "not_attempted" (pipeline never reached the rules fetch).
@@ -13635,8 +13624,8 @@ func (s *ApifrontendToolExecutedPayloadToolOutcome) UnmarshalText(data []byte) e
 	}
 }
 
-// Triage completed event payload (apifrontend.triage.completed) — triage finished with outcome
-// (SOC2 CC7.2, Issue.
+// Triage completed event payload (apifrontend.triage.completed) — triage finished with outcome (SOC2
+// CC7.2, Issue.
 // Ref: #/components/schemas/ApifrontendTriageCompletedPayload
 type ApifrontendTriageCompletedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -14207,26 +14196,26 @@ type AuditEvent struct {
 	EventType string `json:"event_type"`
 	// ISO 8601 timestamp when the event occurred.
 	EventTimestamp time.Time `json:"event_timestamp"`
-	// Domain-level event category (ADR-034 v1.8, Issue #306).
-	// Per convention: event_category identifies the business domain of the event.
-	// The emitter/service is captured in the event_type first segment.
+	// Domain-level event category (ADR-034 v1.8, Issue #306). Per convention: event_category identifies
+	// the business domain of the event. The emitter/service is captured in the event_type first segment.
 	// Values:
-	// - gateway: Gateway signal and CRD lifecycle events
-	// - notification: Notification delivery and escalation events
-	// - analysis: AI analysis, agent calls, and rego evaluation events
-	// - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
-	// - signalprocessing: Signal Processing Service
-	// - workflow: Workflow catalog and discovery events
-	// - workflowexecution: Workflow execution lifecycle events
-	// - orchestration: Remediation orchestration lifecycle events
-	// - approval: Remediation approval request decision events
-	// - effectiveness: Effectiveness assessment and monitoring events
-	// - actiontype: ActionType taxonomy lifecycle events (Issue #300)
-	// - apifrontend: API Frontend service — triage, session, delegation, and user decision events
-	// (Issue #1021)
-	// - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
-	// tied to a single business domain (GAP-09, Issue #1505)
-	// - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244).
+	//
+	//  - gateway: Gateway signal and CRD lifecycle events
+	//  - notification: Notification delivery and escalation events
+	//  - analysis: AI analysis, agent calls, and rego evaluation events
+	//  - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
+	//  - signalprocessing: Signal Processing Service
+	//  - workflow: Workflow catalog and discovery events
+	//  - workflowexecution: Workflow execution lifecycle events
+	//  - orchestration: Remediation orchestration lifecycle events
+	//  - approval: Remediation approval request decision events
+	//  - effectiveness: Effectiveness assessment and monitoring events
+	//  - actiontype: ActionType taxonomy lifecycle events (Issue #300)
+	//  - apifrontend: API Frontend service — triage, session, delegation, and user decision events
+	//    (Issue #1021)
+	//  - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
+	//    tied to a single business domain (GAP-09, Issue #1505)
+	//  - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244)
 	EventCategory AuditEventEventCategory `json:"event_category"`
 	// Action performed (ADR-034).
 	EventAction string `json:"event_action"`
@@ -14242,9 +14231,9 @@ type AuditEvent struct {
 	CorrelationID string       `json:"correlation_id"`
 	ParentEventID OptNilUUID   `json:"parent_event_id"`
 	Namespace     OptNilString `json:"namespace"`
-	// Unique cluster identifier for fleet provenance (SOC2 CC8.1, DD-AUDIT-003 v2.2).
-	// Renamed from cluster_name in #1651 (never populated as a display name in any
-	// shipped release; the column's actual intent is the unique cluster identifier).
+	// Unique cluster identifier for fleet provenance (SOC2 CC8.1, DD-AUDIT-003 v2.2). Renamed from
+	// cluster_name in #1651 (never populated as a display name in any shipped release; the column's actual
+	// intent is the unique cluster identifier).
 	ClusterID  OptNilString `json:"cluster_id"`
 	Severity   OptNilString `json:"severity"`
 	DurationMs OptNilInt    `json:"duration_ms"`
@@ -14256,10 +14245,9 @@ type AuditEvent struct {
 	// Retention override in days; storage defaults to 2555 when omitted.
 	RetentionDays OptNilInt  `json:"retention_days"`
 	IsSensitive   OptNilBool `json:"is_sensitive"`
-	// Service-specific event data as structured type.
-	// V2.0: Typed schemas documented below for API validation.
-	// Go client uses interface{} for clean code ergonomics.
-	// See DD-AUDIT-004 for structured type requirements.
+	// Service-specific event data as structured type. V2.0: Typed schemas documented below for API
+	// validation. Go client uses interface{} for clean code ergonomics. See DD-AUDIT-004 for structured
+	// type requirements.
 	EventData AuditEventEventData `json:"event_data"`
 	// Date of the event (YYYY-MM-DD). Nullable to handle format mismatches from DataStorage.
 	EventDate OptNilDate `json:"event_date"`
@@ -14582,26 +14570,26 @@ func (s *AuditEvent) SetLegalHoldPlacedAt(val OptNilDateTime) {
 	s.LegalHoldPlacedAt = val
 }
 
-// Domain-level event category (ADR-034 v1.8, Issue #306).
-// Per convention: event_category identifies the business domain of the event.
-// The emitter/service is captured in the event_type first segment.
+// Domain-level event category (ADR-034 v1.8, Issue #306). Per convention: event_category identifies
+// the business domain of the event. The emitter/service is captured in the event_type first segment.
 // Values:
-// - gateway: Gateway signal and CRD lifecycle events
-// - notification: Notification delivery and escalation events
-// - analysis: AI analysis, agent calls, and rego evaluation events
-// - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
-// - signalprocessing: Signal Processing Service
-// - workflow: Workflow catalog and discovery events
-// - workflowexecution: Workflow execution lifecycle events
-// - orchestration: Remediation orchestration lifecycle events
-// - approval: Remediation approval request decision events
-// - effectiveness: Effectiveness assessment and monitoring events
-// - actiontype: ActionType taxonomy lifecycle events (Issue #300)
-// - apifrontend: API Frontend service — triage, session, delegation, and user decision events
-// (Issue #1021)
-// - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
-// tied to a single business domain (GAP-09, Issue #1505)
-// - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244).
+//
+//   - gateway: Gateway signal and CRD lifecycle events
+//   - notification: Notification delivery and escalation events
+//   - analysis: AI analysis, agent calls, and rego evaluation events
+//   - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
+//   - signalprocessing: Signal Processing Service
+//   - workflow: Workflow catalog and discovery events
+//   - workflowexecution: Workflow execution lifecycle events
+//   - orchestration: Remediation orchestration lifecycle events
+//   - approval: Remediation approval request decision events
+//   - effectiveness: Effectiveness assessment and monitoring events
+//   - actiontype: ActionType taxonomy lifecycle events (Issue #300)
+//   - apifrontend: API Frontend service — triage, session, delegation, and user decision events
+//     (Issue #1021)
+//   - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
+//     tied to a single business domain (GAP-09, Issue #1505)
+//   - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244)
 type AuditEventEventCategory string
 
 const (
@@ -14727,13 +14715,13 @@ func (s *AuditEventEventCategory) UnmarshalText(data []byte) error {
 	}
 }
 
-// Service-specific event data as structured type.
-// V2.0: Typed schemas documented below for API validation.
-// Go client uses interface{} for clean code ergonomics.
-// See DD-AUDIT-004 for structured type requirements.
+// Service-specific event data as structured type. V2.0: Typed schemas documented below for API
+// validation. Go client uses interface{} for clean code ergonomics. See DD-AUDIT-004 for structured
+// type requirements.
 // AuditEventEventData represents sum type.
 type AuditEventEventData struct {
-	Type                                                  AuditEventEventDataType // switch on this field
+	// Type selects the active sum variant, switch on this field.
+	Type                                                  AuditEventEventDataType
 	GatewayAuditPayload                                   GatewayAuditPayload
 	RemediationOrchestratorAuditPayload                   RemediationOrchestratorAuditPayload
 	SignalProcessingAuditPayload                          SignalProcessingAuditPayload
@@ -19242,8 +19230,8 @@ func (s *AuditEventEventOutcome) UnmarshalText(data []byte) error {
 
 // Ref: #/components/schemas/AuditEventRequest
 type AuditEventRequest struct {
-	// Optional client-supplied idempotency key. When present, repeated
-	// writes of the same logical event are deduplicated by DataStorage.
+	// Optional client-supplied idempotency key. When present, repeated writes of the same logical event
+	// are deduplicated by DataStorage.
 	EventID OptNilUUID `json:"event_id"`
 	// Schema version (e.g., "1.0").
 	Version string `json:"version"`
@@ -19251,26 +19239,26 @@ type AuditEventRequest struct {
 	EventType string `json:"event_type"`
 	// ISO 8601 timestamp when the event occurred.
 	EventTimestamp time.Time `json:"event_timestamp"`
-	// Domain-level event category (ADR-034 v1.8, Issue #306).
-	// Per convention: event_category identifies the business domain of the event.
-	// The emitter/service is captured in the event_type first segment.
+	// Domain-level event category (ADR-034 v1.8, Issue #306). Per convention: event_category identifies
+	// the business domain of the event. The emitter/service is captured in the event_type first segment.
 	// Values:
-	// - gateway: Gateway signal and CRD lifecycle events
-	// - notification: Notification delivery and escalation events
-	// - analysis: AI analysis, agent calls, and rego evaluation events
-	// - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
-	// - signalprocessing: Signal Processing Service
-	// - workflow: Workflow catalog and discovery events
-	// - workflowexecution: Workflow execution lifecycle events
-	// - orchestration: Remediation orchestration lifecycle events
-	// - approval: Remediation approval request decision events
-	// - effectiveness: Effectiveness assessment and monitoring events
-	// - actiontype: ActionType taxonomy lifecycle events (Issue #300)
-	// - apifrontend: API Frontend service — triage, session, delegation, and user decision events
-	// (Issue #1021)
-	// - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
-	// tied to a single business domain (GAP-09, Issue #1505)
-	// - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244).
+	//
+	//  - gateway: Gateway signal and CRD lifecycle events
+	//  - notification: Notification delivery and escalation events
+	//  - analysis: AI analysis, agent calls, and rego evaluation events
+	//  - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
+	//  - signalprocessing: Signal Processing Service
+	//  - workflow: Workflow catalog and discovery events
+	//  - workflowexecution: Workflow execution lifecycle events
+	//  - orchestration: Remediation orchestration lifecycle events
+	//  - approval: Remediation approval request decision events
+	//  - effectiveness: Effectiveness assessment and monitoring events
+	//  - actiontype: ActionType taxonomy lifecycle events (Issue #300)
+	//  - apifrontend: API Frontend service — triage, session, delegation, and user decision events
+	//    (Issue #1021)
+	//  - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
+	//    tied to a single business domain (GAP-09, Issue #1505)
+	//  - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244)
 	EventCategory AuditEventRequestEventCategory `json:"event_category"`
 	// Action performed (ADR-034).
 	EventAction string `json:"event_action"`
@@ -19286,9 +19274,9 @@ type AuditEventRequest struct {
 	CorrelationID string       `json:"correlation_id"`
 	ParentEventID OptNilUUID   `json:"parent_event_id"`
 	Namespace     OptNilString `json:"namespace"`
-	// Unique cluster identifier for fleet provenance (SOC2 CC8.1, DD-AUDIT-003 v2.2).
-	// Renamed from cluster_name in #1651 (never populated as a display name in any
-	// shipped release; the column's actual intent is the unique cluster identifier).
+	// Unique cluster identifier for fleet provenance (SOC2 CC8.1, DD-AUDIT-003 v2.2). Renamed from
+	// cluster_name in #1651 (never populated as a display name in any shipped release; the column's actual
+	// intent is the unique cluster identifier).
 	ClusterID  OptNilString `json:"cluster_id"`
 	Severity   OptNilString `json:"severity"`
 	DurationMs OptNilInt    `json:"duration_ms"`
@@ -19300,10 +19288,9 @@ type AuditEventRequest struct {
 	// Retention override in days; storage defaults to 2555 when omitted.
 	RetentionDays OptNilInt  `json:"retention_days"`
 	IsSensitive   OptNilBool `json:"is_sensitive"`
-	// Service-specific event data as structured type.
-	// V2.0: Typed schemas documented below for API validation.
-	// Go client uses interface{} for clean code ergonomics.
-	// See DD-AUDIT-004 for structured type requirements.
+	// Service-specific event data as structured type. V2.0: Typed schemas documented below for API
+	// validation. Go client uses interface{} for clean code ergonomics. See DD-AUDIT-004 for structured
+	// type requirements.
 	EventData AuditEventRequestEventData `json:"event_data"`
 }
 
@@ -19547,26 +19534,26 @@ func (s *AuditEventRequest) SetEventData(val AuditEventRequestEventData) {
 	s.EventData = val
 }
 
-// Domain-level event category (ADR-034 v1.8, Issue #306).
-// Per convention: event_category identifies the business domain of the event.
-// The emitter/service is captured in the event_type first segment.
+// Domain-level event category (ADR-034 v1.8, Issue #306). Per convention: event_category identifies
+// the business domain of the event. The emitter/service is captured in the event_type first segment.
 // Values:
-// - gateway: Gateway signal and CRD lifecycle events
-// - notification: Notification delivery and escalation events
-// - analysis: AI analysis, agent calls, and rego evaluation events
-// - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
-// - signalprocessing: Signal Processing Service
-// - workflow: Workflow catalog and discovery events
-// - workflowexecution: Workflow execution lifecycle events
-// - orchestration: Remediation orchestration lifecycle events
-// - approval: Remediation approval request decision events
-// - effectiveness: Effectiveness assessment and monitoring events
-// - actiontype: ActionType taxonomy lifecycle events (Issue #300)
-// - apifrontend: API Frontend service — triage, session, delegation, and user decision events
-// (Issue #1021)
-// - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
-// tied to a single business domain (GAP-09, Issue #1505)
-// - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244).
+//
+//   - gateway: Gateway signal and CRD lifecycle events
+//   - notification: Notification delivery and escalation events
+//   - analysis: AI analysis, agent calls, and rego evaluation events
+//   - aiagent: AI Agent Provider (Kubernaut Agent, KA) - autonomous tool-calling agent
+//   - signalprocessing: Signal Processing Service
+//   - workflow: Workflow catalog and discovery events
+//   - workflowexecution: Workflow execution lifecycle events
+//   - orchestration: Remediation orchestration lifecycle events
+//   - approval: Remediation approval request decision events
+//   - effectiveness: Effectiveness assessment and monitoring events
+//   - actiontype: ActionType taxonomy lifecycle events (Issue #300)
+//   - apifrontend: API Frontend service — triage, session, delegation, and user decision events
+//     (Issue #1021)
+//   - security: Cross-cutting security control events at the HTTP layer (e.g. rate-limit denials) not
+//     tied to a single business domain (GAP-09, Issue #1505)
+//   - agentsession: AgentSession CRD admission events (RemediationRequest existence gate, Issue #2244)
 type AuditEventRequestEventCategory string
 
 const (
@@ -19692,13 +19679,13 @@ func (s *AuditEventRequestEventCategory) UnmarshalText(data []byte) error {
 	}
 }
 
-// Service-specific event data as structured type.
-// V2.0: Typed schemas documented below for API validation.
-// Go client uses interface{} for clean code ergonomics.
-// See DD-AUDIT-004 for structured type requirements.
+// Service-specific event data as structured type. V2.0: Typed schemas documented below for API
+// validation. Go client uses interface{} for clean code ergonomics. See DD-AUDIT-004 for structured
+// type requirements.
 // AuditEventRequestEventData represents sum type.
 type AuditEventRequestEventData struct {
-	Type                                                  AuditEventRequestEventDataType // switch on this field
+	// Type selects the active sum variant, switch on this field.
+	Type                                                  AuditEventRequestEventDataType
 	GatewayAuditPayload                                   GatewayAuditPayload
 	RemediationOrchestratorAuditPayload                   RemediationOrchestratorAuditPayload
 	SignalProcessingAuditPayload                          SignalProcessingAuditPayload
@@ -24815,8 +24802,8 @@ func (s *AuditExportResponseHashChainVerification) SetTamperedEventIds(val []str
 	s.TamperedEventIds = val
 }
 
-// AuthWebhook config rejected event payload (authwebhook.config.rejected) — hot-reload
-// configuration rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
+// AuthWebhook config rejected event payload (authwebhook.config.rejected) — hot-reload configuration
+// rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/AuthwebhookConfigRejectedPayload
 type AuthwebhookConfigRejectedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -24892,8 +24879,8 @@ func (s *AuthwebhookConfigRejectedPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// AuthWebhook config reloaded event payload (authwebhook.config.reloaded) — hot-reload
-// configuration accepted (SOC2 CC7.2, GAP-11 Issue.
+// AuthWebhook config reloaded event payload (authwebhook.config.reloaded) — hot-reload configuration
+// accepted (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/AuthwebhookConfigReloadedPayload
 type AuthwebhookConfigReloadedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -24969,9 +24956,9 @@ func (s *AuthwebhookConfigReloadedPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// Audit payload emitted by AuthWebhook's StartupReconciler when a RemediationWorkflow
-// CRD fails to re-register with DataStorage during startup (Issue #1246).
-// Enables operators to identify which workflows are degraded and why.
+// Audit payload emitted by AuthWebhook's StartupReconciler when a RemediationWorkflow CRD fails to
+// re-register with DataStorage during startup (Issue #1246). Enables operators to identify which
+// workflows are degraded and why.
 // Ref: #/components/schemas/AuthwebhookWorkflowRegistrationFailedPayload
 type AuthwebhookWorkflowRegistrationFailedPayload struct {
 	// Event type for discriminator.
@@ -24981,9 +24968,10 @@ type AuthwebhookWorkflowRegistrationFailedPayload struct {
 	// Namespace of the RemediationWorkflow CRD.
 	Namespace OptString `json:"namespace"`
 	// Structured failure reason matching the Ready condition reason.
-	// - DependencyMissing: permanent error (e.g., referenced action type not found)
-	// - DataStorageError: transient error exhausted retries or context cancelled
-	// - ValidationFailed: CRD content could not be marshaled.
+	//
+	//  - DependencyMissing: permanent error (e.g., referenced action type not found)
+	//  - DataStorageError: transient error exhausted retries or context cancelled
+	//  - ValidationFailed: CRD content could not be marshaled
 	Reason AuthwebhookWorkflowRegistrationFailedPayloadReason `json:"reason"`
 	// Human-readable error message with remediation context.
 	Message string `json:"message"`
@@ -25075,9 +25063,10 @@ func (s *AuthwebhookWorkflowRegistrationFailedPayloadEventType) UnmarshalText(da
 }
 
 // Structured failure reason matching the Ready condition reason.
-// - DependencyMissing: permanent error (e.g., referenced action type not found)
-// - DataStorageError: transient error exhausted retries or context cancelled
-// - ValidationFailed: CRD content could not be marshaled.
+//
+//   - DependencyMissing: permanent error (e.g., referenced action type not found)
+//   - DataStorageError: transient error exhausted retries or context cancelled
+//   - ValidationFailed: CRD content could not be marshaled
 type AuthwebhookWorkflowRegistrationFailedPayloadReason string
 
 const (
@@ -25408,8 +25397,8 @@ func (s *DatastorageConfigReloadedPayloadEventType) UnmarshalText(data []byte) e
 	}
 }
 
-// Data Storage rate limit denied event payload (datastorage.ratelimit.denied) — request rejected
-// by per-IP rate limiter on the DS HTTP API (FedRAMP AU-12, GAP-09 Issue.
+// Data Storage rate limit denied event payload (datastorage.ratelimit.denied) — request rejected by
+// per-IP rate limiter on the DS HTTP API (FedRAMP AU-12, GAP-09 Issue.
 // Ref: #/components/schemas/DatastorageRatelimitDeniedPayload
 type DatastorageRatelimitDeniedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -25954,11 +25943,10 @@ func (s *DetectedLabelsStorageBackend) UnmarshalText(data []byte) error {
 	}
 }
 
-// Type-safe audit event payload for Effectiveness Monitor controller.
-// Covers component-level events (health, alert, metrics, hash),
-// the scheduling event (assessment.scheduled), and the lifecycle
-// completion event (assessment.completed).
-// Per ADR-EM-001: Each component assessment emits its own audit event.
+// Type-safe audit event payload for Effectiveness Monitor controller. Covers component-level events
+// (health, alert, metrics, hash), the scheduling event (assessment.scheduled), and the lifecycle
+// completion event (assessment.completed). Per ADR-EM-001: Each component assessment emits its own
+// audit event.
 // Ref: #/components/schemas/EffectivenessAssessmentAuditPayload
 type EffectivenessAssessmentAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -25971,14 +25959,12 @@ type EffectivenessAssessmentAuditPayload struct {
 	EaName OptString `json:"ea_name"`
 	// Assessment component that produced this event.
 	Component EffectivenessAssessmentAuditPayloadComponent `json:"component"`
-	// EA-recorded lifecycle phase, carried verbatim from the CRD
-	// vocabulary (only for effectiveness.phase.transitioned events).
-	// Issue #2833 — the console verification projection requires the
-	// eight-value CRD enum.
+	// EA-recorded lifecycle phase, carried verbatim from the CRD vocabulary (only for
+	// effectiveness.phase.transitioned events). Issue #2833 — the console verification projection
+	// requires the eight-value CRD enum.
 	Phase OptEffectivenessAssessmentAuditPayloadPhase `json:"phase"`
-	// Phase the EffectivenessAssessment transitioned FROM (only for
-	// effectiveness.phase.transitioned events). Verbatim CRD
-	// vocabulary. Issue #2833 (crd_* discipline).
+	// Phase the EffectivenessAssessment transitioned FROM (only for effectiveness.phase.transitioned
+	// events). Verbatim CRD vocabulary. Issue #2833 (crd_* discipline).
 	PreviousPhase OptEffectivenessAssessmentAuditPayloadPreviousPhase `json:"previous_phase"`
 	// Whether the component was successfully assessed.
 	Assessed OptBool `json:"assessed"`
@@ -25988,22 +25974,22 @@ type EffectivenessAssessmentAuditPayload struct {
 	Details OptString `json:"details"`
 	// Assessment completion reason (only for assessment.completed events).
 	Reason OptString `json:"reason"`
-	// Name of the original signal that triggered the remediation pipeline.
-	// Extracted from EA spec target resource context. Only present for assessment.completed events.
+	// Name of the original signal that triggered the remediation pipeline. Extracted from EA spec target
+	// resource context. Only present for assessment.completed events.
 	SignalName OptString `json:"signal_name"`
-	// List of component names that were assessed (e.g. ["health","hash","alert","metrics"]).
-	// Only present for assessment.completed events.
+	// List of component names that were assessed (e.g. ["health","hash","alert","metrics"]). Only present
+	// for assessment.completed events.
 	ComponentsAssessed []string `json:"components_assessed"`
-	// Timestamp when the assessment completed (EA status.completedAt).
-	// Only present for assessment.completed events.
+	// Timestamp when the assessment completed (EA status.completedAt). Only present for
+	// assessment.completed events.
 	CompletedAt OptDateTime `json:"completed_at"`
-	// Seconds from RemediationRequest creation to assessment completion.
-	// Computed as (completedAt - remediationCreatedAt). Null if remediationCreatedAt is not set.
-	// Only present for assessment.completed events.
-	// Distinct from alert_resolution.resolution_time_seconds which measures alert-level resolution.
+	// Seconds from RemediationRequest creation to assessment completion. Computed as (completedAt -
+	// remediationCreatedAt). Null if remediationCreatedAt is not set. Only present for
+	// assessment.completed events. Distinct from alert_resolution.resolution_time_seconds which measures
+	// alert-level resolution.
 	AssessmentDurationSeconds OptNilFloat64 `json:"assessment_duration_seconds"`
-	// Computed validity deadline (only for assessment.scheduled events).
-	// EA.creationTimestamp + validityWindow from EM config.
+	// Computed validity deadline (only for assessment.scheduled events). EA.creationTimestamp +
+	// validityWindow from EM config.
 	ValidityDeadline OptDateTime `json:"validity_deadline"`
 	// Computed earliest time for Prometheus check (only for assessment.scheduled events).
 	// EA.creationTimestamp + stabilizationWindow.
@@ -26011,72 +25997,64 @@ type EffectivenessAssessmentAuditPayload struct {
 	// Computed earliest time for AlertManager check (only for assessment.scheduled events).
 	// EA.creationTimestamp + stabilizationWindow.
 	AlertmanagerCheckAfter OptDateTime `json:"alertmanager_check_after"`
-	// Earliest time for hash computation (only for assessment.scheduled events).
-	// Set by the RO for async-managed targets (GitOps, operator CRDs) where spec
-	// changes propagate after the WorkflowExecution completes. Nil/absent means
-	// hash is computed immediately (sync targets).
+	// Earliest time for hash computation (only for assessment.scheduled events). Set by the RO for
+	// async-managed targets (GitOps, operator CRDs) where spec changes propagate after the
+	// WorkflowExecution completes. Nil/absent means hash is computed immediately (sync targets).
 	// Reference: DD-EM-004, BR-EM-010, BR-RO-103.
 	HashComputeAfter OptDateTime `json:"hash_compute_after"`
-	// Duration-based hash compute delay from EA spec config (Issue #277).
-	// The EM computes hash_compute_after = EA.creationTimestamp + hash_compute_delay.
-	// Present only for async-managed targets. Format: Go duration string.
-	// Reference: DD-EM-004, BR-EM-010, BR-RO-103, Issue #277.
+	// Duration-based hash compute delay from EA spec config (Issue #277). The EM computes
+	// hash_compute_after = EA.creationTimestamp + hash_compute_delay. Present only for async-managed
+	// targets. Format: Go duration string. Reference: DD-EM-004, BR-EM-010, BR-RO-103, Issue #277.
 	HashComputeDelay OptString `json:"hash_compute_delay"`
-	// Duration-based alert check delay from EA spec config (Issue #277).
-	// Set by the RO for proactive signals where the triggering alert needs
-	// extra time to resolve after remediation. Format: Go duration string.
-	// Reference: BR-EM-009, BR-RO-103, Issue #277.
+	// Duration-based alert check delay from EA spec config (Issue #277). Set by the RO for proactive
+	// signals where the triggering alert needs extra time to resolve after remediation. Format: Go
+	// duration string. Reference: BR-EM-009, BR-RO-103, Issue #277.
 	AlertCheckDelay OptString `json:"alert_check_delay"`
-	// DEPRECATED (Issue #277): Use orchestrator.ea.created event instead.
-	// Was: GitOps sync delay propagated via EA spec. Now emitted by the RO
-	// in the orchestrator.ea.created audit event.
+	// DEPRECATED (Issue #277): Use orchestrator.ea.created event instead. Was: GitOps sync delay
+	// propagated via EA spec. Now emitted by the RO in the orchestrator.ea.created audit event.
 	//
 	// Deprecated: schema marks this property as deprecated.
 	GitopsSyncDelay OptString `json:"gitops_sync_delay"`
-	// DEPRECATED (Issue #277): Use orchestrator.ea.created event instead.
-	// Was: Operator reconcile delay propagated via EA spec. Now emitted by
-	// the RO in the orchestrator.ea.created audit event.
+	// DEPRECATED (Issue #277): Use orchestrator.ea.created event instead. Was: Operator reconcile delay
+	// propagated via EA spec. Now emitted by the RO in the orchestrator.ea.created audit event.
 	//
 	// Deprecated: schema marks this property as deprecated.
 	OperatorReconcileDelay OptString `json:"operator_reconcile_delay"`
-	// DEPRECATED (Issue #277): Use hash_compute_delay and alert_check_delay instead.
-	// Was: Sum of gitops_sync_delay + operator_reconcile_delay.
+	// DEPRECATED (Issue #277): Use hash_compute_delay and alert_check_delay instead. Was: Sum of
+	// gitops_sync_delay + operator_reconcile_delay.
 	//
 	// Deprecated: schema marks this property as deprecated.
 	TotalPropagationDelay OptString `json:"total_propagation_delay"`
-	// Validity window duration from EM config (only for assessment.scheduled events).
-	// Included for operational observability.
+	// Validity window duration from EM config (only for assessment.scheduled events). Included for
+	// operational observability.
 	ValidityWindow OptString `json:"validity_window"`
-	// Stabilization window duration from EA spec (only for assessment.scheduled events).
-	// Included for operational observability.
+	// Stabilization window duration from EA spec (only for assessment.scheduled events). Included for
+	// operational observability.
 	StabilizationWindow OptString `json:"stabilization_window"`
-	// Canonical SHA-256 hash of the target resource's .spec BEFORE remediation.
-	// Retrieved from DataStorage audit trail (remediation.workflow_created event).
-	// Format: "sha256:<hex>". Only present for effectiveness.hash.computed events.
+	// Canonical SHA-256 hash of the target resource's .spec BEFORE remediation. Retrieved from DataStorage
+	// audit trail (remediation.workflow_created event). Format: "sha256:". Only present for
+	// effectiveness.hash.computed events.
 	PreRemediationSpecHash OptString `json:"pre_remediation_spec_hash"`
-	// Canonical SHA-256 hash of the target resource's .spec AFTER remediation.
-	// Computed by EM during assessment using DD-EM-002 canonical hash algorithm.
-	// Format: "sha256:<hex>". Only present for effectiveness.hash.computed events.
+	// Canonical SHA-256 hash of the target resource's .spec AFTER remediation. Computed by EM during
+	// assessment using DD-EM-002 canonical hash algorithm. Format: "sha256:". Only present for
+	// effectiveness.hash.computed events.
 	PostRemediationSpecHash OptString `json:"post_remediation_spec_hash"`
-	// Whether the pre and post remediation spec hashes match.
-	// true = no change detected (remediation may have been reverted or had no effect).
-	// false = spec changed (expected for successful remediations).
+	// Whether the pre and post remediation spec hashes match. true = no change detected (remediation may
+	// have been reverted or had no effect). false = spec changed (expected for successful remediations).
 	// Only present for effectiveness.hash.computed events.
 	HashMatch OptBool `json:"hash_match"`
-	// Structured health check results from the K8s API assessment.
-	// Only present for effectiveness.health.assessed events.
-	// Enables downstream consumers (DS, KA) to extract typed fields
+	// Structured health check results from the K8s API assessment. Only present for
+	// effectiveness.health.assessed events. Enables downstream consumers (DS, KA) to extract typed fields
 	// without parsing the human-readable details string.
 	HealthChecks OptEffectivenessAssessmentAuditPayloadHealthChecks `json:"health_checks"`
-	// Structured pre/post remediation metric comparison results from Prometheus.
-	// Only present for effectiveness.metrics.assessed events.
-	// Phase A (V1.0): cpu_before/cpu_after populated. Other fields nullable pending
-	// Phase B metrics assessor expansion (additional PromQL queries).
-	// Cluster-scoped fields (node_*, pv_*) populated for Node/PersistentVolume
-	// targets only (Issue #193, DD-EM-005 v1.1); null for namespace-scoped targets.
+	// Structured pre/post remediation metric comparison results from Prometheus. Only present for
+	// effectiveness.metrics.assessed events. Phase A (V1.0): cpu_before/cpu_after populated. Other fields
+	// nullable pending Phase B metrics assessor expansion (additional PromQL queries). Cluster-scoped
+	// fields (node_, pv_) populated for Node/PersistentVolume targets only (Issue #193, DD-EM-005 v1.1);
+	// null for namespace-scoped targets.
 	MetricDeltas OptEffectivenessAssessmentAuditPayloadMetricDeltas `json:"metric_deltas"`
-	// Structured alert resolution check results from AlertManager.
-	// Only present for effectiveness.alert.assessed events.
+	// Structured alert resolution check results from AlertManager. Only present for
+	// effectiveness.alert.assessed events.
 	AlertResolution OptEffectivenessAssessmentAuditPayloadAlertResolution `json:"alert_resolution"`
 }
 
@@ -26400,8 +26378,8 @@ func (s *EffectivenessAssessmentAuditPayload) SetAlertResolution(val OptEffectiv
 	s.AlertResolution = val
 }
 
-// Structured alert resolution check results from AlertManager.
-// Only present for effectiveness.alert.assessed events.
+// Structured alert resolution check results from AlertManager. Only present for
+// effectiveness.alert.assessed events.
 type EffectivenessAssessmentAuditPayloadAlertResolution struct {
 	// Whether the triggering alert is no longer active in AlertManager.
 	AlertResolved OptBool `json:"alert_resolved"`
@@ -26609,9 +26587,8 @@ func (s *EffectivenessAssessmentAuditPayloadEventType) UnmarshalText(data []byte
 	}
 }
 
-// Structured health check results from the K8s API assessment.
-// Only present for effectiveness.health.assessed events.
-// Enables downstream consumers (DS, KA) to extract typed fields
+// Structured health check results from the K8s API assessment. Only present for
+// effectiveness.health.assessed events. Enables downstream consumers (DS, KA) to extract typed fields
 // without parsing the human-readable details string.
 type EffectivenessAssessmentAuditPayloadHealthChecks struct {
 	// Whether at least one pod exists for the target resource.
@@ -26628,9 +26605,9 @@ type EffectivenessAssessmentAuditPayloadHealthChecks struct {
 	CrashLoops OptBool `json:"crash_loops"`
 	// Whether any container was terminated with OOMKilled reason since remediation.
 	OomKilled OptBool `json:"oom_killed"`
-	// Number of pods in Pending phase after the stabilization window.
-	// Pods still Pending after stabilization indicates scheduling failures,
-	// image pull issues, or resource exhaustion. 0 = all pods running or terminated.
+	// Number of pods in Pending phase after the stabilization window. Pods still Pending after
+	// stabilization indicates scheduling failures, image pull issues, or resource exhaustion. 0 = all pods
+	// running or terminated.
 	PendingCount OptInt32 `json:"pending_count"`
 }
 
@@ -26714,12 +26691,11 @@ func (s *EffectivenessAssessmentAuditPayloadHealthChecks) SetPendingCount(val Op
 	s.PendingCount = val
 }
 
-// Structured pre/post remediation metric comparison results from Prometheus.
-// Only present for effectiveness.metrics.assessed events.
-// Phase A (V1.0): cpu_before/cpu_after populated. Other fields nullable pending
-// Phase B metrics assessor expansion (additional PromQL queries).
-// Cluster-scoped fields (node_*, pv_*) populated for Node/PersistentVolume
-// targets only (Issue #193, DD-EM-005 v1.1); null for namespace-scoped targets.
+// Structured pre/post remediation metric comparison results from Prometheus. Only present for
+// effectiveness.metrics.assessed events. Phase A (V1.0): cpu_before/cpu_after populated. Other fields
+// nullable pending Phase B metrics assessor expansion (additional PromQL queries). Cluster-scoped
+// fields (node_, pv_) populated for Node/PersistentVolume targets only (Issue #193, DD-EM-005 v1.1);
+// null for namespace-scoped targets.
 type EffectivenessAssessmentAuditPayloadMetricDeltas struct {
 	// CPU utilization before remediation (earliest sample in query range).
 	CPUBefore OptNilFloat64 `json:"cpu_before"`
@@ -26741,8 +26717,8 @@ type EffectivenessAssessmentAuditPayloadMetricDeltas struct {
 	ThroughputBeforeRps OptNilFloat64 `json:"throughput_before_rps"`
 	// Request throughput (requests/second) after remediation.
 	ThroughputAfterRps OptNilFloat64 `json:"throughput_after_rps"`
-	// Node Ready condition status=false flag before remediation (1=not ready, 0=ready).
-	// Cluster-scoped (Issue #193, DD-EM-005).
+	// Node Ready condition status=false flag before remediation (1=not ready, 0=ready). Cluster-scoped
+	// (Issue #193, DD-EM-005).
 	NodeNotReadyBefore OptNilFloat64 `json:"node_not_ready_before"`
 	// Node Ready condition status=false flag after remediation (1=not ready, 0=ready). Cluster-scoped
 	// (Issue.
@@ -26758,8 +26734,7 @@ type EffectivenessAssessmentAuditPayloadMetricDeltas struct {
 	// PersistentVolume Failed phase flag before remediation (1=failed, 0=not failed). Cluster-scoped
 	// (Issue.
 	PvPhaseFailedBefore OptNilFloat64 `json:"pv_phase_failed_before"`
-	// PersistentVolume Failed phase flag after remediation (1=failed, 0=not failed). Cluster-scoped
-	// (Issue.
+	// PersistentVolume Failed phase flag after remediation (1=failed, 0=not failed). Cluster-scoped (Issue.
 	PvPhaseFailedAfter OptNilFloat64 `json:"pv_phase_failed_after"`
 	// PersistentVolume Pending phase flag before remediation (1=pending, 0=not pending). Cluster-scoped
 	// (Issue.
@@ -26993,10 +26968,9 @@ func (s *EffectivenessAssessmentAuditPayloadMetricDeltas) SetPvUsageRatioAfter(v
 	s.PvUsageRatioAfter = val
 }
 
-// EA-recorded lifecycle phase, carried verbatim from the CRD
-// vocabulary (only for effectiveness.phase.transitioned events).
-// Issue #2833 — the console verification projection requires the
-// eight-value CRD enum.
+// EA-recorded lifecycle phase, carried verbatim from the CRD vocabulary (only for
+// effectiveness.phase.transitioned events). Issue #2833 — the console verification projection
+// requires the eight-value CRD enum.
 type EffectivenessAssessmentAuditPayloadPhase string
 
 const (
@@ -27080,9 +27054,8 @@ func (s *EffectivenessAssessmentAuditPayloadPhase) UnmarshalText(data []byte) er
 	}
 }
 
-// Phase the EffectivenessAssessment transitioned FROM (only for
-// effectiveness.phase.transitioned events). Verbatim CRD
-// vocabulary. Issue #2833 (crd_* discipline).
+// Phase the EffectivenessAssessment transitioned FROM (only for effectiveness.phase.transitioned
+// events). Verbatim CRD vocabulary. Issue #2833 (crd_* discipline).
 type EffectivenessAssessmentAuditPayloadPreviousPhase string
 
 const (
@@ -27433,31 +27406,30 @@ func (s *EffectivenessConfigReloadedPayloadEventType) UnmarshalText(data []byte)
 	}
 }
 
-// On-demand effectiveness score response. DS computes the weighted score
-// from component audit events emitted by the Effectiveness Monitor.
-// Per ADR-EM-001 Principle 5 and DD-017 v2.1 scoring formula.
+// On-demand effectiveness score response. DS computes the weighted score from component audit events
+// emitted by the Effectiveness Monitor. Per ADR-EM-001 Principle 5 and DD-017 v2.1 scoring formula.
 // Ref: #/components/schemas/EffectivenessScoreResponse
 type EffectivenessScoreResponse struct {
 	// The correlation ID linking all audit events in the remediation lifecycle.
 	CorrelationID string `json:"correlation_id"`
-	// Weighted effectiveness score (0.0 to 1.0). Null if no component scores available.
-	// SpecDrift exception (#2766): a SpecDrift assessment completion with no
-	// scored components yields a RECORDED 0, not null — a recorded zero is
-	// attribution-invalid drift data (DD-EM-002 v1.1), never missing data.
+	// Weighted effectiveness score (0.0 to 1.0). Null if no component scores available. SpecDrift
+	// exception (#2766): a SpecDrift assessment completion with no scored components yields a RECORDED 0,
+	// not null — a recorded zero is attribution-invalid drift data (DD-EM-002 v1.1), never missing data.
 	// Formula: (health * 0.40 + alert * 0.35 + metrics * 0.25) / total_assessed_weight.
 	Score          OptNilFloat64           `json:"score"`
 	Components     EffectivenessComponents `json:"components"`
 	HashComparison OptHashComparisonData   `json:"hash_comparison"`
 	// Current assessment status:
-	// - no_data: No component events found
-	// - in_progress: Some component events present but assessment not completed
-	// - Full: All components assessed successfully
-	// - Partial: Some components assessed, others unavailable
-	// - SpecDrift: Target resource spec changed during assessment (score unreliable, forced to 0.0)
-	// - Expired: Assessment timed out before completing
-	// - NoExecution: No workflow execution found for this correlation ID
-	// - MetricsTimedOut: Prometheus metrics collection timed out
-	// - EffectivenessAssessed: Legacy value (equivalent to "Full").
+	//
+	//  - no_data: No component events found
+	//  - in_progress: Some component events present but assessment not completed
+	//  - Full: All components assessed successfully
+	//  - Partial: Some components assessed, others unavailable
+	//  - SpecDrift: Target resource spec changed during assessment (score unreliable, forced to 0.0)
+	//  - Expired: Assessment timed out before completing
+	//  - NoExecution: No workflow execution found for this correlation ID
+	//  - MetricsTimedOut: Prometheus metrics collection timed out
+	//  - EffectivenessAssessed: Legacy value (equivalent to "Full")
 	AssessmentStatus EffectivenessScoreResponseAssessmentStatus `json:"assessment_status"`
 	// Timestamp when this score was computed.
 	ComputedAt time.Time `json:"computed_at"`
@@ -27526,15 +27498,16 @@ func (s *EffectivenessScoreResponse) SetComputedAt(val time.Time) {
 func (*EffectivenessScoreResponse) getEffectivenessScoreRes() {}
 
 // Current assessment status:
-// - no_data: No component events found
-// - in_progress: Some component events present but assessment not completed
-// - Full: All components assessed successfully
-// - Partial: Some components assessed, others unavailable
-// - SpecDrift: Target resource spec changed during assessment (score unreliable, forced to 0.0)
-// - Expired: Assessment timed out before completing
-// - NoExecution: No workflow execution found for this correlation ID
-// - MetricsTimedOut: Prometheus metrics collection timed out
-// - EffectivenessAssessed: Legacy value (equivalent to "Full").
+//
+//   - no_data: No component events found
+//   - in_progress: Some component events present but assessment not completed
+//   - Full: All components assessed successfully
+//   - Partial: Some components assessed, others unavailable
+//   - SpecDrift: Target resource spec changed during assessment (score unreliable, forced to 0.0)
+//   - Expired: Assessment timed out before completing
+//   - NoExecution: No workflow execution found for this correlation ID
+//   - MetricsTimedOut: Prometheus metrics collection timed out
+//   - EffectivenessAssessed: Legacy value (equivalent to "Full")
 type EffectivenessScoreResponseAssessmentStatus string
 
 const (
@@ -27864,40 +27837,30 @@ func (s *ExecutionHistoryComponentAssessmentComponent) UnmarshalText(data []byte
 	}
 }
 
-// Cluster-qualified effectiveness score for ONE reconstructed
-// execution row (Issue #2842, DS-lane follow-up from #2837). The
-// DD-017 v2.1 weighted score is computed from exactly the
-// provenance-qualified component evidence this row was reconstructed
-// from — the mapper's per-(cluster, namespace) evidence slice — never
-// a correlation-wide aggregate, so a same-name request on another
-// cluster cannot pollute it and a window cut cannot mismatch it.
-// Derive, never fabricate: the block is present only when component
-// evidence was recorded and attributable; a tainted (legacy
-// unqualified or multi-match) or empty evidence set leaves an
-// explicit missing_fields marker instead. SpecDrift short-circuits
-// to a RECORDED 0.0 (DD-EM-002 v1.1): a recorded zero is
+// Cluster-qualified effectiveness score for ONE reconstructed execution row (Issue #2842, DS-lane
+// follow-up from #2837). The DD-017 v2.1 weighted score is computed from exactly the
+// provenance-qualified component evidence this row was reconstructed from — the mapper's
+// per-(cluster, namespace) evidence slice — never a correlation-wide aggregate, so a same-name
+// request on another cluster cannot pollute it and a window cut cannot mismatch it. Derive, never
+// fabricate: the block is present only when component evidence was recorded and attributable; a
+// tainted (legacy unqualified or multi-match) or empty evidence set leaves an explicit missing_fields
+// marker instead. SpecDrift short-circuits to a RECORDED 0.0 (DD-EM-002 v1.1): a recorded zero is
 // attribution-invalid drift data, never missing data.
 // Ref: #/components/schemas/ExecutionHistoryEffectiveness
 type ExecutionHistoryEffectiveness struct {
-	// Weighted effectiveness score (0.0 to 1.0) per DD-017 v2.1:
-	// (health * 0.40 + alert * 0.35 + metrics * 0.25) over the total
-	// weight of assessed components with a recorded score (weight
-	// redistributed over the assessed subset). Null when no component
-	// score was recorded. SpecDrift: forced to 0.0.
+	// Weighted effectiveness score (0.0 to 1.0) per DD-017 v2.1: (health * 0.40 + alert * 0.35 + metrics *
+	// 0.25) over the total weight of assessed components with a recorded score (weight redistributed over
+	// the assessed subset). Null when no component score was recorded. SpecDrift: forced to 0.0.
 	Score OptNilFloat64 `json:"score"`
-	// The recorded assessment completion reason, verbatim CRD
-	// vocabulary (Full, Partial, NoExecution, MetricsTimedOut,
-	// Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the
-	// derived in_progress / no_data when no completion was recorded
-	// (in_progress = at least one ASSESSED component without a
-	// completion event — an assessed component without a recorded
-	// score still counts; no_data = no assessed component evidence
-	// and no completion reason). SpecDrift is terminal and takes
-	// priority over later recorded reasons (DD-EM-002 v1.1).
+	// The recorded assessment completion reason, verbatim CRD vocabulary (Full, Partial, NoExecution,
+	// MetricsTimedOut, Expired, SpecDrift, AlertDecayTimeout, Unrecoverable), or the derived in_progress /
+	// no_data when no completion was recorded (in_progress = at least one ASSESSED component without a
+	// completion event — an assessed component without a recorded score still counts; no_data = no
+	// assessed component evidence and no completion reason). SpecDrift is terminal and takes priority over
+	// later recorded reasons (DD-EM-002 v1.1).
 	AssessmentStatus string `json:"assessment_status"`
-	// Time the score was computed. A reconstruction derives the score
-	// at read time from the immutable audit trail, so this equals the
-	// row's observed_at (time of reconstruction).
+	// Time the score was computed. A reconstruction derives the score at read time from the immutable
+	// audit trail, so this equals the row's observed_at (time of reconstruction).
 	ComputedAt time.Time `json:"computed_at"`
 }
 
@@ -27931,8 +27894,8 @@ func (s *ExecutionHistoryEffectiveness) SetComputedAt(val time.Time) {
 	s.ComputedAt = val
 }
 
-// Failure classification reconstructed from the workflow.failed event,
-// carried verbatim from the CRD FailureDetails vocabulary (AU-3).
+// Failure classification reconstructed from the workflow.failed event, carried verbatim from the CRD
+// FailureDetails vocabulary (AU-3).
 // Ref: #/components/schemas/ExecutionHistoryFailure
 type ExecutionHistoryFailure struct {
 	// Categorized failure reason, verbatim enum.
@@ -27941,8 +27904,8 @@ type ExecutionHistoryFailure struct {
 	FailedTaskName OptString `json:"failed_task_name"`
 	// Name of the failed step within the failed TaskRun when identified (Issue.
 	FailedStepName OptString `json:"failed_step_name"`
-	// True = the workflow ran and failed; false = pre-execution
-	// failure. A recorded false is real data, not an unknown.
+	// True = the workflow ran and failed; false = pre-execution failure. A recorded false is real data,
+	// not an unknown.
 	WasExecutionFailure OptBool `json:"was_execution_failure"`
 	// Recorded detailed failure message.
 	FailureMessage OptString `json:"failure_message"`
@@ -28099,9 +28062,9 @@ func (s *ExecutionHistoryFailureReason) UnmarshalText(data []byte) error {
 // Hash-computation evidence from effectiveness.hash.computed.
 // Ref: #/components/schemas/ExecutionHistoryHashComparison
 type ExecutionHistoryHashComparison struct {
-	// Recorded pre-remediation spec hash ("sha256:<hex>").
+	// Recorded pre-remediation spec hash ("sha256:").
 	PreRemediationSpecHash OptString `json:"pre_remediation_spec_hash"`
-	// Recorded post-remediation spec hash ("sha256:<hex>").
+	// Recorded post-remediation spec hash ("sha256:").
 	PostRemediationSpecHash OptString `json:"post_remediation_spec_hash"`
 	// Recorded pre/post hash match flag.
 	HashMatch OptBool `json:"hash_match"`
@@ -28137,20 +28100,16 @@ func (s *ExecutionHistoryHashComparison) SetHashMatch(val OptBool) {
 	s.HashMatch = val
 }
 
-// Per-dimension marker: a dimension that could not be reconstructed
-// from the audit events present, and the honest reason why.
-// ABSENT-BY-DESIGN markers (current_spec_hash requires live
-// assessment; signal_target when no event carries it) never make a row
-// fail and never degrade completeness.
+// Per-dimension marker: a dimension that could not be reconstructed from the audit events present, and
+// the honest reason why. ABSENT-BY-DESIGN markers (current_spec_hash requires live assessment;
+// signal_target when no event carries it) never make a row fail and never degrade completeness.
 // Ref: #/components/schemas/ExecutionHistoryMissingField
 type ExecutionHistoryMissingField struct {
 	// Dimension name (e.g. current_spec_hash, signal_target, ea_phase, hash, rr_application).
 	Dimension string `json:"dimension"`
-	// Honest reason the dimension is absent (e.g. "requires live
-	// assessment", "no audit event carries it", "no effectiveness
-	// audit event recorded"). An unacceptable-event marker (a skipped
-	// event type) says the events were present but could not be
-	// accepted — undecodable payload, payload/event-type
+	// Honest reason the dimension is absent (e.g. "requires live assessment", "no audit event carries it",
+	// "no effectiveness audit event recorded"). An unacceptable-event marker (a skipped event type) says
+	// the events were present but could not be accepted — undecodable payload, payload/event-type
 	// disagreement, or a missing required field.
 	Reason string `json:"reason"`
 }
@@ -28356,11 +28315,10 @@ func (s *ExecutionHistoryPhaseEntryPreviousPhase) UnmarshalText(data []byte) err
 	}
 }
 
-// One sanitized execution projection row reconstructed from audit
-// events only. Every field is derived from the recorded events; any
-// dimension absent from the events appears in missing_fields with a
-// reason, never as a fabricated zero value. A contradictory chain fails
-// the whole row closed via the error field.
+// One sanitized execution projection row reconstructed from audit events only. Every field is derived
+// from the recorded events; any dimension absent from the events appears in missing_fields with a
+// reason, never as a fabricated zero value. A contradictory chain fails the whole row closed via the
+// error field.
 // Ref: #/components/schemas/ExecutionHistoryProjection
 type ExecutionHistoryProjection struct {
 	// Provenance marker: this row is an audit-reconstruction, not a live CR read.
@@ -28381,11 +28339,9 @@ type ExecutionHistoryProjection struct {
 	WorkflowVersion OptString `json:"workflow_version"`
 	// Catalog-authoritative workflow name when recorded.
 	WorkflowName OptString `json:"workflow_name"`
-	// Recorded workflow action type, verbatim (from
-	// workflowexecution.selection/execution/started events carrying
-	// WorkflowRef.ActionType). Absent when no event recorded it (the
-	// row then carries the workflow.action_type missing_fields
-	// marker).
+	// Recorded workflow action type, verbatim (from workflowexecution.selection/execution/started events
+	// carrying WorkflowRef.ActionType). Absent when no event recorded it (the row then carries the
+	// workflow.action_type missing_fields marker).
 	WorkflowActionType OptString `json:"workflow_action_type"`
 	// Target resource identity carried by the WFE/RO events.
 	TargetResource OptString `json:"target_resource"`
@@ -28403,14 +28359,12 @@ type ExecutionHistoryProjection struct {
 	Duration     OptString                       `json:"duration"`
 	Failure      OptExecutionHistoryFailure      `json:"failure"`
 	Verification OptExecutionHistoryVerification `json:"verification"`
-	// Per-dimension capture-status markers: dimensions not
-	// reconstructable from the events present. Absent-by-design
-	// dimensions (e.g. current_spec_hash requires a live assessment)
-	// are always listed here and never degrade completeness.
+	// Per-dimension capture-status markers: dimensions not reconstructable from the events present.
+	// Absent-by-design dimensions (e.g. current_spec_hash requires a live assessment) are always listed
+	// here and never degrade completeness.
 	MissingFields []ExecutionHistoryMissingField `json:"missing_fields"`
-	// Complete = every recordable dimension was reconstructed from the
-	// events present. partial = at least one recordable dimension is
-	// missing (listed in missing_fields) or the row carries an error.
+	// Complete = every recordable dimension was reconstructed from the events present. partial = at least
+	// one recordable dimension is missing (listed in missing_fields) or the row carries an error.
 	Completeness ExecutionHistoryProjectionCompleteness `json:"completeness"`
 	Error        OptExecutionHistoryRowError            `json:"error"`
 }
@@ -28635,9 +28589,8 @@ func (s *ExecutionHistoryProjection) SetError(val OptExecutionHistoryRowError) {
 	s.Error = val
 }
 
-// Complete = every recordable dimension was reconstructed from the
-// events present. partial = at least one recordable dimension is
-// missing (listed in missing_fields) or the row carries an error.
+// Complete = every recordable dimension was reconstructed from the events present. partial = at least
+// one recordable dimension is missing (listed in missing_fields) or the row carries an error.
 type ExecutionHistoryProjectionCompleteness string
 
 const (
@@ -28789,9 +28742,8 @@ func (s *ExecutionHistoryProjectionSource) UnmarshalText(data []byte) error {
 type ExecutionHistoryRRApplication struct {
 	// Latest RR overall phase from the orchestrator lifecycle transition chain, verbatim.
 	OverallPhase OptString `json:"overall_phase"`
-	// RR CRD-level outcome from lifecycle completion/verification
-	// events, verbatim (e.g. Remediated, Inconclusive, VerificationTimedOut,
-	// ManualReviewRequired).
+	// RR CRD-level outcome from lifecycle completion/verification events, verbatim (e.g. Remediated,
+	// Inconclusive, VerificationTimedOut, ManualReviewRequired).
 	CrdOutcome OptString `json:"crd_outcome"`
 }
 
@@ -28815,23 +28767,18 @@ func (s *ExecutionHistoryRRApplication) SetCrdOutcome(val OptString) {
 	s.CrdOutcome = val
 }
 
-// Audit-sourced execution-history projection response (Issue #2833
-// Milestone B). Rows are reconstructed projections, never live CR reads.
-// The response echoes the effective window bounds actually served and
-// never implies a total row count (AU-11).
+// Audit-sourced execution-history projection response (Issue #2833 Milestone B). Rows are
+// reconstructed projections, never live CR reads. The response echoes the effective window bounds
+// actually served and never implies a total row count (AU-11).
 // Ref: #/components/schemas/ExecutionHistoryResponse
 type ExecutionHistoryResponse struct {
-	// Execution projection rows, newest first. Never a population
-	// total: iterate via next_cursor.
+	// Execution projection rows, newest first. Never a population total: iterate via next_cursor.
 	Rows []ExecutionHistoryProjection `json:"rows"`
-	// Opaque cursor for the next page. Absent when the current page is
-	// the last. Replay the received value unchanged. Tokens are
-	// validated STRUCTURALLY on continuation (base64url shape, a JSON
-	// sort-key body, the zero-time flag, and — in windowed mode — the
-	// first-page window bounds): a hand-built but structurally valid
-	// token is accepted as a sort position, so treat received tokens
-	// as opaque and never construct your own (the example decodes to
-	// one; malformed shapes are rejected with 400).
+	// Opaque cursor for the next page. Absent when the current page is the last. Replay the received value
+	// unchanged. Tokens are validated STRUCTURALLY on continuation (base64url shape, a JSON sort-key body,
+	// the zero-time flag, and — in windowed mode — the first-page window bounds): a hand-built but
+	// structurally valid token is accepted as a sort position, so treat received tokens as opaque and
+	// never construct your own (the example decodes to one; malformed shapes are rejected with 400).
 	NextCursor OptString              `json:"next_cursor"`
 	Window     ExecutionHistoryWindow `json:"window"`
 }
@@ -28868,9 +28815,8 @@ func (s *ExecutionHistoryResponse) SetWindow(val ExecutionHistoryWindow) {
 
 func (*ExecutionHistoryResponse) listExecutionHistoryRes() {}
 
-// Explicit per-row error state for a contradictory (malformed) event
-// chain. The row fails closed: derived dimensions are withheld and
-// completeness is partial.
+// Explicit per-row error state for a contradictory (malformed) event chain. The row fails closed:
+// derived dimensions are withheld and completeness is partial.
 // Ref: #/components/schemas/ExecutionHistoryRowError
 type ExecutionHistoryRowError struct {
 	// Stable machine-readable failure code.
@@ -28975,9 +28921,8 @@ func (s *ExecutionHistorySignal) SetActiveCount(val OptInt32) {
 	s.ActiveCount = val
 }
 
-// Verification dimensions reconstructed from EffectivenessAssessment
-// and RemediationOrchestrator audit events. Absent dimensions are
-// listed on the row's missing_fields, never fabricated.
+// Verification dimensions reconstructed from EffectivenessAssessment and RemediationOrchestrator audit
+// events. Absent dimensions are listed on the row's missing_fields, never fabricated.
 // Ref: #/components/schemas/ExecutionHistoryVerification
 type ExecutionHistoryVerification struct {
 	Effectiveness OptExecutionHistoryEffectiveness `json:"effectiveness"`
@@ -29171,32 +29116,28 @@ func (s *ExecutionHistoryVerificationEaPhase) UnmarshalText(data []byte) error {
 	}
 }
 
-// The window bounds actually served (AU-11 honesty). Never imply a
-// total: these are the bounds of what was queried, paired with
-// pagination for the rest.
+// The window bounds actually served (AU-11 honesty). Never imply a total: these are the bounds of what
+// was queried, paired with pagination for the rest.
 // Ref: #/components/schemas/ExecutionHistoryWindow
 type ExecutionHistoryWindow struct {
 	// Tier 1 window parameter as served (e.g. "24h").
 	Tier1Window string `json:"tier1_window"`
 	// Tier 2 window parameter as served (e.g. "2160h").
 	Tier2Window string `json:"tier2_window"`
-	// The window actually applied to the LIST query: the tier 2 window
-	// (greater of the two). In correlation mode no window is applied.
+	// The window actually applied to the LIST query: the tier 2 window (greater of the two). In
+	// correlation mode no window is applied.
 	EffectiveWindow string `json:"effective_window"`
-	// Whether the window filter was applied. False in exact-identity
-	// (correlationId) mode, true in windowed LIST mode.
+	// Whether the window filter was applied. False in exact-identity (correlationId) mode, true in
+	// windowed LIST mode.
 	Applied bool `json:"applied"`
-	// True when the audit-event query reached its retrieval cap
-	// (the newest events are retained; older in-window audit events
-	// were not read). The page must not be read as the complete
-	// in-window population (AU-11 paging honesty, #2833 R1).
+	// True when the audit-event query reached its retrieval cap (the newest events are retained; older
+	// in-window audit events were not read). The page must not be read as the complete in-window
+	// population (AU-11 paging honesty, #2833 R1).
 	EventsTruncated bool `json:"events_truncated"`
-	// True when any in-scope chain skipped WFE-family events whose
-	// payload could not be accepted (undecodable, payload/event-type
-	// disagreement, or a missing required field): the unread events
-	// may carry an execution identity the consumer cannot see, so
-	// absence claims and newest-match selections over this
-	// population are uncertain (C7 round 2, #4913101229/#4913101263).
+	// True when any in-scope chain skipped WFE-family events whose payload could not be accepted
+	// (undecodable, payload/event-type disagreement, or a missing required field): the unread events may
+	// carry an execution identity the consumer cannot see, so absence claims and newest-match selections
+	// over this population are uncertain (C7 round 2, #4913101229/#4913101263).
 	IdentityLoss bool `json:"identity_loss"`
 	// Lower bound (inclusive) of the applied window; absent in correlation mode.
 	Since OptDateTime `json:"since"`
@@ -29330,8 +29271,8 @@ type ExportAuditEventsUnauthorized RFC7807Problem
 
 func (*ExportAuditEventsUnauthorized) exportAuditEventsRes() {}
 
-// Type-safe audit event payload for Gateway (signal.received, signal.deduplicated, crd.created, crd.
-// failed).
+// Type-safe audit event payload for Gateway (signal.received, signal.deduplicated, crd.created,
+// crd.failed).
 // Ref: #/components/schemas/GatewayAuditPayload
 type GatewayAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -29862,8 +29803,8 @@ type GetRemediationHistoryContextServiceUnavailable RFC7807Problem
 
 func (*GetRemediationHistoryContextServiceUnavailable) getRemediationHistoryContextRes() {}
 
-// Pre/post remediation spec hash comparison data per DD-EM-002.
-// Supplementary signal (not part of scoring formula).
+// Pre/post remediation spec hash comparison data per DD-EM-002. Supplementary signal (not part of
+// scoring formula).
 // Ref: #/components/schemas/HashComparisonData
 type HashComparisonData struct {
 	// Canonical SHA-256 hash of target resource spec before remediation.
@@ -29924,12 +29865,10 @@ type IncidentResponseData struct {
 	Confidence float32 `json:"confidence"`
 	// ISO timestamp of analysis completion.
 	Timestamp time.Time `json:"timestamp"`
-	// Whether the investigation determined the incident is actionable
-	// (Issue #1923). Tri-state: true/false when KA reached an explicit
-	// determination, unset/null when the investigation never reached
-	// the decisive step (e.g. blocked before tool-availability gating
-	// resolved it). Propagated unmodified from KA's investigation
-	// result; does not reflect any DataStorage-side re-evaluation.
+	// Whether the investigation determined the incident is actionable (Issue #1923). Tri-state: true/false
+	// when KA reached an explicit determination, unset/null when the investigation never reached the
+	// decisive step (e.g. blocked before tool-availability gating resolved it). Propagated unmodified from
+	// KA's investigation result; does not reflect any DataStorage-side re-evaluation.
 	IsActionable OptNilBool `json:"isActionable"`
 	// True when AI could not produce reliable result.
 	NeedsHumanReview OptBool `json:"needsHumanReview"`
@@ -30263,9 +30202,9 @@ type IncidentResponseDataRootCauseAnalysis struct {
 	CausalMechanismStatus OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus `json:"causalMechanismStatus"`
 	// Adversarial self-review across 8 dimensions (Issue.
 	DueDiligence OptIncidentResponseDataRootCauseAnalysisDueDiligence `json:"dueDiligence"`
-	// Visible LLM reasoning/thinking text that led to this root cause analysis, when the model's
-	// reasoning capability was enabled (BR-AI-086 AC6). Omitted when reasoning was not captured or
-	// requested (default-disabled behavior).
+	// Visible LLM reasoning/thinking text that led to this root cause analysis, when the model's reasoning
+	// capability was enabled (BR-AI-086 AC6). Omitted when reasoning was not captured or requested
+	// (default-disabled behavior).
 	Reasoning OptString `json:"reasoning"`
 	// True when the provider redacted the reasoning content (e.g. Anthropic redacted_thinking) —
 	// reasoning occurred but its text could not be captured for audit.
@@ -30619,8 +30558,8 @@ type IncidentResponseDataSelectedWorkflow struct {
 	WorkflowId OptString `json:"workflowId"`
 	// Catalog-authoritative non-unique workflow name (DD-KA-2496).
 	WorkflowName OptString `json:"workflowName"`
-	// Action type from DD-WORKFLOW-016 taxonomy (e.g., ScaleReplicas, RestartPod).
-	// Propagated from KA's three-step discovery protocol.
+	// Action type from DD-WORKFLOW-016 taxonomy (e.g., ScaleReplicas, RestartPod). Propagated from KA's
+	// three-step discovery protocol.
 	ActionType      OptString  `json:"actionType"`
 	ExecutionBundle OptString  `json:"executionBundle"`
 	Confidence      OptFloat32 `json:"confidence"`
@@ -31008,11 +30947,11 @@ type LLMRequestPayload struct {
 	// "resolved", "resolved_after_other_tool_retry", "llm_requested_other_tool", "empty_response",
 	// "parse_error", "exhausted".
 	RetryOutcome OptString `json:"retry_outcome"`
-	// Present only on apiVersionValidationGate audit events (#1044, BR-AI-1044): the Kind that resolved
-	// to multiple API groups, triggering the gate.
+	// Present only on apiVersionValidationGate audit events (#1044, BR-AI-1044): the Kind that resolved to
+	// multiple API groups, triggering the gate.
 	AmbiguousKind OptString `json:"ambiguous_kind"`
-	// Present only on apiVersionValidationGate audit events (#1044, BR-AI-1044): comma-joined list of
-	// the conflicting API groups for ambiguous_kind.
+	// Present only on apiVersionValidationGate audit events (#1044, BR-AI-1044): comma-joined list of the
+	// conflicting API groups for ambiguous_kind.
 	ConflictingGroups OptString `json:"conflicting_groups"`
 }
 
@@ -31206,8 +31145,7 @@ type LLMResponsePayload struct {
 	AnalysisLength int `json:"analysis_length"`
 	// First 500 characters of response for audit.
 	AnalysisPreview string `json:"analysis_preview"`
-	// Full LLM response content for golden transcript capture and parser fidelity testing
-	// (BR-TESTING-001).
+	// Full LLM response content for golden transcript capture and parser fidelity testing (BR-TESTING-001).
 	AnalysisFull OptString `json:"analysis_full"`
 	// Tokens consumed by LLM.
 	TokensUsed OptInt `json:"tokens_used"`
@@ -31386,8 +31324,7 @@ type LLMToolCallPayload struct {
 	ToolResult jx.Raw `json:"tool_result"`
 	// Preview of the audit-safe tool result (at most 500 characters).
 	ToolResultPreview OptString `json:"tool_result_preview"`
-	// Trusted server phase at dispatch; model-supplied phase arguments are not authoritative
-	// (DD-KA-2496).
+	// Trusted server phase at dispatch; model-supplied phase arguments are not authoritative (DD-KA-2496).
 	Phase        OptString       `json:"phase"`
 	ErrorDetails OptErrorDetails `json:"error_details"`
 }
@@ -31675,38 +31612,35 @@ func (o NilString) Or(d string) string {
 	return d
 }
 
-// Notification audit record for tracking delivery attempts.
-// Maps to `notification_audit` PostgreSQL table.
+// Notification audit record for tracking delivery attempts. Maps to `notification_audit` PostgreSQL
+// table.
 // Ref: #/components/schemas/NotificationAudit
 type NotificationAudit struct {
-	// Kubernetes RemediationRequest CRD name.
-	// Links notification to originating remediation workflow.
+	// Kubernetes RemediationRequest CRD name. Links notification to originating remediation workflow.
 	RemediationID string `json:"remediation_id"`
-	// Unique notification identifier from Notification Controller.
-	// Used as unique constraint to prevent duplicate audit records.
+	// Unique notification identifier from Notification Controller. Used as unique constraint to prevent
+	// duplicate audit records.
 	NotificationID string `json:"notification_id"`
-	// Notification recipient (email address, Slack channel, PagerDuty key, etc.).
-	// Format depends on channel type.
+	// Notification recipient (email address, Slack channel, PagerDuty key, etc.). Format depends on
+	// channel type.
 	Recipient string `json:"recipient"`
-	// Notification delivery channel.
-	// Determines recipient format and delivery mechanism.
+	// Notification delivery channel. Determines recipient format and delivery mechanism.
 	Channel NotificationAuditChannel `json:"channel"`
-	// Human-readable summary of notification content.
-	// Truncated to 1000 characters for audit purposes.
+	// Human-readable summary of notification content. Truncated to 1000 characters for audit purposes.
 	MessageSummary string `json:"message_summary"`
 	// Notification delivery status from Notification Controller.
 	Status NotificationAuditStatus `json:"status"`
-	// Timestamp when notification was sent (RFC 3339 format).
-	// Used to calculate audit lag (time between event and audit write).
+	// Timestamp when notification was sent (RFC 3339 format). Used to calculate audit lag (time between
+	// event and audit write).
 	SentAt time.Time `json:"sent_at"`
-	// HTTP status code or delivery confirmation from notification channel.
-	// Optional - only present for sent notifications.
+	// HTTP status code or delivery confirmation from notification channel. Optional - only present for
+	// sent notifications.
 	DeliveryStatus OptNilString `json:"delivery_status"`
-	// Error message from notification channel if delivery failed.
-	// Optional - only present for failed notifications.
+	// Error message from notification channel if delivery failed. Optional - only present for failed
+	// notifications.
 	ErrorMessage OptNilString `json:"error_message"`
-	// Escalation level for notification (0 = first attempt, 1+ = escalated).
-	// Tracks how many times this incident has been escalated.
+	// Escalation level for notification (0 = first attempt, 1+ = escalated). Tracks how many times this
+	// incident has been escalated.
 	EscalationLevel OptInt `json:"escalation_level"`
 }
 
@@ -31810,8 +31744,7 @@ func (s *NotificationAudit) SetEscalationLevel(val OptInt) {
 	s.EscalationLevel = val
 }
 
-// Notification delivery channel.
-// Determines recipient format and delivery mechanism.
+// Notification delivery channel. Determines recipient format and delivery mechanism.
 type NotificationAuditChannel string
 
 const (
@@ -31890,8 +31823,8 @@ type NotificationAuditPayload struct {
 	NotificationType OptNotificationAuditPayloadNotificationType `json:"notification_type"`
 	// Notification priority (matches api/notification/v1alpha1/notificationrequest_types.go:47-50).
 	Priority OptNotificationAuditPayloadPriority `json:"priority"`
-	// Final status of the notification (matches api/notification/v1alpha1/notificationrequest_types.
-	// go:60-65).
+	// Final status of the notification (matches
+	// api/notification/v1alpha1/notificationrequest_types.go:60-65).
 	FinalStatus OptNotificationAuditPayloadFinalStatus `json:"final_status"`
 	// Channels the notification was delivered to, extracted from status.deliveryAttempts (e.g. "slack",
 	// "console", "file").
@@ -32110,8 +32043,8 @@ func (s *NotificationAuditPayloadEventType) UnmarshalText(data []byte) error {
 	}
 }
 
-// Final status of the notification (matches api/notification/v1alpha1/notificationrequest_types.
-// go:60-65).
+// Final status of the notification (matches
+// api/notification/v1alpha1/notificationrequest_types.go:60-65).
 type NotificationAuditPayloadFinalStatus string
 
 const (
@@ -32373,34 +32306,31 @@ func (s *NotificationAuditPayloadType) UnmarshalText(data []byte) error {
 // Merged schema.
 // Ref: #/components/schemas/NotificationAuditResponse
 type NotificationAuditResponse struct {
-	// Kubernetes RemediationRequest CRD name.
-	// Links notification to originating remediation workflow.
+	// Kubernetes RemediationRequest CRD name. Links notification to originating remediation workflow.
 	RemediationID string `json:"remediation_id"`
-	// Unique notification identifier from Notification Controller.
-	// Used as unique constraint to prevent duplicate audit records.
+	// Unique notification identifier from Notification Controller. Used as unique constraint to prevent
+	// duplicate audit records.
 	NotificationID string `json:"notification_id"`
-	// Notification recipient (email address, Slack channel, PagerDuty key, etc.).
-	// Format depends on channel type.
+	// Notification recipient (email address, Slack channel, PagerDuty key, etc.). Format depends on
+	// channel type.
 	Recipient string `json:"recipient"`
-	// Notification delivery channel.
-	// Determines recipient format and delivery mechanism.
+	// Notification delivery channel. Determines recipient format and delivery mechanism.
 	Channel NotificationAuditResponseChannel `json:"channel"`
-	// Human-readable summary of notification content.
-	// Truncated to 1000 characters for audit purposes.
+	// Human-readable summary of notification content. Truncated to 1000 characters for audit purposes.
 	MessageSummary string `json:"message_summary"`
 	// Notification delivery status from Notification Controller.
 	Status NotificationAuditResponseStatus `json:"status"`
-	// Timestamp when notification was sent (RFC 3339 format).
-	// Used to calculate audit lag (time between event and audit write).
+	// Timestamp when notification was sent (RFC 3339 format). Used to calculate audit lag (time between
+	// event and audit write).
 	SentAt time.Time `json:"sent_at"`
-	// HTTP status code or delivery confirmation from notification channel.
-	// Optional - only present for sent notifications.
+	// HTTP status code or delivery confirmation from notification channel. Optional - only present for
+	// sent notifications.
 	DeliveryStatus OptNilString `json:"delivery_status"`
-	// Error message from notification channel if delivery failed.
-	// Optional - only present for failed notifications.
+	// Error message from notification channel if delivery failed. Optional - only present for failed
+	// notifications.
 	ErrorMessage OptNilString `json:"error_message"`
-	// Escalation level for notification (0 = first attempt, 1+ = escalated).
-	// Tracks how many times this incident has been escalated.
+	// Escalation level for notification (0 = first attempt, 1+ = escalated). Tracks how many times this
+	// incident has been escalated.
 	EscalationLevel OptInt `json:"escalation_level"`
 	// Auto-generated primary key from PostgreSQL.
 	ID int64 `json:"id"`
@@ -32542,8 +32472,7 @@ func (s *NotificationAuditResponse) SetUpdatedAt(val time.Time) {
 
 func (*NotificationAuditResponse) createNotificationAuditRes() {}
 
-// Notification delivery channel.
-// Determines recipient format and delivery mechanism.
+// Notification delivery channel. Determines recipient format and delivery mechanism.
 type NotificationAuditResponseChannel string
 
 const (
@@ -36134,6 +36063,11 @@ func (o *OptNilBool) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilBool) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilBool) Get() (v bool, ok bool) {
 	if o.Null {
@@ -36195,6 +36129,11 @@ func (o *OptNilDate) SetToNull() {
 	o.Null = true
 	var v time.Time
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilDate) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -36260,6 +36199,11 @@ func (o *OptNilDateTime) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilDateTime) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilDateTime) Get() (v time.Time, ok bool) {
 	if o.Null {
@@ -36321,6 +36265,11 @@ func (o *OptNilFloat64) SetToNull() {
 	o.Null = true
 	var v float64
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilFloat64) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -36386,6 +36335,11 @@ func (o *OptNilInt) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilInt) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilInt) Get() (v int, ok bool) {
 	if o.Null {
@@ -36447,6 +36401,11 @@ func (o *OptNilRemediationHistoryEntryAssessmentReason) SetToNull() {
 	o.Null = true
 	var v RemediationHistoryEntryAssessmentReason
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilRemediationHistoryEntryAssessmentReason) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -36512,6 +36471,11 @@ func (o *OptNilRemediationHistorySummaryAssessmentReason) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilRemediationHistorySummaryAssessmentReason) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilRemediationHistorySummaryAssessmentReason) Get() (v RemediationHistorySummaryAssessmentReason, ok bool) {
 	if o.Null {
@@ -36573,6 +36537,11 @@ func (o *OptNilString) SetToNull() {
 	o.Null = true
 	var v string
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilString) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -36638,6 +36607,11 @@ func (o *OptNilStringArray) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilStringArray) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilStringArray) Get() (v []string, ok bool) {
 	if o.Null {
@@ -36699,6 +36673,11 @@ func (o *OptNilUUID) SetToNull() {
 	o.Null = true
 	var v uuid.UUID
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilUUID) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -39487,8 +39466,7 @@ type PlaceLegalHoldUnauthorized RFC7807Problem
 
 func (*PlaceLegalHoldUnauthorized) placeLegalHoldRes() {}
 
-// Summary of Kubernaut Agent (KA) response from AIAnalysis consumer perspective (BR-AUDIT-005 v2.0
-// Gap.
+// Summary of Kubernaut Agent (KA) response from AIAnalysis consumer perspective (BR-AUDIT-005 v2.0 Gap.
 // Ref: #/components/schemas/ProviderResponseSummary
 type ProviderResponseSummary struct {
 	// Incident identifier.
@@ -39653,20 +39631,16 @@ func (s *QueryMetadata) SetFilters(val OptWorkflowSearchFilters) {
 	s.Filters = val
 }
 
-// RFC 7807 Problem Details for HTTP APIs.
-// Standard error response format (BR-STORAGE-024).
-// See: https://www.rfc-editor.org/rfc/rfc7807.html.
+// RFC 7807 Problem Details for HTTP APIs. Standard error response format (BR-STORAGE-024). See:
+// https://www.rfc-editor.org/rfc/rfc7807.html.
 // Ref: #/components/schemas/RFC7807Problem
 type RFC7807Problem struct {
-	// URI reference identifying the problem type.
-	// All types follow the pattern https://kubernaut.ai/problems/{error-type}.
-	// Common types: validation-error, not-found, internal-error,
-	// service-unavailable, conflict, database-error, bad-request.
-	// Domain-specific types use path prefixes: reconstruction/*,
-	// effectiveness/*, audit/*, remediation-history/*.
+	// URI reference identifying the problem type. All types follow the pattern
+	// https://kubernaut.ai/problems/{error-type}. Common types: validation-error, not-found,
+	// internal-error, service-unavailable, conflict, database-error, bad-request. Domain-specific types
+	// use path prefixes: reconstruction/, effectiveness/, audit/, remediation-history/.
 	Type string `json:"type"`
-	// Short, human-readable summary of the problem type.
-	// Should not change from occurrence to occurrence.
+	// Short, human-readable summary of the problem type. Should not change from occurrence to occurrence.
 	Title string `json:"title"`
 	// HTTP status code for this occurrence.
 	Status int32 `json:"status"`
@@ -39674,8 +39648,8 @@ type RFC7807Problem struct {
 	Detail OptString `json:"detail"`
 	// URI reference identifying the specific occurrence.
 	Instance OptURI `json:"instance"`
-	// Map of field names to error messages for validation errors.
-	// Only present for 400 Bad Request responses.
+	// Map of field names to error messages for validation errors. Only present for 400 Bad Request
+	// responses.
 	FieldErrors OptRFC7807ProblemFieldErrors `json:"field_errors"`
 }
 
@@ -39739,8 +39713,8 @@ func (s *RFC7807Problem) SetFieldErrors(val OptRFC7807ProblemFieldErrors) {
 	s.FieldErrors = val
 }
 
-// Map of field names to error messages for validation errors.
-// Only present for 400 Bad Request responses.
+// Map of field names to error messages for validation errors. Only present for 400 Bad Request
+// responses.
 type RFC7807ProblemFieldErrors map[string]string
 
 func (s *RFC7807ProblemFieldErrors) init() RFC7807ProblemFieldErrors {
@@ -39794,25 +39768,22 @@ type ReconstructRemediationRequestUnprocessableEntity RFC7807Problem
 
 func (*ReconstructRemediationRequestUnprocessableEntity) reconstructRemediationRequestRes() {}
 
-// Response for RemediationRequest reconstruction from audit trail.
-// Contains the reconstructed RR in YAML format and validation results.
-// Implements BR-RR-RECON-001 (SOC2 compliance).
+// Response for RemediationRequest reconstruction from audit trail. Contains the reconstructed RR in
+// YAML format and validation results. Implements BR-RR-RECON-001 (SOC2 compliance).
 // Ref: #/components/schemas/ReconstructionResponse
 type ReconstructionResponse struct {
-	// Complete RemediationRequest CRD in YAML format.
-	// Can be applied directly to Kubernetes cluster with kubectl.
-	// Includes TypeMeta, ObjectMeta, Spec, and Status.
+	// Complete RemediationRequest CRD in YAML format. Can be applied directly to Kubernetes cluster with
+	// kubectl. Includes TypeMeta, ObjectMeta, Spec, and Status.
 	RemediationRequestYaml string           `json:"remediation_request_yaml"`
 	Validation             ValidationResult `json:"validation"`
 	// Timestamp when reconstruction was performed.
 	ReconstructedAt OptDateTime `json:"reconstructed_at"`
 	// Correlation ID used for reconstruction.
 	CorrelationID OptString `json:"correlation_id"`
-	// Unique cluster identifier where the remediation originated (DD-AUDIT-003 v2.2).
-	// Empty for single-cluster deployments (backward compatible).
-	// Used by auditors to attribute fleet remediations to source clusters (SOC2 CC8.1).
-	// Renamed from cluster_name in #1651 (never populated as a display name in any
-	// shipped release; the column's actual intent is the unique cluster identifier).
+	// Unique cluster identifier where the remediation originated (DD-AUDIT-003 v2.2). Empty for
+	// single-cluster deployments (backward compatible). Used by auditors to attribute fleet remediations
+	// to source clusters (SOC2 CC8.1). Renamed from cluster_name in #1651 (never populated as a display
+	// name in any shipped release; the column's actual intent is the unique cluster identifier).
 	ClusterID OptString `json:"cluster_id"`
 }
 
@@ -39974,14 +39945,13 @@ type RemediationApprovalAuditPayload struct {
 	// Human identity the intermediary acted on behalf of (empty for direct decisions). DD-AUTH-MCP-001
 	// v3.0 trusted intermediary pattern.
 	DelegatedUser OptString `json:"delegated_user"`
-	// Trusted intermediary SA that facilitated the decision (empty for direct decisions). Enables
-	// forensic reconstruction of delegation chain.
+	// Trusted intermediary SA that facilitated the decision (empty for direct decisions). Enables forensic
+	// reconstruction of delegation chain.
 	DelegatedVia OptString `json:"delegated_via"`
-	// SHA-256 hash of the Rego policy that produced the approval requirement
-	// (issue #1981/#2005). Pinned onto the RemediationApprovalRequest spec at
-	// creation time; provides after-the-fact attribution to the exact policy
-	// bundle revision from this webhook-complete audit event (SOC 2 CC8.1,
-	// CC6.8). Empty if no policy was loaded when the decision was required.
+	// SHA-256 hash of the Rego policy that produced the approval requirement (issue #1981/#2005). Pinned
+	// onto the RemediationApprovalRequest spec at creation time; provides after-the-fact attribution to
+	// the exact policy bundle revision from this webhook-complete audit event (SOC 2 CC8.1, CC6.8). Empty
+	// if no policy was loaded when the decision was required.
 	PolicyHash OptString `json:"policy_hash"`
 }
 
@@ -40275,8 +40245,8 @@ type RemediationHealthChecks struct {
 	CrashLoops OptBool `json:"crashLoops"`
 	// Whether OOM kills were detected.
 	OomKilled OptBool `json:"oomKilled"`
-	// Number of pods still in Pending phase after the stabilization window.
-	// Non-zero indicates scheduling failures, image pull issues, or resource exhaustion.
+	// Number of pods still in Pending phase after the stabilization window. Non-zero indicates scheduling
+	// failures, image pull issues, or resource exhaustion.
 	PendingCount OptInt `json:"pendingCount"`
 }
 
@@ -40340,18 +40310,17 @@ func (s *RemediationHealthChecks) SetPendingCount(val OptInt) {
 	s.PendingCount = val
 }
 
-// Structured remediation history context for LLM prompt enrichment.
-// Contains two tiers of remediation chain data for a target resource.
-// Authority: DD-KA-016.
+// Structured remediation history context for LLM prompt enrichment. Contains two tiers of remediation
+// chain data for a target resource. Authority: DD-KA-016.
 // Ref: #/components/schemas/RemediationHistoryContext
 type RemediationHistoryContext struct {
-	// Target resource identifier in format "{namespace}/{kind}/{name}".
-	// Matches the format used by RO and EM audit events.
+	// Target resource identifier in format "{namespace}/{kind}/{name}". Matches the format used by RO and
+	// EM audit events.
 	TargetResource string `json:"targetResource"`
 	// SHA-256 hash of the current target resource spec (echoed from request).
 	CurrentSpecHash string `json:"currentSpecHash"`
-	// True if any remediation entry's preRemediationSpecHash matches
-	// currentSpecHash, indicating configuration regression.
+	// True if any remediation entry's preRemediationSpecHash matches currentSpecHash, indicating
+	// configuration regression.
 	RegressionDetected bool                    `json:"regressionDetected"`
 	Tier1              RemediationHistoryTier1 `json:"tier1"`
 	Tier2              RemediationHistoryTier2 `json:"tier2"`
@@ -40409,23 +40378,22 @@ func (s *RemediationHistoryContext) SetTier2(val RemediationHistoryTier2) {
 
 func (*RemediationHistoryContext) getRemediationHistoryContextRes() {}
 
-// Full remediation history entry for Tier 1.
-// Correlates RO (remediation.workflow_created) and EM (effectiveness.assessment.completed)
-// audit events by remediation_request_uid.
+// Full remediation history entry for Tier 1. Correlates RO (remediation.workflow_created) and EM
+// (effectiveness.assessment.completed) audit events by remediation_request_uid.
 // Ref: #/components/schemas/RemediationHistoryEntry
 type RemediationHistoryEntry struct {
 	// RemediationRequest UID (correlation key).
 	RemediationUID string `json:"remediationUID"`
-	// Catalog-authoritative workflow identity from the stored RO selection. Sole repeat key; omitted
-	// when unknown (DD-KA-2496).
+	// Catalog-authoritative workflow identity from the stored RO selection. Sole repeat key; omitted when
+	// unknown (DD-KA-2496).
 	WorkflowId OptString `json:"workflowId"`
 	// Catalog-authoritative non-unique human context. Omitted when unknown (DD-KA-2496).
 	WorkflowName OptString `json:"workflowName"`
 	// Recorded workflow-selection confidence, independent of effectiveness and RCA. Omitted when unknown;
-	//  zero is known (DD-KA-2496).
+	// zero is known (DD-KA-2496).
 	WorkflowSelectionConfidence OptFloat64 `json:"workflowSelectionConfidence"`
-	// Bounded model-authored rationale from the AIAnalysis audit record; historical context only,
-	// omitted when unavailable.
+	// Bounded model-authored rationale from the AIAnalysis audit record; historical context only, omitted
+	// when unavailable.
 	WorkflowRationale   OptString              `json:"workflowRationale"`
 	RepeatJustification OptRepeatJustification `json:"repeatJustification"`
 	// Signal fingerprint that triggered the remediation.
@@ -40436,15 +40404,15 @@ type RemediationHistoryEntry struct {
 	ActionType OptNilString `json:"actionType"`
 	// Remediation outcome (Success, Failed, Escalated).
 	Outcome OptString `json:"outcome"`
-	// EM effectiveness score (0.0-1.0). Null if assessment not yet completed
-	// or remediation was escalated.
+	// EM effectiveness score (0.0-1.0). Null if assessment not yet completed or remediation was escalated.
 	EffectivenessScore OptNilFloat64 `json:"effectivenessScore"`
 	// Whether the originating signal was resolved after remediation.
 	SignalResolved OptNilBool `json:"signalResolved"`
 	// Result of three-way hash comparison:
-	// - preRemediation: currentSpecHash matches preRemediationSpecHash (regression)
-	// - postRemediation: currentSpecHash matches postRemediationSpecHash (unchanged)
-	// - none: currentSpecHash matches neither hash.
+	//
+	//  - preRemediation: currentSpecHash matches preRemediationSpecHash (regression)
+	//  - postRemediation: currentSpecHash matches postRemediationSpecHash (unchanged)
+	//  - none: currentSpecHash matches neither hash
 	HashMatch OptRemediationHistoryEntryHashMatch `json:"hashMatch"`
 	// Server-derived applied-state evidence for the historical attempt.
 	AppliedState OptRemediationHistoryEntryAppliedState `json:"appliedState"`
@@ -40460,10 +40428,9 @@ type RemediationHistoryEntry struct {
 	SideEffects []string `json:"sideEffects"`
 	// When the remediation was completed.
 	CompletedAt time.Time `json:"completedAt"`
-	// Reason/status of the effectiveness assessment. Null if assessment
-	// not yet completed. When "SpecDrift", the effectiveness score is
-	// unreliable (hard-overridden to 0.0) because the target resource
-	// spec was modified during the assessment window (DD-EM-002 v1.1).
+	// Reason/status of the effectiveness assessment. Null if assessment not yet completed. When
+	// "SpecDrift", the effectiveness score is unreliable (hard-overridden to 0.0) because the target
+	// resource spec was modified during the assessment window (DD-EM-002 v1.1).
 	AssessmentReason OptNilRemediationHistoryEntryAssessmentReason `json:"assessmentReason"`
 	// When the effectiveness assessment was completed.
 	AssessedAt OptDateTime `json:"assessedAt"`
@@ -40748,10 +40715,9 @@ func (s *RemediationHistoryEntryAppliedState) UnmarshalText(data []byte) error {
 	}
 }
 
-// Reason/status of the effectiveness assessment. Null if assessment
-// not yet completed. When "SpecDrift", the effectiveness score is
-// unreliable (hard-overridden to 0.0) because the target resource
-// spec was modified during the assessment window (DD-EM-002 v1.1).
+// Reason/status of the effectiveness assessment. Null if assessment not yet completed. When
+// "SpecDrift", the effectiveness score is unreliable (hard-overridden to 0.0) because the target
+// resource spec was modified during the assessment window (DD-EM-002 v1.1).
 type RemediationHistoryEntryAssessmentReason string
 
 const (
@@ -40836,9 +40802,10 @@ func (s *RemediationHistoryEntryAssessmentReason) UnmarshalText(data []byte) err
 }
 
 // Result of three-way hash comparison:
-// - preRemediation: currentSpecHash matches preRemediationSpecHash (regression)
-// - postRemediation: currentSpecHash matches postRemediationSpecHash (unchanged)
-// - none: currentSpecHash matches neither hash.
+//
+//   - preRemediation: currentSpecHash matches preRemediationSpecHash (regression)
+//   - postRemediation: currentSpecHash matches postRemediationSpecHash (unchanged)
+//   - none: currentSpecHash matches neither hash
 type RemediationHistoryEntryHashMatch string
 
 const (
@@ -40957,22 +40924,21 @@ func (s *RemediationHistoryEntrySpecChangeStatus) UnmarshalText(data []byte) err
 	}
 }
 
-// Compact remediation history entry for Tier 2.
-// Contains only essential fields for historical context.
+// Compact remediation history entry for Tier 2. Contains only essential fields for historical context.
 // Ref: #/components/schemas/RemediationHistorySummary
 type RemediationHistorySummary struct {
 	// RemediationRequest UID (correlation key).
 	RemediationUID string `json:"remediationUID"`
-	// Catalog-authoritative workflow identity from the stored RO selection. Sole repeat key; omitted
-	// when unknown (DD-KA-2496).
+	// Catalog-authoritative workflow identity from the stored RO selection. Sole repeat key; omitted when
+	// unknown (DD-KA-2496).
 	WorkflowId OptString `json:"workflowId"`
 	// Catalog-authoritative non-unique human context. Omitted when unknown (DD-KA-2496).
 	WorkflowName OptString `json:"workflowName"`
 	// Recorded workflow-selection confidence, independent of effectiveness and RCA. Omitted when unknown;
-	//  zero is known (DD-KA-2496).
+	// zero is known (DD-KA-2496).
 	WorkflowSelectionConfidence OptFloat64 `json:"workflowSelectionConfidence"`
-	// Bounded model-authored rationale from the AIAnalysis audit record; historical context only,
-	// omitted when unavailable.
+	// Bounded model-authored rationale from the AIAnalysis audit record; historical context only, omitted
+	// when unavailable.
 	WorkflowRationale   OptString              `json:"workflowRationale"`
 	RepeatJustification OptRepeatJustification `json:"repeatJustification"`
 	// Type of signal.
@@ -40995,9 +40961,8 @@ type RemediationHistorySummary struct {
 	PreRemediationSpecHash OptString `json:"preRemediationSpecHash"`
 	// Spec hash captured after remediation was applied, when available.
 	PostRemediationSpecHash OptString `json:"postRemediationSpecHash"`
-	// Reason/status of the effectiveness assessment (same enum as
-	// RemediationHistoryEntry). When "SpecDrift", effectiveness score
-	// is unreliable (DD-EM-002 v1.1).
+	// Reason/status of the effectiveness assessment (same enum as RemediationHistoryEntry). When
+	// "SpecDrift", effectiveness score is unreliable (DD-EM-002 v1.1).
 	AssessmentReason OptNilRemediationHistorySummaryAssessmentReason `json:"assessmentReason"`
 	// When the remediation was completed.
 	CompletedAt time.Time `json:"completedAt"`
@@ -41232,9 +41197,8 @@ func (s *RemediationHistorySummaryAppliedState) UnmarshalText(data []byte) error
 	}
 }
 
-// Reason/status of the effectiveness assessment (same enum as
-// RemediationHistoryEntry). When "SpecDrift", effectiveness score
-// is unreliable (DD-EM-002 v1.1).
+// Reason/status of the effectiveness assessment (same enum as RemediationHistoryEntry). When
+// "SpecDrift", effectiveness score is unreliable (DD-EM-002 v1.1).
 type RemediationHistorySummaryAssessmentReason string
 
 const (
@@ -41437,8 +41401,8 @@ func (s *RemediationHistorySummarySpecChangeStatus) UnmarshalText(data []byte) e
 	}
 }
 
-// Tier 1: Detailed remediation chain within the recent window (default 24h).
-// Contains full effectiveness data, health checks, and metric deltas.
+// Tier 1: Detailed remediation chain within the recent window (default 24h). Contains full
+// effectiveness data, health checks, and metric deltas.
 // Ref: #/components/schemas/RemediationHistoryTier1
 type RemediationHistoryTier1 struct {
 	// Lookback window used for this tier (e.g. "24h").
@@ -41467,9 +41431,9 @@ func (s *RemediationHistoryTier1) SetChain(val []RemediationHistoryEntry) {
 	s.Chain = val
 }
 
-// Tier 2: Summary remediation chain for historical lookback (default 90d).
-// Activated when currentSpecHash matches a historical preRemediationSpecHash
-// beyond the Tier 1 window. Contains compact entries without health/metric details.
+// Tier 2: Summary remediation chain for historical lookback (default 90d). Activated when
+// currentSpecHash matches a historical preRemediationSpecHash beyond the Tier 1 window. Contains
+// compact entries without health/metric details.
 // Ref: #/components/schemas/RemediationHistoryTier2
 type RemediationHistoryTier2 struct {
 	// Lookback window used for this tier (e.g. "2160h").
@@ -41538,8 +41502,7 @@ type RemediationMetricDeltas struct {
 	// PersistentVolume Failed phase flag before remediation (1=failed, 0=not failed). Cluster-scoped
 	// (Issue.
 	PvPhaseFailedBefore OptFloat64 `json:"pvPhaseFailedBefore"`
-	// PersistentVolume Failed phase flag after remediation (1=failed, 0=not failed). Cluster-scoped
-	// (Issue.
+	// PersistentVolume Failed phase flag after remediation (1=failed, 0=not failed). Cluster-scoped (Issue.
 	PvPhaseFailedAfter OptFloat64 `json:"pvPhaseFailedAfter"`
 	// PersistentVolume Pending phase flag before remediation (1=pending, 0=not pending). Cluster-scoped
 	// (Issue.
@@ -41774,8 +41737,8 @@ func (s *RemediationMetricDeltas) SetPvUsageRatioAfter(val OptFloat64) {
 }
 
 // Type-safe audit event payload for RemediationOrchestrator (lifecycle.started, lifecycle.created,
-// lifecycle.completed, lifecycle.failed, lifecycle.transitioned, approval.requested, approval.
-// approved, approval.rejected).
+// lifecycle.completed, lifecycle.failed, lifecycle.transitioned, approval.requested,
+// approval.approved, approval.rejected).
 // Ref: #/components/schemas/RemediationOrchestratorAuditPayload
 type RemediationOrchestratorAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -41858,64 +41821,56 @@ type RemediationOrchestratorAuditPayload struct {
 	NotificationName OptString `json:"notification_name"`
 	// Timeout configuration for RR reconstruction (Gap.
 	TimeoutConfig OptTimeoutConfig `json:"timeout_config"`
-	// Canonical SHA-256 hash of the target resource's .spec before remediation.
-	// Computed using DD-EM-002 canonical spec hash algorithm.
-	// Format: "sha256:<hex>".
+	// Canonical SHA-256 hash of the target resource's .spec before remediation. Computed using DD-EM-002
+	// canonical spec hash algorithm. Format: "sha256:".
 	PreRemediationSpecHash OptString `json:"pre_remediation_spec_hash"`
-	// Target resource identifier in format "namespace/Kind/name" or "Kind/name" for cluster-scoped.
-	// Used by remediation.workflow_created to capture what resource is being remediated.
+	// Target resource identifier in format "namespace/Kind/name" or "Kind/name" for cluster-scoped. Used
+	// by remediation.workflow_created to capture what resource is being remediated.
 	TargetResource OptString `json:"target_resource"`
 	// Version of the selected workflow.
 	WorkflowVersion OptString `json:"workflow_version"`
-	// Action type from DD-WORKFLOW-016 taxonomy (e.g., ScaleReplicas, RestartPod).
-	// Propagated from AIAnalysis.SelectedWorkflow.ActionType via KA's three-step discovery protocol.
-	// Used by DS remediation history to populate actionType on entries and summaries.
+	// Action type from DD-WORKFLOW-016 taxonomy (e.g., ScaleReplicas, RestartPod). Propagated from
+	// AIAnalysis.SelectedWorkflow.ActionType via KA's three-step discovery protocol. Used by DS
+	// remediation history to populate actionType on entries and summaries.
 	ActionType OptString `json:"action_type"`
-	// Signal type that triggered the remediation (e.g., "alert", "event").
-	// Propagated from the originating signal via Gateway/RR.
-	// Used by DS remediation history for correlation and KA recurring detection.
+	// Signal type that triggered the remediation (e.g., "alert", "event"). Propagated from the originating
+	// signal via Gateway/RR. Used by DS remediation history for correlation and KA recurring detection.
 	SignalType OptString `json:"signal_type"`
-	// Unique fingerprint of the originating signal (hash of signal identity).
-	// Used by DS remediation history to correlate entries across cycles.
+	// Unique fingerprint of the originating signal (hash of signal identity). Used by DS remediation
+	// history to correlate entries across cycles.
 	SignalFingerprint OptString `json:"signal_fingerprint"`
-	// The actual CRD-level outcome of the RemediationRequest (e.g., Remediated,
-	// Inconclusive, VerificationTimedOut, ManualReviewRequired), carried verbatim
-	// (crd_* discipline, #1033/#1037). Present on lifecycle completion, failure,
-	// timeout, verification_completed and verification_timed_out events whenever
-	// the RR CRD records an Outcome (#2843 producer fix); unset when the CRD
-	// outcome is empty. Events recorded before the #2843 fix may lack it on the
-	// failure/verification paths (AU-11 retention keeps them queryable).
-	// The inherited-completion variant carries the CRD-committed value
-	// 'Remediated' (#2849); events recorded before the #2849 fix may
-	// carry the event-level value 'InheritedCompleted' on that path
-	// (AU-11 retention keeps them queryable).
+	// The actual CRD-level outcome of the RemediationRequest (e.g., Remediated, Inconclusive,
+	// VerificationTimedOut, ManualReviewRequired), carried verbatim (crd_* discipline, #1033/#1037).
+	// Present on lifecycle completion, failure, timeout, verification_completed and verification_timed_out
+	// events whenever the RR CRD records an Outcome (#2843 producer fix); unset when the CRD outcome is
+	// empty. Events recorded before the #2843 fix may lack it on the failure/verification paths (AU-11
+	// retention keeps them queryable). The inherited-completion variant carries the CRD-committed value
+	// 'Remediated' (#2849); events recorded before the #2849 fix may carry the event-level value
+	// 'InheritedCompleted' on that path (AU-11 retention keeps them queryable).
 	CrdOutcome OptString `json:"crd_outcome"`
-	// Name of the EffectivenessAssessment CRD created by the RO.
-	// Only present for orchestrator.ea.created events.
+	// Name of the EffectivenessAssessment CRD created by the RO. Only present for orchestrator.ea.created
+	// events.
 	EaName OptString `json:"ea_name"`
-	// Duration-based hash compute delay set on the EA config by the RO.
-	// Computed from GitOps sync + operator reconcile delays for async targets.
-	// Format: Go duration string. Only present for orchestrator.ea.created events.
-	// Reference: DD-EM-004, BR-RO-103, Issue #277.
+	// Duration-based hash compute delay set on the EA config by the RO. Computed from GitOps sync +
+	// operator reconcile delays for async targets. Format: Go duration string. Only present for
+	// orchestrator.ea.created events. Reference: DD-EM-004, BR-RO-103, Issue #277.
 	HashComputeDelay OptString `json:"hash_compute_delay"`
-	// Duration-based alert check delay set on the EA config by the RO.
-	// Set for proactive signals where the triggering alert needs extra time
-	// to resolve. Format: Go duration string.
-	// Reference: BR-EM-009, BR-RO-103, Issue #277.
+	// Duration-based alert check delay set on the EA config by the RO. Set for proactive signals where the
+	// triggering alert needs extra time to resolve. Format: Go duration string. Reference: BR-EM-009,
+	// BR-RO-103, Issue #277.
 	AlertCheckDelay OptString `json:"alert_check_delay"`
-	// GitOps sync delay from RO async propagation config.
-	// Only present for orchestrator.ea.created events when target is GitOps-managed.
-	// Format: Go duration string. Reference: DD-EM-004 v2.0, BR-RO-103.4.
+	// GitOps sync delay from RO async propagation config. Only present for orchestrator.ea.created events
+	// when target is GitOps-managed. Format: Go duration string. Reference: DD-EM-004 v2.0, BR-RO-103.4.
 	GitopsSyncDelay OptString `json:"gitops_sync_delay"`
-	// Operator reconcile delay from RO async propagation config.
-	// Only present for orchestrator.ea.created events when target is CRD-managed.
-	// Format: Go duration string. Reference: DD-EM-004 v2.0, BR-RO-103.4.
+	// Operator reconcile delay from RO async propagation config. Only present for orchestrator.ea.created
+	// events when target is CRD-managed. Format: Go duration string. Reference: DD-EM-004 v2.0,
+	// BR-RO-103.4.
 	OperatorReconcileDelay OptString `json:"operator_reconcile_delay"`
-	// Whether the remediation target was detected as GitOps-managed.
-	// Only present for orchestrator.ea.created events.
+	// Whether the remediation target was detected as GitOps-managed. Only present for
+	// orchestrator.ea.created events.
 	IsGitopsManaged OptBool `json:"is_gitops_managed"`
-	// Whether the remediation target is a CRD (non-built-in group).
-	// Only present for orchestrator.ea.created events.
+	// Whether the remediation target is a CRD (non-built-in group). Only present for
+	// orchestrator.ea.created events.
 	IsCrd OptBool `json:"is_crd"`
 }
 
@@ -42859,8 +42814,8 @@ func (s *RemediationOrchestratorAuditPayloadOverrideParameters) init() Remediati
 	return m
 }
 
-// RemediationOrchestrator config rejected event payload (orchestrator.config.rejected) —
-// hot-reload configuration rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
+// RemediationOrchestrator config rejected event payload (orchestrator.config.rejected) — hot-reload
+// configuration rejected, previous configuration kept (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/RemediationOrchestratorConfigRejectedPayload
 type RemediationOrchestratorConfigRejectedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -42936,8 +42891,8 @@ func (s *RemediationOrchestratorConfigRejectedPayloadEventType) UnmarshalText(da
 	}
 }
 
-// RemediationOrchestrator config reloaded event payload (orchestrator.config.reloaded) —
-// hot-reload configuration accepted (SOC2 CC7.2, GAP-11 Issue.
+// RemediationOrchestrator config reloaded event payload (orchestrator.config.reloaded) — hot-reload
+// configuration accepted (SOC2 CC7.2, GAP-11 Issue.
 // Ref: #/components/schemas/RemediationOrchestratorConfigReloadedPayload
 type RemediationOrchestratorConfigReloadedPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -43174,8 +43129,7 @@ type RemediationWorkflowContentExecution struct {
 	// Digest of the execution bundle.
 	BundleDigest OptString `json:"bundleDigest"`
 	// Engine-specific configuration. spec.execution.engineConfig — opaque JSON
-	// (`+kubebuilder:pruning:PreserveUnknownFields` at the CRD level), captured
-	// verbatim.
+	// (`+kubebuilder:pruning:PreserveUnknownFields` at the CRD level), captured verbatim.
 	EngineConfig jx.Raw `json:"engineConfig"`
 	// Pre-existing ServiceAccount for the execution resource.
 	ServiceAccountName OptString `json:"serviceAccountName"`
@@ -43231,9 +43185,9 @@ func (s *RemediationWorkflowContentExecution) SetServiceAccountName(val OptStrin
 	s.ServiceAccountName = val
 }
 
-// Mandatory matching/filtering criteria. spec.labels. Structurally mirrors
-// RemediationWorkflowLabels without DS's search-endpoint enum restrictions
-// (MandatoryLabels) — the CRD itself does not enum-constrain these values.
+// Mandatory matching/filtering criteria. spec.labels. Structurally mirrors RemediationWorkflowLabels
+// without DS's search-endpoint enum restrictions (MandatoryLabels) — the CRD itself does not
+// enum-constrain these values.
 // Ref: #/components/schemas/RemediationWorkflowContentLabels
 type RemediationWorkflowContentLabels struct {
 	// Severity level(s) this workflow is designed for.
@@ -43337,8 +43291,8 @@ type RemediationWorkflowContentParameter struct {
 	Minimum     OptFloat64 `json:"minimum"`
 	Maximum     OptFloat64 `json:"maximum"`
 	// Default value. spec.parameters[].default — opaque JSON
-	// (`+kubebuilder:pruning:PreserveUnknownFields` at the CRD level; may be any
-	// JSON type, not just an object), captured verbatim.
+	// (`+kubebuilder:pruning:PreserveUnknownFields` at the CRD level; may be any JSON type, not just an
+	// object), captured verbatim.
 	Default   jx.Raw   `json:"default"`
 	DependsOn []string `json:"dependsOn"`
 }
@@ -43444,12 +43398,11 @@ func (s *RemediationWorkflowContentParameter) SetDependsOn(val []string) {
 }
 
 // Full RemediationWorkflow spec snapshot, mirroring RemediationWorkflowSpec
-// (api/remediationworkflow/v1alpha1/remediationworkflow_types.go) field-for-field
-// so the audit trail can reconstruct the exact workflow definition independent of
-// etcd or DataStorage's cache (#1661). Deliberately more permissive than
-// DataStorage's own search/discovery schemas (e.g. MandatoryLabels' enums) —
-// audit capture must never fail just because content the CRD itself allows falls
-// outside an unrelated endpoint's stricter validation.
+// (api/remediationworkflow/v1alpha1/remediationworkflow_types.go) field-for-field so the audit trail
+// can reconstruct the exact workflow definition independent of etcd or DataStorage's cache (#1661).
+// Deliberately more permissive than DataStorage's own search/discovery schemas (e.g. MandatoryLabels'
+// enums) — audit capture must never fail just because content the CRD itself allows falls outside an
+// unrelated endpoint's stricter validation.
 // Ref: #/components/schemas/RemediationWorkflowContentPayload
 type RemediationWorkflowContentPayload struct {
 	// Semantic version (e.g., 1.0.0). spec.version.
@@ -43460,9 +43413,9 @@ type RemediationWorkflowContentPayload struct {
 	Labels     RemediationWorkflowContentLabels `json:"labels"`
 	// Operator-defined key-value labels for additional filtering. spec.customLabels.
 	CustomLabels OptRemediationWorkflowContentPayloadCustomLabels `json:"customLabels"`
-	// Author-declared infrastructure requirements. spec.detectedLabels — the CRD
-	// declares this `+kubebuilder:pruning:PreserveUnknownFields` (opaque JSON), so
-	// it is captured verbatim rather than forced into a rigid shape.
+	// Author-declared infrastructure requirements. spec.detectedLabels — the CRD declares this
+	// `+kubebuilder:pruning:PreserveUnknownFields` (opaque JSON), so it is captured verbatim rather than
+	// forced into a rigid shape.
 	DetectedLabels jx.Raw                                    `json:"detectedLabels"`
 	Execution      RemediationWorkflowContentExecution       `json:"execution"`
 	Dependencies   OptRemediationWorkflowContentDependencies `json:"dependencies"`
@@ -43611,8 +43564,8 @@ func (s *RemediationWorkflowContentResourceDependency) SetName(val string) {
 	s.Name = val
 }
 
-// Audit payload for RemediationWorkflow CRD admission events (ADR-058).
-// Emitted by the authwebhook when a RemediationWorkflow CRD is created, updated, deleted, or denied.
+// Audit payload for RemediationWorkflow CRD admission events (ADR-058). Emitted by the authwebhook
+// when a RemediationWorkflow CRD is created, updated, deleted, or denied.
 // Ref: #/components/schemas/RemediationWorkflowWebhookAuditPayload
 type RemediationWorkflowWebhookAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -43628,11 +43581,10 @@ type RemediationWorkflowWebhookAuditPayload struct {
 	// Reason for denial (only set when action=denied).
 	DenialReason    OptString                            `json:"denial_reason"`
 	WorkflowContent OptRemediationWorkflowContentPayload `json:"workflow_content"`
-	// SHA-256 hash of workflow_content, computed locally by AuthWebhook over
-	// the same clean CRD content it sends to DataStorage (identical algorithm
-	// to DataStorage's own content_hash / deterministic workflow_id
-	// derivation, #1661 Change 8a). Set whenever workflow_content is set,
-	// including on denied events (no DataStorage round-trip required).
+	// SHA-256 hash of workflow_content, computed locally by AuthWebhook over the same clean CRD content it
+	// sends to DataStorage (identical algorithm to DataStorage's own content_hash / deterministic
+	// workflow_id derivation, #1661 Change 8a). Set whenever workflow_content is set, including on denied
+	// events (no DataStorage round-trip required).
 	ContentHash OptString `json:"content_hash"`
 }
 
@@ -43942,9 +43894,8 @@ func (s *ResultsMetadata) SetWorkflows(val []WorkflowResultAudit) {
 	s.Workflows = val
 }
 
-// Legacy V1.0 scoring alias. On workflow.catalog.workflows_listed,
-// confidence mirrors final_score from the catalog's label-ranking
-// calculation; it is not the LLM's decision confidence.
+// Legacy V1.0 scoring alias. On workflow.catalog.workflows_listed, confidence mirrors final_score from
+// the catalog's label-ranking calculation; it is not the LLM's decision confidence.
 // Ref: #/components/schemas/ScoringV1Audit
 type ScoringV1Audit struct {
 	// Overall confidence score (0.0-1.0).
@@ -44245,8 +44196,8 @@ func (s *ShadowLLMRequestPayloadEventType) UnmarshalText(data []byte) error {
 	}
 }
 
-// Shadow agent LLM response event payload (aiagent.shadow.llm.response). Emitted after each
-// successful shadow evaluator Chat() call with token usage (#1059).
+// Shadow agent LLM response event payload (aiagent.shadow.llm.response). Emitted after each successful
+// shadow evaluator Chat() call with token usage (#1059).
 // Ref: #/components/schemas/ShadowLLMResponsePayload
 type ShadowLLMResponsePayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -44267,10 +44218,10 @@ type ShadowLLMResponsePayload struct {
 	TotalTokens int `json:"total_tokens"`
 	// Retry attempt number (1-based) that succeeded.
 	Attempt OptInt `json:"attempt"`
-	// Whether the shadow evaluation extracted a usable verdict from this response. 'success' means a
-	// valid suspicious/clean determination was made. 'malformed_response' means the response triggered a
-	// fail-closed path (duplicate key attack, etc). 'missing_field' means the required 'suspicious'
-	// field was absent.
+	// Whether the shadow evaluation extracted a usable verdict from this response. 'success' means a valid
+	// suspicious/clean determination was made. 'malformed_response' means the response triggered a
+	// fail-closed path (duplicate key attack, etc). 'missing_field' means the required 'suspicious' field
+	// was absent.
 	EvaluationResult OptShadowLLMResponsePayloadEvaluationResult `json:"evaluation_result"`
 }
 
@@ -44374,10 +44325,10 @@ func (s *ShadowLLMResponsePayload) SetEvaluationResult(val OptShadowLLMResponseP
 	s.EvaluationResult = val
 }
 
-// Whether the shadow evaluation extracted a usable verdict from this response. 'success' means a
-// valid suspicious/clean determination was made. 'malformed_response' means the response triggered a
-// fail-closed path (duplicate key attack, etc). 'missing_field' means the required 'suspicious'
-// field was absent.
+// Whether the shadow evaluation extracted a usable verdict from this response. 'success' means a valid
+// suspicious/clean determination was made. 'malformed_response' means the response triggered a
+// fail-closed path (duplicate key attack, etc). 'missing_field' means the required 'suspicious' field
+// was absent.
 type ShadowLLMResponsePayloadEvaluationResult string
 
 const (
@@ -45749,23 +45700,20 @@ func (s *TimeoutConfig) SetExecuting(val OptString) {
 	s.Executing = val
 }
 
-// Validation result for reconstructed RemediationRequest.
-// Indicates completeness, errors, and warnings.
+// Validation result for reconstructed RemediationRequest. Indicates completeness, errors, and
+// warnings.
 // Ref: #/components/schemas/ValidationResult
 type ValidationResult struct {
-	// Whether the RR passes validation (no blocking errors).
-	// true = ready to apply, false = missing required fields.
+	// Whether the RR passes validation (no blocking errors). true = ready to apply, false = missing
+	// required fields.
 	IsValid bool `json:"is_valid"`
-	// Completeness percentage (0-100%) based on field presence.
-	// 100% = all fields present (Gaps #1-8 complete).
-	// 50-99% = required fields + some optional fields.
-	// 0-49% = only required fields or incomplete.
+	// Completeness percentage (0-100%) based on field presence. 100% = all fields present (Gaps #1-8
+	// complete). 50-99% = required fields + some optional fields. 0-49% = only required fields or
+	// incomplete.
 	Completeness int `json:"completeness"`
-	// Blocking validation errors (missing required fields).
-	// Empty array if is_valid = true.
+	// Blocking validation errors (missing required fields). Empty array if is_valid = true.
 	Errors []string `json:"errors"`
-	// Non-blocking warnings for missing optional fields.
-	// Helps identify gaps in reconstruction.
+	// Non-blocking warnings for missing optional fields. Helps identify gaps in reconstruction.
 	Warnings []string `json:"warnings"`
 }
 
@@ -45834,8 +45782,8 @@ func (s *VerifyChainRequest) SetCorrelationID(val string) {
 	s.CorrelationID = val
 }
 
-// Hash chain verification result. `is_valid: true` means the entire chain is intact.
-// When `is_valid: false`, the `tampered_events` array describes each broken link.
+// Hash chain verification result. `is_valid: true` means the entire chain is intact. When
+// `is_valid: false`, the `tampered_events` array describes each broken link.
 // Ref: #/components/schemas/VerifyChainResponse
 type VerifyChainResponse struct {
 	CorrelationID    string          `json:"correlation_id"`
@@ -46008,10 +45956,9 @@ func (s *WorkflowActionResultAudit) SetWorkflowCount(val int32) {
 	s.WorkflowCount = val
 }
 
-// Event-specific audit payload for Step 1 action choices returned by
-// KubernautAgent. The actions field is optional only for compatibility
-// with historical records written before Issue #2459.
-// Authority: DD-AUDIT-009, BR-AUDIT-023/025.
+// Event-specific audit payload for Step 1 action choices returned by KubernautAgent. The actions field
+// is optional only for compatibility with historical records written before Issue #2459. Authority:
+// DD-AUDIT-009, BR-AUDIT-023/025.
 // Ref: #/components/schemas/WorkflowActionsListedAuditPayload
 type WorkflowActionsListedAuditPayload struct {
 	// Discriminator matching the parent audit event type.
@@ -46105,8 +46052,8 @@ type WorkflowActionsResultsMetadata struct {
 	Returned int32 `json:"returned"`
 	// Action entries actually returned by Step 1; omitted on historical records.
 	Actions []WorkflowActionResultAudit `json:"actions"`
-	// Bounded Step 1 action-family ranking evidence. Scores and workflow
-	// identities are audit-only and are never shown in the LLM response.
+	// Bounded Step 1 action-family ranking evidence. Scores and workflow identities are audit-only and are
+	// never shown in the LLM response.
 	ActionTypes []ActionTypeResultAudit `json:"action_types"`
 }
 
@@ -46150,11 +46097,9 @@ func (s *WorkflowActionsResultsMetadata) SetActionTypes(val []ActionTypeResultAu
 	s.ActionTypes = val
 }
 
-// Event-specific audit payload for Step 2 workflow candidates returned
-// by KubernautAgent. action_type and the results.workflows list are
-// optional only for compatibility with historical records written
-// before Issue #2459.
-// Authority: DD-AUDIT-009, BR-AUDIT-023/025/026.
+// Event-specific audit payload for Step 2 workflow candidates returned by KubernautAgent. action_type
+// and the results.workflows list are optional only for compatibility with historical records written
+// before Issue #2459. Authority: DD-AUDIT-009, BR-AUDIT-023/025/026.
 // Ref: #/components/schemas/WorkflowCandidatesListedAuditPayload
 type WorkflowCandidatesListedAuditPayload struct {
 	// Discriminator matching the parent audit event type.
@@ -46571,10 +46516,9 @@ func (s *WorkflowCatalogUpdatedPayload) SetUpdatedFields(val WorkflowCatalogUpda
 	s.UpdatedFields = val
 }
 
-// Safe, structured provenance for the detected-label context used during
-// workflow discovery. This deliberately records presence and structured
-// labels instead of persisting the complete prompt or arbitrary resource
-// labels (BR-AUDIT-005, BR-AI-2459).
+// Safe, structured provenance for the detected-label context used during workflow discovery. This
+// deliberately records presence and structured labels instead of persisting the complete prompt or
+// arbitrary resource labels (BR-AUDIT-005, BR-AI-2459).
 // Ref: #/components/schemas/WorkflowDiscoveryAuditContext
 type WorkflowDiscoveryAuditContext struct {
 	// Whether enrichment produced detected labels for this workflow-discovery turn.
@@ -46626,13 +46570,12 @@ func (s *WorkflowDiscoveryAuditContext) SetDetectedLabels(val OptDetectedLabels)
 	s.DetectedLabels = val
 }
 
-// Legacy typed payload for Step 3 workflow retrieval/selection validation.
-// Step 1 and Step 2 use their event-specific schemas above. The narrowed
-// event_type enum avoids overlapping discriminator matches while keeping
-// historical Step 1/Step 2 records readable through their new optional fields.
-// Authority: DD-KA-017 (Three-Step Workflow Discovery Integration, formerly DD-HAPI-017)
-// Authority: DD-WORKFLOW-014 v3.0 (Workflow Selection Audit Trail)
-// Replaces WorkflowSearchAuditPayload (search endpoint removed).
+// Legacy typed payload for Step 3 workflow retrieval/selection validation. Step 1 and Step 2 use their
+// event-specific schemas above. The narrowed event_type enum avoids overlapping discriminator matches
+// while keeping historical Step 1/Step 2 records readable through their new optional fields.
+// Authority: DD-KA-017 (Three-Step Workflow Discovery Integration, formerly DD-HAPI-017) Authority:
+// DD-WORKFLOW-014 v3.0 (Workflow Selection Audit Trail) Replaces WorkflowSearchAuditPayload (search
+// endpoint removed).
 // Ref: #/components/schemas/WorkflowDiscoveryAuditPayload
 type WorkflowDiscoveryAuditPayload struct {
 	// Discriminator for event data union type (matches parent event_type).
@@ -46739,12 +46682,10 @@ type WorkflowExecutionAuditPayload struct {
 	// when the catalog provides a name.
 	WorkflowName OptString `json:"workflow_name"`
 	// Action type from the DD-WORKFLOW-016 taxonomy (e.g., ScaleReplicas, RestartPod).
-	// Catalog-authoritative:
-	// resolved by KA at workflow-selection time, carried on AIAnalysis.Status.SelectedWorkflow, and
-	// copied
-	// verbatim by RemediationOrchestrator onto the immutable WorkflowExecution.Spec.WorkflowRef snapshot
-	// (mirrors ExecutionEngine/ServiceAccountName/WorkflowName; DD-WORKFLOW-018). Audit-readability only,
-	//  so
+	// Catalog-authoritative: resolved by KA at workflow-selection time, carried on
+	// AIAnalysis.Status.SelectedWorkflow, and copied verbatim by RemediationOrchestrator onto the
+	// immutable WorkflowExecution.Spec.WorkflowRef snapshot (mirrors
+	// ExecutionEngine/ServiceAccountName/WorkflowName; DD-WORKFLOW-018). Audit-readability only, so
 	// started/completed/failed events are human-readable without joining back to the
 	// remediationworkflow.admitted.create event by workflow_id (#1661 Change 3).
 	ActionType OptString `json:"action_type"`
@@ -46752,9 +46693,8 @@ type WorkflowExecutionAuditPayload struct {
 	TargetResource string `json:"target_resource"`
 	// Current phase of the WorkflowExecution, carried verbatim from the CRD vocabulary (Issue.
 	Phase WorkflowExecutionAuditPayloadPhase `json:"phase"`
-	// Phase the WorkflowExecution transitioned FROM (only for
-	// workflowexecution.phase.transitioned events). Verbatim CRD
-	// vocabulary (Issue #2833, crd_* discipline).
+	// Phase the WorkflowExecution transitioned FROM (only for workflowexecution.phase.transitioned
+	// events). Verbatim CRD vocabulary (Issue #2833, crd_* discipline).
 	PreviousPhase OptWorkflowExecutionAuditPayloadPreviousPhase `json:"previous_phase"`
 	// Tekton PipelineRun container image.
 	ContainerImage string `json:"container_image"`
@@ -46770,10 +46710,9 @@ type WorkflowExecutionAuditPayload struct {
 	ExecutionClusterID OptString `json:"execution_cluster_id"`
 	// Immutable UID of the parent RemediationRequest.
 	RemediationRequestUID OptUUID `json:"remediation_request_uid"`
-	// When the WorkflowExecution CR was created (the recorded CR
-	// creationTimestamp). Present on all events whenever the CR
-	// metadata is available (Issue #2833 — post-CR-cleanup
-	// reconstruction requires the recorded creation time).
+	// When the WorkflowExecution CR was created (the recorded CR creationTimestamp). Present on all events
+	// whenever the CR metadata is available (Issue #2833 — post-CR-cleanup reconstruction requires the
+	// recorded creation time).
 	CreatedAt OptDateTime `json:"created_at"`
 	// When the PipelineRun started execution.
 	StartedAt OptDateTime `json:"started_at"`
@@ -46787,17 +46726,13 @@ type WorkflowExecutionAuditPayload struct {
 	FailureMessage OptString `json:"failure_message"`
 	// Name of the failed TaskRun (if identified).
 	FailedTaskName OptString `json:"failed_task_name"`
-	// Name of the failed step within the failed TaskRun (if
-	// identified). Carried verbatim from the CRD
-	// FailureDetails (Issue #2833 — the console projection
-	// requires failed_step; previously only failed_task was
-	// captured).
+	// Name of the failed step within the failed TaskRun (if identified). Carried verbatim from the CRD
+	// FailureDetails (Issue #2833 — the console projection requires failed_step; previously only
+	// failed_task was captured).
 	FailedStepName OptString `json:"failed_step_name"`
-	// True = the workflow ran and failed; false = pre-execution
-	// failure. Carried verbatim from the CRD FailureDetails
-	// classification (always serialized on workflow.failed —
-	// false is a recorded classification, not an unknown). Issue
-	// #2833 (DD-CONTRACT-001 v1.3).
+	// True = the workflow ran and failed; false = pre-execution failure. Carried verbatim from the CRD
+	// FailureDetails classification (always serialized on workflow.failed — false is a recorded
+	// classification, not an unknown). Issue #2833 (DD-CONTRACT-001 v1.3).
 	WasExecutionFailure OptBool         `json:"was_execution_failure"`
 	ErrorDetails        OptErrorDetails `json:"error_details"`
 	// Name of the associated Tekton PipelineRun.
@@ -46806,9 +46741,9 @@ type WorkflowExecutionAuditPayload struct {
 	Parameters OptWorkflowExecutionAuditPayloadParameters `json:"parameters"`
 	// Lossless compact JSON preserving submitted numeric parameter lexemes.
 	ParameterEvidence OptString `json:"parameter_evidence"`
-	// Number of pod-failure attempts tolerated by PodFailurePolicy before the Job engine execution
-	// reached a terminal state (Job engine only). Present only when greater than 0. SOC2 CC8.1 / AU-3
-	// audit completeness for tolerated transient failures.
+	// Number of pod-failure attempts tolerated by PodFailurePolicy before the Job engine execution reached
+	// a terminal state (Job engine only). Present only when greater than 0. SOC2 CC8.1 / AU-3 audit
+	// completeness for tolerated transient failures.
 	RetryCount OptInt `json:"retry_count"`
 }
 
@@ -47353,9 +47288,8 @@ func (s *WorkflowExecutionAuditPayloadPhase) UnmarshalText(data []byte) error {
 	}
 }
 
-// Phase the WorkflowExecution transitioned FROM (only for
-// workflowexecution.phase.transitioned events). Verbatim CRD
-// vocabulary (Issue #2833, crd_* discipline).
+// Phase the WorkflowExecution transitioned FROM (only for workflowexecution.phase.transitioned
+// events). Verbatim CRD vocabulary (Issue #2833, crd_* discipline).
 type WorkflowExecutionAuditPayloadPreviousPhase string
 
 const (
@@ -48004,7 +47938,8 @@ func (s *WorkflowParameterIntegerKind) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/WorkflowParameterPrimitive
 // WorkflowParameterPrimitive represents sum type.
 type WorkflowParameterPrimitive struct {
-	Type                     WorkflowParameterPrimitiveType // switch on this field
+	// Type selects the active sum variant, switch on this field.
+	Type                     WorkflowParameterPrimitiveType
 	WorkflowParameterString  WorkflowParameterString
 	WorkflowParameterInteger WorkflowParameterInteger
 	WorkflowParameterFloat   WorkflowParameterFloat
@@ -48189,7 +48124,8 @@ func (s *WorkflowParameterStringKind) UnmarshalText(data []byte) error {
 // Ref: #/components/schemas/WorkflowParameterValue
 // WorkflowParameterValue represents sum type.
 type WorkflowParameterValue struct {
-	Type                     WorkflowParameterValueType // switch on this field
+	// Type selects the active sum variant, switch on this field.
+	Type                     WorkflowParameterValueType
 	WorkflowParameterString  WorkflowParameterString
 	WorkflowParameterInteger WorkflowParameterInteger
 	WorkflowParameterFloat   WorkflowParameterFloat
@@ -48350,9 +48286,8 @@ type WorkflowResultAudit struct {
 	Rank int32 `json:"rank"`
 	// Workflow semantic version at discovery time.
 	Version OptString `json:"version"`
-	// Cache-computed normalized catalog ranking score (0.0-1.0). Optional
-	// only for historical record compatibility; new Step 2 events must
-	// populate it from the score used to order candidates.
+	// Cache-computed normalized catalog ranking score (0.0-1.0). Optional only for historical record
+	// compatibility; new Step 2 events must populate it from the score used to order candidates.
 	FinalScore OptFloat64     `json:"final_score"`
 	Scoring    ScoringV1Audit `json:"scoring"`
 	// Workflow owner.

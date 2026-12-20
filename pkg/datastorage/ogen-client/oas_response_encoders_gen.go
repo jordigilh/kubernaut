@@ -17,7 +17,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 	case *AuditEventResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(201)
-		span.SetStatus(codes.Ok, http.StatusText(201))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -30,7 +29,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 	case *AsyncAcceptanceResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -43,7 +41,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 	case *CreateAuditEventBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -56,7 +53,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 	case *CreateAuditEventUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
-		span.SetStatus(codes.Error, http.StatusText(401))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -69,7 +65,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 	case *CreateAuditEventForbidden:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(403)
-		span.SetStatus(codes.Error, http.StatusText(403))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -100,7 +95,6 @@ func encodeCreateAuditEventResponse(response CreateAuditEventRes, w http.Respons
 func encodeCreateAuditEventsBatchResponse(response *BatchAuditEventResponse, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(201)
-	span.SetStatus(codes.Ok, http.StatusText(201))
 
 	e := new(jx.Encoder)
 	response.Encode(e)
@@ -116,7 +110,6 @@ func encodeCreateNotificationAuditResponse(response CreateNotificationAuditRes, 
 	case *NotificationAuditResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(201)
-		span.SetStatus(codes.Ok, http.StatusText(201))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -129,7 +122,6 @@ func encodeCreateNotificationAuditResponse(response CreateNotificationAuditRes, 
 	case *CreateNotificationAuditAccepted:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -142,7 +134,6 @@ func encodeCreateNotificationAuditResponse(response CreateNotificationAuditRes, 
 	case *CreateNotificationAuditBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -155,7 +146,6 @@ func encodeCreateNotificationAuditResponse(response CreateNotificationAuditRes, 
 	case *CreateNotificationAuditConflict:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(409)
-		span.SetStatus(codes.Error, http.StatusText(409))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -188,7 +178,6 @@ func encodeExportAuditEventsResponse(response ExportAuditEventsRes, w http.Respo
 	case *AuditExportResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -201,7 +190,6 @@ func encodeExportAuditEventsResponse(response ExportAuditEventsRes, w http.Respo
 	case *ExportAuditEventsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -214,7 +202,6 @@ func encodeExportAuditEventsResponse(response ExportAuditEventsRes, w http.Respo
 	case *ExportAuditEventsUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
-		span.SetStatus(codes.Error, http.StatusText(401))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -227,7 +214,6 @@ func encodeExportAuditEventsResponse(response ExportAuditEventsRes, w http.Respo
 	case *ExportAuditEventsRequestEntityTooLarge:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(413)
-		span.SetStatus(codes.Error, http.StatusText(413))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -247,7 +233,6 @@ func encodeGetEffectivenessScoreResponse(response GetEffectivenessScoreRes, w ht
 	case *EffectivenessScoreResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -260,7 +245,6 @@ func encodeGetEffectivenessScoreResponse(response GetEffectivenessScoreRes, w ht
 	case *GetEffectivenessScoreNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -293,7 +277,6 @@ func encodeGetRemediationHistoryContextResponse(response GetRemediationHistoryCo
 	case *RemediationHistoryContext:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -306,7 +289,6 @@ func encodeGetRemediationHistoryContextResponse(response GetRemediationHistoryCo
 	case *GetRemediationHistoryContextBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -352,7 +334,6 @@ func encodeListExecutionHistoryResponse(response ListExecutionHistoryRes, w http
 	case *ExecutionHistoryResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -365,7 +346,6 @@ func encodeListExecutionHistoryResponse(response ListExecutionHistoryRes, w http
 	case *ListExecutionHistoryBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -396,7 +376,6 @@ func encodeListExecutionHistoryResponse(response ListExecutionHistoryRes, w http
 func encodeListLegalHoldsResponse(response *ListLegalHoldsOK, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
-	span.SetStatus(codes.Ok, http.StatusText(200))
 
 	e := new(jx.Encoder)
 	response.Encode(e)
@@ -412,7 +391,6 @@ func encodePlaceLegalHoldResponse(response PlaceLegalHoldRes, w http.ResponseWri
 	case *PlaceLegalHoldOK:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -425,7 +403,6 @@ func encodePlaceLegalHoldResponse(response PlaceLegalHoldRes, w http.ResponseWri
 	case *PlaceLegalHoldBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -438,7 +415,6 @@ func encodePlaceLegalHoldResponse(response PlaceLegalHoldRes, w http.ResponseWri
 	case *PlaceLegalHoldUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
-		span.SetStatus(codes.Error, http.StatusText(401))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -451,7 +427,6 @@ func encodePlaceLegalHoldResponse(response PlaceLegalHoldRes, w http.ResponseWri
 	case *PlaceLegalHoldNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -469,7 +444,6 @@ func encodePlaceLegalHoldResponse(response PlaceLegalHoldRes, w http.ResponseWri
 func encodeQueryAuditEventsResponse(response *AuditEventsQueryResponse, w http.ResponseWriter, span trace.Span) error {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(200)
-	span.SetStatus(codes.Ok, http.StatusText(200))
 
 	e := new(jx.Encoder)
 	response.Encode(e)
@@ -485,7 +459,6 @@ func encodeReconstructRemediationRequestResponse(response ReconstructRemediation
 	case *ReconstructionResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -498,7 +471,6 @@ func encodeReconstructRemediationRequestResponse(response ReconstructRemediation
 	case *ReconstructRemediationRequestBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -511,7 +483,6 @@ func encodeReconstructRemediationRequestResponse(response ReconstructRemediation
 	case *ReconstructRemediationRequestNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -524,7 +495,6 @@ func encodeReconstructRemediationRequestResponse(response ReconstructRemediation
 	case *ReconstructRemediationRequestUnprocessableEntity:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(422)
-		span.SetStatus(codes.Error, http.StatusText(422))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -557,7 +527,6 @@ func encodeReleaseLegalHoldResponse(response ReleaseLegalHoldRes, w http.Respons
 	case *ReleaseLegalHoldOK:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -570,7 +539,6 @@ func encodeReleaseLegalHoldResponse(response ReleaseLegalHoldRes, w http.Respons
 	case *ReleaseLegalHoldBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -583,7 +551,6 @@ func encodeReleaseLegalHoldResponse(response ReleaseLegalHoldRes, w http.Respons
 	case *ReleaseLegalHoldUnauthorized:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(401)
-		span.SetStatus(codes.Error, http.StatusText(401))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -596,7 +563,6 @@ func encodeReleaseLegalHoldResponse(response ReleaseLegalHoldRes, w http.Respons
 	case *ReleaseLegalHoldNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -616,7 +582,6 @@ func encodeVerifyAuditChainResponse(response VerifyAuditChainRes, w http.Respons
 	case *VerifyChainResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -629,7 +594,6 @@ func encodeVerifyAuditChainResponse(response VerifyAuditChainRes, w http.Respons
 	case *VerifyAuditChainBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -665,10 +629,8 @@ func encodeErrorResponse(response *RFC7807ProblemStatusCode, w http.ResponseWrit
 		code = http.StatusOK
 	}
 	w.WriteHeader(code)
-	if st := http.StatusText(code); code >= http.StatusBadRequest {
-		span.SetStatus(codes.Error, st)
-	} else {
-		span.SetStatus(codes.Ok, st)
+	if code >= http.StatusInternalServerError {
+		span.SetStatus(codes.Error, http.StatusText(code))
 	}
 
 	e := new(jx.Encoder)

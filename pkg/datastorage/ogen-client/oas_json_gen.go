@@ -53553,6 +53553,9 @@ func (o *OptAIAgentEnrichmentCompletedPayloadEvidenceOutcome) Decode(d *jx.Decod
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentCompletedPayloadEvidenceOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53560,6 +53563,10 @@ func (s OptAIAgentEnrichmentCompletedPayloadEvidenceOutcome) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentCompletedPayloadEvidenceOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentCompletedPayloadEvidenceOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53586,6 +53593,9 @@ func (o *OptAIAgentEnrichmentCompletedPayloadEvidenceSource) Decode(d *jx.Decode
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentCompletedPayloadEvidenceSource) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53593,6 +53603,10 @@ func (s OptAIAgentEnrichmentCompletedPayloadEvidenceSource) MarshalJSON() ([]byt
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentCompletedPayloadEvidenceSource) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentCompletedPayloadEvidenceSource{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53619,6 +53633,9 @@ func (o *OptAIAgentEnrichmentCompletedPayloadFailureClass) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentCompletedPayloadFailureClass) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53626,6 +53643,10 @@ func (s OptAIAgentEnrichmentCompletedPayloadFailureClass) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentCompletedPayloadFailureClass) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentCompletedPayloadFailureClass{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53652,6 +53673,9 @@ func (o *OptAIAgentEnrichmentCompletedPayloadRetryOutcome) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentCompletedPayloadRetryOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53659,6 +53683,10 @@ func (s OptAIAgentEnrichmentCompletedPayloadRetryOutcome) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentCompletedPayloadRetryOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentCompletedPayloadRetryOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53685,6 +53713,9 @@ func (o *OptAIAgentEnrichmentCompletedPayloadToolClass) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentCompletedPayloadToolClass) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53692,6 +53723,10 @@ func (s OptAIAgentEnrichmentCompletedPayloadToolClass) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentCompletedPayloadToolClass) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentCompletedPayloadToolClass{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53718,6 +53753,9 @@ func (o *OptAIAgentEnrichmentFailedPayloadEvidenceOutcome) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentFailedPayloadEvidenceOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53725,6 +53763,10 @@ func (s OptAIAgentEnrichmentFailedPayloadEvidenceOutcome) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentFailedPayloadEvidenceOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentFailedPayloadEvidenceOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53751,6 +53793,9 @@ func (o *OptAIAgentEnrichmentFailedPayloadEvidenceSource) Decode(d *jx.Decoder) 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentFailedPayloadEvidenceSource) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53758,6 +53803,10 @@ func (s OptAIAgentEnrichmentFailedPayloadEvidenceSource) MarshalJSON() ([]byte, 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentFailedPayloadEvidenceSource) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentFailedPayloadEvidenceSource{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53784,6 +53833,9 @@ func (o *OptAIAgentEnrichmentFailedPayloadFailureClass) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentFailedPayloadFailureClass) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53791,6 +53843,10 @@ func (s OptAIAgentEnrichmentFailedPayloadFailureClass) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentFailedPayloadFailureClass) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentFailedPayloadFailureClass{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53817,6 +53873,9 @@ func (o *OptAIAgentEnrichmentFailedPayloadRetryOutcome) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentFailedPayloadRetryOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53824,6 +53883,10 @@ func (s OptAIAgentEnrichmentFailedPayloadRetryOutcome) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentFailedPayloadRetryOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentFailedPayloadRetryOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53850,6 +53913,9 @@ func (o *OptAIAgentEnrichmentFailedPayloadToolClass) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAgentEnrichmentFailedPayloadToolClass) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53857,6 +53923,10 @@ func (s OptAIAgentEnrichmentFailedPayloadToolClass) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAgentEnrichmentFailedPayloadToolClass) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAgentEnrichmentFailedPayloadToolClass{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53883,6 +53953,9 @@ func (o *OptAIAnalysisAuditPayloadRepeatValidationOutcome) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAIAnalysisAuditPayloadRepeatValidationOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53890,6 +53963,10 @@ func (s OptAIAnalysisAuditPayloadRepeatValidationOutcome) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAIAnalysisAuditPayloadRepeatValidationOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAIAnalysisAuditPayloadRepeatValidationOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53916,6 +53993,9 @@ func (o *OptApifrontendSessionCompletedPayloadUserDecision) Decode(d *jx.Decoder
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptApifrontendSessionCompletedPayloadUserDecision) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53923,6 +54003,10 @@ func (s OptApifrontendSessionCompletedPayloadUserDecision) MarshalJSON() ([]byte
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptApifrontendSessionCompletedPayloadUserDecision) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptApifrontendSessionCompletedPayloadUserDecision{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53950,6 +54034,9 @@ func (o *OptApifrontendToolExecutedPayloadEffectiveParameters) Decode(d *jx.Deco
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptApifrontendToolExecutedPayloadEffectiveParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53957,6 +54044,10 @@ func (s OptApifrontendToolExecutedPayloadEffectiveParameters) MarshalJSON() ([]b
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptApifrontendToolExecutedPayloadEffectiveParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptApifrontendToolExecutedPayloadEffectiveParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -53984,6 +54075,9 @@ func (o *OptApifrontendToolExecutedPayloadOriginalParameters) Decode(d *jx.Decod
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptApifrontendToolExecutedPayloadOriginalParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -53991,6 +54085,10 @@ func (s OptApifrontendToolExecutedPayloadOriginalParameters) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptApifrontendToolExecutedPayloadOriginalParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptApifrontendToolExecutedPayloadOriginalParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54018,6 +54116,9 @@ func (o *OptApifrontendToolExecutedPayloadOverrideParameters) Decode(d *jx.Decod
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptApifrontendToolExecutedPayloadOverrideParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54025,6 +54126,10 @@ func (s OptApifrontendToolExecutedPayloadOverrideParameters) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptApifrontendToolExecutedPayloadOverrideParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptApifrontendToolExecutedPayloadOverrideParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54051,6 +54156,9 @@ func (o *OptAuditEventsQueryResponsePagination) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAuditEventsQueryResponsePagination) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54058,6 +54166,10 @@ func (s OptAuditEventsQueryResponsePagination) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAuditEventsQueryResponsePagination) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAuditEventsQueryResponsePagination{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54085,6 +54197,9 @@ func (o *OptAuditExportResponseEventsItemEventData) Decode(d *jx.Decoder) error 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAuditExportResponseEventsItemEventData) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54092,6 +54207,10 @@ func (s OptAuditExportResponseEventsItemEventData) MarshalJSON() ([]byte, error)
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAuditExportResponseEventsItemEventData) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAuditExportResponseEventsItemEventData{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54118,6 +54237,9 @@ func (o *OptAuditExportResponseExportMetadataQueryFilters) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptAuditExportResponseExportMetadataQueryFilters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54125,6 +54247,10 @@ func (s OptAuditExportResponseExportMetadataQueryFilters) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptAuditExportResponseExportMetadataQueryFilters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptAuditExportResponseExportMetadataQueryFilters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54153,6 +54279,9 @@ func (o *OptBool) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptBool) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54160,6 +54289,10 @@ func (s OptBool) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptBool) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptBool{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54187,6 +54320,9 @@ func (o *OptCustomLabels) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptCustomLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54194,6 +54330,10 @@ func (s OptCustomLabels) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptCustomLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptCustomLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54222,6 +54362,9 @@ func (o *OptDateTime) Decode(d *jx.Decoder, format func(*jx.Decoder) (time.Time,
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptDateTime) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e, json.EncodeDateTime)
 	return e.Bytes(), nil
@@ -54229,6 +54372,10 @@ func (s OptDateTime) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptDateTime) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptDateTime{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d, json.DecodeDateTime)
 }
@@ -54255,6 +54402,9 @@ func (o *OptDetectedLabels) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptDetectedLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54262,6 +54412,10 @@ func (s OptDetectedLabels) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptDetectedLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptDetectedLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54288,6 +54442,9 @@ func (o *OptDetectedLabelsGitOpsTool) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptDetectedLabelsGitOpsTool) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54295,6 +54452,10 @@ func (s OptDetectedLabelsGitOpsTool) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptDetectedLabelsGitOpsTool) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptDetectedLabelsGitOpsTool{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54321,6 +54482,9 @@ func (o *OptDetectedLabelsServiceMesh) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptDetectedLabelsServiceMesh) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54328,6 +54492,10 @@ func (s OptDetectedLabelsServiceMesh) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptDetectedLabelsServiceMesh) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptDetectedLabelsServiceMesh{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54354,6 +54522,9 @@ func (o *OptDetectedLabelsStorageBackend) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptDetectedLabelsStorageBackend) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54361,6 +54532,10 @@ func (s OptDetectedLabelsStorageBackend) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptDetectedLabelsStorageBackend) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptDetectedLabelsStorageBackend{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54387,6 +54562,9 @@ func (o *OptEffectivenessAssessmentAuditPayloadAlertResolution) Decode(d *jx.Dec
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptEffectivenessAssessmentAuditPayloadAlertResolution) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54394,6 +54572,10 @@ func (s OptEffectivenessAssessmentAuditPayloadAlertResolution) MarshalJSON() ([]
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptEffectivenessAssessmentAuditPayloadAlertResolution) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptEffectivenessAssessmentAuditPayloadAlertResolution{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54420,6 +54602,9 @@ func (o *OptEffectivenessAssessmentAuditPayloadHealthChecks) Decode(d *jx.Decode
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptEffectivenessAssessmentAuditPayloadHealthChecks) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54427,6 +54612,10 @@ func (s OptEffectivenessAssessmentAuditPayloadHealthChecks) MarshalJSON() ([]byt
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptEffectivenessAssessmentAuditPayloadHealthChecks) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptEffectivenessAssessmentAuditPayloadHealthChecks{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54453,6 +54642,9 @@ func (o *OptEffectivenessAssessmentAuditPayloadMetricDeltas) Decode(d *jx.Decode
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptEffectivenessAssessmentAuditPayloadMetricDeltas) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54460,6 +54652,10 @@ func (s OptEffectivenessAssessmentAuditPayloadMetricDeltas) MarshalJSON() ([]byt
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptEffectivenessAssessmentAuditPayloadMetricDeltas) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptEffectivenessAssessmentAuditPayloadMetricDeltas{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54486,6 +54682,9 @@ func (o *OptEffectivenessAssessmentAuditPayloadPhase) Decode(d *jx.Decoder) erro
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptEffectivenessAssessmentAuditPayloadPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54493,6 +54692,10 @@ func (s OptEffectivenessAssessmentAuditPayloadPhase) MarshalJSON() ([]byte, erro
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptEffectivenessAssessmentAuditPayloadPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptEffectivenessAssessmentAuditPayloadPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54519,6 +54722,9 @@ func (o *OptEffectivenessAssessmentAuditPayloadPreviousPhase) Decode(d *jx.Decod
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptEffectivenessAssessmentAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54526,6 +54732,10 @@ func (s OptEffectivenessAssessmentAuditPayloadPreviousPhase) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptEffectivenessAssessmentAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptEffectivenessAssessmentAuditPayloadPreviousPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54552,6 +54762,9 @@ func (o *OptErrorDetails) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptErrorDetails) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54559,6 +54772,10 @@ func (s OptErrorDetails) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptErrorDetails) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptErrorDetails{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54585,6 +54802,9 @@ func (o *OptExecutionHistoryEffectiveness) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryEffectiveness) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54592,6 +54812,10 @@ func (s OptExecutionHistoryEffectiveness) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryEffectiveness) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryEffectiveness{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54618,6 +54842,9 @@ func (o *OptExecutionHistoryFailure) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryFailure) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54625,6 +54852,10 @@ func (s OptExecutionHistoryFailure) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryFailure) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryFailure{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54651,6 +54882,9 @@ func (o *OptExecutionHistoryFailureReason) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryFailureReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54658,6 +54892,10 @@ func (s OptExecutionHistoryFailureReason) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryFailureReason) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryFailureReason{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54684,6 +54922,9 @@ func (o *OptExecutionHistoryHashComparison) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryHashComparison) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54691,6 +54932,10 @@ func (s OptExecutionHistoryHashComparison) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryHashComparison) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryHashComparison{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54717,6 +54962,9 @@ func (o *OptExecutionHistoryPhaseEntryPreviousPhase) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryPhaseEntryPreviousPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54724,6 +54972,10 @@ func (s OptExecutionHistoryPhaseEntryPreviousPhase) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryPhaseEntryPreviousPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryPhaseEntryPreviousPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54750,6 +55002,9 @@ func (o *OptExecutionHistoryProjectionLatestPhase) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryProjectionLatestPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54757,6 +55012,10 @@ func (s OptExecutionHistoryProjectionLatestPhase) MarshalJSON() ([]byte, error) 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryProjectionLatestPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryProjectionLatestPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54783,6 +55042,9 @@ func (o *OptExecutionHistoryRRApplication) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryRRApplication) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54790,6 +55052,10 @@ func (s OptExecutionHistoryRRApplication) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryRRApplication) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryRRApplication{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54816,6 +55082,9 @@ func (o *OptExecutionHistoryRowError) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryRowError) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54823,6 +55092,10 @@ func (s OptExecutionHistoryRowError) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryRowError) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryRowError{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54849,6 +55122,9 @@ func (o *OptExecutionHistorySignal) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistorySignal) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54856,6 +55132,10 @@ func (s OptExecutionHistorySignal) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistorySignal) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistorySignal{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54882,6 +55162,9 @@ func (o *OptExecutionHistoryVerification) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryVerification) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54889,6 +55172,10 @@ func (s OptExecutionHistoryVerification) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryVerification) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryVerification{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54915,6 +55202,9 @@ func (o *OptExecutionHistoryVerificationEaPhase) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptExecutionHistoryVerificationEaPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54922,6 +55212,10 @@ func (s OptExecutionHistoryVerificationEaPhase) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptExecutionHistoryVerificationEaPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptExecutionHistoryVerificationEaPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54950,6 +55244,9 @@ func (o *OptFloat32) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptFloat32) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54957,6 +55254,10 @@ func (s OptFloat32) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptFloat32) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptFloat32{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -54985,6 +55286,9 @@ func (o *OptFloat64) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptFloat64) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -54992,6 +55296,10 @@ func (s OptFloat64) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptFloat64) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptFloat64{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55018,6 +55326,9 @@ func (o *OptGatewayAuditPayloadDeduplicationStatus) Decode(d *jx.Decoder) error 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptGatewayAuditPayloadDeduplicationStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55025,6 +55336,10 @@ func (s OptGatewayAuditPayloadDeduplicationStatus) MarshalJSON() ([]byte, error)
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptGatewayAuditPayloadDeduplicationStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptGatewayAuditPayloadDeduplicationStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55052,6 +55367,9 @@ func (o *OptGatewayAuditPayloadOriginalPayload) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptGatewayAuditPayloadOriginalPayload) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55059,6 +55377,10 @@ func (s OptGatewayAuditPayloadOriginalPayload) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptGatewayAuditPayloadOriginalPayload) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptGatewayAuditPayloadOriginalPayload{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55086,6 +55408,9 @@ func (o *OptGatewayAuditPayloadSignalAnnotations) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptGatewayAuditPayloadSignalAnnotations) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55093,6 +55418,10 @@ func (s OptGatewayAuditPayloadSignalAnnotations) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptGatewayAuditPayloadSignalAnnotations) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptGatewayAuditPayloadSignalAnnotations{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55120,6 +55449,9 @@ func (o *OptGatewayAuditPayloadSignalLabels) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptGatewayAuditPayloadSignalLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55127,6 +55459,10 @@ func (s OptGatewayAuditPayloadSignalLabels) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptGatewayAuditPayloadSignalLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptGatewayAuditPayloadSignalLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55153,6 +55489,9 @@ func (o *OptHashComparisonData) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptHashComparisonData) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55160,6 +55499,10 @@ func (s OptHashComparisonData) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptHashComparisonData) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptHashComparisonData{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55186,6 +55529,9 @@ func (o *OptIncidentResponseDataHumanReviewReason) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataHumanReviewReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55193,6 +55539,10 @@ func (s OptIncidentResponseDataHumanReviewReason) MarshalJSON() ([]byte, error) 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataHumanReviewReason) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataHumanReviewReason{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55219,6 +55569,9 @@ func (o *OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus) Decode(d
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55226,6 +55579,10 @@ func (s OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus) MarshalJS
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataRootCauseAnalysisCausalMechanismStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55252,6 +55609,9 @@ func (o *OptIncidentResponseDataRootCauseAnalysisDueDiligence) Decode(d *jx.Deco
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataRootCauseAnalysisDueDiligence) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55259,6 +55619,10 @@ func (s OptIncidentResponseDataRootCauseAnalysisDueDiligence) MarshalJSON() ([]b
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataRootCauseAnalysisDueDiligence) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataRootCauseAnalysisDueDiligence{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55285,6 +55649,9 @@ func (o *OptIncidentResponseDataRootCauseAnalysisRemediationTarget) Decode(d *jx
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataRootCauseAnalysisRemediationTarget) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55292,6 +55659,10 @@ func (s OptIncidentResponseDataRootCauseAnalysisRemediationTarget) MarshalJSON()
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataRootCauseAnalysisRemediationTarget) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataRootCauseAnalysisRemediationTarget{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55318,6 +55689,9 @@ func (o *OptIncidentResponseDataSelectedWorkflow) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataSelectedWorkflow) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55325,6 +55699,10 @@ func (s OptIncidentResponseDataSelectedWorkflow) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataSelectedWorkflow) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataSelectedWorkflow{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55352,6 +55730,9 @@ func (o *OptIncidentResponseDataSelectedWorkflowParameters) Decode(d *jx.Decoder
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataSelectedWorkflowParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55359,6 +55740,10 @@ func (s OptIncidentResponseDataSelectedWorkflowParameters) MarshalJSON() ([]byte
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataSelectedWorkflowParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataSelectedWorkflowParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55385,6 +55770,9 @@ func (o *OptIncidentResponseDataSelectedWorkflowRepeatValidationOutcome) Decode(
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataSelectedWorkflowRepeatValidationOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55392,6 +55780,10 @@ func (s OptIncidentResponseDataSelectedWorkflowRepeatValidationOutcome) MarshalJ
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataSelectedWorkflowRepeatValidationOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataSelectedWorkflowRepeatValidationOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55418,6 +55810,9 @@ func (o *OptIncidentResponseDataTerminalOutcome) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataTerminalOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55425,6 +55820,10 @@ func (s OptIncidentResponseDataTerminalOutcome) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataTerminalOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataTerminalOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55451,6 +55850,9 @@ func (o *OptIncidentResponseDataWorkflowDiscoveryStatus) Decode(d *jx.Decoder) e
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptIncidentResponseDataWorkflowDiscoveryStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55458,6 +55860,10 @@ func (s OptIncidentResponseDataWorkflowDiscoveryStatus) MarshalJSON() ([]byte, e
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptIncidentResponseDataWorkflowDiscoveryStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptIncidentResponseDataWorkflowDiscoveryStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55486,6 +55892,9 @@ func (o *OptInt) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptInt) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55493,6 +55902,10 @@ func (s OptInt) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptInt) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptInt{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55521,6 +55934,9 @@ func (o *OptInt32) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptInt32) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55528,6 +55944,10 @@ func (s OptInt32) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptInt32) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptInt32{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55556,6 +55976,9 @@ func (o *OptInt64) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptInt64) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55563,6 +55986,10 @@ func (s OptInt64) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptInt64) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptInt64{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55590,6 +56017,9 @@ func (o *OptLLMToolCallPayloadToolArguments) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptLLMToolCallPayloadToolArguments) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55597,6 +56027,10 @@ func (s OptLLMToolCallPayloadToolArguments) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptLLMToolCallPayloadToolArguments) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptLLMToolCallPayloadToolArguments{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -55641,6 +56075,9 @@ func (o *OptNilBool) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilBool) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55692,6 +56129,9 @@ func (o *OptNilDate) Decode(d *jx.Decoder, format func(*jx.Decoder) (time.Time, 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilDate) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e, json.EncodeDate)
 	return e.Bytes(), nil
@@ -55743,6 +56183,9 @@ func (o *OptNilDateTime) Decode(d *jx.Decoder, format func(*jx.Decoder) (time.Ti
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilDateTime) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e, json.EncodeDateTime)
 	return e.Bytes(), nil
@@ -55794,6 +56237,9 @@ func (o *OptNilFloat64) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilFloat64) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55845,6 +56291,9 @@ func (o *OptNilInt) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilInt) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55894,6 +56343,9 @@ func (o *OptNilRemediationHistoryEntryAssessmentReason) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilRemediationHistoryEntryAssessmentReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55943,6 +56395,9 @@ func (o *OptNilRemediationHistorySummaryAssessmentReason) Decode(d *jx.Decoder) 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilRemediationHistorySummaryAssessmentReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -55994,6 +56449,9 @@ func (o *OptNilString) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilString) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56057,6 +56515,9 @@ func (o *OptNilStringArray) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilStringArray) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56108,6 +56569,9 @@ func (o *OptNilUUID) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNilUUID) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56141,6 +56605,9 @@ func (o *OptNotificationAuditPayloadAction) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationAuditPayloadAction) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56148,6 +56615,10 @@ func (s OptNotificationAuditPayloadAction) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationAuditPayloadAction) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationAuditPayloadAction{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56174,6 +56645,9 @@ func (o *OptNotificationAuditPayloadFinalStatus) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationAuditPayloadFinalStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56181,6 +56655,10 @@ func (s OptNotificationAuditPayloadFinalStatus) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationAuditPayloadFinalStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationAuditPayloadFinalStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56207,6 +56685,9 @@ func (o *OptNotificationAuditPayloadNotificationType) Decode(d *jx.Decoder) erro
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationAuditPayloadNotificationType) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56214,6 +56695,10 @@ func (s OptNotificationAuditPayloadNotificationType) MarshalJSON() ([]byte, erro
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationAuditPayloadNotificationType) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationAuditPayloadNotificationType{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56240,6 +56725,9 @@ func (o *OptNotificationAuditPayloadPriority) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationAuditPayloadPriority) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56247,6 +56735,10 @@ func (s OptNotificationAuditPayloadPriority) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationAuditPayloadPriority) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationAuditPayloadPriority{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56273,6 +56765,9 @@ func (o *OptNotificationAuditPayloadType) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationAuditPayloadType) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56280,6 +56775,10 @@ func (s OptNotificationAuditPayloadType) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationAuditPayloadType) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationAuditPayloadType{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56307,6 +56806,9 @@ func (o *OptNotificationMessageAcknowledgedPayloadMetadata) Decode(d *jx.Decoder
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationMessageAcknowledgedPayloadMetadata) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56314,6 +56816,10 @@ func (s OptNotificationMessageAcknowledgedPayloadMetadata) MarshalJSON() ([]byte
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationMessageAcknowledgedPayloadMetadata) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationMessageAcknowledgedPayloadMetadata{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56341,6 +56847,9 @@ func (o *OptNotificationMessageEscalatedPayloadMetadata) Decode(d *jx.Decoder) e
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationMessageEscalatedPayloadMetadata) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56348,6 +56857,10 @@ func (s OptNotificationMessageEscalatedPayloadMetadata) MarshalJSON() ([]byte, e
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationMessageEscalatedPayloadMetadata) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationMessageEscalatedPayloadMetadata{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56375,6 +56888,9 @@ func (o *OptNotificationMessageFailedPayloadMetadata) Decode(d *jx.Decoder) erro
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationMessageFailedPayloadMetadata) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56382,6 +56898,10 @@ func (s OptNotificationMessageFailedPayloadMetadata) MarshalJSON() ([]byte, erro
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationMessageFailedPayloadMetadata) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationMessageFailedPayloadMetadata{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56409,6 +56929,9 @@ func (o *OptNotificationMessageSentPayloadMetadata) Decode(d *jx.Decoder) error 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptNotificationMessageSentPayloadMetadata) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56416,6 +56939,10 @@ func (s OptNotificationMessageSentPayloadMetadata) MarshalJSON() ([]byte, error)
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptNotificationMessageSentPayloadMetadata) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptNotificationMessageSentPayloadMetadata{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56442,6 +56969,9 @@ func (o *OptProviderResponseSummary) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptProviderResponseSummary) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56449,6 +56979,10 @@ func (s OptProviderResponseSummary) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptProviderResponseSummary) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptProviderResponseSummary{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56476,6 +57010,9 @@ func (o *OptRFC7807ProblemFieldErrors) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRFC7807ProblemFieldErrors) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56483,6 +57020,10 @@ func (s OptRFC7807ProblemFieldErrors) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRFC7807ProblemFieldErrors) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRFC7807ProblemFieldErrors{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56510,6 +57051,9 @@ func (o *OptRemediationApprovalAuditPayloadEffectiveParameters) Decode(d *jx.Dec
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationApprovalAuditPayloadEffectiveParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56517,6 +57061,10 @@ func (s OptRemediationApprovalAuditPayloadEffectiveParameters) MarshalJSON() ([]
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationApprovalAuditPayloadEffectiveParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationApprovalAuditPayloadEffectiveParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56544,6 +57092,9 @@ func (o *OptRemediationApprovalAuditPayloadOriginalParameters) Decode(d *jx.Deco
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationApprovalAuditPayloadOriginalParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56551,6 +57102,10 @@ func (s OptRemediationApprovalAuditPayloadOriginalParameters) MarshalJSON() ([]b
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationApprovalAuditPayloadOriginalParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationApprovalAuditPayloadOriginalParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56578,6 +57133,9 @@ func (o *OptRemediationApprovalAuditPayloadOverrideParameters) Decode(d *jx.Deco
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationApprovalAuditPayloadOverrideParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56585,6 +57143,10 @@ func (s OptRemediationApprovalAuditPayloadOverrideParameters) MarshalJSON() ([]b
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationApprovalAuditPayloadOverrideParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationApprovalAuditPayloadOverrideParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56611,6 +57173,9 @@ func (o *OptRemediationHealthChecks) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHealthChecks) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56618,6 +57183,10 @@ func (s OptRemediationHealthChecks) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHealthChecks) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHealthChecks{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56644,6 +57213,9 @@ func (o *OptRemediationHistoryEntryAppliedState) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistoryEntryAppliedState) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56651,6 +57223,10 @@ func (s OptRemediationHistoryEntryAppliedState) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistoryEntryAppliedState) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistoryEntryAppliedState{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56677,6 +57253,9 @@ func (o *OptRemediationHistoryEntryHashMatch) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistoryEntryHashMatch) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56684,6 +57263,10 @@ func (s OptRemediationHistoryEntryHashMatch) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistoryEntryHashMatch) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistoryEntryHashMatch{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56710,6 +57293,9 @@ func (o *OptRemediationHistoryEntrySpecChangeStatus) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistoryEntrySpecChangeStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56717,6 +57303,10 @@ func (s OptRemediationHistoryEntrySpecChangeStatus) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistoryEntrySpecChangeStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistoryEntrySpecChangeStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56743,6 +57333,9 @@ func (o *OptRemediationHistorySummaryAppliedState) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistorySummaryAppliedState) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56750,6 +57343,10 @@ func (s OptRemediationHistorySummaryAppliedState) MarshalJSON() ([]byte, error) 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistorySummaryAppliedState) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistorySummaryAppliedState{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56776,6 +57373,9 @@ func (o *OptRemediationHistorySummaryHashMatch) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistorySummaryHashMatch) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56783,6 +57383,10 @@ func (s OptRemediationHistorySummaryHashMatch) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistorySummaryHashMatch) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistorySummaryHashMatch{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56809,6 +57413,9 @@ func (o *OptRemediationHistorySummarySpecChangeStatus) Decode(d *jx.Decoder) err
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationHistorySummarySpecChangeStatus) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56816,6 +57423,10 @@ func (s OptRemediationHistorySummarySpecChangeStatus) MarshalJSON() ([]byte, err
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationHistorySummarySpecChangeStatus) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationHistorySummarySpecChangeStatus{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56842,6 +57453,9 @@ func (o *OptRemediationMetricDeltas) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationMetricDeltas) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56849,6 +57463,10 @@ func (s OptRemediationMetricDeltas) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationMetricDeltas) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationMetricDeltas{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56875,6 +57493,9 @@ func (o *OptRemediationOrchestratorAuditPayloadDecision) Decode(d *jx.Decoder) e
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadDecision) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56882,6 +57503,10 @@ func (s OptRemediationOrchestratorAuditPayloadDecision) MarshalJSON() ([]byte, e
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadDecision) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadDecision{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56909,6 +57534,9 @@ func (o *OptRemediationOrchestratorAuditPayloadEffectiveParameters) Decode(d *jx
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadEffectiveParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56916,6 +57544,10 @@ func (s OptRemediationOrchestratorAuditPayloadEffectiveParameters) MarshalJSON()
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadEffectiveParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadEffectiveParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56942,6 +57574,9 @@ func (o *OptRemediationOrchestratorAuditPayloadFailurePhase) Decode(d *jx.Decode
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadFailurePhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56949,6 +57584,10 @@ func (s OptRemediationOrchestratorAuditPayloadFailurePhase) MarshalJSON() ([]byt
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadFailurePhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadFailurePhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -56975,6 +57614,9 @@ func (o *OptRemediationOrchestratorAuditPayloadFailureReason) Decode(d *jx.Decod
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadFailureReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -56982,6 +57624,10 @@ func (s OptRemediationOrchestratorAuditPayloadFailureReason) MarshalJSON() ([]by
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadFailureReason) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadFailureReason{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57009,6 +57655,9 @@ func (o *OptRemediationOrchestratorAuditPayloadOriginalParameters) Decode(d *jx.
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadOriginalParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57016,6 +57665,10 @@ func (s OptRemediationOrchestratorAuditPayloadOriginalParameters) MarshalJSON() 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadOriginalParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadOriginalParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57042,6 +57695,9 @@ func (o *OptRemediationOrchestratorAuditPayloadOutcome) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57049,6 +57705,10 @@ func (s OptRemediationOrchestratorAuditPayloadOutcome) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57076,6 +57736,9 @@ func (o *OptRemediationOrchestratorAuditPayloadOverrideParameters) Decode(d *jx.
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationOrchestratorAuditPayloadOverrideParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57083,6 +57746,10 @@ func (s OptRemediationOrchestratorAuditPayloadOverrideParameters) MarshalJSON() 
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationOrchestratorAuditPayloadOverrideParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationOrchestratorAuditPayloadOverrideParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57109,6 +57776,9 @@ func (o *OptRemediationWorkflowContentDependencies) Decode(d *jx.Decoder) error 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationWorkflowContentDependencies) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57116,6 +57786,10 @@ func (s OptRemediationWorkflowContentDependencies) MarshalJSON() ([]byte, error)
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationWorkflowContentDependencies) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationWorkflowContentDependencies{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57142,6 +57816,9 @@ func (o *OptRemediationWorkflowContentPayload) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationWorkflowContentPayload) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57149,6 +57826,10 @@ func (s OptRemediationWorkflowContentPayload) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationWorkflowContentPayload) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationWorkflowContentPayload{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57176,6 +57857,9 @@ func (o *OptRemediationWorkflowContentPayloadCustomLabels) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRemediationWorkflowContentPayloadCustomLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57183,6 +57867,10 @@ func (s OptRemediationWorkflowContentPayloadCustomLabels) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRemediationWorkflowContentPayloadCustomLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRemediationWorkflowContentPayloadCustomLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57209,6 +57897,9 @@ func (o *OptRepeatJustification) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRepeatJustification) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57216,6 +57907,10 @@ func (s OptRepeatJustification) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRepeatJustification) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRepeatJustification{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57242,6 +57937,9 @@ func (o *OptRepeatJustificationAssessment) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptRepeatJustificationAssessment) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57249,6 +57947,10 @@ func (s OptRepeatJustificationAssessment) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptRepeatJustificationAssessment) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptRepeatJustificationAssessment{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57275,6 +57977,9 @@ func (o *OptSelectionAssessment) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSelectionAssessment) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57282,6 +57987,10 @@ func (s OptSelectionAssessment) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSelectionAssessment) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSelectionAssessment{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57308,6 +58017,9 @@ func (o *OptSelectionAssessmentRepeatValidationOutcome) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSelectionAssessmentRepeatValidationOutcome) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57315,6 +58027,10 @@ func (s OptSelectionAssessmentRepeatValidationOutcome) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSelectionAssessmentRepeatValidationOutcome) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSelectionAssessmentRepeatValidationOutcome{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57341,6 +58057,9 @@ func (o *OptShadowLLMResponsePayloadEvaluationResult) Decode(d *jx.Decoder) erro
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptShadowLLMResponsePayloadEvaluationResult) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57348,6 +58067,10 @@ func (s OptShadowLLMResponsePayloadEvaluationResult) MarshalJSON() ([]byte, erro
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptShadowLLMResponsePayloadEvaluationResult) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptShadowLLMResponsePayloadEvaluationResult{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57374,6 +58097,9 @@ func (o *OptSignalProcessingAuditPayloadCriticality) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadCriticality) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57381,6 +58107,10 @@ func (s OptSignalProcessingAuditPayloadCriticality) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadCriticality) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadCriticality{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57407,6 +58137,9 @@ func (o *OptSignalProcessingAuditPayloadDeterminationSource) Decode(d *jx.Decode
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadDeterminationSource) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57414,6 +58147,10 @@ func (s OptSignalProcessingAuditPayloadDeterminationSource) MarshalJSON() ([]byt
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadDeterminationSource) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadDeterminationSource{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57440,6 +58177,9 @@ func (o *OptSignalProcessingAuditPayloadEnvironment) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadEnvironment) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57447,6 +58187,10 @@ func (s OptSignalProcessingAuditPayloadEnvironment) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadEnvironment) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadEnvironment{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57473,6 +58217,9 @@ func (o *OptSignalProcessingAuditPayloadEnvironmentSource) Decode(d *jx.Decoder)
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadEnvironmentSource) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57480,6 +58227,10 @@ func (s OptSignalProcessingAuditPayloadEnvironmentSource) MarshalJSON() ([]byte,
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadEnvironmentSource) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadEnvironmentSource{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57506,6 +58257,9 @@ func (o *OptSignalProcessingAuditPayloadNormalizedSeverity) Decode(d *jx.Decoder
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadNormalizedSeverity) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57513,6 +58267,10 @@ func (s OptSignalProcessingAuditPayloadNormalizedSeverity) MarshalJSON() ([]byte
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadNormalizedSeverity) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadNormalizedSeverity{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57539,6 +58297,9 @@ func (o *OptSignalProcessingAuditPayloadPriority) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadPriority) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57546,6 +58307,10 @@ func (s OptSignalProcessingAuditPayloadPriority) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadPriority) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadPriority{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57572,6 +58337,9 @@ func (o *OptSignalProcessingAuditPayloadPrioritySource) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadPrioritySource) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57579,6 +58347,10 @@ func (s OptSignalProcessingAuditPayloadPrioritySource) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadPrioritySource) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadPrioritySource{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57605,6 +58377,9 @@ func (o *OptSignalProcessingAuditPayloadSeverity) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadSeverity) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57612,6 +58387,10 @@ func (s OptSignalProcessingAuditPayloadSeverity) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadSeverity) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadSeverity{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57638,6 +58417,9 @@ func (o *OptSignalProcessingAuditPayloadSignalMode) Decode(d *jx.Decoder) error 
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptSignalProcessingAuditPayloadSignalMode) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57645,6 +58427,10 @@ func (s OptSignalProcessingAuditPayloadSignalMode) MarshalJSON() ([]byte, error)
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptSignalProcessingAuditPayloadSignalMode) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptSignalProcessingAuditPayloadSignalMode{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57673,6 +58459,9 @@ func (o *OptString) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptString) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57680,6 +58469,10 @@ func (s OptString) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptString{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57706,6 +58499,9 @@ func (o *OptTimeoutConfig) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptTimeoutConfig) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57713,6 +58509,10 @@ func (s OptTimeoutConfig) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptTimeoutConfig) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptTimeoutConfig{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57741,6 +58541,9 @@ func (o *OptURI) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptURI) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57748,6 +58551,10 @@ func (s OptURI) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptURI) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptURI{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57776,6 +58583,9 @@ func (o *OptUUID) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptUUID) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57783,6 +58593,10 @@ func (s OptUUID) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptUUID) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptUUID{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57810,6 +58624,9 @@ func (o *OptWorkflowCatalogCreatedPayloadLabels) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowCatalogCreatedPayloadLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57817,6 +58634,10 @@ func (s OptWorkflowCatalogCreatedPayloadLabels) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowCatalogCreatedPayloadLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowCatalogCreatedPayloadLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57843,6 +58664,9 @@ func (o *OptWorkflowDiscoveryAuditContext) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowDiscoveryAuditContext) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57850,6 +58674,10 @@ func (s OptWorkflowDiscoveryAuditContext) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowDiscoveryAuditContext) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowDiscoveryAuditContext{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57876,6 +58704,9 @@ func (o *OptWorkflowExecutionAuditPayloadFailureReason) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowExecutionAuditPayloadFailureReason) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57883,6 +58714,10 @@ func (s OptWorkflowExecutionAuditPayloadFailureReason) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowExecutionAuditPayloadFailureReason) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowExecutionAuditPayloadFailureReason{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57910,6 +58745,9 @@ func (o *OptWorkflowExecutionAuditPayloadParameters) Decode(d *jx.Decoder) error
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowExecutionAuditPayloadParameters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57917,6 +58755,10 @@ func (s OptWorkflowExecutionAuditPayloadParameters) MarshalJSON() ([]byte, error
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowExecutionAuditPayloadParameters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowExecutionAuditPayloadParameters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57943,6 +58785,9 @@ func (o *OptWorkflowExecutionAuditPayloadPreviousPhase) Decode(d *jx.Decoder) er
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowExecutionAuditPayloadPreviousPhase) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57950,6 +58795,10 @@ func (s OptWorkflowExecutionAuditPayloadPreviousPhase) MarshalJSON() ([]byte, er
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowExecutionAuditPayloadPreviousPhase) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowExecutionAuditPayloadPreviousPhase{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -57977,6 +58826,9 @@ func (o *OptWorkflowResultAuditLabels) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowResultAuditLabels) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -57984,6 +58836,10 @@ func (s OptWorkflowResultAuditLabels) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowResultAuditLabels) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowResultAuditLabels{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -58010,6 +58866,9 @@ func (o *OptWorkflowSearchFilters) Decode(d *jx.Decoder) error {
 
 // MarshalJSON implements stdjson.Marshaler.
 func (s OptWorkflowSearchFilters) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
 	e := jx.Encoder{}
 	s.Encode(&e)
 	return e.Bytes(), nil
@@ -58017,6 +58876,10 @@ func (s OptWorkflowSearchFilters) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *OptWorkflowSearchFilters) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptWorkflowSearchFilters{}
+		return nil
+	}
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
