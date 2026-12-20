@@ -38,7 +38,9 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	"github.com/jordigilh/kubernaut/pkg/authwebhook"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	testinfra "github.com/jordigilh/kubernaut/test/infrastructure"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	"github.com/jordigilh/kubernaut/test/shared/integration"
 
 	"k8s.io/client-go/kubernetes/scheme"
@@ -47,7 +49,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -73,9 +74,12 @@ var (
 	infra      *testinfra.AuthWebhookInfrastructure
 )
 
+var admissionLogs controllerlogs.ControllerOutput
+
 // auditStoreAdapter adapts audit.AuditStore to authwebhook.AuditManager interface
 // This allows webhook handlers to use the real audit store
 func TestAuthWebhookIntegration(t *testing.T) {
+	admissionLogs.Install(kubelog.ServiceAuthWebhook)
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "AuthWebhook Integration Suite - BR-AUTH-001 SOC2 Attribution")
 }
@@ -163,7 +167,6 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// PHASE 2: Runs on ALL parallel processes
 	// Setup per-process resources (envtest + webhook server + clients)
 	// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	ctx, cancel = context.WithCancel(context.TODO())
 
