@@ -111,6 +111,21 @@ func (s *followupTestStack) build() http.Handler {
 	return s.buildWithTimeout(30 * time.Minute)
 }
 
+// bridgeCfg returns the bridge block the stack's build uses, so ad-hoc
+// handler constructions (e.g. the disabled-gate cell) can carry an ACTIVE
+// bridge and isolate the dispatcher's own gate (round-7 R7-2b).
+func (s *followupTestStack) bridgeCfg() *handler.MCPBridgeConfig {
+	return &handler.MCPBridgeConfig{
+		K8sClient:   nil,
+		TypedClient: nil,
+		Namespace:   "kubernaut-system",
+		Authorizer:  s.authorzr,
+		Auditor:     s.auditor,
+		Logger:      logr.Discard(),
+		ToolTimeout: 2 * time.Second,
+	}
+}
+
 func (s *followupTestStack) buildWithTimeout(sessionTimeout time.Duration) http.Handler {
 	s.cfg = &handler.FollowupConfig{
 		Enabled:     true,
@@ -202,6 +217,26 @@ func mcpDelete(h http.Handler, sessionID string, user *auth.UserIdentity) *httpt
 	return rec
 }
 
+// postToolWithUser sends a tools/call with an explicit JSON-RPC id and
+// identity (round-7 R7-1b/R7-4: id echo on the session-bound refusal path
+// and per-request group changes under a constant username).
+func postToolWithUser(h http.Handler, sessionID string, args map[string]any, id any, user *auth.UserIdentity) *httptest.ResponseRecorder {
+	callReq := map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "tools/call",
+		"params": map[string]any{
+			"name":      toolspkg.FollowupQueryToolName,
+			"arguments": args,
+		},
+	}
+	return mcpPost(h, sessionID, callReq, user)
+}
+
+// notTerminalPhase is the non-terminal phase the resolver stub returns for
+// gate-refusal probes (goconst: three uses).
+const notTerminalPhase = "Investigating"
+
 func followupUser() *auth.UserIdentity {
 	return &auth.UserIdentity{Username: "sre@corp", Groups: []string{"sre"}}
 }
@@ -219,15 +254,27 @@ func (f *fakeAuditor) eventsOfType(t audit.EventType) []*audit.Event {
 }
 
 // flippableAuthorizer grants until flipped to deny (per-call gate test).
+// Round-7 R7-4: the grant also requires the "sre" group — every existing
+// cell uses followupUser() (groups ["sre"]), so flip semantics are
+// preserved, and the group-revocation cell can drop the group while the
+// username stays constant.
 type flippableAuthorizer struct {
 	mu      sync.Mutex
 	allowed bool
 }
 
-func (a *flippableAuthorizer) Check(_ context.Context, _ string, _ []string, _ string) (bool, error) {
+func (a *flippableAuthorizer) Check(_ context.Context, _ string, groups []string, _ string) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.allowed, nil
+	if !a.allowed {
+		return false, nil
+	}
+	for _, g := range groups {
+		if g == "sre" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (a *flippableAuthorizer) deny()  { a.mu.Lock(); a.allowed = false; a.mu.Unlock() }
@@ -260,7 +307,7 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 	})
 
 	It("UT-AF-2884-002: non-terminal rr_id is rejected fail-closed, audited, no session retained", func() {
-		stack.resolver.phases["rr-active-001"] = "Investigating"
+		stack.resolver.phases["rr-active-001"] = notTerminalPhase
 		rec, sessionID := mcpInitializeFollowup(h, "rr-active-001", user)
 		Expect(rec.Code).To(Equal(http.StatusBadRequest))
 		Expect(sessionID).To(BeEmpty())
@@ -407,14 +454,22 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 	})
 
 	It("UT-AF-2884-018: follow-up disabled in config is rejected fail-closed with a typed error; interactive class unaffected", func() {
+		// Round-7 R7-2b: the stack carries an ACTIVE bridge so the
+		// rejection isolates the dispatcher's own disabled gate — not the
+		// inactive-bridge term of the same condition. The positive cap
+		// makes the construction exercise the reaper guard (flag pinned
+		// by UT-AF-2884-018b in mcp_followup_internal_test.go).
 		disabledCfg := *stack.cfg
 		disabledCfg.Enabled = false
+		disabledCfg.LifetimeCap = time.Hour
 		disabledH, err := handler.NewMCPHandler(handler.MCPConfig{
-			ServerName:    "kubernaut-apifrontend",
-			ServerVersion: "v0.1.0",
-			Enabled:       true,
-			Auditor:       stack.auditor,
-			Followup:      &disabledCfg,
+			ServerName:     "kubernaut-apifrontend",
+			ServerVersion:  "v0.1.0",
+			Enabled:        true,
+			Auditor:        stack.auditor,
+			Bridge:         stack.bridgeCfg(),
+			Followup:       &disabledCfg,
+			SessionTimeout: 30 * time.Minute,
 		})
 		Expect(err).NotTo(HaveOccurred())
 
@@ -427,7 +482,7 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(refusals).ToNot(BeEmpty())
 		Expect(refusals[len(refusals)-1].Detail["reason"]).To(Equal("followup_unavailable"))
 
-		// Interactive class unaffected on the same handler.
+		// Interactive class unaffected on the same handler (bridge active).
 		interactiveSid := mcpInitialize(disabledH, user)
 		Expect(interactiveSid).NotTo(BeEmpty())
 	})
@@ -752,8 +807,9 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 	})
 
 	// mcpInitializeFollowupRaw performs a follow-up initialize with an
-	// explicit JSON-RPC id (round-4 AB1 normalization probes).
-	mcpInitializeFollowupRaw := func(h http.Handler, rrID string, id any, user *auth.UserIdentity) *httptest.ResponseRecorder {
+	// explicit JSON-RPC id (round-4 AB1 normalization probes; round-7
+	// R7-1b id-echo probes — the rr_id is always the non-terminal fixture).
+	mcpInitializeFollowupRaw := func(h http.Handler, id any, user *auth.UserIdentity) *httptest.ResponseRecorder {
 		initReq := map[string]any{
 			"jsonrpc": "2.0",
 			"id":      id,
@@ -764,19 +820,75 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 				"clientInfo":      map[string]any{"name": "c", "version": "1"},
 				"_meta": map[string]any{
 					"kubernaut_session_type":     "followup",
-					"kubernaut_followup_context": map[string]any{"rr_id": rrID},
+					"kubernaut_followup_context": map[string]any{"rr_id": "rr-active-001"},
 				},
 			},
 		}
 		return mcpPost(h, "", initReq, user)
 	}
 
+	It("UT-AF-2884-025 [round-7 R7-1b]: typed initialize rejections echo the client's request id byte-for-byte (no float64 rounding, no HTML escaping)", func() {
+		stack.resolver.phases["rr-active-001"] = notTerminalPhase
+
+		// Gate-refusal path (peek-extracted id): a large integer id must
+		// not round-trip through float64.
+		rec := mcpInitializeFollowupRaw(h, 9007199254740993, user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		Expect(rec.Body.String()).To(ContainSubstring(`"id":9007199254740993`),
+			"the integer id echoes verbatim — 9007199254740992 would be float64 precision loss")
+		Expect(rec.Body.String()).NotTo(ContainSubstring("9007199254740992"))
+
+		// String id with an HTML-escapable character: the token round-trips
+		// byte-for-byte. The request body is hand-built so the TEST's own
+		// marshal cannot pre-escape the token (the fidelity under test is
+		// the SERVER's encoder).
+		rawBody := `{"jsonrpc":"2.0","id":"we<ird","method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"c","version":"1"},"_meta":{"kubernaut_session_type":"followup","kubernaut_followup_context":{"rr_id":"rr-active-001"}}}}`
+		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(rawBody))
+		req.Header.Set("Content-Type", "application/json")
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), user))
+		rec2 := httptest.NewRecorder()
+		h.ServeHTTP(rec2, req)
+		Expect(rec2.Code).To(Equal(http.StatusBadRequest))
+		Expect(rec2.Body.String()).To(ContainSubstring(`"id":"we<ird"`),
+			"the raw token survives unescaped through the server's encoder")
+		Expect(rec2.Body.String()).NotTo(ContainSubstring(`\u003c`))
+	})
+
+	It("UT-AF-2884-026 [round-7 R7-1b/R7-4]: session-bound refusals echo the id via reqIDFromRequest; a revoked group denies the same username mid-session", func() {
+		_, sid := mcpInitializeFollowup(h, "rr-terminal-001", user)
+		Expect(sid).NotTo(BeEmpty())
+
+		// Same username, unchanged groups: allowed (the tool call succeeds).
+		okRec := postToolWithUser(h, sid, map[string]any{"rr_id": "rr-terminal-001", "question": "what?"},
+			"we<ird-id", &auth.UserIdentity{Username: "sre@corp", Groups: []string{"sre"}})
+		Expect(okRec.Code).To(Equal(http.StatusOK))
+
+		// Same username, granting group REMOVED on the current request: the
+		// dispatcher's current-identity SAR re-run denies and audits — and
+		// the typed envelope echoes the request id from the session-bound
+		// refusal path (reqIDFromRequest, not the initialize peek).
+		refusalsBefore := len(stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused))
+		deniedRec := postToolWithUser(h, sid, map[string]any{"rr_id": "rr-terminal-001", "question": "what?"},
+			9007199254740993, &auth.UserIdentity{Username: "sre@corp", Groups: nil})
+		Expect(deniedRec.Code).To(Equal(http.StatusBadRequest))
+		Expect(deniedRec.Body.String()).To(ContainSubstring("not granted"))
+		Expect(deniedRec.Body.String()).To(ContainSubstring(`"id":9007199254740993`),
+			"the session-bound refusal echoes the id verbatim")
+
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(len(refusals)).To(BeNumerically(">", refusalsBefore))
+		last := refusals[len(refusals)-1]
+		Expect(last.Detail["reason"]).To(Equal("sar_denied"))
+		Expect(last.UserID).To(Equal("sre@corp"),
+			"same username, group removed: the denial is attributed to the current identity")
+	})
+
 	It("UT-AF-2884-021 [round-4 AB1]: gate refusals correlate under the namespaced request id — string ids unquote, null and over-length ids fall back", func() {
-		stack.resolver.phases["rr-active-001"] = "Investigating"
+		stack.resolver.phases["rr-active-001"] = notTerminalPhase
 
 		// String id: unquoted and namespaced; a client choosing a real
 		// rr_id as its id still cannot touch that remediation's history.
-		rec := mcpInitializeFollowupRaw(h, "rr-active-001", "rr-terminal-001", user)
+		rec := mcpInitializeFollowupRaw(h, "rr-terminal-001", user)
 		Expect(rec.Code).To(Equal(http.StatusBadRequest))
 		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
 		Expect(refusals).To(HaveLen(1))
@@ -784,7 +896,7 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 			"the namespace prevents collision with the real rr_id correlation")
 
 		// Null id: request-scoped UUID fallback, always queryable.
-		rec2 := mcpInitializeFollowupRaw(h, "rr-active-001", nil, user)
+		rec2 := mcpInitializeFollowupRaw(h, nil, user)
 		Expect(rec2.Code).To(Equal(http.StatusBadRequest))
 		refusals2 := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
 		Expect(refusals2).To(HaveLen(2))
@@ -794,7 +906,7 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 			"the namespaced correlation must fit the correlation_id VARCHAR(255)")
 
 		// Over-length id: UUID fallback so the denial insert cannot fail.
-		rec3 := mcpInitializeFollowupRaw(h, "rr-active-001", strings.Repeat("x", 300), user)
+		rec3 := mcpInitializeFollowupRaw(h, strings.Repeat("x", 300), user)
 		Expect(rec3.Code).To(Equal(http.StatusBadRequest))
 		refusals3 := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
 		Expect(refusals3).To(HaveLen(3))

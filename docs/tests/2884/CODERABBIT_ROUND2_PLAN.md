@@ -727,3 +727,87 @@ closed as FIXED with evidence (the bot's next pass is the backstop):
 | 4989813359 | preserve unread bytes/read errors when peeking | peekFollowupInitialize replays via `followupBodyReplay{MultiReader(buf, r.Body), Closer: r.Body}` — consumed prefix + unread tail + original closer; oversized/failed reads pass through unclassified to the SDK/router (mcp_followup.go:522-536) |
 | 4989813369 | per-call SAR must use the CURRENT request identity | checkFollowupSessionAccess re-runs SAR with `auth.UserIdentityFromContext(req.Context())` — the current HTTP request's identity, not the initialize-time connection context (mcp_followup.go:829-841); revoked-group mid-session proven by UT-011's per-call cell |
 | 4989813378 | reject an empty model answer | af_followup.go:446-452 — empty/safety-filtered answers return a typed failure before any answer_delivered audit; OUT_OF_SCOPE refusal preserved (comment cites this finding) |
+
+## Round-7 addendum — the bot's replies on the round-6 receipts (2026-12-20T13:00Z)
+
+Four replies, each confirming the core fix and naming one residual. All addressable;
+none reopen a disposition.
+
+#### R7-1. 4993063184 (id echo) — two residuals
+(a) `followupInitializeError` uses `json.Marshal`, which HTML-escapes `<`, `>`, `&`
+inside the echoed raw id token (`"<"` → `"\u003c"`). Decoded value unchanged (any JSON
+client matches), but byte-for-byte fidelity is lost. FIX: encode the envelope with
+`json.Encoder.SetEscapeHTML(false)` so the raw token round-trips verbatim.
+(b) UT-019/019b cover rollback, not id echo. FIX: new UT cells asserting the echoed id
+on BOTH refusal paths — typed initialize rejection and session-bound refusal — with a
+large integer id (9007199254740993) and a string id containing `<`.
+**Probes:** UT — refusal envelope contains the integer id verbatim (no float64
+round-trip: not 9007199254740992); string id with `<` survives byte-for-byte.
+
+#### R7-2. 4993063229 (disabled reaper) — two residuals
+(a) `NewMCPHandler` starts the reaper for a disabled config with a positive LifetimeCap
+(mcp.go:170). FIX: guard the reaper start on `cfg.Enabled` — a disabled dispatcher has
+no sessions to reap.
+(b) UT-AF-2884-018's stack has no bridge, so its rejection does not isolate the
+disabled gate. FIX: extend the UT stack so the disabled-state cell isolates the
+dispatcher's own gate (bridge active, follow-up disabled → typed unavailable refusal;
+interactive initialize still selects the interactive server).
+Also (bot's own correction): the comment at mcp_a2a_handlers.go:60-62 is outdated —
+`NewMCPHandler` now builds a disabled dispatcher even for nil Followup; rewrite the
+comment to state the current rationale (error-path explicitness + uniformity).
+**Probes:** UT — disabled + positive LifetimeCap → StopFollowupReaper returns without
+deadlock (never-started guard) / no reaper goroutine; disabled gate cell with bridge
+active; interactive initialize unaffected.
+
+#### R7-3. 4993064137 (peek read-error replay) — one residual
+`io.CopyN` consumes a non-EOF read error; the replay re-reads the original body, which
+may not return the same error twice (one-shot error lost). FIX: `followupBodyReplay`
+captures the CopyN error (non-EOF) and returns it after the buffered bytes drain —
+the SDK then sees the same error it would have seen without the wrapper.
+**Probe:** UT — a one-shot reader (bytes then error, error not repeatable) through
+peekFollowupInitialize: the restored body yields the bytes then the SAME error; the
+request stays unclassified (interactive pass-through).
+
+#### R7-4. 4993064425 (SAR test) — one residual
+UT-011's `flippableAuthorizer` ignores groups; the bot wants the requested
+group-revocation test: same username, unchanged groups → allowed; granting group
+removed → denied + audited. FIX: group-aware stub authorizer in the per-call cell
+(or a new cell) — username constant, groups change between calls.
+**Probe:** UT — call 1 with groups {sre} allowed; call 2 with groups {} (granting
+group removed) denied with a `sar_denied` refusal event audited under the rr_id
+correlation.
+
+| # | Requirement | Code location | Probe | Observed result |
+|---|---|---|---|---|
+| R7-1a | id token round-trips byte-for-byte | followupInitializeError encoder | UT: `<` in string id verbatim | green — UT-AF-2884-025 (raw-body probe: `"we<ird"` unescaped, `\u003c` absent) |
+| R7-1b | id-echo covered on both refusal paths | mcp_followup_test | UT: large-int + special-char ids echoed | green — UT-AF-2884-025 (peek path) + UT-AF-2884-026 (reqIDFromRequest path; 9007199254740993 verbatim, ...992 absent) |
+| R7-2a | reaper guarded on Enabled | mcp.go NewMCPHandler | UT: disabled+cap → no reaper | green — UT-AF-2884-018b pins d.reaperStarted == false (internal package) |
+| R7-2b | disabled gate isolated with bridge active | mcp_followup_test stack | UT: 018 extension | green — UT-018 rebuilds with stack.bridgeCfg() + LifetimeCap=1h |
+| R7-2c | outdated a2a comment rewritten | mcp_a2a_handlers.go:60-62 | doc diff | done — plus buildFollowupConfig docstring (plan-review r1 finding 5) |
+| R7-3 | one-shot read error replayed after buffered bytes | followupBodyReplay | UT: one-shot reader | green — UT-AF-2884-024 (bytes replay, then "connection reset", never clean EOF); replayErr also set at reqIDFromRequest for consistency |
+| R7-4 | group-revocation SAR cell | mcp_followup_test | UT: same username, group removed → denied+audited | green — UT-AF-2884-026 (flippableAuthorizer now requires the sre group; all existing cells use followupUser with it, flip semantics preserved) |
+
+**Plan-review r1 folds:**
+- R7-2c extends to `buildFollowupConfig`'s docstring (followup_wiring.go:29-32) — the
+  "nil return is the deliberate degradation" claim is stale the same way (nil-Followup
+  now builds a disabled dispatcher; the function returns explicit disabled configs).
+- **Sibling sweep (r1 finding 8): `writeJSONRPCError` in
+  pkg/apifrontend/handler/status_handler.go:507-521 echoes the client's
+  status/subscribe id with BOTH residuals — and the worse one: the id is typed `any`
+  (status_types.go:15), so a large integer id loses precision (9007199254740993 →
+  ...992). Fix: `json.RawMessage` + `SetEscapeHTML(false)` — the only other
+  handler-package site echoing a client id (SDK envelopes are vendored, out of scope).
+- R7-1a implementation note: `Encoder.Encode` appends a trailing newline the current
+  Marshal+Write does not — probes assert via ContainSubstring/decode, not body equality.
+- R7-2a probe: the deadlock check pins nothing (pre-fix, Stop still returns promptly);
+  probe via `runtime.NumGoroutine()` not growing across construction of the
+  disabled+cap config (reaperStarted is unexported; the test package is external).
+- R7-4 stub design: extend `flippableAuthorizer` with a required group (grant iff
+  `allowed && groups contains "sre"`) — every existing cell uses followupUser()
+  (groups ["sre"]) so flip semantics are preserved; the new cell drops the group.
+- R7-1b probe paths: one gate refusal (peek-extracted id) + one session-bound refusal
+  (reqIDFromRequest-extracted id — the peek short-circuits when a session header is
+  present) so both id-extraction mechanisms are exercised.
+
+| R7-5 | status SSE id echo: RawMessage + no HTML escaping | status_handler.go + status_types.go | UT: large-int id verbatim; `<` unescaped | green — UT-AF-2884-027; parse-validation errors now echo the parsed id too (ServeHTTP passes req.ID; undecodable bodies still null) |
+| R7-6 | buildFollowupConfig docstring rewritten | followup_wiring.go:29-32 | doc diff | done |

@@ -8,14 +8,39 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"io"
 	"iter"
+	"net/http"
+	"net/http/httptest"
 	"sync"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 )
+
+// oneShotReader yields its bytes and its error exactly once each.
+type oneShotReader struct {
+	data    []byte
+	err     error
+	delivered bool
+}
+
+func (r *oneShotReader) Read(p []byte) (int, error) {
+	if len(r.data) > 0 {
+		n := copy(p, r.data)
+		r.data = r.data[n:]
+		return n, nil
+	}
+	if !r.delivered {
+		r.delivered = true
+		return 0, r.err
+	}
+	return 0, io.EOF
+}
 
 // internalFakeAuditor captures audit events for the internal cells.
 type internalFakeAuditor struct {
@@ -54,6 +79,47 @@ func (s *internalStubEventStore) After(context.Context, string, string, int) ite
 func (s *internalStubEventStore) SessionClosed(context.Context, string) error { return nil }
 
 var _ = Describe("follow-up registry and event-store wrapper internals (#2884 round-4)", func() {
+	It("UT-AF-2884-018b [round-7 R7-2a]: a disabled dispatcher with a positive cap starts no reaper", func() {
+		h, err := NewMCPHandler(MCPConfig{
+			ServerName:    "kubernaut-apifrontend",
+			ServerVersion: "v0.1.0-it",
+			Enabled:       true,
+			Followup:      &FollowupConfig{Enabled: false, LifetimeCap: time.Hour},
+		})
+		Expect(err).NotTo(HaveOccurred())
+		d, ok := h.(*followupDispatchHandler)
+		Expect(ok).To(BeTrue(), "NewMCPHandler returns the dispatcher")
+		Expect(d.reaperStarted).To(BeFalse(),
+			"the reaper must be guarded on Enabled — a disabled dispatcher rejects every initialize and would sweep an empty registry forever")
+		if stoppable, ok := h.(StoppableFollowupReaper); ok {
+			stoppable.StopFollowupReaper()
+		}
+	})
+
+	It("UT-AF-2884-024 [round-7 R7-3]: a one-shot body read error is replayed after the buffered bytes", func() {
+		// A reader that yields bytes then fails ONCE — the error does not
+		// repeat on re-read (a network body behaves this way after the
+		// connection resets), so the peek's CopyN consumes it and a naive
+		// replay would surface a clean EOF instead.
+		payload := []byte(`{"jsonrpc":"2.0","id":1,"method":"initialize"`)
+		oneShot := &oneShotReader{data: payload, err: errors.New("connection reset")}
+		req := httptest.NewRequest(http.MethodPost, "/mcp", oneShot)
+		req.Header.Set("Content-Type", "application/json")
+
+		class := peekFollowupInitialize(req)
+		Expect(class).To(BeNil(), "an unreadable body stays unclassified (interactive pass-through)")
+
+		// The restored body replays the buffered bytes, then the SAME
+		// error the unwrapped SDK would have seen — never a clean EOF.
+		buf := make([]byte, 128)
+		n, readErr := req.Body.Read(buf)
+		Expect(readErr).NotTo(HaveOccurred())
+		Expect(n).To(Equal(len(payload)))
+		Expect(string(buf[:n])).To(Equal(string(payload)))
+		_, readErr = req.Body.Read(buf)
+		Expect(readErr).To(MatchError("connection reset"),
+			"the one-shot error must surface after the buffered bytes drain")
+	})
 	It("UT-AF-2884-022 [R4-3/R4-4]: the started marker rides the binding — priming appends excluded, late appends re-create nothing", func() {
 		registry := newFollowupRegistry()
 		aud := &internalFakeAuditor{}

@@ -26,10 +26,13 @@ import (
 // ds.CorrelationFollowupTimeline carries the page-size and scan-bound
 // constants (FollowupTimelinePageLimit / FollowupTimelineMaxPages).
 
-// buildFollowupConfig assembles the follow-up session class wiring. A nil
-// return (with nil error) is the deliberate fail-closed degradation: the
-// class is disabled when config, LLM provider, or dependencies are absent
-// (UT-AF-2884-018: disabled → typed rejection; interactive class unaffected).
+// buildFollowupConfig assembles the follow-up session class wiring. Disabled
+// states (config off, LLM provider absent, dependency failures) return an
+// explicit &FollowupConfig{Enabled: false}, never nil: the disabled
+// dispatcher rejects follow-up initializes with the typed unavailable
+// refusal while the interactive class is unaffected (UT-AF-2884-018;
+// NewMCPHandler would degrade nil identically — mcp.go's nil-Followup
+// branch — but every construction site states the contract explicitly).
 func buildFollowupConfig(ctx context.Context, d *handlerDeps) (*handler.FollowupConfig, error) {
 	fcfg := d.Cfg.MCP.Followup
 	if !fcfg.Enabled {

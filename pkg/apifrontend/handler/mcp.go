@@ -167,7 +167,12 @@ func NewMCPHandler(cfg MCPConfig) (http.Handler, error) { //nolint:gocritic // h
 	)
 
 	dispatcher.inner = h
-	if dispatcher.cfg.LifetimeCap > 0 {
+	if dispatcher.cfg.LifetimeCap > 0 && dispatcher.cfg.Enabled {
+		// Guarded on Enabled (CodeRabbit round-7, thread 4989813345): a
+		// disabled dispatcher rejects every follow-up initialize at the
+		// availability gate, so nothing can ever bind and the reaper would
+		// sweep an empty registry forever. Production disabled configs set
+		// no cap, so this is defense-in-depth for hand-built configs.
 		dispatcher.startReaper()
 	}
 	return dispatcher, nil

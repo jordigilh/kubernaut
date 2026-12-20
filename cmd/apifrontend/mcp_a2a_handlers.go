@@ -57,11 +57,11 @@ func buildMCPHandler(ctx context.Context, d *handlerDeps) (http.Handler, func() 
 	followupCfg, err := buildFollowupConfig(ctx, d)
 	if err != nil {
 		d.Logger.Error(err, "follow-up session class wiring failed; class disabled fail-closed with typed refusals")
-		// Explicit disabled config (not nil): a nil config would make
-		// NewMCPHandler skip the dispatcher entirely, letting a follow-up
-		// initialize fall through to the interactive server and succeed.
-		// The disabled dispatcher rejects follow-up initializes with the
-		// typed unavailable error (CodeRabbit: keep the typed refusal).
+		// Explicit disabled config on the error path for uniformity with
+		// the disabled paths below. NewMCPHandler would degrade nil the
+		// same way (a disabled dispatcher with typed unavailable
+		// refusals — mcp.go's nil-Followup branch), but the explicit
+		// form keeps every construction site stating the same contract.
 		followupCfg = &handler.FollowupConfig{Enabled: false}
 	}
 

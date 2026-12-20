@@ -506,10 +506,26 @@ type jsonrpcRequest struct {
 
 // followupBodyReplay replays the bytes consumed by the peek and streams the
 // unread tail through, keeping the original body's closer (CodeRabbit:
-// preserve unread bytes and the original read error handling).
+// preserve unread bytes and the original read error handling). A non-EOF
+// read error captured during the peek is replayed after the buffered bytes
+// drain: one-shot body errors do not repeat on re-read, so without the
+// captured error the SDK would see a clean EOF instead of the failure it
+// would have received without the wrapper (CodeRabbit round-7, thread
+// 4989813359).
 type followupBodyReplay struct {
 	io.Reader
 	io.Closer
+	replayErr error
+}
+
+// Read streams the buffered bytes and unread tail, then surfaces the
+// captured read error in place of the synthetic EOF.
+func (b *followupBodyReplay) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF && b.replayErr != nil {
+		return n, b.replayErr
+	}
+	return n, err
 }
 
 // peekFollowupInitialize parses a bounded body to detect a follow-up
@@ -525,10 +541,17 @@ func peekFollowupInitialize(r *http.Request) *followupRequestClass {
 	}
 	var buf bytes.Buffer
 	n, err := io.CopyN(&buf, r.Body, maxFollowupInitializePeekBytes+1)
-	r.Body = &followupBodyReplay{
+	replay := &followupBodyReplay{
 		Reader: io.MultiReader(&buf, r.Body),
 		Closer: r.Body,
 	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		// The peek consumed a read error the original body will not
+		// repeat — replay it after the buffered bytes so the SDK sees
+		// the same failure it would have seen unwrapped.
+		replay.replayErr = err
+	}
+	r.Body = replay
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil
 	}
@@ -696,19 +719,22 @@ func (*throwawayResponseRecorder) WriteHeader(int)           {}
 // reuse conflict). The SDK has no initialize hook, so the wrapper owns the
 // error envelope (SPIKE.md Q1 deviation note); the client's request id is
 // echoed (raw bytes preserved) so a strict client can correlate the
-// rejection.
+// rejection. The encoder disables HTML escaping (json.Marshal would rewrite
+// "<" to "\u003c" inside the echoed token — round-trip-identical JSON, but
+// not byte-for-byte; CodeRabbit round-7, thread 4989813354).
 func followupInitializeError(w http.ResponseWriter, reqID json.RawMessage, msg string) {
 	if len(reqID) == 0 {
 		reqID = json.RawMessage("0")
 	}
-	body, _ := json.Marshal(map[string]any{
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(map[string]any{
 		"jsonrpc": "2.0",
 		"id":      reqID,
 		"error":   map[string]any{"code": -32600, "message": msg},
 	})
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusBadRequest)
-	_, _ = w.Write(body)
 }
 
 // ServeHTTP implements the class dispatch.
@@ -873,10 +899,17 @@ func (w *followupDispatchHandler) emitOwnershipRefusal(req *http.Request, correl
 func reqIDFromRequest(req *http.Request) json.RawMessage {
 	var buf bytes.Buffer
 	n, err := io.CopyN(&buf, req.Body, maxFollowupInitializePeekBytes+1)
-	req.Body = &followupBodyReplay{
+	replay := &followupBodyReplay{
 		Reader: io.MultiReader(&buf, req.Body),
 		Closer: req.Body,
 	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		// Same one-shot-error discipline as the initialize peek (the body
+		// never repeats a read error; the rejection path does not re-read
+		// it, but the replay must still be faithful).
+		replay.replayErr = err
+	}
+	req.Body = replay
 	if (err != nil && !errors.Is(err, io.EOF)) || n == 0 || n > maxFollowupInitializePeekBytes {
 		return json.RawMessage("0")
 	}
