@@ -520,17 +520,24 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 	}
 
 	key := crclient.ObjectKeyFromObject(as)
-	// #2814 CodeRabbit trivial finding: preserve the committed evidence
+	// #2814 CodeRabbit findings: preserve the committed evidence
 	// classification in the direct fallback too, for the interleaving where
 	// the cancellation owner already committed Cancelled in memory on this
 	// replica but its hook's CR write has not landed (or lost) -- the
 	// fallback then carries BOTH the curated reason and the classification.
-	// Cross-replica, no stored result exists here and the field stays unset
-	// (documented limitation: nothing to preserve on a replica that never
-	// held the session).
+	// Attempt-identity match: the evidence is only used when the stored
+	// session IS this AgentSession's own attempt (Status.SessionID) and
+	// belongs to this remediation -- never a previous attempt's result left
+	// behind after a dispatch-Lease recovery started a new session ID
+	// (misattribution guard). Cross-replica, no stored session exists here
+	// and the field stays unset (documented limitation: nothing to preserve
+	// on a replica that never held the session).
 	var evidence *katypes.EvidenceStatus
-	if result := d.sessions.StoredResultByRemediationID(as.Spec.RemediationID); result != nil {
-		evidence = result.EvidenceStatus
+	if sid := as.Status.SessionID; sid != "" {
+		if sess, err := d.sessions.GetSession(sid); err == nil && sess != nil &&
+			sess.Metadata["remediation_id"] == as.Spec.RemediationID && sess.Result != nil {
+			evidence = sess.Result.EvidenceStatus
+		}
 	}
 	d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) {
 		if isTerminalPhase(fresh.Status.Phase) {

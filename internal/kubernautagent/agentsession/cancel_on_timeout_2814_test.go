@@ -86,7 +86,8 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 			},
 		}, nil)).To(Succeed())
 
-		// The AgentSession whose deadline expired (CR not yet terminal).
+		// The AgentSession whose deadline expired (CR not yet terminal),
+		// dispatched by this replica so it carries this attempt's SessionID.
 		past := metav1.NewTime(time.Now().Add(-1 * time.Hour))
 		as := &agentsessionv1.AgentSession{
 			ObjectMeta: metav1.ObjectMeta{Name: "as-2814-3", Namespace: "test-ns"},
@@ -95,6 +96,7 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 				TimesOutAt:    &past,
 			},
 		}
+		as.Status.SessionID = sessID
 		Expect(cli.Create(ctx, as)).To(Succeed())
 
 		// cancelOnTimeout: ForceCancel commits Cancelled in memory (nil
@@ -109,6 +111,68 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 			"#2814: the fallback must record the curated deadline cause")
 		Expect(got.Status.EvidenceStatus).NotTo(BeNil(),
 			"CodeRabbit trivial finding: the fallback must preserve the committed evidence classification when the owner's hook write loses the race")
+	})
+
+	ginkgo.It("should NOT attach a previous attempt's evidence to a lease-recovered AgentSession (misattribution guard)", func() {
+		ctx := context.Background()
+		scheme := runtime.NewScheme()
+		Expect(agentsessionv1.AddToScheme(scheme)).To(Succeed())
+		cli := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&agentsessionv1.AgentSession{}).
+			Build()
+
+		store := session.NewStore(5 * time.Minute)
+		mgr := session.NewManager(store, logr.Discard(), nil, nil)
+		runner := &fakeRunner2814{}
+		d := NewDispatcher(cli, "test-ns", "replica-a", mgr, runner, logr.Discard())
+
+		// An OLD attempt's session with a committed result still held by
+		// this replica (e.g. lost the dispatch-Lease race to a recovered
+		// attempt on another replica).
+		oldID, err := mgr.StartInvestigation(ctx, func(ctx context.Context) (*katypes.InvestigationResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, map[string]string{"remediation_id": "rr-2814-008"})
+		Expect(err).NotTo(HaveOccurred())
+		ginkgo.DeferCleanup(func() { _ = mgr.ForceCancelByRemediationID("rr-2814-008", "") })
+		Eventually(func() session.Status {
+			s, gerr := mgr.GetSession(oldID)
+			if gerr != nil || s == nil {
+				return ""
+			}
+			return s.Status
+		}, "2s", "10ms").Should(Equal(session.StatusRunning))
+		Expect(store.Update(oldID, session.StatusUserDriving, &katypes.InvestigationResult{
+			RCASummary: "stale attempt",
+			EvidenceStatus: &katypes.EvidenceStatus{
+				Version: "1",
+				Source:  katypes.EvidenceSourceMCP,
+				Outcome: katypes.EvidenceOutcomeSuccess,
+			},
+		}, nil)).To(Succeed())
+
+		// The CURRENT AgentSession carries a DIFFERENT session ID (the
+		// lease-recovered attempt), with an expired deadline.
+		past := metav1.NewTime(time.Now().Add(-1 * time.Hour))
+		as := &agentsessionv1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "as-2814-4", Namespace: "test-ns"},
+			Spec: agentsessionv1.AgentSessionSpec{
+				RemediationID: "rr-2814-008",
+				TimesOutAt:    &past,
+			},
+		}
+		as.Status.SessionID = "sess-recovered-attempt"
+		Expect(cli.Create(ctx, as)).To(Succeed())
+
+		d.cancelOnTimeout(ctx, as)
+
+		got := &agentsessionv1.AgentSession{}
+		Expect(cli.Get(ctx, crclient.ObjectKeyFromObject(as), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseFailed))
+		Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"))
+		Expect(got.Status.EvidenceStatus).To(BeNil(),
+			"CodeRabbit minor finding: the fallback must never attach a previous attempt's evidence classification to a lease-recovered AgentSession")
 	})
 })
 
