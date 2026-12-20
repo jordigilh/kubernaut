@@ -434,7 +434,7 @@ remain untagged.
 |---|---|
 | remediationorchestrator/approvalsafety | Persist two RRs in envtest and invoke the same reconciler. Require each initialization message and the Pending status on both objects. UT-RO-2820-010 also checks RAR approval, audit identity and EA creation. |
 | signalprocessing | Two RRs with controller-owned signals and target pods. Require owner-chain and policy records after enrichment. |
-| aianalysis/capacityretry | Start two investigations against envtest. Verify the AgentSession creation lines against the independent AIAnalysis and RR names. |
+| aianalysis | Run two investigations in the audit flow suite. Check AgentSession creation, response processing and completion logs against each parent. Query DataStorage for the submit and completion events and match each RR to its AIAnalysis resource ID. |
 | authwebhook | Two AgentSession CREATE admissions with distinct parent lookups. UT-AW-2820-010 covers the production NR DELETE handler, including standalone notifications, and checks both catalog controls. |
 
 The shared helpers short-circuit empty input. They rely on callers to set
@@ -607,7 +607,7 @@ go test -race ./pkg/log ./test/shared/logschema ./test/shared/controllerlogs \
   ./internal/controller/{remediationorchestrator,signalprocessing,aianalysis} \
   ./pkg/remediationorchestrator/{creator,routing} ./pkg/authwebhook \
   ./pkg/signalprocessing/... ./pkg/aianalysis/...
-# Set KUBEBUILDER_ASSETS for the two standalone envtest packages.
+# Set KUBEBUILDER_ASSETS for standalone RO and AA retry coverage. IT-AA-2820-010 runs in the full AA suite below.
 go test -count=1 ./test/integration/remediationorchestrator/approvalsafety ./test/integration/aianalysis/capacityretry
 # Full integration infrastructure and audit regression checks
 make test-integration-remediationorchestrator test-integration-signalprocessing

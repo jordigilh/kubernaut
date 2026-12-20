@@ -38,17 +38,13 @@ import (
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/internal/controller/aianalysis"
-	"github.com/jordigilh/kubernaut/internal/kubernautagent/agentsession"
 	aiaudit "github.com/jordigilh/kubernaut/pkg/aianalysis/audit"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/creator"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/handlers"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/metrics"
-	"github.com/jordigilh/kubernaut/pkg/aianalysis/rego"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/status"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
-	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	sharedtypes "github.com/jordigilh/kubernaut/pkg/shared/types"
-	"github.com/jordigilh/kubernaut/test/shared/helpers"
 )
 
 // ----------------------------------------------------------------------------
@@ -225,54 +221,6 @@ var _ = Describe("AgentSession capacity-exceeded retry against a real API server
 
 	AfterEach(func() {
 		Expect(realWatch.Delete(ctx, ns)).To(Succeed())
-	})
-
-	It("IT-AA-2820-010 [BR-LOG-003, BR-AUDIT-005] keeps two journeys separate through analysis completion", func() {
-		out := controllerOutput.Start()
-		r := newCapacityRetryReconciler(realWatch)
-		evaluator := rego.NewEvaluator(rego.Config{}, r.Log)
-		Expect(evaluator.LoadPolicy("package aianalysis.approval\nimport rego.v1\nrequire_approval := false")).To(Succeed())
-		r.AnalyzingHandler = handlers.NewAnalyzingHandler(evaluator, r.Log, r.Metrics, r.AuditClient)
-		journeys := map[string]string{"analysis-one": "rr-alpha", "analysis-two": "rr-beta"}
-		for child, parent := range journeys {
-			rr := helpers.NewRemediationRequest(parent, ns.Name)
-			rr.UID = ""
-			Expect(realWatch.Create(ctx, rr)).To(Succeed())
-			analysis := newCapacityRetryAnalysis(ns.Name, child, 0, 0)
-			analysis.Spec.RemediationRequestRef.Name = rr.Name
-			analysis.Spec.RemediationRequestRef.UID = rr.UID
-			analysis.Spec.RemediationID = rr.Name
-			Expect(controllerutil.SetControllerReference(rr, analysis, realWatch.Scheme())).To(Succeed())
-			Expect(realWatch.Create(ctx, analysis)).To(Succeed())
-			analysis.Status = aianalysisv1.AIAnalysisStatus{Phase: aianalysisv1.PhaseInvestigating}
-			Expect(realWatch.Status().Update(ctx, analysis)).To(Succeed())
-			request := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)}
-			// Match controller-runtime's per-reconcile fields when driving this suite directly.
-			reconcile := func() {
-				run := ctrllog.IntoContext(ctx, ctrllog.Log.WithValues("name", child, "namespace", ns.Name, "reconcileID", uuid.NewString()))
-				_, err := r.Reconcile(run, request)
-				Expect(err).NotTo(HaveOccurred())
-			}
-			reconcile()
-			session := &agentsessionv1.AgentSession{}
-			Expect(realWatch.Get(ctx, client.ObjectKey{Name: "as-" + parent, Namespace: ns.Name}, session)).To(Succeed())
-			Expect(session.Spec.RemediationRequestRef.Name).To(Equal(parent))
-
-			// Drive the real result mapper, response processor and approval policy.
-			completed := metav1.Now()
-			session.Status.Phase = agentsessionv1.AgentSessionPhaseCompleted
-			session.Status.CompletedAt = &completed
-			session.Status.SessionID = "incident-" + child
-			session.Status.Result = agentsession.MapInvestigationResultToAgentSessionResult(ctrllog.Log, historySelectionResult2496(.95), session.Spec.IncidentID)
-			Expect(realWatch.Status().Update(ctx, session)).To(Succeed())
-			reconcile()
-			reconcile()
-			Expect(realWatch.Get(ctx, request.NamespacedName, analysis)).To(Succeed())
-			Expect(analysis.Status.Phase).To(Equal(aianalysisv1.PhaseCompleted))
-		}
-		for _, message := range []string{"Created AgentSession", "Processing successful incident response", "Analysis completed"} {
-			out.ExpectJourney(kubelog.ServiceAIAnalysis, journeys, message)
-		}
 	})
 
 	It("IT-AA-KA-065-210: retries with backoff and deletes the stale AgentSession while the retry budget remains", func() {

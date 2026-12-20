@@ -44,11 +44,11 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	kubelog "github.com/jordigilh/kubernaut/pkg/log"
-	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	agentsessionv1alpha1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1alpha1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
@@ -60,9 +60,8 @@ import (
 // independent envtest instance -- no cross-process coordination needed since
 // nothing here is shared external infrastructure.
 var (
-	controllerOutput controllerlogs.ControllerOutput
-	testEnv          *envtest.Environment
-	cfg              *rest.Config
+	testEnv *envtest.Environment
+	cfg     *rest.Config
 )
 
 func TestCapacityExceededRetryIntegration(t *testing.T) {
@@ -71,7 +70,7 @@ func TestCapacityExceededRetryIntegration(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	controllerOutput.Install(kubelog.ServiceAIAnalysis)
+	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	Expect(aianalysisv1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())
 	Expect(agentsessionv1alpha1.AddToScheme(scheme.Scheme)).To(Succeed())

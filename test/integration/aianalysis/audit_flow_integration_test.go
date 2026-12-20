@@ -44,11 +44,15 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis"
 	aiaudit "github.com/jordigilh/kubernaut/pkg/aianalysis/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
+	"github.com/jordigilh/kubernaut/test/shared/helpers"
 	"github.com/jordigilh/kubernaut/test/shared/validators"
 
 	corev1 "k8s.io/api/core/v1"
@@ -167,25 +171,8 @@ var _ = Describe("AIAnalysis Controller Audit Flow Integration - BR-AI-050", Lab
 	// ========================================
 
 	Context("Complete Workflow Audit Trail - BR-AUDIT-001", func() {
-		It("should generate complete audit trail from Pending to Completed", func() {
-			// ========================================
-			// TEST OBJECTIVE:
-			// Verify controller generates ALL audit events during full workflow:
-			// - Phase transitions: Pending → Investigating → Analyzing → Completed
-			// - AI agent calls during Investigation
-			// - Rego evaluations during Analyzing
-			// - Approval decisions during Analyzing
-			// - Analysis complete event at Completed
-			// ========================================
-			//
-			// RELIABILITY (DD-TESTING-001):
-			// Uses explicit auditStore.Flush() calls before querying to eliminate
-			// async buffering race conditions. No FlakeAttempts needed.
-			// Root cause under investigation. See commit 08ba84723 for partial fix.
-
-			By("Creating AIAnalysis resource requiring full workflow")
-			rrID := fmt.Sprintf("rr-complete-%s", uuid.New().String()[:8])
-			analysis := &aianalysisv1.AIAnalysis{
+		workflowAnalysis := func(rrID string) *aianalysisv1.AIAnalysis {
+			return &aianalysisv1.AIAnalysis{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      fmt.Sprintf("test-complete-workflow-%s", uuid.New().String()[:8]),
 					Namespace: namespace,
@@ -216,6 +203,83 @@ var _ = Describe("AIAnalysis Controller Audit Flow Integration - BR-AI-050", Lab
 					},
 				},
 			}
+		}
+
+		It("IT-AA-2820-010 [BR-LOG-003, BR-AUDIT-005] keeps two journeys separate through analysis completion and audit storage", func() {
+			out := controllerOutput.Start()
+			journeys := make(map[string]string)
+			for range 2 {
+				rr := helpers.NewRemediationRequest("rr-logs-"+uuid.NewString(), namespace, helpers.RemediationRequestOpts{
+					SignalName: "CrashLoopBackOff",
+					Severity:   "high",
+					TargetName: "critical-pod",
+				})
+				rr.UID = ""
+				Expect(k8sClient.Create(ctx, rr)).To(Succeed())
+				DeferCleanup(func() { Expect(k8sClient.Delete(ctx, rr)).To(Succeed()) })
+
+				analysis := workflowAnalysis(rr.Name)
+				analysis.Spec.RemediationRequestRef.UID = rr.UID
+				Expect(controllerutil.SetControllerReference(rr, analysis, k8sClient.Scheme())).To(Succeed())
+				Expect(k8sClient.Create(ctx, analysis)).To(Succeed())
+				journeys[analysis.Name] = rr.Name
+			}
+
+			Eventually(func(g Gomega) {
+				for name, parent := range journeys {
+					analysis := &aianalysisv1.AIAnalysis{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, analysis)).To(Succeed())
+					g.Expect(analysis.Status.Phase).To(Equal(aianalysisv1.PhaseCompleted), name)
+					session := &agentsessionv1.AgentSession{}
+					g.Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: namespace, Name: "as-" + parent}, session)).To(Succeed())
+					g.Expect(session.Spec.RemediationRequestRef.Name).To(Equal(parent))
+				}
+			}, 90*time.Second, time.Second).Should(Succeed())
+
+			Eventually(func(g Gomega) {
+				g.Expect(auditStore.Flush(ctx)).To(Succeed())
+				for name, parent := range journeys {
+					resp, err := dsClient.QueryAuditEvents(ctx, ogenclient.QueryAuditEventsParams{
+						CorrelationID: ogenclient.NewOptString(parent),
+						EventCategory: ogenclient.NewOptString(aiaudit.EventCategoryAIAnalysis),
+					})
+					g.Expect(err).NotTo(HaveOccurred())
+					var persisted []string
+					for _, event := range resp.Data {
+						if event.EventType == aiaudit.EventTypeAIAgentSubmit || event.EventType == aiaudit.EventTypeAnalysisCompleted {
+							g.Expect(event.CorrelationID).To(Equal(parent))
+							g.Expect(event.ResourceID.Or("")).To(Equal(name))
+							persisted = append(persisted, event.EventType)
+						}
+					}
+					g.Expect(persisted).To(ContainElements(aiaudit.EventTypeAIAgentSubmit, aiaudit.EventTypeAnalysisCompleted), parent)
+				}
+			}, 30*time.Second, 500*time.Millisecond).Should(Succeed())
+
+			for _, message := range []string{"Created AgentSession", "Processing successful incident response", "Analysis completed"} {
+				out.ExpectJourney(kubelog.ServiceAIAnalysis, journeys, message)
+			}
+		})
+
+		It("should generate complete audit trail from Pending to Completed", func() {
+			// ========================================
+			// TEST OBJECTIVE:
+			// Verify controller generates ALL audit events during full workflow:
+			// - Phase transitions: Pending → Investigating → Analyzing → Completed
+			// - AI agent calls during Investigation
+			// - Rego evaluations during Analyzing
+			// - Approval decisions during Analyzing
+			// - Analysis complete event at Completed
+			// ========================================
+			//
+			// RELIABILITY (DD-TESTING-001):
+			// Uses explicit auditStore.Flush() calls before querying to eliminate
+			// async buffering race conditions. No FlakeAttempts needed.
+			// Root cause under investigation. See commit 08ba84723 for partial fix.
+
+			By("Creating AIAnalysis resource requiring full workflow")
+			rrID := fmt.Sprintf("rr-complete-%s", uuid.New().String()[:8])
+			analysis := workflowAnalysis(rrID)
 			Expect(k8sClient.Create(ctx, analysis)).To(Succeed(), "AIAnalysis creation should succeed")
 
 			// Clean up after test
