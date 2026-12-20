@@ -171,6 +171,32 @@ var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
 		Expect(masked).NotTo(ContainSubstring("[REDACTED-BASE64]"))
 	})
 
+	It("masks !!binary Secret data members", func() {
+		input := "kind: Secret\ndata:\n  pw: !!binary c3VwZXJzZWNyZXQ=\n"
+		out, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).NotTo(ContainSubstring("c3VwZXJzZWNyZXQ="))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("fails closed on !!binary scalars outside Secret data (redact_struct.py parity)", func() {
+		_, _, err := mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("!!binary"))
+		// Identity mode aborts too (PyYAML's identity dump failed the
+		// same way -- RepresenterError -> exit 3).
+		_, _, err = mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", true)
+		Expect(err).To(HaveOccurred())
+	})
+
+	It("masks CRLF kind: Secret base64 members (rule 7)", func() {
+		input := "kind: Secret\r\n  username: YWRtaW4=\r\n"
+		masked := mustgather.MaskFreeText(input)
+		Expect(masked).NotTo(ContainSubstring("YWRtaW4="))
+		Expect(masked).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
 	It("applies the Tekton value: gate (shell rule 9b) with exact output shapes", func() {
 		input := "name: REDIS_PASSWORD\nvalue: \"sup3rs3cr3t\"\n"
 		masked := mustgather.MaskFreeText(input)

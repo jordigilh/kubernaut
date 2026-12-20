@@ -98,11 +98,18 @@ stage):
   same network posture as the existing kubectl/jq/gitleaks curl downloads).
 - **Residual, accepted**: free-text content patterns inside string values are
   still regex-bounded (unchanged boundary policy); a `net/url` failure falls
-  back to greedy-@ masking (over-mask direction, never under-mask). `!!binary`
-  (base64 binary) Secret data members pass through unmasked by content
-  patterns unless their KEY is sensitive — identical to redact_struct.py
-  (PyYAML decoded them to bytes, not str); tracked as a follow-up given
-  FedRAMP AU-9.
+  back to greedy-@ masking (over-mask direction, never under-mask). Free-text
+  rule 9b masks `value:` members only when completely quoted or
+  single-quoted — unterminated/unquoted `value:` members in UNPARSEABLE
+  Tekton fragments survive free text (identical to the old sed rules; the
+  structural path masks them whenever the file parses).
+- **!!binary policy**: Secret `data:`/`stringData:` members tagged
+  `!!binary` are masked with `[REDACTED-BASE64]`. Any OTHER `!!binary`
+  scalar aborts the run fail-closed (exit 3): an opaque base64 blob cannot
+  be guaranteed masked by any content pattern. redact_struct.py failed
+  closed on every `!!binary` value too (PyYAML's dumper cannot represent
+  bytes), so this preserves the old fail-closed behavior while masking the
+  Secret-data case the old pipeline could not even redact.
 
 ## Compliance Mapping
 

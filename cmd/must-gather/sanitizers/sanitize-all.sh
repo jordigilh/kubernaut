@@ -113,9 +113,23 @@ SANITIZED_COUNT=0
 FILES_PROCESSED=0
 
 # Function to compare two files by content (the must-gather image ships
-# no diff/cmp; md5sum from coreutils is always present).
+# no diff/cmp; md5sum from coreutils is always present). Fail closed on
+# any checksum failure: a hash that silently becomes the empty string
+# would compare equal and keep the UNSANITIZED original while the run
+# reports success.
 files_equal() {
-    [ "$(md5sum < "$1")" = "$(md5sum < "$2")" ]
+    local hash1 hash2
+    hash1=$(md5sum < "$1") || {
+        echo "ERROR: could not checksum $1. Refusing to claim the collection is sanitized."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    }
+    hash2=$(md5sum < "$2") || {
+        echo "ERROR: could not checksum $2. Refusing to claim the collection is sanitized."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    }
+    [ "${hash1}" = "${hash2}" ]
 }
 
 # Function to sanitize a single file

@@ -71,6 +71,8 @@ vendor/
 # Non-runtime directories (tests, docs, deploy artifacts)
 test/
 !test/services/
+cmd/must-gather/test/
+cmd/must-gather/templates/
 docs/
 deploy/
 charts/

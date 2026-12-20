@@ -124,7 +124,7 @@ var (
 	// expressions; a single alternation would need one shared template
 	// that cannot address both branch's groups).
 	base64SecretRe = regexp.MustCompile(
-		`(?m)^([ \t]+(username|password|token|api[_-]?(key|token)|tls\.(key|crt)):[ \t]+)[A-Za-z0-9+/=.]+$`)
+		`(?m)^([ \t]+(username|password|token|api[_-]?(key|token)|tls\.(key|crt)):[ \t]+)[A-Za-z0-9+/=.]+(\r?)$`)
 	kindSecretRe    = regexp.MustCompile(`(?i)kind:\s*secret`)
 	sensitiveWordRe = regexp.MustCompile(`(?i)(PASSWORD|SECRET|KEY|TOKEN)`)
 	valueKvDqRe     = regexp.MustCompile(`(value:[ \t]*")(([^"\\]|\\.)*)(")`)
@@ -569,7 +569,7 @@ func MaskFreeText(text string) string {
 	// document mentions kind: Secret (the shell gate; structured Secret
 	// objects are handled structurally by the walkers).
 	if kindSecretRe.MatchString(masked) {
-		masked = base64SecretRe.ReplaceAllString(masked, `${1}`+MaskBase64)
+		masked = base64SecretRe.ReplaceAllString(masked, `${1}`+MaskBase64+`${5}`)
 	}
 	// Rule 9b: value: members next to sensitive parameter names.
 	if sensitiveWordRe.MatchString(masked) {

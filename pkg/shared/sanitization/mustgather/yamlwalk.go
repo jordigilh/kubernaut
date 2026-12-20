@@ -29,7 +29,8 @@ import (
 // yaml.v3 node tags and member names used by the walker.
 const (
 	strTag           = "!!str"
-	mergeTag         = "!!merge" // YAML merge key (<<)
+	binaryTag        = "!!binary" // base64 binary scalar; content is opaque to the pattern engine
+	mergeTag         = "!!merge"  // YAML merge key (<<)
 	kindMember       = "kind"
 	secretKind       = "Secret"
 	dataMember       = "data"
@@ -170,6 +171,14 @@ func (w *yamlWalker) walk(node *yaml.Node, inheritedKind string) error {
 		return w.walkSequence(node, inheritedKind)
 	case yaml.ScalarNode:
 		w.maskComments(node)
+		if node.Tag == binaryTag {
+			// An opaque base64 blob outside Secret data/stringData
+			// cannot be guaranteed masked by any content pattern.
+			// redact_struct.py failed closed here too (PyYAML's dumper
+			// cannot represent bytes -> exit 3 -> run abort); keep the
+			// fail-closed behavior instead of shipping the blob.
+			return fmt.Errorf("!!binary scalar %q cannot be guaranteed masked", node.Value)
+		}
 		if !w.identity && node.Tag == strTag {
 			node.Value = MaskStringValue(node.Value)
 		}
@@ -332,7 +341,7 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 		w.applyKey(keyNode, newKey)
 		w.maskComments(keyNode)
 		w.maskComments(member)
-		if member.Kind == yaml.ScalarNode && member.Tag == strTag {
+		if member.Kind == yaml.ScalarNode && (member.Tag == strTag || member.Tag == binaryTag) {
 			w.replaceScalar(member, mask)
 			continue
 		}
