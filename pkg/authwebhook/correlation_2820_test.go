@@ -22,8 +22,10 @@ import (
 	"errors"
 	"time"
 
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	"go.uber.org/zap"
 	admissionv1 "k8s.io/api/admission/v1"
 	authv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -47,13 +49,23 @@ var _ = BeforeSuite(func() {
 	admissionLogs.Install(kubelog.ServiceAuthWebhook)
 })
 
-// Use the webhook's default log constructor so duplicate fields from the
-// admission request, including name and namespace, cannot pass unnoticed.
+// A suite-wide zap sampler can drop required messages after unrelated specs.
+// Keep the default admission fields and give each request its own sampler.
+func captureAdmission(handler admission.Handler, req admission.Request) (*controllerlogs.Capture, admission.Response) {
+	out := admissionLogs.Start()
+	logger := kubelog.NewControllerLogger(kubelog.Options{ServiceName: kubelog.ServiceAuthWebhook, Output: out}, zap.NewAtomicLevel())
+	wh := &admission.Webhook{
+		Handler: handler,
+		LogConstructor: func(_ logr.Logger, request *admission.Request) logr.Logger {
+			return admission.DefaultLogConstructor(logger.WithName("admission"), request)
+		},
+	}
+	return out, wh.Handle(context.Background(), req)
+}
+
 func checkAdmissionLogs(handler admission.Handler, req admission.Request, rr string, required ...string) {
 	GinkgoHelper()
-	out := admissionLogs.Start()
-	wh := &admission.Webhook{Handler: handler}
-	response := wh.Handle(context.Background(), req)
+	out, response := captureAdmission(handler, req)
 	Expect(response.Allowed).To(BeTrue(), "%v", response.Result)
 	checkAdmissionLines(out, req, rr, required...)
 }
@@ -135,17 +147,15 @@ var _ = Describe("UT-AW-2820-010 [BR-LOG-003] admission log correlation", func()
 	It("rejects malformed approvals, tagging errors only after the current object decoded", func() {
 		rar := safetyRAR(remediationv1.ApprovalDecisionApproved, "", time.Time{})
 		req := objectAdmission("RemediationApprovalRequest", rar.Name, safetyPendingRAR(rar), rar)
-		webhook := &admission.Webhook{Handler: authwebhook.NewRemediationApprovalRequestAuthHandler(nil, nil, ns)}
+		handler := authwebhook.NewRemediationApprovalRequestAuthHandler(nil, nil, ns)
 		req.OldObject.Raw = []byte("{")
-		out := admissionLogs.Start()
-		resp := webhook.Handle(context.Background(), req)
+		out, resp := captureAdmission(handler, req)
 		Expect(resp.Allowed).To(BeFalse())
 		Expect(resp.Result.Code).To(Equal(int32(400)))
 		checkAdmissionLines(out, req, "rr-safety", "Webhook invoked", "Failed to decode old RemediationApprovalRequest")
 
 		req.Object.Raw = []byte("{")
-		out = admissionLogs.Start()
-		resp = webhook.Handle(context.Background(), req)
+		out, resp = captureAdmission(handler, req)
 		Expect(resp.Allowed).To(BeFalse())
 		Expect(resp.Result.Code).To(Equal(int32(400)))
 		checkAdmissionLines(out, req, "", "Webhook invoked", "Failed to decode RemediationApprovalRequest")
