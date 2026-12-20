@@ -176,6 +176,127 @@ var _ = ginkgo.Describe("UT-AA-2814-003 / #2814 (CodeRabbit trivial): cancelOnTi
 	})
 })
 
+// UT-AA-2814-004 (#2896 finding 1 follow-up): a matching cancellation
+// snapshot is authoritative even when it captured a nil result -- the store
+// lookup must NOT run, because the cancelled worker's post-cancel
+// storePartialResult write can populate a result that was not present at
+// cancellation time (CodeRabbit review of 9c7456f26).
+var _ = ginkgo.Describe("UT-AA-2814-004: timeoutFallbackEvidence treats a matching nil capture as authoritative", func() {
+	newResolver := func() (*Dispatcher, *session.Store, *session.Manager) {
+		scheme := runtime.NewScheme()
+		Expect(agentsessionv1.AddToScheme(scheme)).To(Succeed())
+		cli := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&agentsessionv1.AgentSession{}).
+			Build()
+		store := session.NewStore(5 * time.Minute)
+		mgr := session.NewManager(store, logr.Discard(), nil, nil)
+		runner := &fakeRunner2814{}
+		return NewDispatcher(cli, "test-ns", "replica-a", mgr, runner, logr.Discard()), store, mgr
+	}
+
+	ginkgo.It("should return nil for a matching nil capture even when the store later holds a partial result", func() {
+		d, store, mgr := newResolver()
+		ctx := context.Background()
+		id, err := mgr.StartInvestigation(ctx, func(ctx context.Context) (*katypes.InvestigationResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, map[string]string{"remediation_id": "rr-2814-012"})
+		Expect(err).NotTo(HaveOccurred())
+		ginkgo.DeferCleanup(func() { _, _ = mgr.ForceCancelByRemediationID("rr-2814-012", "") })
+		Eventually(func() session.Status {
+			s, gerr := mgr.GetSession(id)
+			if gerr != nil || s == nil {
+				return ""
+			}
+			return s.Status
+		}, "2s", "10ms").Should(Equal(session.StatusRunning))
+
+		as := &agentsessionv1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "as-2814-5", Namespace: "test-ns"},
+			Spec: agentsessionv1.AgentSessionSpec{
+				RemediationID: "rr-2814-012",
+			},
+		}
+		as.Status.SessionID = id
+
+		// The cancellation commit captured THIS attempt with a nil result
+		// (session was Running with no committed result).
+		cancelled, cancelErr := mgr.ForceCancelByRemediationID("rr-2814-012", "")
+		Expect(cancelErr).NotTo(HaveOccurred())
+		var captured session.CancelledSession
+		for _, c := range cancelled {
+			if c.SessionID == id {
+				captured = c
+			}
+		}
+		Expect(captured.SessionID).To(Equal(id))
+		Expect(captured.Result).To(BeNil())
+
+		// The cancelled worker's post-cancel partial-result write populates
+		// the store AFTER the cancellation commit (store.Update is rejected
+		// on terminal; SetResult permits replacement -- mirror it directly).
+		store.SetResult(id, &katypes.InvestigationResult{
+			RCASummary: "partial",
+			EvidenceStatus: &katypes.EvidenceStatus{
+				Version: "1",
+				Source:  katypes.EvidenceSourceMCP,
+				Outcome: katypes.EvidenceOutcomeSuccess,
+			},
+		})
+
+		// The matching nil capture is authoritative: the post-cancel store
+		// state must NOT leak evidence that was absent at cancellation time.
+		Expect(d.timeoutFallbackEvidence(as, cancelled)).To(BeNil(),
+			"CodeRabbit review of 9c7456f26: return nil for a matching snapshot with a nil result; use the store lookup only when there is no matching snapshot")
+	})
+
+	ginkgo.It("should use the store lookup only when no snapshot matches the attempt", func() {
+		d, store, mgr := newResolver()
+		ctx := context.Background()
+		id, err := mgr.StartInvestigation(ctx, func(ctx context.Context) (*katypes.InvestigationResult, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}, map[string]string{"remediation_id": "rr-2814-013"})
+		Expect(err).NotTo(HaveOccurred())
+		ginkgo.DeferCleanup(func() { _, _ = mgr.ForceCancelByRemediationID("rr-2814-013", "") })
+		Eventually(func() session.Status {
+			s, gerr := mgr.GetSession(id)
+			if gerr != nil || s == nil {
+				return ""
+			}
+			return s.Status
+		}, "2s", "10ms").Should(Equal(session.StatusRunning))
+
+		as := &agentsessionv1.AgentSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "as-2814-6", Namespace: "test-ns"},
+			Spec: agentsessionv1.AgentSessionSpec{
+				RemediationID: "rr-2814-013",
+			},
+		}
+		as.Status.SessionID = id
+
+		// Owner-committed interleaving (UT-AA-2814-003): the session is
+		// already terminal here, so a force-cancel captures nothing for it.
+		_, _ = mgr.ForceCancelByRemediationID("rr-2814-013", "")
+
+		// The store still holds the attempt's committed classification
+		// (seeded via the terminal-permitted SetResult path).
+		store.SetResult(id, &katypes.InvestigationResult{
+			RCASummary: "committed",
+			EvidenceStatus: &katypes.EvidenceStatus{
+				Version: "1",
+				Source:  katypes.EvidenceSourceMCP,
+				Outcome: katypes.EvidenceOutcomeSuccess,
+			},
+		})
+
+		// ...and the no-match fallback recovers it from the store.
+		Expect(d.timeoutFallbackEvidence(as, nil)).NotTo(BeNil(),
+			"when no capture matches the attempt, the store lookup remains the fallback for the owner-committed interleaving")
+	})
+})
+
 // fakeRunner2814 is a no-op runner: cancelOnTimeout never dispatches, so the
 // investigate function is never invoked.
 type fakeRunner2814 struct{}

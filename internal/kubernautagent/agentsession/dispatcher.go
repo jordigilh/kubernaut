@@ -571,11 +571,22 @@ func (d *Dispatcher) timeoutFallbackEvidence(as *agentsessionv1.AgentSession, ca
 	if lookupSessionID == "" || as.Spec.RemediationID == "" {
 		return nil
 	}
+	// A matching snapshot is AUTHORITATIVE, nil result included: the
+	// cancelled worker's post-cancel storePartialResult write can populate
+	// a result that was not present at cancellation time, so a nil capture
+	// must not fall through to the store (CodeRabbit review of 9c7456f26).
 	for _, c := range cancelled {
-		if c.SessionID == lookupSessionID && c.Result != nil {
+		if c.SessionID == lookupSessionID {
+			if c.Result == nil {
+				return nil
+			}
 			return c.Result.EvidenceStatus
 		}
 	}
+	// No matching snapshot (session already terminal here before this
+	// force-cancel -- the owner-committed interleaving of UT-AA-2814-003 --
+	// or no remediation ID): no in-flight cancel can mutate such a session,
+	// so the store lookup is safe.
 	if sess, err := d.sessions.GetSession(lookupSessionID); err == nil && sess != nil &&
 		sess.Metadata["remediation_id"] == as.Spec.RemediationID && sess.Result != nil {
 		return sess.Result.EvidenceStatus
