@@ -77,7 +77,7 @@ remaining gaps — those threads are re-verified below where still open.
 Kind: inferred/architectural. FIX the fixable part: add optional `mcp_session_id` to the query_received/answer_delivered/refused payloads (schema + builders) so an authorized projection can link records to the session. The console-side transcript projection (surfacing Q&A text through the #2749 read) is kubernaut-console#389's lane by the converged boundary ruling; the typed writes preserve question/answer/timestamp (this round's earlier fix). Disposition: **mitigated** — data persisted and linkable; projection is console-lane scope. **Durable receipt (plan-review r2 f3, corrected r3 f1): the ruling lives on kubernaut-console#389 comment 7868108488 ("terminal follow-ups are AF-managed…") with the #2884 owner scheduling note 7868152558 ("the console session will pick up the spike-dependent work… from this thread") as the complementary half; the boundary is restated in the PR body alongside the A4 note.** Coverage: IT-023 asserts persisted payload fields including mcp_session_id.
 
 **A2 (major) — first-200-events selection before the cutoff; pagination ignored.**
-FIX: paginate the correlation query from offset 0 in fixed 200-event pages until the terminal cutoff (DS orders `event_timestamp DESC, event_id DESC` — pinned at audit_events_builder.go:200 and auditlifecycle/service.go:252): stop paging when a page's oldest event is older than the cutoff (+ grace window per I1); accumulate events within the window. **Bound: 100 pages × 200 = 20,000 events, mirroring #2749's scan bound exactly (plan-review r1 finding 2). Bound exhaustion fails closed** — typed tool error ("correlation exceeds the follow-up timeline scan bound"), consistent with #2749's StateUnavailable, never silent truncation. **Fail-closed trigger (plan-review r2 finding 1): `!PaginationKnown` → typed tool error** — a partial pagination block mid-scan makes the stop condition undefined; #2749's resolveCase carries the same clause (service.go:219-221). **Dedup (plan-review r2 finding 2): concurrent inserts newer than the cutoff shift offsets between page fetches, so already-scanned events reappear on later pages (prepend-shift: duplicates, never skips) — skip already-seen EventIDs during accumulation.** Repeated queries see a deterministic snapshot (everything ≤ cutoff is accumulated regardless of later inserts).
+FIX: paginate the correlation query from offset 0 in fixed 200-event pages (DS orders `event_timestamp DESC, event_id DESC` — pinned at audit_events_builder.go:200 and auditlifecycle/service.go:252). **Stop condition superseded by R4-2 (plan-review r3 finding 3): stop only on a short page — never on the cutoff or HasMore; the cutoff (+ grace window per I1) filters which events are ACCUMULATED, not when paging stops (whole-correlation scan for A8).** **Bound: 100 pages × 200 = 20,000 events, mirroring #2749's scan bound exactly (plan-review r1 finding 2). Bound exhaustion fails closed** — typed tool error ("correlation exceeds the follow-up timeline scan bound"), consistent with #2749's StateUnavailable, never silent truncation. **Fail-closed trigger (plan-review r2 finding 1): `!PaginationKnown` → typed tool error** — a partial pagination block mid-scan makes the stop condition undefined; #2749's resolveCase carries the same clause (service.go:219-221). **Dedup (plan-review r2 finding 2): concurrent inserts newer than the cutoff shift offsets between page fetches, so already-scanned events reappear on later pages (prepend-shift: duplicates, never skips) — skip already-seen EventIDs during accumulation.** Repeated queries see a deterministic snapshot (everything ≤ cutoff is accumulated regardless of later inserts).
 **Probe:** UT over the shared timeline adapter: (a) multi-page correlation reconstructs fully (page 1 returns events after cutoff, page 2 older ones — accumulated result includes only ≤ cutoff events); (b) bound exhaustion → typed error; (c) determinism — repeated query sees the same snapshot after new post-terminal events are inserted; (d) page 2 re-serves a page-1 event → no duplicate in the accumulated result; (e) `PaginationKnown=false` → typed error.
 
 **A3 (major) — scope decision delegated to the model; nonempty free text accepted as grounded.**
@@ -95,7 +95,7 @@ The same-version DS (the only supported deployment per A4) persists the typed pa
 FIX (cheap): sanitize the question BEFORE prompt construction (SanitizeForLog at input handling), so the model never sees unsanitized text. Default-on stands as the owner-posted decision (issue thread); the data flow is the capability's purpose (question + recorded context to the configured triager provider, raw payloads excluded). **Accepted residual (plan-review r1 finding 6): the question is submitted to the provider even when the model will refuse (out of scope) — a refusal does not prevent the submission; this is inherent to the constrained-prompt adjudication design.** Disposition: **fixed** (sanitization ordering) + **accepted** (default-on and refusal-still-submits). **Receipts (plan-review r3 finding 3): the posted owner decisions (#2884 comment 7868314825) cover reuse semantics and the persona grant only — the default-on and refusal-still-submits decisions are therefore added explicitly to the PR-body owner-decisions note (riding the same PR-body edit A1/A4 commit to), with SPIKE.md:204's "owner decision to confirm" updated to point there.**
 
 **A8 (minor) — case-isolation check missing on the follow-up timeline read.**
-The #2749 read refuses correlations spanning multiple cases; follow-up forwards rows that pass the timestamp filter. FIX (plan-review r1 finding 3 — committed, not conditional): `ds.CorrelationAuditEvent` carries no CaseID, but `AuditAttribution.CaseRef` exists precisely "for the spanning-cases fail-closed rule" (ds/client.go:117-119) and #2749's `resolveCase` (auditlifecycle/service.go:195-234) is the reusable pattern. The shared timeline adapter runs a whole-correlation case-uniqueness scan from offset 0 (independent of the cutoff window — uniqueness is a property of the correlation, not the window), fixed page size, fail-closed on: (1) >1 distinct CaseRef, (2) the 20,000-event bound exhaustion, and (3) **`!PaginationKnown` mid-scan (plan-review r2 finding 1, mirroring resolveCase's service.go:219-221 clause)** — all three → typed tool error, consistent with A2. Disposition: **fixed**. **Probes:** UT — (a) a correlation whose events span two CaseRefs → typed error, no context assembled; (b) single-case correlation assembles normally; (c) `PaginationKnown=false` → typed error.
+The #2749 read refuses correlations spanning multiple cases; follow-up forwards rows that pass the timestamp filter. FIX (plan-review r1 finding 3 — committed, not conditional): `ds.CorrelationAuditEvent` carries no CaseID, but `AuditAttribution.CaseRef` exists precisely "for the spanning-cases fail-closed rule" (ds/client.go:117-119) and #2749's `resolveCase` (auditlifecycle/service.go:195-234) is the reusable pattern. The shared timeline adapter runs a whole-correlation case-uniqueness scan from offset 0 (independent of the cutoff window — uniqueness is a property of the correlation, not the window), fixed page size, fail-closed on: (1) >1 distinct CaseRef, (2) the 20,000-event bound exhaustion, and (3) **`!PaginationKnown` mid-scan (plan-review r2 finding 1, mirroring resolveCase's service.go:219-221 clause)** — all three → typed tool error, consistent with A2. **Ref set superseded by R4-AB4 (round-4 plan review r4 finding 2): `CaseRef == rrID` (the correlation id) is excluded before the uniqueness check, mirroring resolveCase's service.go:199 rule (console parity).** Disposition: **fixed**. **Probes:** UT — (a) a correlation whose events span two CaseRefs → typed error, no context assembled; (b) single-case correlation assembles normally; (c) `PaginationKnown=false` → typed error.
 
 ## Stale-prose audit (d) — updated per plan-review r1 finding 5
 - `docs/services/apifrontend/security/AUDIT_EVENT_CATALOG.md`: add the five followup event types with payload fields (question/answer/context_as_of/reason/mcp_session_id/bound_principal/terminal_phase) and SOC2/FedRAMP control mappings (DD-AUDIT-003 mandate; the catalog currently has zero followup entries).
@@ -305,3 +305,345 @@ parameter change: only two fixtures needed typing.)
   prepend-shift duplicates.
 - Cancelled-path residual (fresh-eyes list-1 item 7): the documented accepted residual
   above — pinned by R8, not a regression (pre-PR main excluded the same event).
+
+## Round-4 addendum — full CodeRabbit review on head 90f8ccc29 (review 6427755170, 2026-12-20T02:24Z)
+
+Carriers: 6 inline comments + 4 architecture findings + 1 failed pre-merge check
+(Linked Issues). Both fields triaged per finding; every claim verified against current
+code before this plan was written (receipts inline).
+
+### Inline findings
+
+#### R4-1 (major). timeline.go:200 — Preserve the recorded investigation explanation
+**Issue:** `Summary` is only `Action + " " + Outcome`; the RR projection carries no
+investigation explanation, so "what root cause did the investigation record?" reaches
+the model without evidence. The producer records
+`ProviderResponseSummary.AnalysisPreview` from `rca.RootCause`
+(pkg/aianalysis/audit/audit.go:203-213) but the DS projection drops it. BR-INTERACTIVE-012
+requires investigation context; the spike's claim that timeline events subsume it does
+not hold for this projection.
+**Prompt:** Extend the typed RR projection and context assembly so investigation context
+includes a bounded, sanitized summary from ProviderResponseSummary.AnalysisPreview;
+preserve existing Summary behavior; keep raw payloads excluded.
+**Fix:** the summary lives on the AIAnalysis CRD — `rr.Status.GetPhaseProgress().AIAnalysisRef`
+(remediationrequest_types.go:701-703; **plan-review r1 finding 4: the ref is inside the
+PhaseProgress sub-struct, NOT Status.AIAnalysisRef — access via GetPhaseProgress(),
+written by internal/controller/remediationorchestrator/processing_handler.go:143, so
+every RR that created an AIAnalysis has it**) →
+`aia.Status.GetRCAResult().RootCause` (aianalysis_types.go:479, nil-safe accessor
+:621-626),
+the same field the audit preview truncates to 500 (audit.go:206). `ResolveTerminalRemediation`
+follows the ref with the existing read-only K8s typed client and records a bounded
+(500 chars), sanitized (SanitizeForLog) `InvestigationSummary` on
+`FollowupRemediationRecord`. **Copy trap (plan-review r1 finding 4):
+`AssembleFollowupContext` rebuilds the record field-by-field (af_followup.go:222-230) —
+the new field MUST be added to that explicit copy or it silently drops.**
+**RBAC receipt (plan-review r2 finding 6): the fixture role grants `aianalyses` get
+(test/fixtures/kubernetes/apifrontend/base/02-rbac.yaml:105-107) but the full-pipeline
+lane deploys the real Helm chart (operator repo, which does not consume the fixture) —
+execution step: verify the chart's AF role grants `aianalyses` get; if missing, patch
+the operator lane before merge.**
+`AssembleFollowupContext` renders it into the context envelope; the prompt shows it as
+recorded investigation output. Absent ref / absent root cause / unreadable AIAnalysis:
+field stays empty and the context labels it absent — no fabrication, no failure of the
+query (a terminal RR may legitimately have no analysis, e.g. dry-run). Raw provider
+payloads remain excluded (only the recorded RootCause string travels). DS schema
+untouched.
+**Sibling sweep:** the audit-trail alternative (extend the DS correlation projection)
+was rejected: cross-component schema+repo+ogen change vs. an AF-local typed read of the
+same recorded value. Console reads are unaffected (additive record field).
+**Probes:** UT — resolve with AIAnalysisRef + populated RootCause → summary present,
+truncated at 500, sanitized; ref present but RootCause empty → absent; no ref → absent;
+context assembly renders the summary; prompt contains it. IT — the IT stack's RR fixture
+gains an AIAnalysisRef; the persisted answer context includes the summary
+(mock-LLM scenario asserts the prompt carried it).
+
+#### R4-2 (minor, [marginal]). timeline.go:157 — Stop the scan only on pagination metadata from one consistent read
+**Issue:** `HasMore` derives from a `Total` counted before the page select
+(pkg/datastorage/repository/audit_events_query.go:56-59 vs :62-76, :277). A concurrent
+insert between count and select yields a full page with `HasMore=false`; the scan stops
+without the oldest event and no error. Verified: the stop condition is
+`len(result.Events) == 0 || !result.HasMore` (timeline.go:157).
+**Prompt field:** "have DS compute the page and total from one snapshot … Alternatively,
+request limit+1 rows from DS and treat a full page as more-to-read."
+**Fix (consumer-side, the offered alternative):** stop only when a page returns FEWER
+than `FollowupTimelinePageLimit` rows — a full page always means more-to-read. `HasMore`/
+`Total` are no longer trusted for the stop decision; the `!PaginationKnown` fail-closed
+gate stays (A2 row unchanged). DS contract (page returns min(limit, remaining) at a fixed
+offset) makes a short page a terminal page. **Plan-review r1 finding 5 (exact-20k
+regression):** the confirming empty page for an exactly-100×200 correlation would land
+outside the loop bound, flipping success to fail-closed. Fix: after pages 0..99, if no
+short page was seen, ONE confirming fetch of page 100 is allowed — empty → done (exact
+20k assembles); any rows → `ErrFollowupTimelineScanBound` (>20k fails closed, bound
+preserved at 20k accumulated events + 1 confirm fetch).
+**Fixture restructure (plan-review r1 finding 1 + r2 finding 1):** three existing UT
+cells rely on the old stop semantics: "accumulates multi-page correlations fully"
+(timeline_test.go:160-174, page 0 has 1 event) and "skips already-seen EventIDs"
+(:176-187, page 0 has 2) — both restructured so every non-terminal page is full (200
+rows), the dedup cell keeping its duplicate across the page boundary; "fails closed when
+the scan bound is exhausted" (:189-202) builds exactly 100 full pages — under the
+confirm-page rule the confirming fetch returns the fake's empty page and the cell would
+succeed — retargeted to 101 full pages (confirm non-empty → the typed error). The IT
+runs over real DS — unaffected.
+**Confirm-fetch discipline (plan-review r2 finding 2):** the confirming fetch goes
+through the SAME query + `!PaginationKnown` gate as data pages, but does NOT absorb —
+any row means the correlation exceeds the 20,000-event bound →
+`ErrFollowupTimelineScanBound` (so 20,001 events fail closed, preserving the bound);
+empty → `scan.finish()`.
+**Sibling sweep:** #2749's resolveCase has the same stale-Total trust
+(auditlifecycle/service.go:226) — console-lane consumer. **Carrier (plan-review r3
+finding 4):** recorded as a PR-body note (alongside the AB3/A4 residuals) recommending
+the same short-page stop rule for the console reader; not fixed in this PR (out of
+lane).
+**Probes:** UT — the bot's exact scenario: page 0 full (200) with `HasMore=false`,
+page 1 carries the oldest event → scan continues and accumulates it; exact-multiple
+correlation (200 rows, HasMore=false) → one extra empty page then done; exact-20k
+(100 full pages + empty confirm) assembles; >20k (101 full pages) fails closed; the
+restructured multi-page and dedup cells stay green.
+
+#### R4-3 (minor). mcp_followup.go:381 — Release started-event bookkeeping when the session closes
+**Issue:** `startedSeen` grows forever; `SessionClosed` evicts the binding but never the
+marker (verified: sync.Map at :356, LoadOrStore at :381, no Delete anywhere).
+**Prompt:** keep the marker with the session binding, or remove it during synchronized
+teardown; a late Append must not recreate it after eviction.
+**Fix (first offered option):** delete `startedSeen`; the started marker moves into the
+registry binding — `followupBinding.started` + `registry.markStarted(sessionID) (first
+bool)` under the registry mutex. Append emits only when `markStarted` reports first for
+a currently-bound session; `evict` deletes the binding (marker included) in its single
+critical section; a late Append after eviction finds no binding → no re-emission, no
+bookkeeping, no leak.
+**Probes:** UT — started emitted once per session; second Append no-op; after
+SessionClosed, a late Append emits nothing and leaves no state; reaper/DELETE teardown
+unchanged (existing UT-013/014 cells).
+
+#### R4-4 (minor). mcp_followup.go:404 — Exclude SSE priming events from the started-event check
+**Issue:** the SDK's SSE priming `Append` carries nil data before initialize decodes;
+`jsonrpcMessageIsError(nil)` is false, so the condition admits it — `followup.session_started`
+is emitted for an initialize the typed decoder later rejects, and the started-once guard
+eats the real response's emission (verified: condition at :379-380, empty-data return at
+:403-404; SDK receipt streamable.go:1903-1910/:1931-1933 per the bot).
+**Prompt:** require non-empty data before treating the append as a successful initialize
+response; keep the successful initialize path unchanged.
+**Fix:** the bot's exact one-liner — add `len(data) > 0 &&` to the Append condition. The
+R4-3 rewrite keeps the same guard ordering (class check → non-empty → non-error →
+markStarted). Stale prose: the followupEventStore doc comment ("fires ONLY for
+successful in-stream responses") now says Append also fires for the empty-data priming
+event, which is excluded by the non-empty guard.
+**Probes:** UT — Append with nil data emits nothing (priming); the subsequent real
+response emits started exactly once.
+
+#### R4-5 (minor). mcp_followup.go:718 — Scope the deferred rollback to the request that created the placeholder
+**Issue:** the deferred cleanup treats any placeholder as its own; `rollback` deletes
+without an owner check. Scenario (verified against :197-206, :235-242, :717-721): A
+binds then fails → SessionClosed evicts; B claims (placeholder); A's deferred cleanup
+deletes B's placeholder; C claims while B is in flight → two live sessions for one
+(principal, rr_id), and disposing one deletes the other's forward entry.
+**Prompt:** give each claim a request-specific token; rollback deletes only when the
+entry still holds the caller's token; sequential success unchanged.
+**Fix:** placeholder value becomes a per-claim token
+(`followupPlaceholderPrefix + random hex`); `claim` returns it; the deferred cleanup
+rolls back only when the entry still equals ITS token; the `session_initializing`
+message's placeholder test becomes a prefix check (`strings.HasPrefix(id, prefix)`).
+`bind` still overwrites with the real session id (unchanged); rollback's placeholder
+guard becomes the token equality.
+**Probes:** UT — the bot's exact interleaving: A fails after bind, B claims, A's
+deferred rollback does NOT remove B's placeholder; B binds; B's session and forward
+entry survive. Sequential success/failure paths unchanged (existing UT-019).
+
+#### R4-6 (minor). af_followup.go:292 — Include the session ID in both early refusal events
+**Issue:** `rr_id_mismatch` (:301-303) and `question_too_large` (:310-312) detail maps
+omit `mcp_session_id` though both belong to a bound session (verified).
+**Prompt:** add sessionID to both maps; keep correlation and reason.
+**Fix:** add `"mcp_session_id": sessionID` to both. Interaction with R4-AB1: the
+`rr_id_mismatch` correlation moves to the session's VERIFIED rr_id (see AB1), with
+`requested_rr_id` kept in the detail map; `question_too_large` keeps the verified
+session rr_id correlation it already has.
+**Probes:** UT-007-family assertions on both detail maps.
+
+### Architecture findings (three-way rule)
+
+#### R4-AB1 (major) — unverified request targets write into the shared remediation correlation
+**Claim:** the initialize handler writes refusal rows under the caller-supplied RR ID when
+the availability/SAR/terminal gates refuse; a mismatched tool request writes under the
+rejected ID. Neither refusal can change the remediation, but both add rows to a history
+the caller was not authorized to select for follow-up; enough admitted rows can push a
+correlation past compatible readers' case-scan bound. Observed kind. Invariant to check:
+"Keep denial auditing, but separate unverified request targets from the correlation used
+for remediation evidence."
+**Verified sites:** `refuseInitialize` (:915-925) emits `CorrelationID: class.RRID` for
+ALL gate failures — `followup_unavailable`, `unauthenticated`, `sar_denied`,
+`missing_rr_id`, `not_terminal` — every one pre-verification or explicitly refused;
+`HandleFollowupQuery`'s `rr_id_mismatch` (:301) correlates under the rejected id.
+**Fix (mitigation with named residual):**
+- **Split by call site (plan-review r1 finding 2):** the 5 GATE refusals
+  (`followup_unavailable`, `unauthenticated`, `sar_denied`, `missing_rr_id`,
+  `not_terminal` — all pre-verification, mcp_followup.go:879-908) correlate under the
+  request-scoped id; the CLAIM-conflict refusals (`session_initializing`,
+  `session_exists` at :689-694) fire AFTER the terminal-RR gate verified the RR, so they
+  KEEP `class.RRID` — the round-2 I5 contract (reuse-conflict denials stay in the
+  remediation's reconstructable history) is preserved.
+- **ReqID normalization + fallback (plan-review r1 finding 3 + r2 findings 3/4):**
+  `class.ReqID` is `json.RawMessage` and can be nil. Normalize: a JSON string is
+  unquoted; raw `null` (or whitespace-only) is classified ABSENT; any other non-empty
+  raw text is used verbatim. **The correlation is namespaced** —
+  `followup_init:<normalized-id>` — so a client-chosen id can never collide with a real
+  rr_id correlation (a caller sending `"id": "rr-<real-name>"` must not write denial
+  rows into that remediation's history — AB1's own invariant). Absent/null/empty falls
+  back to a generated request-scoped UUID under the same namespace, recorded in the
+  detail map (`refusal_correlation`) so the denial row is always queryable — never an
+  empty correlation. The `rr_id` stays in the detail map as the *requested* target
+  (AU-2/AU-3 actor, reason, requested target all recorded).
+- `rr_id_mismatch` correlates under the session's VERIFIED `sessionRRID`, with
+  `requested_rr_id` in the detail map **and `"rr_id": sessionRRID` set so the typed
+  payload's RrID is populated — today the mismatch map carries no `rr_id` key at all and
+  the persisted payload's RrID stays empty (plan-review r2 finding 5)**.
+- Session-bound refusals keep the verified correlation (ownership refusals, per-tool SAR
+  denial, lifetime-cap expiry — round-2 I5 contract untouched).
+- **Payload mapping (plan-review r2 finding 5):** `requested_rr_id` and
+  `refusal_correlation` are added to `ApifrontendFollowupOutOfScopeRefusedPayload` and
+  the builder (riding the AB2 regen) — otherwise the forensic-join claim is false for
+  DS-persisted rows (`session_rr_id` is likewise unmapped today).
+- Residual named: gate-denial rows are queryable by the request-scoped correlation only —
+  CC7.2 remediation reconstruction does not include unauthorized-attempt denials for the
+  *target* remediation; the attempted id remains in the payload for forensic joins. This
+  is the separation the invariant demands.
+**Sibling sweep:** `emitOwnershipRefusal` (bound sessions — keeps real correlation);
+`emitFollowupToolRefusal` (session-bound, verified — keeps); `refuseInitialize` gate
+calls (change) vs claim-conflict calls (keep); `HandleFollowupQuery` mismatch branch
+(change). **Test-assertion sweep (plan-review r1 finding 6, corrected r3 finding 1):**
+mcp_followup_test.go:344-351 is the per-call SAR cell (session-bound — KEEPS the
+verified rr_id correlation; unchanged); the initialize-GATE `sar_denied` cell
+(:327-331) asserts only reason today and GAINS a request-scoped-correlation assertion
+(named probe, not a flip); IT-020's DS query (followup_session_test.go:332-346) queries
+by the new correlation value (the test controls the initialize request id); UT-014
+asserts only `reason` — survives.
+**Length bound (plan-review r3 finding 2):** `correlation_id` is VARCHAR(255)
+(migrations/001_v1_schema.sql:380) and ReqID is arbitrary client bytes — the normalized
+id is bounded; an id whose namespaced form would exceed the column is treated as
+ABSENT (UUID fallback). The full raw id rides in the payload (`requested_rr_id`,
+JSON/TEXT — unbounded).
+**Probes:** UT — each GATE refusal's event carries the normalized request-scoped
+correlation (string id unquoted; numeric id stringified; no-id initialize falls back to
+the UUID, detail carries refusal_correlation) and the requested rr_id in the payload;
+`session_exists`/`session_initializing` keep the verified rr_id correlation; mismatch
+refusal correlates under sessionRRID with requested_rr_id in detail; IT-020 persistence
+assertion updated.
+
+#### R4-AB2 (minor) — model-refusal payload discards context_as_of
+**Claim:** the tool supplies context_as_of after assembly (af_followup.go:352); the
+refusal payload builder drops it (verified: `buildFollowupOutOfScopeRefusedPayload`,
+store_adapter.go:633-643, maps rr_id/reason/question/mcp_session_id/bound_principal only).
+Observed → requirement.
+**Fix:** add optional `context_as_of`, `requested_rr_id`, and `refusal_correlation` to
+`ApifrontendFollowupOutOfScopeRefusedPayload`
+(data-storage-v1.yaml :9087-9110 + **`make generate-datastorage-client` regen,
+Makefile:177-180 — plan-review r1 finding 6**) and map them in
+`buildFollowupOutOfScopeRefusedPayload`. **The `rr_id` property description (:9090-9093)
+is updated too (plan-review r3 finding 6): under AB1 it names the requested target for
+gate refusals and the session's verified rr_id for mismatches — the "correlation id"
+parenthetical no longer holds for those rows.** Refusals
+BEFORE assembly have no timestamp — `context_as_of` stays optional (empty unset), which
+the finding itself acknowledges ("this path had a real timestamp"). Union-validate cells
+UT-AF-2884-903/904 extended with set/unset assertions.
+**Probes:** UT adapter projection (set on model refusal, unset on early refusals); IT-023
+payload assertion extended.
+
+#### R4-AB3 (minor) — retention changes the correlation between page reads
+**Claim:** a purged row shifts retained rows before the next fixed offset; a
+still-retained row can be skipped; the omission can hide a case reference. Observed kind.
+**Disposition: MITIGATED (corrected by the fresh-eyes round-4 pass — the original
+"accepted" trace was directionally inverted).** Correct trace: the scan is newest-first
+at fixed offsets; a purge of an ALREADY-SCANNED row shifts retained rows UP into
+already-read windows — the row at the frontier boundary is silently SKIPPED (EventID
+dedup only discards; it cannot recover), which is exactly the harmful direction the
+finding names. A purge below the frontier is the safe case (policy deleting unread
+rows). Mitigation: a deletion tripwire in the scan — counts are monotone under inserts
+(a stale count lags, it never exceeds a later count), so a strictly DECREASING Total
+between two pages of the same scan can only mean rows were deleted mid-scan →
+`ErrFollowupTimelineShrankMidScan`, fail closed, never assemble an incomplete
+as-of-terminal snapshot. Probe: UT two-page scan with Total 201→200 → typed error.
+**Residual named:** an insert-and-delete pair landing between the same two fetches could
+keep the Total non-decreasing while still shifting offsets (vanishingly rare against
+the seconds-wide scan window); cursor-based (keyset) paging would close it — out of
+this round's scope. Recorded in the PR body alongside the A4 note; merge approval is
+the authorization for the residual.
+
+#### R4-AB4 (minor) — case-resolution rule divergence from the console reader
+**Claim:** the console excludes refs equal to the correlation ID before the uniqueness
+check (verified: resolveCase, auditlifecycle/service.go:199 — `ref != correlationID`);
+the follow-up timeline counts them (verified: timeline.go absorb, every non-empty ref)
+and refuses the combination. Granted operators lose the query feature on linked-case
+histories the console accepts.
+**Fix:** mirror the rule — the timeline's case scan skips `CaseRef == rrID` (the
+correlation id). The derived-case semantics stay identical to #2749 (single explicit
+linked case resolves; >1 refuses).
+**Probes:** UT — correlation with refs {rrID, "case-x"} assembles (single case);
+{rrID, "case-x", "case-y"} still fails closed; existing two-ref conflict probe kept.
+
+### Pre-merge check (Linked Issues, failed)
+
+Path (b): update the #2884 BODY so it authorizes implementation (the acceptance line
+"No implementation in the spike" governs the spike phase; the owner directed
+implementation after the spike completed), recording the owner decisions with their
+thread receipts (reuse-semantics ratification and the scope-decision comment — **verify
+the exact comment id at execution time; cite by content if the id differs — plan-review
+r1 finding 7**; default-on + refusal-still-submits live in the PR body items). The PR
+body gains a line citing the updated issue text. Transcription of already-made owner
+decisions — no new decision.
+
+### Coverage map (round-4; results filled before push)
+
+| # | Requirement | Code location | Probe / evidence | Observed result |
+|---|---|---|---|---|
+| R4-1a | RR projection carries bounded+sanitized investigation summary | tools/af_followup.go resolve + record | UT: populated/truncated/sanitized; absent-ref and empty-root-cause cases | UT-AF-2884-021 green (5 cells: populated+sanitized, 500-truncation, empty root cause, no ref, unreadable ref) |
+| R4-1b | Context assembly + prompt include it; absent labeled | AssembleFollowupContext + renderFollowupPrompt | UT assembly/prompt assertions; IT prompt assertion | UT green (prompt cells); IT-023 green — captured LLM prompt carries the section + recorded root cause |
+| R4-1c | Operator chart's AF role grants aianalyses get (fixture role already does) | operator-lane chart verification at execution | chart role diff / helm template evidence | VERIFIED: kubernaut-operator internal/resources/rbac.go:1485 grants aianalyses get/list/watch in apifrontendClusterRole — no patch needed |
+| R4-2 | Stop only on a short page; stale-Total race covered; confirm fetch (gated, non-absorbing) preserves exact-20k success and >20k fail-closed; three fixtures restructured | followup/timeline.go scanPage | UT: full-page-HasMore-false continues; exact-multiple fetches one extra page; exact-20k assembles; >20k (101 full pages) fails closed; restructured multi-page/dedup/bound cells | 20/20 timeline specs green (`go test ./pkg/apifrontend/followup/... -count=1`) |
+| R4-3 | started marker released with the binding; no late re-create | mcp_followup.go registry.markStarted | UT: once-per-session; late post-close Append emits nothing | UT-AF-2884-022 green (internal cell) |
+| R4-4 | nil-data priming Append excluded | mcp_followup.go Append guard | UT: priming emits nothing; real response emits once | UT-AF-2884-022 green (internal cell) |
+| R4-5 | rollback scoped to the claiming request's token | claim/rollback/deferred cleanup | UT: bot's A/B interleaving; sequential paths unchanged | UT-AF-2884-023a green (internal cell); UT-019/019b sequential cells unchanged-green |
+| R4-6 | mcp_session_id on both early refusals | af_followup.go detail maps | UT detail assertions | UT-AF-2884-004/014 cells green |
+| AB1 | GATE refusals correlate under namespaced `followup_init:<id>` (normalized ReqID; null/absent/over-length → UUID fallback); claim-conflict + session-bound refusals keep verified rr_id; requested_rr_id + refusal_correlation + rr_id persisted in the payload | refuseInitialize (split by call site) + rr_id_mismatch branch + schema/builder | UT per-gate correlation + payload + null-id/no-id/over-length-id fallback + id-looks-like-rr-id namespacing; session_exists keeps rr_id; gate cell :327-331 gains request-scoped-correlation assertion (per-call cell :344-351 unchanged); IT-020 re-queried | UT-AF-2884-002/005/021 green; UT-AF-2884-906/907 payload cells green; per-call SAR cell unchanged-green; IT-020 green — persisted SAR denial queried under followup_init:0 with failure outcome |
+| AB2 | context_as_of (+ AB1's requested_rr_id/refusal_correlation) persisted on refusals | schema + builder + make generate-datastorage-client | UT adapter projection set/unset (906/907); IT-023 assertion | regen clean; UT-AF-2884-906/907 green; IT-023 green — persisted mismatch refusal carries rr_id=requested target, requested_rr_id, mcp_session_id |
+| AB3 | Retention-purge mid-scan fails closed (deletion tripwire); residual recorded | timeline.go absorb Total-decrease tripwire + PR body note | UT: Total 201→200 between pages → ErrFollowupTimelineShrankMidScan | UT green (21/21 timeline specs); PR body item 6 (corrected trace) |
+| AB4 | CaseRef == correlation ID excluded (console parity) | timeline.go case scan | UT: {rrID, case-x} assembles; three-ref conflict kept | UT green (both AB4 cells + existing A8 conflict cells) |
+| PM | #2884 body authorizes implementation; PR cites it | issue body + PR body | gh diff of both | #2884 body "Implementation authorization" section posted; PR body cites it (items 6/7 added for AB3 + console follow-up) |
+
+### Post-implementation review dispositions (round-4)
+
+Implementation review (guarantee line-trace, all rows PASS) + fresh-eyes pass — fixed in code:
+- timeline.go file-header bullets rewritten (short-page stop, AB4 self-ref exclusion,
+  confirm fetch) — impl-review finding 1.
+- mcp_followup.go stale ResponseWriter-interception header claim and the duplicate
+  pre-round-4 rollback comment block removed — impl-review finding 2 + fresh-eyes 9.
+- Investigation summary read: NotFound → "none recorded"; every other Get error fails
+  the query closed (a transient failure must not assert a false "none recorded" to the
+  model) — fresh-eyes 6; probe: interceptor cell failing only the AIAnalysis Get.
+- UTF-8-safe truncation at the 500-byte bound (ToValidUTF8 drops a split trailing rune)
+  — fresh-eyes 7b; probe: 2-byte-rune truncation cell.
+- withAnalysis("") fixture bug fixed (RCAResult{RootCause:""} vs RCAResult unset now
+  distinct cells) — impl-review finding 4.
+- Dead `session_rr_id` detail key removed (superseded by rr_id + requested_rr_id) —
+  fresh-eyes 8.
+
+AB3 upgraded from accepted to MITIGATED (deletion tripwire) — see the corrected
+disposition above; the fresh-eyes pass caught the original trace's inverted direction.
+
+Accepted residuals (named, no code change):
+- followupInitCorrelation id aggregation: distinct client ids that normalize to the same
+  string (numeric 42 vs string "42", escapes) share one correlation bucket; rows remain
+  queryable and distinguishable by actor/timestamp, but not per-request attributable.
+- Started/disposed audit ordering: a concurrent SessionClosed can land the disposed
+  event before the started event's Emit; exactly-once holds (markStarted is atomic).
+- Investigation summary is read live at query time (the AIAnalysis status is
+  KA-written pre-terminal; post-terminal mutation is abnormal but unguarded);
+  a snapshot mechanism is out of scope.
+- Placeholder token fallback (UnixNano on crypto/rand failure) can collide for
+  same-nanosecond claims — practically unreachable single-process.
+- Over-length JSON-RPC id fallback DEVIATION from the plan's length-bound sentence:
+  the unusable oversized client id is NOT persisted anywhere (client-controlled payload
+  bounding, SI-10 — the plan sentence claiming it "rides in the payload" was wrong);
+  the denial row keeps the requested rr_id and the queryable refusal_correlation
+  (impl-review finding 3, recorded as deviation).
+- Plan cell-id note: the AB2 set/unset coverage landed as new cells UT-AF-2884-906/907
+  rather than extending 903/904 — equivalent coverage (impl-review observation).

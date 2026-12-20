@@ -17291,15 +17291,36 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) encodeFields(e *jx.Encoder
 			s.BoundPrincipal.Encode(e)
 		}
 	}
+	{
+		if s.ContextAsOf.Set {
+			e.FieldStart("context_as_of")
+			s.ContextAsOf.Encode(e)
+		}
+	}
+	{
+		if s.RequestedRrID.Set {
+			e.FieldStart("requested_rr_id")
+			s.RequestedRrID.Encode(e)
+		}
+	}
+	{
+		if s.RefusalCorrelation.Set {
+			e.FieldStart("refusal_correlation")
+			s.RefusalCorrelation.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [6]string{
+var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [9]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "reason",
 	3: "question",
 	4: "mcp_session_id",
 	5: "bound_principal",
+	6: "context_as_of",
+	7: "requested_rr_id",
+	8: "refusal_correlation",
 }
 
 // Decode decodes ApifrontendFollowupOutOfScopeRefusedPayload from json.
@@ -17307,7 +17328,7 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) erro
 	if s == nil {
 		return errors.New("invalid: unable to decode ApifrontendFollowupOutOfScopeRefusedPayload to nil")
 	}
-	var requiredBitSet [1]uint8
+	var requiredBitSet [2]uint8
 
 	if err := d.ObjBytes(func(d *jx.Decoder, k []byte) error {
 		switch string(k) {
@@ -17375,6 +17396,36 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) erro
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"bound_principal\"")
 			}
+		case "context_as_of":
+			if err := func() error {
+				s.ContextAsOf.Reset()
+				if err := s.ContextAsOf.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"context_as_of\"")
+			}
+		case "requested_rr_id":
+			if err := func() error {
+				s.RequestedRrID.Reset()
+				if err := s.RequestedRrID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"requested_rr_id\"")
+			}
+		case "refusal_correlation":
+			if err := func() error {
+				s.RefusalCorrelation.Reset()
+				if err := s.RefusalCorrelation.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"refusal_correlation\"")
+			}
 		default:
 			return d.Skip()
 		}
@@ -17384,8 +17435,9 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) erro
 	}
 	// Validate required fields.
 	var failures []validate.FieldError
-	for i, mask := range [1]uint8{
+	for i, mask := range [2]uint8{
 		0b00000111,
+		0b00000000,
 	} {
 		if result := (requiredBitSet[i] & mask) ^ mask; result != 0 {
 			// Mask only required fields and check equality to mask using XOR.
@@ -29357,6 +29409,24 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 					s.BoundPrincipal.Encode(e)
 				}
 			}
+			{
+				if s.ContextAsOf.Set {
+					e.FieldStart("context_as_of")
+					s.ContextAsOf.Encode(e)
+				}
+			}
+			{
+				if s.RequestedRrID.Set {
+					e.FieldStart("requested_rr_id")
+					s.RequestedRrID.Encode(e)
+				}
+			}
+			{
+				if s.RefusalCorrelation.Set {
+					e.FieldStart("refusal_correlation")
+					s.RefusalCorrelation.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupSessionDisposedPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -36363,6 +36433,24 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.BoundPrincipal.Set {
 					e.FieldStart("bound_principal")
 					s.BoundPrincipal.Encode(e)
+				}
+			}
+			{
+				if s.ContextAsOf.Set {
+					e.FieldStart("context_as_of")
+					s.ContextAsOf.Encode(e)
+				}
+			}
+			{
+				if s.RequestedRrID.Set {
+					e.FieldStart("requested_rr_id")
+					s.RequestedRrID.Encode(e)
+				}
+			}
+			{
+				if s.RefusalCorrelation.Set {
+					e.FieldStart("refusal_correlation")
+					s.RefusalCorrelation.Encode(e)
 				}
 			}
 		}

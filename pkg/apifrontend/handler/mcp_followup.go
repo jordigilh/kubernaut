@@ -16,10 +16,12 @@ package handler
 //   - The wrapper peeks the initialize body once, carries the resolved class
 //     in the request context, and restores a re-readable body.
 //   - Reuse registry: (principal, rr_id) -> session id, atomic claim AFTER
-//     terminal-RR validation + SAR gate, request-scoped rollback when no
-//     Mcp-Session-Id response header is set, reverse index (sessionID -> key)
-//     populated by a ResponseWriter interception, evicted on every teardown
-//     path via an EventStore wrapper observing SessionClosed.
+//     terminal-RR validation + SAR gate, token-scoped rollback (a failed
+//     initialize evicts only its own reservation), reverse index
+//     (sessionID -> key) populated by the EventStore wrapper's Open hook
+//     (the ResponseWriter is passed through unchanged — no Write override,
+//     the CodeQL reflected-xss sink), evicted on every teardown path via
+//     the same wrapper observing SessionClosed.
 //   - Hard lifetime cap: the go-sdk has no public close-by-session-id API,
 //     so the reaper synthesizes an internal DELETE /mcp through the wrapped
 //     handler (streamable.go:640-650), marked with a wrapper-internal
@@ -28,12 +30,15 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"iter"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,8 +62,28 @@ const followupMetaContext = "kubernaut_followup_context"
 // followupClassFollowup is the only recognized non-interactive class value.
 const followupClassFollowup = "followup"
 
-// followupPlaceholder marks an in-flight initialize in the reuse registry.
-const followupPlaceholder = "(initializing)"
+// followupPlaceholderPrefix marks an in-flight initialize's reservation in
+// the reuse registry. The remainder is a per-claim random token: rollback
+// deletes the entry only while it still holds the CLAIMING request's token,
+// so a failed initialize's deferred cleanup can never evict another
+// request's reservation (CodeRabbit round-4, thread 4991002437).
+const followupPlaceholderPrefix = "initializing:"
+
+// isPlaceholder reports whether a forward-map entry is an in-flight
+// initialize's reservation rather than a bound session id.
+func isPlaceholder(id string) bool { return strings.HasPrefix(id, followupPlaceholderPrefix) }
+
+// newPlaceholderToken mints a claim-scoped reservation token.
+func newPlaceholderToken() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// Deterministic fallback: uniqueness within the process holds via
+		// the nanosecond clock; the crypto source failing is a platform
+		// defect, not a collision risk we can worsen.
+		return followupPlaceholderPrefix + fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return followupPlaceholderPrefix + hex.EncodeToString(b[:])
+}
 
 // maxFollowupInitializePeekBytes bounds the body peek (SI-10).
 const maxFollowupInitializePeekBytes = 1 << 20
@@ -149,11 +174,15 @@ type FollowupRRResolver interface {
 // followupBinding is the reverse-index entry: the composite forward key is
 // stored alongside its parsed parts so teardown attribution never re-parses
 // a delimiter-ambiguous flattened key (a `|` in an IdP-sourced principal
-// must not corrupt disposed-event attribution — AU-3/AU-9).
+// must not corrupt disposed-event attribution — AU-3/AU-9). started holds
+// the session_started emission marker: it is released with the binding at
+// evict, so the marker never outlives the session (CodeRabbit round-4,
+// thread 4991002361).
 type followupBinding struct {
 	key       string
 	principal string
 	rrID      string
+	started   bool
 }
 
 // followupRegistry is the session-ownership registry: the follow-up
@@ -193,16 +222,19 @@ func regKey(principal, rrID string) string { return principal + "|" + rrID }
 
 // claim atomically reserves (principal, rr_id). ok=false means an active
 // session (or an in-flight initialize) exists; existing is its id
-// (followupPlaceholder while initializing).
-func (r *followupRegistry) claim(principal, rrID string) (existing string, ok bool) {
+// (placeholder-prefixed while initializing). On success, token is the
+// claim-scoped reservation the deferred rollback must match (CodeRabbit
+// round-4, thread 4991002437).
+func (r *followupRegistry) claim(principal, rrID string) (existing, token string, ok bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := regKey(principal, rrID)
 	if id, live := r.forward[key]; live {
-		return id, false
+		return id, "", false
 	}
-	r.forward[key] = followupPlaceholder
-	return "", true
+	token = newPlaceholderToken()
+	r.forward[key] = token
+	return "", token, true
 }
 
 // bind records the session id after the initialize response header was seen
@@ -226,19 +258,36 @@ func (r *followupRegistry) boundSession(principal, rrID string) (sessionID strin
 	return sessionID, found
 }
 
-// rollback evicts a placeholder whose initialize produced no session id
-// (SDK-level failure — transport 406 at the Accept check, connectStreamable
-// error at streamable.go:739-742, or the initialize-failed cleanup at
-// :764-769). Only the request that placed the placeholder may roll it back,
-// and only while it is still a placeholder (a bound session is evicted via
-// the event-store wrapper instead).
-func (r *followupRegistry) rollback(principal, rrID string) {
+// rollback evicts the reservation only while it still holds the claiming
+// request's token (SDK-level failure — transport 406 at the Accept check,
+// connectStreamable error at streamable.go:739-742, or the initialize-failed
+// cleanup at :764-769). A bound session is evicted via the event-store
+// wrapper instead; another request's placeholder is never touched
+// (CodeRabbit round-4, thread 4991002437).
+func (r *followupRegistry) rollback(principal, rrID, token string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	key := regKey(principal, rrID)
-	if r.forward[key] == followupPlaceholder {
+	if r.forward[key] == token {
 		delete(r.forward, key)
 	}
+}
+
+// markStarted records the started-event emission on the session binding and
+// reports whether this call is the first for the session (exactly-once
+// emission). The marker is released with the binding at evict — a late
+// Append after SessionClosed finds no binding and re-creates nothing
+// (CodeRabbit round-4, thread 4991002361).
+func (r *followupRegistry) markStarted(sessionID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b, ok := r.reverse[sessionID]
+	if !ok || b.started {
+		return false
+	}
+	b.started = true
+	r.reverse[sessionID] = b
+	return true
 }
 
 // bindInteractive records the initializing principal for an interactive
@@ -341,19 +390,20 @@ const followupDisposeReasonUnknown = "unknown"
 //
 //   - Open (fires when the initialize stream opens, AFTER the session id is
 //     assigned): binds the (principal, rr_id) -> session id reverse index.
-//   - Append (fires ONLY for successful in-stream responses — RPC errors
-//     bypass it via writeJSONRPCError): emits followup.session_started
-//     exactly once, on the initialize's successful response. A typed
-//     initialize failure therefore never emits a false started event.
+//   - Append (fires for successful in-stream responses AND for the SDK's
+//     empty-data SSE priming event — streamable.go:1903-1910, excluded by
+//     the non-empty guard) emits followup.session_started exactly once, on
+//     the initialize's successful response. A typed initialize failure
+//     therefore never emits a false started event; the marker rides the
+//     registry binding and dies with it at evict.
 //   - SessionClosed: evicts every registry entry in one critical section
 //     and emits followup.session_disposed exactly once (single-emission
 //     guarantee; honest unknown reason default; principal from the index,
 //     never the context.TODO() the SDK passes — streamable.go:2149).
 type followupEventStore struct {
-	inner      mcp.EventStore
-	registry   *followupRegistry
-	auditor    audit.Emitter
-	startedSeen sync.Map
+	inner    mcp.EventStore
+	registry *followupRegistry
+	auditor  audit.Emitter
 }
 
 func (s *followupEventStore) Open(ctx context.Context, sessionID, streamID string) error {
@@ -376,9 +426,12 @@ func (s *followupEventStore) Open(ctx context.Context, sessionID, streamID strin
 
 func (s *followupEventStore) Append(ctx context.Context, sessionID, streamID string, data []byte) error {
 	err := s.inner.Append(ctx, sessionID, streamID, data)
+	// len(data) > 0 excludes the SDK's SSE priming append (nil data before
+	// the initialize parameters decode — CodeRabbit round-4, thread
+	// 4991002363); jsonrpcMessageIsError excludes typed failures.
 	if c, ok := ctx.Value(followupContextKey{}).(*followupRequestClass); ok && c != nil &&
-		c.IsFollowup && sessionID != "" && !jsonrpcMessageIsError(data) {
-		if _, already := s.startedSeen.LoadOrStore(sessionID, struct{}{}); !already && s.auditor != nil {
+		c.IsFollowup && sessionID != "" && len(data) > 0 && !jsonrpcMessageIsError(data) {
+		if s.registry.markStarted(sessionID) && s.auditor != nil {
 			s.auditor.Emit(ctx, &audit.Event{
 				Type:          audit.EventFollowupSessionStarted,
 				CorrelationID: c.RRID,
@@ -684,22 +737,18 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	}
 	principal := w.principalFrom(req)
 
-	claimed, ok := w.registry.claim(principal, class.RRID)
+	claimed, myToken, ok := w.registry.claim(principal, class.RRID)
 	if !ok {
-		if claimed == followupPlaceholder {
-			w.refuseInitialize(resp, req, class, "session_initializing",
+		if isPlaceholder(claimed) {
+			w.refuseInitialize(resp, req, class, class.RRID, "session_initializing",
 				"a follow-up session for this remediation is initializing; retry shortly")
 		} else {
-			w.refuseInitialize(resp, req, class, "session_exists",
+			w.refuseInitialize(resp, req, class, class.RRID, "session_exists",
 				fmt.Sprintf("a follow-up session already exists for this remediation (session %s); dispose it first or reuse its session id", claimed))
 		}
 		return
 	}
 
-	// Request-scoped rollback: if the wrapped request completes without a
-	// Mcp-Session-Id response header (SDK-level failure — streamable.go
-	// :739-742 or :764-769), the placeholder is evicted so the
-	// (principal, rr_id) is never permanently blocked (UT-AF-2884-019).
 	// Stash the resolved principal and terminal phase on the class: the
 	// EventStore wrapper reads them from the same request context to bind
 	// the session (Open) and emit the started event on the successful
@@ -710,15 +759,14 @@ func (w *followupDispatchHandler) ServeHTTP(resp http.ResponseWriter, req *http.
 	// Write override is the CodeQL reflected-xss sink (PR #2887).
 	class.Principal = principal
 	class.Phase = phase
-	// Request-scoped rollback: if no Open fired for this request (transport
-	// rejection — streamable.go:739-742 — or a protocol-level failure), the
-	// forward entry is still the placeholder and must be evicted so the
-	// (principal, rr_id) pair is never permanently blocked (UT-AF-2884-019).
-	defer func() {
-		if sid, bound := w.registry.boundSession(principal, class.RRID); !bound || sid == followupPlaceholder {
-			w.registry.rollback(principal, class.RRID)
-		}
-	}()
+	// Request-scoped rollback: the reservation is evicted only while it
+	// still holds THIS request's token — a failed initialize (SDK-level
+	// failure, streamable.go:739-742 or :764-769, leaving no Mcp-Session-Id
+	// response header) never permanently blocks the (principal, rr_id) pair
+	// (UT-AF-2884-019), and its deferred cleanup can never remove another
+	// request's placeholder for the same pair (CodeRabbit round-4, thread
+	// 4991002437).
+	defer w.registry.rollback(principal, class.RRID, myToken)
 
 	// Carry the class so getServer picks the follow-up server; the body
 	// was restored by the peek. The CapDeadline rides the class because
@@ -875,50 +923,102 @@ func (w *followupDispatchHandler) principalFrom(req *http.Request) string {
 // resolved terminal phase and whether the request was rejected.
 func (w *followupDispatchHandler) gateFollowupInitialize(resp http.ResponseWriter, req *http.Request, class *followupRequestClass) (phase string, rejected bool) {
 	// Audited refusal: the rejection is part of the follow-up lifecycle
-	// record (AU-2/AU-3; reason identifies the gate).
+	// record (AU-2/AU-3; reason identifies the gate). These five gates fire
+	// BEFORE the rr_id is verified, so the denial correlates under the
+	// request-scoped namespace — never the unverified caller-supplied
+	// rr_id, which must not receive denial rows into its remediation
+	// evidence history (round-4 AB1, thread 4991002437's review).
+	gateCorrelation := followupInitCorrelation(class.ReqID)
 	if !w.cfg.Enabled || w.cfg.Resolver == nil || !w.bridgeActive {
-		w.refuseInitialize(resp, req, class, "followup_unavailable",
+		w.refuseInitialize(resp, req, class, gateCorrelation, "followup_unavailable",
 			"follow-up sessions are not available on this deployment")
 		return "", true
 	}
 	user := auth.UserIdentityFromContext(req.Context())
 	if user == nil || user.Username == "" {
-		w.refuseInitialize(resp, req, class, "unauthenticated",
+		w.refuseInitialize(resp, req, class, gateCorrelation, "unauthenticated",
 			"follow-up sessions require an authenticated principal")
 		return "", true
 	}
 	if w.cfg.Authorizer != nil {
 		allowed, err := w.cfg.Authorizer.Check(req.Context(), user.Username, user.Groups, tools.FollowupQueryToolName)
 		if err != nil || !allowed {
-			w.refuseInitialize(resp, req, class, "sar_denied",
+			w.refuseInitialize(resp, req, class, gateCorrelation, "sar_denied",
 				"follow-up sessions are not granted to this principal")
 			return "", true
 		}
 	}
 	if class.RRID == "" {
-		w.refuseInitialize(resp, req, class, "missing_rr_id",
+		w.refuseInitialize(resp, req, class, gateCorrelation, "missing_rr_id",
 			"follow-up sessions require a followup_context rr_id")
 		return "", true
 	}
 	resolvedPhase, err := w.cfg.Resolver.ResolveTerminalRR(req.Context(), class.RRID)
 	if err != nil {
-		w.refuseInitialize(resp, req, class, "not_terminal",
+		w.refuseInitialize(resp, req, class, gateCorrelation, "not_terminal",
 			fmt.Sprintf("follow-up session rejected: %v", err))
 		return "", true
 	}
 	return resolvedPhase, false
 }
 
+// followupInitCorrelationPrefix namespaces the request-scoped correlation
+// for pre-verification gate refusals (round-4 AB1): the target rr_id was
+// never verified, so the denial must not write into the remediation's
+// evidence history. The namespace also makes a client-chosen id unable to
+// collide with a real rr_id correlation (K8s names cannot contain ':').
+const followupInitCorrelationPrefix = "followup_init:"
+
+// followupInitCorrelation derives the request-scoped correlation for a gate
+// refusal from the client's JSON-RPC id. A string id is unquoted; raw null
+// or absent ids fall back to a random UUID; ids whose namespaced form would
+// exceed the audit store's correlation_id column (VARCHAR(255)) fall back
+// too — the denial row must always be queryable, never lost to a failed
+// insert (plan-review round-4 r3 finding 2).
+func followupInitCorrelation(reqID json.RawMessage) string {
+	var b [8]byte
+	uuid := func() string {
+		if _, err := rand.Read(b[:]); err != nil {
+			return fmt.Sprintf("req-%d", time.Now().UnixNano())
+		}
+		return hex.EncodeToString(b[:])
+	}
+	id := strings.TrimSpace(string(reqID))
+	if id == "" || id == "null" {
+		id = uuid()
+	} else if unquoted, err := strconv.Unquote(id); err == nil {
+		id = unquoted
+	}
+	if id == "" {
+		id = uuid()
+	}
+	corr := followupInitCorrelationPrefix + id
+	if len(corr) > 255 {
+		corr = followupInitCorrelationPrefix + uuid()
+	}
+	return corr
+}
+
 // refuseInitialize emits the audited typed rejection for a failed
 // follow-up initialize (the SDK has no initialize hook, so the wrapper owns
-// the error envelope — SPIKE.md Q1 deviation note).
-func (w *followupDispatchHandler) refuseInitialize(resp http.ResponseWriter, req *http.Request, class *followupRequestClass, reason, msg string) {
+// the error envelope — SPIKE.md Q1 deviation note). correlation is the
+// event's correlation id: the request-scoped namespace for pre-verification
+// gate refusals, or the verified class.RRID for claim-conflict refusals
+// (round-4 AB1). The detail map keeps the requested rr_id and the
+// correlation used, so the denial row stays self-describing and
+// queryable (AU-2/AU-3).
+func (w *followupDispatchHandler) refuseInitialize(resp http.ResponseWriter, req *http.Request, class *followupRequestClass, correlation, reason, msg string) {
 	if w.cfg.Auditor != nil {
 		w.cfg.Auditor.Emit(req.Context(), &audit.Event{
 			Type:          audit.EventFollowupOutOfScopeRefused,
-			CorrelationID: class.RRID,
+			CorrelationID: correlation,
 			UserID:        w.principalFrom(req),
-			Detail:        map[string]string{"session_class": "followup", "reason": reason, "rr_id": class.RRID},
+			Detail: map[string]string{
+				"session_class":       "followup",
+				"reason":              reason,
+				"rr_id":               class.RRID,
+				"refusal_correlation": correlation,
+			},
 		})
 	}
 	followupInitializeError(resp, class.ReqID, msg)

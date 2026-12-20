@@ -21,8 +21,10 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/shared/sanitization"
@@ -109,6 +111,14 @@ type FollowupRemediationRecord struct {
 	Kind            string `json:"kind,omitempty"`
 	Target          string `json:"target,omitempty"`
 	Signal          string `json:"signal,omitempty"`
+	// InvestigationSummary is the bounded, sanitized root cause the
+	// investigation recorded for this remediation (AIAnalysis
+	// Status.RCAResult.RootCause — the same field the audit preview
+	// truncates to 500). Empty when no analysis exists or it recorded no
+	// root cause: the capability's context includes recorded evidence
+	// only, never fabricated explanations (CodeRabbit round-4, thread
+	// 4991002360).
+	InvestigationSummary string `json:"investigation_summary,omitempty"`
 }
 
 // FollowupTarget is one recorded target from the remediation record. The
@@ -204,7 +214,58 @@ func resolveTerminalRemediationRecord(ctx context.Context, k8sClient client.Clie
 	if rr.Status.CompletedAt != nil {
 		rec.TerminalAt = rr.Status.CompletedAt.Time
 	}
+	summary, err := resolveInvestigationSummary(ctx, k8sClient, &rr)
+	if err != nil {
+		return FollowupRemediationRecord{}, err
+	}
+	rec.InvestigationSummary = summary
 	return rec, nil
+}
+
+// maxFollowupInvestigationSummaryBytes bounds the recorded root cause carried
+// into the follow-up context — the same 500-char preview bound the AIAnalysis
+// audit payload applies (pkg/aianalysis/audit/audit.go:206).
+const maxFollowupInvestigationSummaryBytes = 500
+
+// resolveInvestigationSummary reads the recorded investigation explanation
+// (RR → Status.GetPhaseProgress().AIAnalysisRef → AIAnalysis
+// Status.GetRCAResult().RootCause) as a bounded, sanitized summary. An absent
+// analysis (no ref, or the referenced AIAnalysis does not exist) yields an
+// empty summary — a terminal RR may legitimately have no analysis (e.g.
+// dry-run), and the context never fabricates explanations. Any OTHER read
+// failure (transient API-server error, RBAC misconfiguration) fails the
+// query closed: answering with "none recorded" would assert a false fact to
+// the model (CodeRabbit round-4, thread 4991002360; fresh-eyes round-4
+// finding 6).
+func resolveInvestigationSummary(ctx context.Context, k8sClient client.Client, rr *remediationv1.RemediationRequest) (string, error) {
+	progress := rr.Status.GetPhaseProgress()
+	if progress == nil || progress.AIAnalysisRef == nil || progress.AIAnalysisRef.Name == "" {
+		return "", nil
+	}
+	aiaNS := progress.AIAnalysisRef.Namespace
+	if aiaNS == "" {
+		aiaNS = rr.Namespace
+	}
+	var aia aianalysisv1.AIAnalysis
+	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: aiaNS, Name: progress.AIAnalysisRef.Name}, &aia); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Absence is a recorded fact, not a follow-up failure.
+			return "", nil
+		}
+		return "", fmt.Errorf("read the recorded investigation for remediation %q: %w", rr.Name, err)
+	}
+	rca := aia.Status.GetRCAResult()
+	if rca == nil {
+		return "", nil
+	}
+	summary := sanitization.SanitizeForLog(strings.TrimSpace(rca.RootCause))
+	if len(summary) > maxFollowupInvestigationSummaryBytes {
+		// Byte-slicing can split a multi-byte UTF-8 rune; drop the
+		// trailing partial rune rather than hand the model invalid
+		// UTF-8 (fresh-eyes round-4 finding 7).
+		summary = strings.ToValidUTF8(summary[:maxFollowupInvestigationSummaryBytes], "")
+	}
+	return summary, nil
 }
 
 // AssembleFollowupContext builds the as-of-terminal context envelope from
@@ -220,13 +281,14 @@ func AssembleFollowupContext(ctx context.Context, cfg FollowupConfig, rec Follow
 	fc := &FollowupContext{
 		RRID: rec.Name,
 		Remediation: FollowupRemediationRecord{
-			Namespace:       rec.Namespace,
-			Name:            rec.Name,
-			Phase:           rec.Phase,
-			TerminalAt:      rec.TerminalAt,
-			TargetNamespace: rec.TargetNamespace,
-			Kind:            rec.Kind,
-			Target:          rec.Target,
+			Namespace:            rec.Namespace,
+			Name:                 rec.Name,
+			Phase:                rec.Phase,
+			TerminalAt:           rec.TerminalAt,
+			TargetNamespace:      rec.TargetNamespace,
+			Kind:                 rec.Kind,
+			Target:               rec.Target,
+			InvestigationSummary: rec.InvestigationSummary,
 		},
 		RecordedScope: recordedTargets(rec),
 	}
@@ -268,6 +330,12 @@ func renderFollowupPrompt(fc *FollowupContext, question string) string {
 	for _, t := range fc.RecordedScope {
 		fmt.Fprintf(&b, "  - kind=%s name=%s namespace=%s\n", t.Kind, t.Name, t.Namespace)
 	}
+	if fc.Remediation.InvestigationSummary != "" {
+		b.WriteString("\nRecorded investigation summary (the root cause the investigation recorded, bounded and sanitized):\n")
+		fmt.Fprintf(&b, "  %s\n", fc.Remediation.InvestigationSummary)
+	} else {
+		b.WriteString("\nRecorded investigation summary: none recorded for this remediation.\n")
+	}
 	b.WriteString("\nAudit timeline (as of terminal):\n")
 	for _, ev := range fc.Timeline {
 		fmt.Fprintf(&b, "  [%s] %s %s %s\n", ev.ObservedAt, ev.EventType, ev.ActorID, ev.Summary)
@@ -298,8 +366,16 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 		return FollowupQueryResult{}, fmt.Errorf("rr_id is required")
 	}
 	if sessionRRID != "" && rrID != sessionRRID {
-		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
-			"reason": "rr_id_mismatch", "session_rr_id": sanitization.SanitizeForLog(sessionRRID),
+		// AB1 (round-4): the session's rr_id is the VERIFIED binding target;
+		// the caller-supplied id was never verified for follow-up, so the
+		// refusal correlates under the verified id and the requested id
+		// rides in the detail map (requested_rr_id). R4-6: the session id
+		// is carried so the refusal is session-linkable.
+		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, sessionRRID, user, map[string]string{
+			"reason":          "rr_id_mismatch",
+			"rr_id":           sanitization.SanitizeForLog(sessionRRID),
+			"requested_rr_id": sanitization.SanitizeForLog(rrID),
+			"mcp_session_id":  sessionID,
 		})
 		return FollowupQueryResult{}, fmt.Errorf("follow-up query rr_id %q does not match the session's remediation %q", rrID, sessionRRID)
 	}
@@ -309,6 +385,7 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 	if len(question) > cfg.maxQuestionBytes() {
 		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
 			"reason": "question_too_large", "question_bytes": fmt.Sprintf("%d", len(question)),
+			"mcp_session_id": sessionID,
 		})
 		return FollowupQueryResult{}, fmt.Errorf("question exceeds the maximum size of %d bytes", cfg.maxQuestionBytes())
 	}
@@ -324,7 +401,7 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 	// sees unsanitized operator input.
 	sanitizedQuestion := sanitization.SanitizeForLog(question)
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupQueryReceived, rrID, user, map[string]string{
-		"question":      sanitizedQuestion,
+		"question":       sanitizedQuestion,
 		"mcp_session_id": sessionID,
 	})
 

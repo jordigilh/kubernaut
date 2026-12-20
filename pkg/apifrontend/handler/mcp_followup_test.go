@@ -15,13 +15,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
@@ -54,7 +55,7 @@ func terminalRR(namespace, name string) *remediationv1.RemediationRequest {
 		},
 		Status: remediationv1.RemediationRequestStatus{
 			OverallPhase: remediationv1.RemediationPhase("Completed"),
-			CompletedAt:   &completed,
+			CompletedAt:  &completed,
 		},
 	}
 }
@@ -173,7 +174,7 @@ func mcpInitializeFollowup(h http.Handler, rrID string, user *auth.UserIdentity)
 			"capabilities":    map[string]any{},
 			"clientInfo":      map[string]any{"name": "kubernaut-console", "version": "1.0"},
 			"_meta": map[string]any{
-				"kubernaut_session_type":   "followup",
+				"kubernaut_session_type":     "followup",
 				"kubernaut_followup_context": map[string]any{"rr_id": rrID},
 			},
 		},
@@ -232,7 +233,8 @@ func (a *flippableAuthorizer) Check(_ context.Context, _ string, _ []string, _ s
 func (a *flippableAuthorizer) deny()  { a.mu.Lock(); a.allowed = false; a.mu.Unlock() }
 func (a *flippableAuthorizer) allow() { a.mu.Lock(); a.allowed = true; a.mu.Unlock() }
 
-var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func() {	var (
+var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func() {
+	var (
 		stack *followupTestStack
 		h     http.Handler
 		user  *auth.UserIdentity
@@ -267,6 +269,15 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
 		Expect(refusals).To(HaveLen(1))
 		Expect(refusals[0].Detail["reason"]).To(Equal("not_terminal"))
+		// Round-4 AB1: the gate refusal correlates under the namespaced
+		// request-scoped id — never the unverified caller-supplied rr_id,
+		// which must not receive denial rows into its evidence history.
+		Expect(refusals[0].CorrelationID).To(Equal("followup_init:1"),
+			"numeric JSON-RPC id 1 namespaces verbatim")
+		Expect(refusals[0].CorrelationID).NotTo(Equal("rr-active-001"))
+		Expect(refusals[0].Detail["rr_id"]).To(Equal("rr-active-001"),
+			"the requested target stays in the payload for forensic joins")
+		Expect(refusals[0].Detail["refusal_correlation"]).To(Equal(refusals[0].CorrelationID))
 
 		// No session retained: a valid re-initialize for a terminal rr_id works.
 		rec2, sid2 := mcpInitializeFollowup(h, "rr-terminal-001", user)
@@ -303,6 +314,15 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 		Expect(sid2).To(BeEmpty())
 		Expect(rec2.Body.String()).To(ContainSubstring(sid))
 		Expect(rec2.Body.String()).To(ContainSubstring("already exists"))
+
+		// Round-4 AB1: claim-conflict refusals fire AFTER the terminal-RR
+		// gate verified the rr_id, so they KEEP the verified correlation
+		// (the round-2 I5 contract: reuse conflicts stay in the
+		// remediation's reconstructable history).
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).To(HaveLen(1))
+		Expect(refusals[0].Detail["reason"]).To(Equal("session_exists"))
+		Expect(refusals[0].CorrelationID).To(Equal("rr-terminal-001"))
 	})
 
 	It("UT-AF-2884-008: the follow-up tool set contains exactly kubernaut_followup_query; lifecycle/write tools absent", func() {
@@ -729,6 +749,59 @@ var _ = Describe("AF follow-up session class (#2884, BR-INTERACTIVE-012)", func(
 			}
 			return 0
 		}, 3*time.Second, 100*time.Millisecond).Should(Equal(1))
+	})
+
+	// mcpInitializeFollowupRaw performs a follow-up initialize with an
+	// explicit JSON-RPC id (round-4 AB1 normalization probes).
+	mcpInitializeFollowupRaw := func(h http.Handler, rrID string, id any, user *auth.UserIdentity) *httptest.ResponseRecorder {
+		initReq := map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"method":  "initialize",
+			"params": map[string]any{
+				"protocolVersion": "2025-03-26",
+				"capabilities":    map[string]any{},
+				"clientInfo":      map[string]any{"name": "c", "version": "1"},
+				"_meta": map[string]any{
+					"kubernaut_session_type":     "followup",
+					"kubernaut_followup_context": map[string]any{"rr_id": rrID},
+				},
+			},
+		}
+		return mcpPost(h, "", initReq, user)
+	}
+
+	It("UT-AF-2884-021 [round-4 AB1]: gate refusals correlate under the namespaced request id — string ids unquote, null and over-length ids fall back", func() {
+		stack.resolver.phases["rr-active-001"] = "Investigating"
+
+		// String id: unquoted and namespaced; a client choosing a real
+		// rr_id as its id still cannot touch that remediation's history.
+		rec := mcpInitializeFollowupRaw(h, "rr-active-001", "rr-terminal-001", user)
+		Expect(rec.Code).To(Equal(http.StatusBadRequest))
+		refusals := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals).To(HaveLen(1))
+		Expect(refusals[0].CorrelationID).To(Equal("followup_init:rr-terminal-001"),
+			"the namespace prevents collision with the real rr_id correlation")
+
+		// Null id: request-scoped UUID fallback, always queryable.
+		rec2 := mcpInitializeFollowupRaw(h, "rr-active-001", nil, user)
+		Expect(rec2.Code).To(Equal(http.StatusBadRequest))
+		refusals2 := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals2).To(HaveLen(2))
+		Expect(refusals2[1].CorrelationID).To(HavePrefix("followup_init:"))
+		Expect(refusals2[1].CorrelationID).NotTo(ContainSubstring("null"))
+		Expect(len(refusals2[1].CorrelationID)).To(BeNumerically("<=", 255),
+			"the namespaced correlation must fit the correlation_id VARCHAR(255)")
+
+		// Over-length id: UUID fallback so the denial insert cannot fail.
+		rec3 := mcpInitializeFollowupRaw(h, "rr-active-001", strings.Repeat("x", 300), user)
+		Expect(rec3.Code).To(Equal(http.StatusBadRequest))
+		refusals3 := stack.auditor.eventsOfType(audit.EventFollowupOutOfScopeRefused)
+		Expect(refusals3).To(HaveLen(3))
+		Expect(refusals3[2].CorrelationID).To(HavePrefix("followup_init:"))
+		Expect(refusals3[2].CorrelationID).NotTo(ContainSubstring("xxxx"),
+			"an id whose namespaced form would exceed the column falls back to a UUID")
+		Expect(len(refusals3[2].CorrelationID)).To(BeNumerically("<=", 255))
 	})
 
 	It("UT-AF-2884-010 [AC-4]: session_id never forwards to KA; the query answers over the follow-up path only", func() {

@@ -10574,7 +10574,10 @@ func (s *ApifrontendFollowupAnswerDeliveredPayloadEventType) UnmarshalText(data 
 type ApifrontendFollowupOutOfScopeRefusedPayload struct {
 	// Event type for discriminator (matches parent event_type).
 	EventType ApifrontendFollowupOutOfScopeRefusedPayloadEventType `json:"event_type"`
-	// RemediationRequest name when known (correlation id; empty for pre-binding refusals).
+	// RemediationRequest name when known — the session's VERIFIED binding target for session-bound
+	// refusals (rr_id_mismatch, per-call denials), or the REQUESTED target for pre-verification
+	// initialize-gate refusals (round-4 AB1: those correlate under refusal_correlation, not here; empty
+	// for pre-binding refusals).
 	RrID string `json:"rr_id"`
 	// The refusal reason (out_of_scope, not_terminal, sar_denied, followup_unavailable, unauthenticated,
 	// missing_rr_id, session_initializing, session_exists, principal_mismatch, lifetime_cap_expired,
@@ -10588,6 +10591,15 @@ type ApifrontendFollowupOutOfScopeRefusedPayload struct {
 	// The principal the session was bound to (#2887 I3: ownership-refusal attribution; empty on
 	// pre-binding refusals).
 	BoundPrincipal OptString `json:"bound_principal"`
+	// The as-of-terminal timestamp the evaluated context was assembled against (#2887 round-4 AB2; set
+	// on model-generated refusals after context assembly, unset on refusals before assembly).
+	ContextAsOf OptString `json:"context_as_of"`
+	// The caller-supplied rr_id that was refused verification (round-4 AB1; set on rr_id_mismatch, unset
+	// elsewhere).
+	RequestedRrID OptString `json:"requested_rr_id"`
+	// The request-scoped correlation id the denial row is queryable under (round-4 AB1; `followup_init:`
+	// namespace for pre-verification gate refusals; equals the parent correlation_id).
+	RefusalCorrelation OptString `json:"refusal_correlation"`
 }
 
 // GetEventType returns the value of EventType.
@@ -10620,6 +10632,21 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetBoundPrincipal() OptStr
 	return s.BoundPrincipal
 }
 
+// GetContextAsOf returns the value of ContextAsOf.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetContextAsOf() OptString {
+	return s.ContextAsOf
+}
+
+// GetRequestedRrID returns the value of RequestedRrID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetRequestedRrID() OptString {
+	return s.RequestedRrID
+}
+
+// GetRefusalCorrelation returns the value of RefusalCorrelation.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) GetRefusalCorrelation() OptString {
+	return s.RefusalCorrelation
+}
+
 // SetEventType sets the value of EventType.
 func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetEventType(val ApifrontendFollowupOutOfScopeRefusedPayloadEventType) {
 	s.EventType = val
@@ -10648,6 +10675,21 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetMcpSessionID(val OptStr
 // SetBoundPrincipal sets the value of BoundPrincipal.
 func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetBoundPrincipal(val OptString) {
 	s.BoundPrincipal = val
+}
+
+// SetContextAsOf sets the value of ContextAsOf.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetContextAsOf(val OptString) {
+	s.ContextAsOf = val
+}
+
+// SetRequestedRrID sets the value of RequestedRrID.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetRequestedRrID(val OptString) {
+	s.RequestedRrID = val
+}
+
+// SetRefusalCorrelation sets the value of RefusalCorrelation.
+func (s *ApifrontendFollowupOutOfScopeRefusedPayload) SetRefusalCorrelation(val OptString) {
+	s.RefusalCorrelation = val
 }
 
 // Event type for discriminator (matches parent event_type).

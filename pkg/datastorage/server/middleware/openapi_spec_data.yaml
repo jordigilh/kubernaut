@@ -9096,7 +9096,7 @@ components:
           description: Event type for discriminator (matches parent event_type)
         rr_id:
           type: string
-          description: RemediationRequest name when known (correlation id; empty for pre-binding refusals)
+          description: "RemediationRequest name when known — the session's VERIFIED binding target for session-bound refusals (rr_id_mismatch, per-call denials), or the REQUESTED target for pre-verification initialize-gate refusals (round-4 AB1: those correlate under refusal_correlation, not here; empty for pre-binding refusals)"
         reason:
           type: string
           description: The refusal reason (out_of_scope, not_terminal, sar_denied, followup_unavailable, unauthenticated, missing_rr_id, session_initializing, session_exists, principal_mismatch, lifetime_cap_expired, rr_id_mismatch, question_too_large)
@@ -9109,6 +9109,15 @@ components:
         bound_principal:
           type: string
           description: "The principal the session was bound to (#2887 I3: ownership-refusal attribution; empty on pre-binding refusals)"
+        context_as_of:
+          type: string
+          description: "The as-of-terminal timestamp the evaluated context was assembled against (#2887 round-4 AB2; set on model-generated refusals after context assembly, unset on refusals before assembly)"
+        requested_rr_id:
+          type: string
+          description: "The caller-supplied rr_id that was refused verification (round-4 AB1; set on rr_id_mismatch, unset elsewhere)"
+        refusal_correlation:
+          type: string
+          description: "The request-scoped correlation id the denial row is queryable under (round-4 AB1; `followup_init:` namespace for pre-verification gate refusals; equals the parent correlation_id)"
 
     ApifrontendFollowupSessionDisposedPayload:
       type: object

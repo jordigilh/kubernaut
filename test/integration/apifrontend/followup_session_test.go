@@ -23,16 +23,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
@@ -42,10 +45,10 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
-	"github.com/jordigilh/kubernaut/pkg/shared/types"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
-	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
+	sharedtls "github.com/jordigilh/kubernaut/pkg/shared/tls"
+	"github.com/jordigilh/kubernaut/pkg/shared/types"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 )
 
@@ -67,13 +70,29 @@ var itFollowupUser = &auth.UserIdentity{
 // itFollowupLLM spins a configured LLM test endpoint answering every call
 // with the canned follow-up answer (the production answerer adapter runs
 // against it — zero test doubles in the follow-up path).
+// itFollowupLLM starts the configured LLM test endpoint. It records the
+// last request body so ITs can assert what the assembled prompt carried
+// (round-4 R4-1b).
+var itLastLLMRequest struct {
+	mu   sync.Mutex
+	body string
+}
+
 func itFollowupLLM() *httptest.Server {
-	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		itLastLLMRequest.mu.Lock()
+		itLastLLMRequest.body = string(body)
+		itLastLLMRequest.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		resp := fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":%q}]},"finishReason":"STOP"}],"modelVersion":"mock-model"}`, itFollowupAnswerText)
 		_, _ = io.WriteString(w, resp)
 	}))
 }
+
+// itFollowupRootCause is the recorded investigation root cause the IT
+// AIAnalysis fixture carries (round-4 R4-1: the context must include it).
+const itFollowupRootCause = "memory pressure triggered an OOM kill of the api-server pod"
 
 // itTerminalRRResolver adapts tools.ResolveTerminalRemediation to the
 // handler.FollowupRRResolver seam (production resolver shape).
@@ -142,7 +161,41 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), rr)).To(Succeed()) })
 		rr.Status.OverallPhase = remediationv1.RemediationPhase("Completed")
 		rr.Status.CompletedAt = &completed
+		// Round-4 R4-1: the RR references its recorded AIAnalysis, whose
+		// RCAResult.RootCause must reach the follow-up context.
+		rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
+			AIAnalysisRef: &corev1.ObjectReference{Namespace: rrNS, Name: "aia-" + itFollowupRRID},
+		}
 		Expect(k8sClient.Status().Update(context.Background(), rr)).To(Succeed())
+
+		aia := &aianalysisv1.AIAnalysis{
+			ObjectMeta: metav1.ObjectMeta{Namespace: rrNS, Name: "aia-" + itFollowupRRID},
+			Spec: aianalysisv1.AIAnalysisSpec{
+				RemediationRequestRef: corev1.ObjectReference{Name: itFollowupRRID, Namespace: rrNS},
+				RemediationID:         itFollowupRRID,
+				AnalysisRequest: aianalysisv1.AnalysisRequest{
+					SignalContext: aianalysisv1.SignalContextInput{
+						Fingerprint:      strings.Repeat("a", 64),
+						Severity:         "warning",
+						SignalName:       "KubePodCrashLooping",
+						SignalMode:       "reactive",
+						Environment:      "production",
+						BusinessPriority: "P1",
+						TargetResource: aianalysisv1.TargetResource{
+							Kind: "Deployment", Name: "api-server", Namespace: rrNS,
+						},
+						EnrichmentResults: types.EnrichmentResults{},
+					},
+					AnalysisTypes: []aianalysisv1.AnalysisType{aianalysisv1.AnalysisTypeInvestigation},
+				},
+			},
+		}
+		Expect(k8sClient.Create(context.Background(), aia)).To(Succeed())
+		DeferCleanup(func() { Expect(k8sClient.Delete(context.Background(), aia)).To(Succeed()) })
+		// CRD validation requires a supported phase enum value on status.
+		aia.Status.Phase = "Completed"
+		aia.Status.RCAResult = &aianalysisv1.RCAResult{RootCause: itFollowupRootCause}
+		Expect(k8sClient.Status().Update(context.Background(), aia)).To(Succeed())
 	}
 
 	buildStack := func() {
@@ -328,10 +381,13 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			"the started event must be persisted to the unified audit store")
 
 		// The SAR-denial refusal (the fifth event type) is persisted too —
-		// with the failure outcome classification.
+		// with the failure outcome classification. Round-4 AB1: the GATE
+		// refusal correlates under the namespaced request-scoped id
+		// (the denial body's JSON-RPC id is 0), never the unverified
+		// caller-supplied rr_id.
 		Eventually(func() bool {
 			events, err := dsClient.QueryCorrelationAuditEvents(context.Background(), ds.CorrelationAuditQuery{
-				CorrelationID: itFollowupRRID, Limit: 200,
+				CorrelationID: "followup_init:0", Limit: 200,
 			})
 			if err != nil {
 				return false
@@ -344,7 +400,7 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			}
 			return false
 		}, 10*time.Second, 200*time.Millisecond).Should(BeTrue(),
-			"the SAR-denial initialize refusal must persist as a failure outcome (I2)")
+			"the SAR-denial initialize refusal must persist as a failure outcome under the request-scoped correlation (I2, round-4 AB1)")
 
 		// tools/list exposes exactly the follow-up tool.
 		listRec := postTool(sid, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
@@ -429,6 +485,31 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 			},
 		})
 		Expect(queryRec.Code).To(Equal(http.StatusOK))
+
+		// Round-4 R4-1b: the assembled prompt carried the recorded
+		// investigation summary (AIAnalysis RCAResult.RootCause) — the
+		// production resolver followed the RR's AIAnalysisRef.
+		itLastLLMRequest.mu.Lock()
+		capturedPrompt := itLastLLMRequest.body
+		itLastLLMRequest.mu.Unlock()
+		Expect(capturedPrompt).To(ContainSubstring("Recorded investigation summary"),
+			"the context prompt must carry the investigation summary section")
+		Expect(capturedPrompt).To(ContainSubstring(itFollowupRootCause),
+			"the recorded root cause must reach the model (round-4 R4-1)")
+
+		// Round-4 AB1: a mismatched rr_id query is refused under the
+		// session's VERIFIED correlation, with the requested id in the
+		// typed payload.
+		mismatchRec := postTool(sid, map[string]any{
+			"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+			"params": map[string]any{
+				"name":      tools.FollowupQueryToolName,
+				"arguments": map[string]any{"rr_id": "rr-foreign-it-9", "question": "what happened?"},
+			},
+		})
+		Expect(mismatchRec.Code).To(Equal(http.StatusOK)) // typed tool result carrying the refusal
+		Expect(mismatchRec.Body.String()).To(ContainSubstring("does not match"))
+
 		deleteSession(sid)
 		flushAudit()
 
@@ -489,6 +570,33 @@ var _ = Describe("IT-AF-2884: follow-up session class through the production dis
 				"A1: the record is session-linked")
 			g.Expect(response.Data[0].ActorID.Value).To(Equal(itFollowupUser.Username),
 				"AU-3: actor attribution persists")
+		}, 15*time.Second, 300*time.Millisecond).Should(Succeed())
+
+		// Round-4 AB1: the persisted mismatch refusal carries the verified
+		// correlation target and the requested id (queryable denial record).
+		Eventually(func(g Gomega) {
+			response, qErr := ogenQuery.QueryAuditEvents(context.Background(), ogenclient.QueryAuditEventsParams{
+				CorrelationID: ogenclient.NewOptString(itFollowupRRID),
+				EventType:     ogenclient.NewOptString("apifrontend.followup.out_of_scope_refused"),
+			})
+			g.Expect(qErr).NotTo(HaveOccurred())
+			found := false
+			for _, row := range response.Data {
+				payload, ok := row.EventData.GetApifrontendFollowupOutOfScopeRefusedPayload()
+				if !ok {
+					continue
+				}
+				if payload.Reason == "rr_id_mismatch" {
+					found = true
+					g.Expect(payload.RrID).To(Equal(itFollowupRRID),
+						"the typed payload's rr_id is the verified session target")
+					g.Expect(payload.RequestedRrID.Value).To(Equal("rr-foreign-it-9"),
+						"the requested id rides in the payload for forensic joins")
+					g.Expect(payload.McpSessionID.Value).To(Equal(sid),
+						"the refusal is session-linked (R4-6)")
+				}
+			}
+			g.Expect(found).To(BeTrue(), "the mismatch refusal must persist (AB1)")
 		}, 15*time.Second, 300*time.Millisecond).Should(Succeed())
 	})
 })

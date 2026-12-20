@@ -144,6 +144,7 @@ func errorDetails(e *Event) ogenclient.ErrorDetails {
 // below and the builder registry (eventDataBuilders) are deliberately
 // parallel maps over the same event-type set — two views of one registry,
 // not duplicated logic.
+//
 //nolint:dupl // parallel registry maps over the same EventType set (DD-AUDIT-008)
 var typedPayloadEvents = map[EventType]bool{
 	EventAuthSuccess:                         true,
@@ -639,6 +640,14 @@ func buildFollowupOutOfScopeRefusedPayload(e *Event) ogenclient.AuditEventReques
 		Question:       ogenclient.NewOptString(detailStr(d, "question")),
 		McpSessionID:   ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
 		BoundPrincipal: ogenclient.NewOptString(detailStr(d, "bound_principal")),
+		// Round-4 AB2: the as-of-terminal timestamp survives on
+		// post-assembly refusals (unset on pre-assembly ones).
+		ContextAsOf: ogenclient.NewOptString(detailStr(d, "context_as_of")),
+		// Round-4 AB1: the requested target and the request-scoped
+		// correlation make gate/mismatch denials self-describing and
+		// queryable.
+		RequestedRrID:      ogenclient.NewOptString(detailStr(d, "requested_rr_id")),
+		RefusalCorrelation: ogenclient.NewOptString(detailStr(d, "refusal_correlation")),
 	})
 }
 

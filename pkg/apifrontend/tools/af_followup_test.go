@@ -9,14 +9,21 @@ package tools_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -33,9 +40,9 @@ func (f *fakeFollowupAuditor) Emit(_ context.Context, event *audit.Event) {
 
 // recordingFollowupAnswerer captures prompts.
 type recordingFollowupAnswerer struct {
-	prompts   []toolspkg.FollowupAnswerRequest
-	answer    toolspkg.FollowupAnswer
-	err       error
+	prompts []toolspkg.FollowupAnswerRequest
+	answer  toolspkg.FollowupAnswer
+	err     error
 }
 
 func (a *recordingFollowupAnswerer) AnswerFollowup(_ context.Context, req toolspkg.FollowupAnswerRequest) (toolspkg.FollowupAnswer, error) {
@@ -59,15 +66,16 @@ func (s *stubFollowupTimelineSource) FollowupTimeline(_ context.Context, _ strin
 // followupTerminalRR builds a terminal RR fixture with a fixed recorded
 // terminal timestamp (Status.CompletedAt) so as-of-terminal assertions are
 // deterministic.
-func followupTerminalRR(namespace, name string) *remediationv1.RemediationRequest {
-	rr := newTypedRR(namespace, name, "Completed")
+func followupTerminalRR() *remediationv1.RemediationRequest {
+	rr := newTypedRR("kubernaut-system", "rr-done-001", "Completed")
 	completed := metav1.NewTime(time.Date(2026, 12, 19, 10, 14, 2, 0, time.UTC))
 	rr.Status.CompletedAt = &completed
 	return rr
 }
+
 var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 	var (
-		auditor *fakeFollowupAuditor
+		auditor  *fakeFollowupAuditor
 		answerer *recordingFollowupAnswerer
 		timeline *stubFollowupTimelineSource
 		cfg      toolspkg.FollowupConfig
@@ -83,7 +91,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			}},
 		}
 		cfg = toolspkg.FollowupConfig{
-			K8sClient: newTypedFakeClient(followupTerminalRR("kubernaut-system", "rr-done-001")),
+			K8sClient: newTypedFakeClient(followupTerminalRR()),
 			Namespace: "kubernaut-system",
 			Timeline:  timeline,
 			Answerer:  answerer,
@@ -114,7 +122,7 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			Expect(err.Error()).To(ContainSubstring("question is required"))
 		})
 
-		It("rejects an oversized question (SI-10) and audits the refusal", func() {
+		It("rejects an oversized question (SI-10) and audits the refusal session-linked (round-4 R4-6)", func() {
 			cfg.MaxQuestionBytes = 16
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
 				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: strings.Repeat("x", 64)}, "rr-done-001", "sess-it-001", "sre@corp")
@@ -123,6 +131,8 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			refusals := followupEvents(auditor, audit.EventFollowupOutOfScopeRefused)
 			Expect(refusals).To(HaveLen(1))
 			Expect(refusals[0].Detail["reason"]).To(Equal("question_too_large"))
+			Expect(refusals[0].Detail["mcp_session_id"]).To(Equal("sess-it-001"),
+				"the refusal belongs to a bound session and must be session-linkable (round-4 R4-6)")
 		})
 
 		It("falls back to the default bound when no explicit limit is configured", func() {
@@ -177,6 +187,128 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			refusals := followupEvents(auditor, audit.EventFollowupOutOfScopeRefused)
 			Expect(refusals).To(HaveLen(1))
 			Expect(refusals[0].Detail["reason"]).To(Equal("rr_id_mismatch"))
+			// Round-4 AB1: the mismatch refusal correlates under the session's
+			// VERIFIED rr_id — the caller-supplied id was never verified for
+			// follow-up and must not receive denial rows into its history.
+			Expect(refusals[0].CorrelationID).To(Equal("rr-done-001"))
+			Expect(refusals[0].Detail["rr_id"]).To(Equal("rr-done-001"),
+				"the typed payload's rr_id must be populated for the persisted row")
+			Expect(refusals[0].Detail["requested_rr_id"]).To(Equal("rr-other-002"))
+			// Round-4 R4-6: the refusal is session-linkable.
+			Expect(refusals[0].Detail["mcp_session_id"]).To(Equal("sess-it-001"))
+		})
+	})
+
+	Describe("UT-AF-2884-021 [round-4 R4-1]: recorded investigation summary in the context", func() {
+		withAnalysis := func(rootCause string, rcaSet bool) *remediationv1.RemediationRequest {
+			rr := followupTerminalRR()
+			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
+				AIAnalysisRef: &corev1.ObjectReference{Namespace: "kubernaut-system", Name: "aia-rr-done-001"},
+			}
+			aia := &aianalysisv1.AIAnalysis{
+				ObjectMeta: objMeta("kubernaut-system", "aia-rr-done-001"),
+			}
+			if rcaSet {
+				aia.Status.RCAResult = &aianalysisv1.RCAResult{RootCause: rootCause}
+			}
+			cfg.K8sClient = newTypedFakeClient(rr, aia)
+			return rr
+		}
+
+		It("carries the recorded root cause, bounded and sanitized, into the prompt", func() {
+			withAnalysis("Memory pressure caused the OOM kill; password=hunter2 leaked in logs", true)
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause did the investigation record?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts).To(HaveLen(1))
+			prompt := answerer.prompts[0].ContextPrompt
+			Expect(prompt).To(ContainSubstring("Recorded investigation summary"))
+			Expect(prompt).To(ContainSubstring("Memory pressure caused the OOM kill"))
+			Expect(prompt).NotTo(ContainSubstring("hunter2"), "the summary is sanitized before it reaches the model")
+		})
+
+		It("truncates the summary at the audit preview bound (500 chars) without splitting a multi-byte rune", func() {
+			withAnalysis(strings.Repeat("r", 800), true)
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts).To(HaveLen(1))
+			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring(strings.Repeat("r", 500)))
+			Expect(answerer.prompts[0].ContextPrompt).NotTo(ContainSubstring(strings.Repeat("r", 501)),
+				"the bound mirrors the AIAnalysis audit preview (audit.go:206)")
+
+			// UTF-8 boundary: a multi-byte rune straddling the 500-byte
+			// bound is dropped whole, never split into invalid bytes.
+			withAnalysis(strings.Repeat("é", 300), true) // 600 bytes, 2-byte runes
+			_, err = toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts).To(HaveLen(2))
+			Expect(answerer.prompts[1].ContextPrompt).To(ContainSubstring(strings.Repeat("é", 250)),
+				"500 bytes = 250 two-byte runes exactly")
+			Expect(utf8.ValidString(answerer.prompts[1].ContextPrompt)).To(BeTrue())
+		})
+
+		It("labels the summary absent when the analysis recorded no root cause", func() {
+			withAnalysis("", true) // RCAResult present, RootCause empty
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts).To(HaveLen(1))
+			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
+		})
+
+		It("labels the summary absent when the analysis recorded no RCAResult at all (nil-safe accessor)", func() {
+			withAnalysis("", false) // RCAResult unset
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
+		})
+
+		It("labels the summary absent when the RR references no analysis (dry-run style terminal)", func() {
+			cfg.K8sClient = newTypedFakeClient(followupTerminalRR())
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
+		})
+
+		It("labels the summary absent when the referenced AIAnalysis does not exist (recorded fact)", func() {
+			rr := followupTerminalRR()
+			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
+				AIAnalysisRef: &corev1.ObjectReference{Namespace: "kubernaut-system", Name: "aia-gone"},
+			}
+			cfg.K8sClient = newTypedFakeClient(rr) // no AIAnalysis object present
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
+		})
+
+		It("fails the query closed when the analysis read fails for a non-absence reason (fresh-eyes round-4 finding 6)", func() {
+			rr := followupTerminalRR()
+			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
+				AIAnalysisRef: &corev1.ObjectReference{Namespace: "kubernaut-system", Name: "aia-rr-done-001"},
+			}
+			cfg.K8sClient = fake.NewClientBuilder().
+				WithScheme(rrTestScheme()).
+				WithObjects(rr).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Get: func(ctx context.Context, c crclient.WithWatch, key crclient.ObjectKey, obj crclient.Object, opts ...crclient.GetOption) error {
+						if _, ok := obj.(*aianalysisv1.AIAnalysis); ok {
+							return errors.New("api server unavailable")
+						}
+						return c.Get(ctx, key, obj, opts...)
+					},
+				}).
+				Build()
+			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
+				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("read the recorded investigation"),
+				"a transient read failure must not be labeled 'none recorded' to the model")
+			Expect(answerer.prompts).To(BeEmpty(), "no context assembled on the failed read")
 		})
 	})
 
