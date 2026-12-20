@@ -70,15 +70,6 @@ if [ ! -x "${REDACTOR}" ]; then
     exit 1
 fi
 
-# Per-run scratch space for the identity/redacted/free-text dumps. It
-# lives OUTSIDE the collection directory (mktemp -d) so no artifact of
-# the redaction pipeline can be swept into the bundle, and is removed by
-# the EXIT trap registered below.
-REDACT_TMP_DIR=$(mktemp -d) || {
-    echo "ERROR: could not create redaction scratch directory. Refusing to claim the collection is sanitized."
-    exit 1
-}
-
 if [[ -z "${COLLECTION_DIR}" ]]; then
     echo "Usage: $0 <collection-directory>"
     exit 1
@@ -88,6 +79,18 @@ if [[ ! -d "${COLLECTION_DIR}" ]]; then
     echo "Error: Collection directory does not exist: ${COLLECTION_DIR}"
     exit 1
 fi
+
+# Per-run scratch space for the identity/redacted/free-text dumps. It
+# lives OUTSIDE the collection directory (mktemp -d) so no artifact of
+# the redaction pipeline can be swept into the bundle. The EXIT trap is
+# registered IMMEDIATELY after allocation (CodeRabbit r4989011477
+# lesson) and also covers the discovery/leftover list files allocated
+# below; usage-error exits above run before any allocation.
+REDACT_TMP_DIR=$(mktemp -d) || {
+    echo "ERROR: could not create redaction scratch directory. Refusing to claim the collection is sanitized."
+    exit 1
+}
+trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"; rm -rf "${REDACT_TMP_DIR:-}"' EXIT
 
 echo "Starting data sanitization..."
 echo "Collection directory: ${COLLECTION_DIR}"
@@ -244,12 +247,9 @@ echo "Scanning for files to sanitize..."
 # discarded -- and `set -e` killed the substitution subshell before the
 # status capture could run, leaving the status EMPTY, which slips past a
 # numeric -ne 0 test). Abort on a missing OR nonzero status.
-# CodeRabbit r4989011477: both temp list files are registered for EXIT
-# cleanup at allocation time -- sanitize_file's fail-closed exits and
-# sweep-removal failures previously leaked them into /tmp. The redaction
-# scratch directory (outside the collection dir) joins the trap.
+# CodeRabbit r4989011477: both temp list files are covered by the EXIT
+# trap registered at REDACT_TMP_DIR allocation time above.
 DISCOVERY_LIST_FILE=$(mktemp)
-trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"; rm -rf "${REDACT_TMP_DIR:-}"' EXIT
 DISCOVERY_STATUS=0
 find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0 > "${DISCOVERY_LIST_FILE}" || DISCOVERY_STATUS=$?
 if [ -z "${DISCOVERY_STATUS}" ] || [ "${DISCOVERY_STATUS}" -ne 0 ]; then

@@ -141,6 +141,17 @@ var _ = Describe("Must-gather content patterns (BR-PLATFORM-001.9)", func() {
 		Entry("already-masked connection string", "postgresql://[REDACTED]:[REDACTED]@db/app?owner=a@b"),
 		Entry("masked authorization header", "Authorization: [REDACTED]"),
 	)
+
+	DescribeTable("MaskFreeText is idempotent including the free-text-only gates",
+		func(input string) {
+			once := mustgather.MaskFreeText(input)
+			Expect(mustgather.MaskFreeText(once)).To(Equal(once), "twice-masked output: %s", once)
+		},
+		Entry("gated double-quoted value: member", "name: REDIS_PASSWORD\nvalue: \"********\"\n"),
+		Entry("gated single-quoted value: member", "name: REDIS_PASSWORD\nvalue: '********'\n"),
+		Entry("multi-separator masked token", "token == [REDACTED]\n"),
+		Entry("masked secret base64 member", "kind: Secret\n  username: [REDACTED-BASE64]\n"),
+	)
 })
 
 var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
@@ -160,11 +171,31 @@ var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
 		Expect(masked).NotTo(ContainSubstring("[REDACTED-BASE64]"))
 	})
 
-	It("applies the Tekton value: gate (shell rule 9b)", func() {
+	It("applies the Tekton value: gate (shell rule 9b) with exact output shapes", func() {
 		input := "name: REDIS_PASSWORD\nvalue: \"sup3rs3cr3t\"\n"
 		masked := mustgather.MaskFreeText(input)
-		Expect(masked).NotTo(ContainSubstring("sup3rs3cr3t"))
-		Expect(masked).To(ContainSubstring("********"))
+		Expect(masked).To(Equal("name: REDIS_PASSWORD\nvalue: \"********\"\n"),
+			"masked output: %s", masked)
+
+		input = "name: REDIS_PASSWORD\nvalue: 'It''s secret'\n"
+		masked = mustgather.MaskFreeText(input)
+		Expect(masked).To(Equal("name: REDIS_PASSWORD\nvalue: '********'\n"),
+			"masked output: %s", masked)
+	})
+
+	It("masks multi-separator long credentials (old rule 2 parity)", func() {
+		masked := mustgather.MaskFreeText("token == abcdefghijklmnopqrstuvwxyz123456\n")
+		Expect(masked).To(Equal("token == [REDACTED]\n"), "masked output: %s", masked)
+		// A newline-separated separator run still masks (the old ERE
+		// [[:space]:=]+ class crossed newlines; the single-separator KV
+		// rules do not).
+		masked = mustgather.MaskFreeText("token\n== abcdefghijklmnopqrstuvwxyz123456\n")
+		Expect(masked).NotTo(ContainSubstring("abcdefghijklmnopqrstuvwxyz123456"))
+	})
+
+	It("does not destroy the next line when an Authorization value is empty", func() {
+		input := "Authorization:\nnext diagnostic line\n"
+		Expect(mustgather.MaskFreeText(input)).To(Equal(input))
 	})
 
 	It("masks a log line with JSON embedded as escaped text", func() {

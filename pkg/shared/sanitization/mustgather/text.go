@@ -87,43 +87,48 @@ var (
 
 	// Key-side ["'\\]* absorbs the quote characters of embedded
 	// JSON/YAML keys (password": ... / password\": ...) so a credential
-	// inside a serialized string does not escape. Longest-first
-	// alternation so aws_secret_access_key wins over its secret
-	// substring. The value alternatives are ordered so a complete quoted
-	// value wins over an unterminated one and a quoted value over a bare
-	// run (leftmost-first alternation, matching the Python chain).
+	// inside a serialized string does not escape. The separator allows a
+	// MIXED run after the first = or : (the old free-text rule 2 class
+	// [[:space]:=]+): "token == <value>" must not leak the value behind
+	// a second =. Longest-first alternation so aws_secret_access_key
+	// wins over its secret substring. The value alternatives are ordered
+	// so a complete quoted value wins over an unterminated one and a
+	// quoted value over a bare run (leftmost-first alternation, matching
+	// the Python chain).
+	kvSep = `(["'\\]*[ \t]*[=:][ \t=:]*)`
 	kvValue = `"(?:[^"\\]|\\.)*"` +
 		`|"(?:[^"\\]|\\.)*` +
 		`|'(?:''|[^'])*'?` +
 		`|[^\s]+`
 	kvPasswordRe = regexp.MustCompile(
-		`(?i)(aws_secret_access_key|aws_secret_key|password|passwd|pwd|secret)` +
-			`(["'\\]*[ \t]*[=:][ \t]*)(` + kvValue + `)`)
+		`(?i)(aws_secret_access_key|aws_secret_key|password|passwd|pwd|secret)` + kvSep + `(` + kvValue + `)`)
 	kvTokenRe = regexp.MustCompile(
-		`(?i)(api[_-]?key|apikey|token)` +
-			`(["'\\]*[ \t]*[=:][ \t]*)(` + kvValue + `)`)
+		`(?i)(api[_-]?key|apikey|token)` + kvSep + `(` + kvValue + `)`)
 
-	// Long-run token rule (port of shell rule 2): keyword, a WHITESPACE
-	// separator (no = or :), then a 20+ char credential-shaped value.
-	// The =/:-separated forms are handled by kvPasswordRe/kvTokenRe at
-	// any length; this rule covers the log form "auth token <value>"
-	// where only whitespace separates keyword and credential.
+	// Long-run token rule (port of shell rule 2): keyword, a MIXED
+	// separator run of whitespace/=/: (the old ERE class
+	// [[:space]:=]+ -- "token == <value>" must not leak), then a 20+
+	// char credential-shaped value. The single-separator =/:-separated
+	// forms are handled by kvPasswordRe/kvTokenRe at any length; this
+	// rule covers multi-separator and whitespace-only log forms.
 	kvLongRunRe = regexp.MustCompile(
-		`(?i)(api[_-]?key|apikey|token|bearer)([ \t]+)([A-Za-z0-9_.'+/=-]{20,})`)
+		`(?i)(api[_-]?key|apikey|token|bearer)(["']?[\s=:]+)([A-Za-z0-9_.'+/=-]{20,})`)
 
 	emailRe = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
 
 	// Free-text-only rules from the shell redactor (rule 7: base64 values
 	// under Secret-style keys, gated on the document mentioning
 	// kind: Secret; rule 9b: Tekton-style value: members next to
-	// sensitive parameter names).
+	// sensitive parameter names). The two 9b branches are separate
+	// regexes with per-branch replacements (the old shell used two sed
+	// expressions; a single alternation would need one shared template
+	// that cannot address both branch's groups).
 	base64SecretRe = regexp.MustCompile(
 		`(?m)^([ \t]+(username|password|token|api[_-]?(key|token)|tls\.(key|crt)):[ \t]+)[A-Za-z0-9+/=.]+$`)
 	kindSecretRe    = regexp.MustCompile(`(?i)kind:\s*secret`)
 	sensitiveWordRe = regexp.MustCompile(`(?i)(PASSWORD|SECRET|KEY|TOKEN)`)
-	valueKvRe       = regexp.MustCompile(
-		`(value:[ \t]*")(([^"\\]|\\.)*)(")` +
-			`|(value:[ \t]*)'((''|[^'])*)'`)
+	valueKvDqRe     = regexp.MustCompile(`(value:[ \t]*")(([^"\\]|\\.)*)(")`)
+	valueKvSqRe     = regexp.MustCompile(`(value:[ \t]*)'((''|[^'])*)'`)
 
 	// Credential-assignment opener: keyword + separator. The value's own
 	// opening quote is NOT absorbed, so valueOpen can see it.
@@ -251,8 +256,18 @@ func maskAuthHeaders(text string) string {
 		}
 		prefixEnd := loc[1]
 		value := ""
-		if valueLoc := authValueRun.FindStringIndex(text[prefixEnd:]); valueLoc != nil {
-			value = text[prefixEnd : prefixEnd+valueLoc[1]]
+		// The value must start immediately after the prefix: an empty
+		// value at end of line masks NOTHING (python's AUTH_NONBEARER
+		// required at least one value character; an unanchored scan
+		// would skip the newline and destroy the NEXT line's diagnostic
+		// content).
+		if prefixEnd < len(text) && text[prefixEnd] != '\n' && text[prefixEnd] != '\r' {
+			if valueLoc := authValueRun.FindStringIndex(text[prefixEnd:]); valueLoc != nil {
+				value = text[prefixEnd : prefixEnd+valueLoc[1]]
+			}
+		}
+		if value == "" {
+			continue // empty value at end of line: nothing to mask
 		}
 		if bearerLeadRe.MatchString(value) {
 			continue
@@ -558,7 +573,8 @@ func MaskFreeText(text string) string {
 	}
 	// Rule 9b: value: members next to sensitive parameter names.
 	if sensitiveWordRe.MatchString(masked) {
-		masked = valueKvRe.ReplaceAllString(masked, `${1}********${4}${5}********${7}`)
+		masked = valueKvDqRe.ReplaceAllString(masked, `${1}********${4}`)
+		masked = valueKvSqRe.ReplaceAllString(masked, `${1}'********'`)
 	}
 	return masked
 }

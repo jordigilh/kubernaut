@@ -71,9 +71,11 @@ var _ = Describe("Must-gather image inventory [BR-PLATFORM-001]", func() {
 			}
 			for _, name := range []string{"gather", "sanitizers/sanitize-all.sh", "kubectl", "mg-redact"} {
 				if name == "mg-redact" {
-					// DD-PLATFORM-013: stand-in for the in-image Go redactor;
-					// satisfies the workflow's presence-and-mask probe.
-					Expect(os.WriteFile(filepath.Join(imageRoot, name), []byte("#!/bin/sh\ncat\necho 'token: [REDACTED]'\n"), 0755)).To(Succeed())
+					// DD-PLATFORM-013: stand-in for the in-image Go
+					// redactor. Shape-faithful to the workflow probe: it
+					// masks the probe's input so the grep only succeeds
+					// when the binary actually transformed the credential.
+					Expect(os.WriteFile(filepath.Join(imageRoot, name), []byte("#!/bin/sh\nsed 's/token: probe/token: [REDACTED]/'\n"), 0755)).To(Succeed())
 					continue
 				}
 				Expect(os.WriteFile(filepath.Join(imageRoot, name), []byte("#!/bin/sh\n"), 0755)).To(Succeed())

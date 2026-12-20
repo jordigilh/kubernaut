@@ -98,7 +98,11 @@ stage):
   same network posture as the existing kubectl/jq/gitleaks curl downloads).
 - **Residual, accepted**: free-text content patterns inside string values are
   still regex-bounded (unchanged boundary policy); a `net/url` failure falls
-  back to greedy-@ masking (over-mask direction, never under-mask).
+  back to greedy-@ masking (over-mask direction, never under-mask). `!!binary`
+  (base64 binary) Secret data members pass through unmasked by content
+  patterns unless their KEY is sensitive — identical to redact_struct.py
+  (PyYAML decoded them to bytes, not str); tracked as a follow-up given
+  FedRAMP AU-9.
 
 ## Compliance Mapping
 
