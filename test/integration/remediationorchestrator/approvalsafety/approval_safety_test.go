@@ -120,7 +120,8 @@ var _ = It("IT-RO-2820-010 [BR-LOG-003, BR-AUDIT-005] keeps two persisted RRs se
 	c := approvalClient()
 	r := controller.NewReconciler(controller.ReconcilerDeps{Client: c, APIReader: c, Scheme: c.Scheme(), Recorder: record.NewFakeRecorder(20), Metrics: rometrics.NewMetricsWithRegistry(prometheus.NewRegistry())})
 	ctx := context.Background()
-	requests := map[string]string{"journey-amber": "journey-amber", "journey-violet": "journey-violet"}
+	// A substring match would attribute the longer name to both RRs.
+	requests := map[string]string{"journey-amber": "journey-amber", "journey-amber-long": "journey-amber-long"}
 	out := output.Start()
 	for name := range requests {
 		rr := createApprovalParent(ctx, c, name)

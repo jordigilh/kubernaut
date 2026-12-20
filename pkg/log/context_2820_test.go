@@ -56,6 +56,20 @@ var _ = Describe("Request and remediation log fields", func() {
 		Expect(logschema.FindByMessage(lines, "RR only")).To(ConsistOf(And(HaveKeyWithValue("correlation_id", "rr-b"), Not(HaveKey("request_id")))))
 		Expect(logschema.FindByMessage(lines, "background")).To(ConsistOf(And(Not(HaveKey("correlation_id")), Not(HaveKey("request_id")))))
 	})
+	It("UT-LOG-2820-060 [BR-LOG-003] keeps the first non-empty ID of each kind through nested calls", func() {
+		ctx := WithCorrelationID(WithCorrelationID(base, ""), "rr-a")
+		ctx = WithRequestID(WithRequestID(ctx, ""), "http-1")
+		ctx = WithCorrelationID(WithCorrelationID(ctx, "rr-a"), "rr-b")
+		ctx = WithRequestID(WithRequestID(ctx, "http-1"), "http-2")
+		ctrllog.FromContext(ctx).Info("nested")
+
+		lines := logschema.Lines(out.String())
+		Expect(lines).To(HaveLen(1))
+		Expect(logschema.CheckLine(lines[0], ServiceSignalProcessing)).To(Succeed())
+		Expect(logschema.FindByMessage(lines, "nested")).To(ConsistOf(And(
+			HaveKeyWithValue("correlation_id", "rr-a"), HaveKeyWithValue("request_id", "http-1"),
+		)))
+	})
 	It("UT-LOG-2820-061 [BR-LOG-004] detects the same correlation key passed again at the call site", func() {
 		ctx := WithCorrelationID(base, "rr-a")
 		ctrllog.FromContext(ctx).Info("collision", "correlation_id", "rr-a")

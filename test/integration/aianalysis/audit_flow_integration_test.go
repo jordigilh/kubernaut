@@ -48,6 +48,7 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis"
 	aiaudit "github.com/jordigilh/kubernaut/pkg/aianalysis/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -217,6 +218,14 @@ var _ = Describe("AIAnalysis Controller Audit Flow Integration - BR-AI-050", Lab
 				rr.UID = ""
 				Expect(k8sClient.Create(ctx, rr)).To(Succeed())
 				DeferCleanup(func() { Expect(k8sClient.Delete(ctx, rr)).To(Succeed()) })
+
+				// The cancellation check reads the owner through the manager cache.
+				// Wait for this RR to be visible before the child can reconcile.
+				Eventually(func(g Gomega) {
+					cached := &remediationv1.RemediationRequest{}
+					g.Expect(k8sManager.GetClient().Get(ctx, client.ObjectKeyFromObject(rr), cached)).To(Succeed())
+					g.Expect(cached.UID).To(Equal(rr.UID))
+				}, 10*time.Second, 100*time.Millisecond).Should(Succeed())
 
 				analysis := workflowAnalysis(rr.Name)
 				analysis.Spec.RemediationRequestRef.UID = rr.UID

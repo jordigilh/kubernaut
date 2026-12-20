@@ -86,12 +86,8 @@ func (h *AgentSessionHandler) Handle(ctx context.Context, req admission.Request)
 // resolve to a real RemediationRequest in req.Namespace.
 func (h *AgentSessionHandler) handleCreate(ctx context.Context, req admission.Request) admission.Response {
 	as := &agentsessionv1alpha1.AgentSession{}
-	err := json.Unmarshal(req.Object.Raw, as)
-	if err == nil {
-		ctx = kubelog.WithCorrelationID(ctx, as.Spec.RemediationRequestRef.Name)
-	}
 	logger := log.FromContext(ctx, "operation", "CREATE").WithName("as-webhook")
-	if err != nil {
+	if err := json.Unmarshal(req.Object.Raw, as); err != nil {
 		logger.Error(err, "Failed to unmarshal AgentSession")
 		h.emitDeniedAudit(ctx, req, fmt.Sprintf("failed to unmarshal AgentSession: %v", err))
 		return admission.Denied(fmt.Sprintf("failed to unmarshal AgentSession: %v", err))
@@ -103,6 +99,12 @@ func (h *AgentSessionHandler) handleCreate(ctx context.Context, req admission.Re
 		return admission.Denied(err.Error())
 	}
 
+	// Derive the RR logger only after a successful lookup. Keep the original
+	// context for audit writes, whose event ID is the admission UID.
+	if h.k8sClient != nil {
+		admitted := kubelog.WithCorrelationID(ctx, as.Spec.RemediationRequestRef.Name)
+		logger = log.FromContext(admitted, "operation", "CREATE").WithName("as-webhook")
+	}
 	logger.Info("AgentSession admitted", "remediationRequestRef", as.Spec.RemediationRequestRef.Name)
 	h.emitAdmitAudit(ctx, req, as.Spec.RemediationRequestRef.Name)
 
@@ -169,7 +171,7 @@ func (h *AgentSessionHandler) emitAdmitAudit(ctx context.Context, req admission.
 	payload.RemediationRequestRef.SetTo(rrName)
 	event.EventData = api.NewAuditEventRequestEventDataAgentsessionAdmittedCreateAuditEventRequestEventData(payload)
 
-	storeAuditBestEffort(ctx, h.auditStore, event, "as-webhook", EventTypeASAdmittedCreate)
+	storeAuditBestEffort(kubelog.WithCorrelationID(ctx, event.CorrelationID), h.auditStore, event, "as-webhook", EventTypeASAdmittedCreate)
 }
 
 // emitDeniedAudit emits a denied audit event when an AgentSession CREATE is rejected.
@@ -196,5 +198,5 @@ func (h *AgentSessionHandler) emitDeniedAudit(ctx context.Context, req admission
 	payload.DenialReason.SetTo(reason)
 	event.EventData = api.NewAuditEventRequestEventDataAgentsessionDeniedCreateAuditEventRequestEventData(payload)
 
-	storeAuditBestEffort(ctx, h.auditStore, event, "as-webhook", EventTypeASDeniedCreate)
+	storeAuditBestEffort(kubelog.WithCorrelationID(ctx, event.CorrelationID), h.auditStore, event, "as-webhook", EventTypeASDeniedCreate)
 }

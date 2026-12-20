@@ -25,6 +25,7 @@ incomplete timeline.
 |---|---|---|
 | `correlation_id` | Exact RR `metadata.name` | Application work for an identified RR, including work after cancellation |
 | `request_id` | The service's HTTP request ID | When available, including before the RR exists and on `security_event` records |
+| `requestID` | Admission request UID from controller-runtime v0.25.3 [DefaultLogConstructor](https://github.com/kubernetes-sigs/controller-runtime/blob/v0.25.3/pkg/webhook/admission/webhook.go#L208-L218) | Webhook request logger only. Join RR work across services on `correlation_id`. |
 | `reconcileID` | The framework's reconcile identifier | Preserve it when deriving a logger from controller-runtime |
 
 Omit unavailable fields. Never mint an RR identifier, use an empty string
@@ -37,6 +38,8 @@ the application reconcile and to a failed child fetch with no known parent.
 event's audit identifier verbatim. Examples include standalone notifications
 and configuration changes. A log query can therefore match a non-remediation
 event. Use the event category and resource identity to interpret such rows.
+For example, an AgentSession audit write failure carries the admission UID as
+`correlation_id` for both admitted and denied events.
 Audit reconstruction continues to use the audit channel.
 
 ## HTTP Header Propagation
@@ -92,8 +95,10 @@ logger.Info("Reconciling AIAnalysis")
 
 For request work, use `kubelog.WithRequestID(ctx, requestID)` once at ingress
 when the logger does not already carry the field. Both helpers preserve the
-parent context and ignore empty inputs. They append fields to a derived logger.
-Calling a helper twice with a non-empty ID can produce duplicate keys.
+parent context and ignore empty inputs. The first non-empty ID of each kind
+wins on that context branch. Derive separate branches from the original
+context for different IDs. The helpers cannot detect fields added directly
+with `WithValues`.
 
 Use `kubelog.FromContextOr(ctx, componentLogger)` for a component also called
 without a context logger. Never store an enriched logger back on a shared
@@ -110,6 +115,10 @@ controller, handler or client. A later reconcile may belong to another RR.
   can contain events from several RRs.
 
 ## Troubleshooting and Debugging
+
+AgentSession admission adds the RR name only after the lookup succeeds.
+A creator with RBAC permission can reference an existing RR. The lookup
+confirms existence in the namespace and does not prove ownership.
 
 For JSONL already collected from participating services, query by exact value.
 For example, with `jq` and a directory of application logs, run

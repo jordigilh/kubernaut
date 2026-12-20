@@ -23,20 +23,26 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-// WithCorrelationID attaches the RemediationRequest name once at the RR boundary.
-func WithCorrelationID(ctx context.Context, rrName string) context.Context {
-	if rrName == "" {
-		return ctx
-	}
-	return ctrllog.IntoContext(ctx, ctrllog.FromContext(ctx, KeyCorrelationID, rrName))
+type contextField string
+
+// WithCorrelationID attaches the RR name or a specific audit event's ID.
+func WithCorrelationID(ctx context.Context, id string) context.Context {
+	return withID(ctx, KeyCorrelationID, id)
 }
 
 // WithRequestID attaches a service's per-request identifier at ingress.
 func WithRequestID(ctx context.Context, requestID string) context.Context {
-	if requestID == "" {
+	return withID(ctx, KeyRequestID, requestID)
+}
+
+// The first non-empty ID of each kind owns the field on this context branch.
+// logr cannot inspect fields added directly with WithValues.
+func withID(ctx context.Context, key, id string) context.Context {
+	if id == "" || ctx.Value(contextField(key)) != nil {
 		return ctx
 	}
-	return ctrllog.IntoContext(ctx, ctrllog.FromContext(ctx, KeyRequestID, requestID))
+	logger := ctrllog.FromContext(ctx, key, id)
+	return ctrllog.IntoContext(context.WithValue(ctx, contextField(key), id), logger)
 }
 
 // FromContextOr keeps the injected component logger for callers outside a reconcile.

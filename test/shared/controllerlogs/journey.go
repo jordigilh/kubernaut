@@ -17,15 +17,15 @@ limitations under the License.
 package controllerlogs
 
 import (
-	"strings"
 	"time"
 
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/test/shared/logschema"
 	. "github.com/onsi/gomega"
 )
 
 // ExpectJourney waits for each object to reach message and checks every captured
-// line mentioning the object or its RR, independently of the field under test.
+// line identifying the object or its RR, independently of the field under test.
 func (c *Capture) ExpectJourney(service string, objects map[string]string, message string) {
 	Expect(objects).NotTo(BeEmpty())
 	Eventually(func(g Gomega) {
@@ -35,16 +35,21 @@ func (c *Capture) ExpectJourney(service string, objects map[string]string, messa
 			g.Expect(err).NotTo(HaveOccurred())
 			for object, rr := range objects {
 				child := mentions(event, object)
-				if !child && !mentions(event, rr) {
+				// AA also logs the AgentSession name on its own and passes
+				// that name as the session ID for the submit audit.
+				session := service == kubelog.ServiceAIAnalysis &&
+					(event["agentSession"] == "as-"+rr || event["sessionID"] == "as-"+rr)
+				if !child && !session && !mentions(event, rr) {
 					continue
 				}
 				g.Expect(logschema.CheckLine(line, service)).To(Succeed())
+				g.Expect(event).NotTo(HaveKey("correlationID"), line)
+				g.Expect(event).NotTo(HaveKey("parentRRName"), line)
 				switch event["message"] {
 				case "Reconciler error", "Reconciling SignalProcessing", "AIAnalysis lookup failed":
 					g.Expect(event).NotTo(HaveKey("correlation_id"), line)
 				default:
 					g.Expect(event).To(HaveKeyWithValue("correlation_id", rr), line)
-					g.Expect(event).NotTo(HaveKey("correlationID"), line)
 					if child && event["message"] == message {
 						seen[object] = true
 					}
@@ -57,22 +62,22 @@ func (c *Capture) ExpectJourney(service string, objects map[string]string, messa
 	}, 30*time.Second, 100*time.Millisecond).Should(Succeed())
 }
 
-func mentions(value any, name string) bool {
-	switch v := value.(type) {
-	case string:
-		return strings.Contains(v, name)
-	case map[string]any:
-		for key, field := range v {
-			if key == "correlation_id" {
-				continue
-			}
-			if mentions(field, name) {
+// Check framework identities and the fields emitted by the handlers themselves.
+// A handler that reverts to a stored logger loses the framework's name field.
+func mentions(event map[string]any, name string) bool {
+	for _, key := range []string{
+		"name", "object", "remediationRequest", "RemediationRequest", "remediationRequestRef", "rr", "rrName",
+		"SignalProcessing", "signalProcessing", "signal_name", "sp", "spName",
+		"AIAnalysis", "aianalysis", "analysis", "analysis_name", "agentSession",
+		"parentRRName", "correlationID",
+	} {
+		switch ref := event[key].(type) {
+		case string:
+			if ref == name {
 				return true
 			}
-		}
-	case []any:
-		for _, field := range v {
-			if mentions(field, name) {
+		case map[string]any:
+			if ref["name"] == name {
 				return true
 			}
 		}

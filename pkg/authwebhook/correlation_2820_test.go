@@ -76,20 +76,28 @@ func checkAdmissionLines(out *controllerlogs.Capture, req admission.Request, rr 
 	for _, line := range logschema.Lines(out.String()) {
 		entry, err := logschema.Decode(line)
 		Expect(err).NotTo(HaveOccurred())
-		// Other catalog handlers can complete asynchronous status updates.
+		Expect(logschema.CheckLine(line, kubelog.ServiceAuthWebhook)).To(Succeed())
+		// actiontype_handler.go and remediationworkflow_handler.go log async
+		// catalog updates via ctrl.Log, outside the admission request logger.
 		if entry["operation"] == "status-update" || entry["operation"] == "at-cross-update" {
 			continue
 		}
-		Expect(logschema.CheckLine(line, kubelog.ServiceAuthWebhook)).To(Succeed())
 		messages = append(messages, entry["message"])
 		Expect(entry).To(HaveKeyWithValue("name", req.Name))
 		Expect(entry).To(HaveKeyWithValue("namespace", req.Namespace))
 		Expect(entry).NotTo(HaveKey("correlationID"))
 		Expect(entry).NotTo(HaveKey("parentRRName"))
-		if rr == "" {
+		want := rr
+		if req.Kind.Kind == "AgentSession" {
+			Expect(entry).To(HaveKeyWithValue("requestID", string(req.UID)))
+			if entry["message"] == "Audit event storage failed (non-blocking)" {
+				want = string(req.UID)
+			}
+		}
+		if want == "" {
 			Expect(entry).NotTo(HaveKey("correlation_id"))
 		} else {
-			Expect(entry).To(HaveKeyWithValue("correlation_id", rr))
+			Expect(entry).To(HaveKeyWithValue("correlation_id", want))
 		}
 	}
 	for _, msg := range required {
@@ -161,11 +169,23 @@ var _ = Describe("UT-AW-2820-010 [BR-LOG-003] admission log correlation", func()
 		checkAdmissionLines(out, req, "", "Webhook invoked", "Failed to decode RemediationApprovalRequest")
 	})
 
-	It("keeps AgentSession audit failures scoped and catalog registrations unscoped", func() {
+	It("uses the admission UID for failed AgentSession audit writes and the verified RR for admission", func() {
 		store := &MockAuditStore{StoreError: errors.New("audit unavailable")}
 		rr := buildRemediationRequestForAS("rr-session", ns)
 		reader := fake.NewClientBuilder().WithScheme(newASScheme()).WithObjects(rr).Build()
 		checkAdmissionLogs(authwebhook.NewAgentSessionHandler(store, reader), buildASCreateAdmissionRequest(buildAgentSession(rr.Name)), rr.Name, "AgentSession admitted", failed)
+	})
+
+	It("keeps an unverified AgentSession parent off the denial and echoes the denied audit ID", func() {
+		store := &MockAuditStore{StoreError: errors.New("audit unavailable")}
+		reader := fake.NewClientBuilder().WithScheme(newASScheme()).Build()
+		req := buildASCreateAdmissionRequest(buildAgentSession("rr-missing"))
+		out, resp := captureAdmission(authwebhook.NewAgentSessionHandler(store, reader), req)
+		Expect(resp.Allowed).To(BeFalse())
+		checkAdmissionLines(out, req, "", "RemediationRequest existence check failed", failed)
+	})
+
+	It("keeps catalog registrations unscoped", func() {
 		checkAdmissionLogs(authwebhook.NewActionTypeHandler(nil, nil), buildATCreateAdmissionRequest(buildActionType("at-logs", "RestartPod", ns)), "", "ActionType registered locally")
 		checkAdmissionLogs(authwebhook.NewRemediationWorkflowHandler(nil, nil), buildCreateAdmissionRequest(buildRemediationWorkflow("rw-logs", ns)), "", "Workflow registered locally")
 	})
