@@ -205,6 +205,17 @@ func (m *Manager) terminateSession(id, eventType, action string) error {
 	if sess.cancel != nil {
 		sess.cancel()
 	}
+	// Preserve the committed evidence classification across the terminal
+	// snapshot (#2814 CodeRabbit e14b0cf52 review): terminateSession is the
+	// cancellation owner for operator-initiated cancels/suspends, and as the
+	// sole publisher in the success-vs-cancel race (publishCommittedOutcome
+	// stays silent on Cancelled) it must carry the stored result so
+	// terminalEvidenceStatus keeps its classification -- mirroring
+	// ForceCancelByRemediationID's result threading. The full result is NOT
+	// written to the AgentSession on Cancelled (writeTerminalStatus only
+	// consumes EvidenceStatus); no CancelReason is set (operator action, no
+	// failure cause).
+	storedResult := sess.Result
 	sess.Status = StatusCancelled
 	sess.lazySink.Set(nil)
 	if sess.eventChan != nil {
@@ -225,7 +236,7 @@ func (m *Manager) terminateSession(id, eventType, action string) error {
 	// StatusCancelled just like handleInvestigationFailure/Success --
 	// covers both CancelInvestigation and SuspendInvestigation, which
 	// share this implementation.
-	m.fireTerminalHook(id, correlationID, StatusCancelled, nil, nil, "")
+	m.fireTerminalHook(id, correlationID, StatusCancelled, storedResult, nil, "")
 	return nil
 }
 

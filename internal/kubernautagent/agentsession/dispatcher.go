@@ -512,19 +512,14 @@ const timeoutCancelReason = "investigation exceeded its TimesOutAt deadline"
 // session this replica dispatched) is both simpler and correct even after a
 // KA replica restart wipes the in-memory map that owned it.
 func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.AgentSession) {
-	if as.Spec.RemediationID != "" {
-		if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, timeoutCancelReason); err != nil && !errors.Is(err, session.ErrSessionNotFound) { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
-			d.logger.Error(err, "failed to cancel in-memory investigation on TimesOutAt expiry",
-				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
-		}
-	}
-
-	key := crclient.ObjectKeyFromObject(as)
-	// #2814 CodeRabbit findings: preserve the committed evidence
-	// classification in the direct fallback too, for the interleaving where
-	// the cancellation owner already committed Cancelled in memory on this
-	// replica but its hook's CR write has not landed (or lost) -- the
-	// fallback then carries BOTH the curated reason and the classification.
+	// Snapshot the attempt's committed evidence classification BEFORE
+	// force-cancelling: the cancelled worker goroutine can replace the stored
+	// result afterwards via storePartialResult (SetResult permits
+	// replacement on a Cancelled session), so a post-cancel re-read could
+	// observe a nil/classification-less result and lose what was committed at
+	// cancellation time (CodeRabbit e14b0cf52 review). This also keeps the
+	// lookup deterministic for UT-AA-2814-003.
+	//
 	// Attempt-identity match: the evidence is only used when the stored
 	// session IS this AgentSession's own attempt (Status.SessionID) and
 	// belongs to this remediation -- never a previous attempt's result left
@@ -533,12 +528,22 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 	// and the field stays unset (documented limitation: nothing to preserve
 	// on a replica that never held the session).
 	var evidence *katypes.EvidenceStatus
-	if sid := as.Status.SessionID; sid != "" {
-		if sess, err := d.sessions.GetSession(sid); err == nil && sess != nil &&
+	lookupSessionID := as.Status.SessionID
+	if lookupSessionID != "" {
+		if sess, err := d.sessions.GetSession(lookupSessionID); err == nil && sess != nil &&
 			sess.Metadata["remediation_id"] == as.Spec.RemediationID && sess.Result != nil {
 			evidence = sess.Result.EvidenceStatus
 		}
 	}
+
+	if as.Spec.RemediationID != "" {
+		if err := d.sessions.ForceCancelByRemediationID(as.Spec.RemediationID, timeoutCancelReason); err != nil && !errors.Is(err, session.ErrSessionNotFound) { //nolint:contextcheck // ForceCancelByRemediationID is a pure in-memory map operation (mirrors ForceCompleteByRemediationID, #1654) with no I/O to cancel; it intentionally takes no context
+			d.logger.Error(err, "failed to cancel in-memory investigation on TimesOutAt expiry",
+				"agentSession", as.Name, "namespace", as.Namespace, "remediationID", as.Spec.RemediationID)
+		}
+	}
+
+	key := crclient.ObjectKeyFromObject(as)
 	d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) {
 		if isTerminalPhase(fresh.Status.Phase) {
 			return
@@ -546,8 +551,14 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		now := metav1.Now()
 		fresh.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		fresh.Status.CompletedAt = &now
+		// The reason write is unconditional; the evidence copy is gated on a
+		// second attempt-identity check against the freshly-fetched CR: a
+		// dispatch-Lease recovery can have replaced this attempt (A) with a
+		// new one (B) between the event snapshot and this fetch, and A's
+		// classification must not land on B's record (CodeRabbit e14b0cf52
+		// review, TOCTOU guard).
 		fresh.Status.Error = timeoutCancelReason
-		if evidence != nil {
+		if evidence != nil && fresh.Status.SessionID == lookupSessionID {
 			fresh.Status.EvidenceStatus = mapEvidenceStatus(evidence)
 		}
 	})

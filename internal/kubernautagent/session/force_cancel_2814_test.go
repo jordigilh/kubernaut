@@ -141,4 +141,50 @@ var _ = Describe("BR-AA-KA-065.11 / #2814: ForceCancelByRemediationID cancel-rea
 			}
 		})
 	})
+
+	Describe("UT-KA-2814-006: operator cancellation (terminateSession) preserves the committed evidence classification", func() {
+		It("should carry the stored EvidenceStatus on the Cancelled snapshot without a CancelReason", func() {
+			// CodeRabbit e14b0cf52 review: terminateSession is the
+			// cancellation owner for operator-initiated cancels and, with
+			// publishCommittedOutcome staying silent on Cancelled, the sole
+			// publisher in the success-vs-cancel race -- it must carry the
+			// stored result's classification (no reason: operator action).
+			store := session.NewStore(30 * time.Minute)
+			mgr := session.NewManager(store, logr.Discard(), nil, nil)
+			hooks := &terminalHookRecorder{}
+			mgr.SetTerminalHook(hooks.record)
+
+			id, err := mgr.StartInvestigation(context.Background(), func(ctx context.Context) (*katypes.InvestigationResult, error) {
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}, map[string]string{"remediation_id": "rr-2814-009"})
+			Expect(err).NotTo(HaveOccurred())
+			DeferCleanup(func() { _ = mgr.ForceCancelByRemediationID("rr-2814-009", "") })
+			Eventually(func() session.Status {
+				s, _ := mgr.GetSession(id)
+				if s == nil {
+					return ""
+				}
+				return s.Status
+			}, "2s", "10ms").Should(Equal(session.StatusRunning))
+			Expect(store.Update(id, session.StatusUserDriving, &katypes.InvestigationResult{
+				RCASummary: "hold",
+				EvidenceStatus: &katypes.EvidenceStatus{
+					Version: "1",
+					Source:  katypes.EvidenceSourceMCP,
+					Outcome: katypes.EvidenceOutcomeSuccess,
+				},
+			}, nil)).To(Succeed())
+
+			Expect(mgr.CancelInvestigation(id)).To(Succeed())
+
+			calls := hooks.Calls()
+			Expect(calls).To(HaveLen(1))
+			Expect(calls[0].Status).To(Equal(session.StatusCancelled))
+			Expect(calls[0].CancelReason).To(BeEmpty(),
+				"an operator-initiated cancel carries no failure cause; the sparse-status reason behavior is preserved")
+			Expect(calls[0].EvidenceStatus).NotTo(BeNil(),
+				"the operator-cancel snapshot must preserve the committed evidence classification")
+		})
+	})
 })
