@@ -229,14 +229,21 @@ const maxFollowupInvestigationSummaryBytes = 500
 
 // resolveInvestigationSummary reads the recorded investigation explanation
 // (RR → Status.GetPhaseProgress().AIAnalysisRef → AIAnalysis
-// Status.GetRCAResult().RootCause) as a bounded, sanitized summary. An absent
-// analysis (no ref, or the referenced AIAnalysis does not exist) yields an
-// empty summary — a terminal RR may legitimately have no analysis (e.g.
-// dry-run), and the context never fabricates explanations. Any OTHER read
-// failure (transient API-server error, RBAC misconfiguration) fails the
-// query closed: answering with "none recorded" would assert a false fact to
-// the model (CodeRabbit round-4, thread 4991002360; fresh-eyes round-4
-// finding 6).
+// Status.GetRCAResult().RootCause) as a bounded, sanitized summary. An RR
+// with NO analysis reference yields an empty summary — a terminal RR may
+// legitimately have no analysis (e.g. dry-run), and the context never
+// fabricates explanations. When the RR DOES reference an analysis, that
+// reference proves the analysis was created (the RO creates the AIAnalysis
+// before writing the ref, processing_handler.go:126/:142-148), so a missing
+// AIAnalysis means the documented delete-and-recreate flow removed it: the
+// recorded explanation existed (the audit payload retains the preview,
+// pkg/aianalysis/audit/audit.go:203-213) and cannot be recovered from the
+// CRD — the query fails closed rather than assert a false "none recorded"
+// to the model. Other read failures (transient API-server error, RBAC
+// misconfiguration) fail closed the same way (CodeRabbit round-4, thread
+// 4991002360; round-5 reply 4991371915; fresh-eyes round-4 finding 6).
+// The returned errors deliberately bypass ToUserFriendlyError — its generic
+// NotFound mapping would strip the analysis name the message carries.
 func resolveInvestigationSummary(ctx context.Context, k8sClient client.Client, rr *remediationv1.RemediationRequest) (string, error) {
 	progress := rr.Status.GetPhaseProgress()
 	if progress == nil || progress.AIAnalysisRef == nil || progress.AIAnalysisRef.Name == "" {
@@ -249,8 +256,7 @@ func resolveInvestigationSummary(ctx context.Context, k8sClient client.Client, r
 	var aia aianalysisv1.AIAnalysis
 	if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: aiaNS, Name: progress.AIAnalysisRef.Name}, &aia); err != nil {
 		if apierrors.IsNotFound(err) {
-			// Absence is a recorded fact, not a follow-up failure.
-			return "", nil
+			return "", fmt.Errorf("the recorded investigation for remediation %q is no longer available (analysis %q was deleted; re-run the analysis to restore it)", rr.Name, progress.AIAnalysisRef.Name)
 		}
 		return "", fmt.Errorf("read the recorded investigation for remediation %q: %w", rr.Name, err)
 	}

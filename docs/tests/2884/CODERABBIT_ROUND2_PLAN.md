@@ -647,3 +647,66 @@ Accepted residuals (named, no code change):
   (impl-review finding 3, recorded as deviation).
 - Plan cell-id note: the AB2 set/unset coverage landed as new cells UT-AF-2884-906/907
   rather than extending 903/904 — equivalent coverage (impl-review observation).
+
+## Round-5 addendum — persisted finding on the investigation summary (bot reply 4991371915 on head 5bda897a5)
+
+**Issue (verbatim):** "One part of the original finding remains: if the referenced
+`AIAnalysis` is deleted, `resolveInvestigationSummary` returns 'none recorded,' even
+when the audit event retains an `AnalysisPreview`. The repository documents deletion
+and recreation of `AIAnalysis` for re-analysis. Please preserve the audit preview for
+that case, or fail closed when the recorded explanation cannot be recovered. Add a
+test with a missing `AIAnalysis` and a persisted preview. I am not marking the finding
+as addressed."
+
+**Verified facts:** AIAnalysis deletion for re-analysis is documented
+(aianalysis_types.go:41-43, ADR-001 spec immutability); no controller GCs analyses
+(grep: only the agentsession retry-cascade deletes AgentSessions, never AIAnalysis).
+The audit payload persists the preview after deletion
+(pkg/aianalysis/audit/audit.go:203-213 → ProviderResponseSummary.AnalysisPreview in
+the unified audit store). The ds.CorrelationAuditEvent projection carries no
+event_data, so "preserve the audit preview" requires the DS projection extension the
+round-4 plan already rejected as cross-component heavy (R4-1 sibling sweep receipt).
+
+**Fix (the bot's offered second option):** discriminate the NotFound paths —
+- RR has NO AIAnalysisRef → "none recorded" is a true fact (dry-run style terminal).
+- RR references an analysis and the AIAnalysis EXISTS → read RootCause (unchanged).
+- RR references an analysis and the AIAnalysis is NOT FOUND → the recorded
+  explanation existed (the audit preview persists) and cannot be recovered from the
+  CRD — FAIL CLOSED with a typed error naming the analysis and the re-analysis remedy;
+  "none recorded" would assert a false fact to the model. The error deliberately
+  bypasses ToUserFriendlyError (helpers.go:116-117 maps every NotFound to a generic
+  message that would strip the analysis name) — it propagates raw through
+  resolveTerminalRemediationRecord → HandleFollowupQuery → the typed MCP tool-error
+  envelope, like the round-4 read error already does (plan-review r5 finding 2).
+  NOT retryable-lag: the RO creates the AIAnalysis before writing the ref
+  (processing_handler.go:126 vs :142-148; create failure requeues without a ref), so
+  ref-present proves creation succeeded and NotFound means the documented permanent
+  deletion (plan-review r5 finding 3).
+- Any other Get error → fail closed (round-4 fresh-eyes finding 6, unchanged).
+
+**Blast radius acknowledged (plan-review r5 finding 4):** ResolveTerminalRemediation
+also serves the initialize-time gate (followup_wiring.go:109-115), so an RR whose
+analysis was deleted fails session initialization too — the same fail-closed contract
+on the same function; the handler UTs stub the resolver and the IT fixture creates the
+analysis, so the init-path probe is N/A (the resolver change is proven at the query
+path, which exercises the identical function).
+
+**Stale doc (plan-review r5 finding 6):** the resolveInvestigationSummary doc
+comment ("or the referenced AIAnalysis does not exist" yields empty) is rewritten to
+match the discriminator.
+
+**Residual named:** the persisted audit preview could recover the explanation; that
+requires extending the DS correlation projection with the typed event_data (the
+projection intentionally excludes it — ds/client.go:123-124) — recorded as the v2
+path, out of this round's scope (same rejection receipt as round-4 R4-1).
+
+**Probes:** UT-AF-2884-021 — the "referenced AIAnalysis does not exist" cell flips
+from expecting "none recorded" to expecting the typed fail-closed error (and empty
+prompts); the no-ref cell keeps "none recorded"; the exists and read-error cells
+unchanged. IT unaffected (its fixture creates the analysis; the only 404 in the file
+is an unrelated HTTP delete).
+
+| # | Requirement | Code location | Probe | Observed result |
+|---|---|---|---|---|
+| R5-1 | ref + NotFound → fail closed (never a false "none recorded"); error names the analysis, bypasses ToUserFriendlyError | af_followup.go resolveInvestigationSummary | UT-AF-2884-021 cell flip (+ empty-prompts assertion) | green (`go test ./pkg/apifrontend/tools/... -count=1`); lint 0 |
+| R5-2 | no ref → "none recorded" stays a true fact | same | existing no-ref cell | green, unchanged |

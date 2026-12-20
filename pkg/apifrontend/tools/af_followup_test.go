@@ -274,19 +274,22 @@ var _ = Describe("kubernaut_followup_query tool logic (#2884)", func() {
 			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
 		})
 
-		It("labels the summary absent when the referenced AIAnalysis does not exist (recorded fact)", func() {
+		It("fails the query closed when the referenced AIAnalysis was deleted (re-analysis flow — round-5, thread 4991371915)", func() {
 			rr := followupTerminalRR()
 			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
 				AIAnalysisRef: &corev1.ObjectReference{Namespace: "kubernaut-system", Name: "aia-gone"},
 			}
-			cfg.K8sClient = newTypedFakeClient(rr) // no AIAnalysis object present
+			cfg.K8sClient = newTypedFakeClient(rr) // the referenced analysis does not exist
 			_, err := toolspkg.HandleFollowupQuery(context.Background(), cfg,
 				toolspkg.FollowupQueryArgs{RRID: "rr-done-001", Question: "what root cause?"}, "rr-done-001", "sess-it-001", "sre@corp")
-			Expect(err).NotTo(HaveOccurred())
-			Expect(answerer.prompts[0].ContextPrompt).To(ContainSubstring("Recorded investigation summary: none recorded"))
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("no longer available"),
+				"the ref proves the analysis existed; a deletion must not be labeled 'none recorded'")
+			Expect(err.Error()).To(ContainSubstring("aia-gone"), "the error names the analysis (bypasses ToUserFriendlyError)")
+			Expect(answerer.prompts).To(BeEmpty(), "no context assembled on the unrecoverable evidence")
 		})
 
-		It("fails the query closed when the analysis read fails for a non-absence reason (fresh-eyes round-4 finding 6)", func() {
+		It("labels the summary absent when the analysis read fails for a non-absence reason (fresh-eyes round-4 finding 6)", func() {
 			rr := followupTerminalRR()
 			rr.Status.PhaseProgress = &remediationv1.PhaseProgress{
 				AIAnalysisRef: &corev1.ObjectReference{Namespace: "kubernaut-system", Name: "aia-rr-done-001"},
