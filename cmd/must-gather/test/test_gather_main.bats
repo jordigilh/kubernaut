@@ -433,6 +433,49 @@ EOF
     [ -z "${tarball}" ]
 }
 
+@test "IT-MG-2891-002 [BR-PLATFORM-001.9]: gate rejects malformed scanner reports" {
+    # Business Outcome (CodeRabbit PR #2898 rounds 2-3): a scanner that
+    # exits 0 with a non-conforming report must fail the run closed --
+    # never pass as clean. A shim stands in for betterleaks and writes
+    # the chosen payload to the -o report path. Covers (a) the partial
+    # trailing-garbage payload whose first document looks clean, and
+    # (b) the multi-document stream '{...clean...} {}'.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    mkdir -p "${TEST_TEMP_DIR}/malbin"
+    cat > "${TEST_TEMP_DIR}/malbin/betterleaks" <<EOF
+#!/bin/bash
+# Test shim: pretend to be betterleaks. Ignore the scan; write the
+# \${MALFORMED_REPORT} payload to the -o path and exit 0.
+out=""
+prev=""
+for arg in "\$@"; do
+    if [ "\${prev}" = "-o" ]; then out="\${arg}"; break; fi
+    prev="\${arg}"
+done
+printf '%s' "\${MALFORMED_REPORT}" > "\${out}"
+exit 0
+EOF
+    chmod +x "${TEST_TEMP_DIR}/malbin/betterleaks"
+    export PATH="${TEST_TEMP_DIR}/malbin:${PATH}"
+
+    local payload
+    for payload in '{"findings":[{}],"scan":{"state":"complete"}} {' '{"findings":[],"scan":{"state":"complete"}} {}'; do
+        export MALFORMED_REPORT="${payload}"
+        rm -f "${TEST_TEMP_DIR}"/kubernaut-must-gather-*.tar.gz
+        run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+        assert_failure
+        [[ "${output}" == *"secret scanner (betterleaks) verification did not complete"* ]]
+        local tarball
+        tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+        [ -z "${tarball}" ]
+    done
+}
+
 # ========================================
 # Business Outcome: Structured Output
 # ========================================

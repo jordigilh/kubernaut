@@ -344,27 +344,30 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
         -c "${SANITIZERS_DIR}/betterleaks.toml" \
         -o "${BETTERLEAKS_REPORT}" \
         --redact --silent > /dev/null 2>&1 || BETTERLEAKS_STATUS=$?
-    # Success requires ALL of: exit 0, a fully parsed report whose
-    # findings field is an array and whose scan.state is "complete",
-    # and a findings count of exactly 0 -- a clean-looking exit code
-    # alone is not trusted (defense against future scanner-version
-    # drift). Each jq read is guarded by its exit status inside an
-    # `if` (set -e safe): jq exits 0 only when the WHOLE report
-    # parsed, and partial output printed before a parse failure is
-    # discarded (CodeRabbit PR #2898 round 2: `$(jq ... || echo x)`
-    # preserved pre-failure output). A report whose findings field is
-    # missing/null/non-array yields an empty state, and the count is
-    # only read from a validated report. The failure predicate uses
-    # STRING comparisons only -- a `[ x -gt 0 ]` integer test on a
-    # malformed value errors with exit 2, which an `if` treats as
-    # FALSE, silently routing to the success branch (probe-verified).
+    # Success requires ALL of: exit 0, a report that parses as EXACTLY
+    # ONE JSON document whose findings field is an array and whose
+    # scan.state is "complete", and a findings count of exactly 0 --
+    # a clean-looking exit code alone is not trusted (defense against
+    # future scanner-version drift). Each jq read is guarded by its
+    # exit status inside an `if` (set -e safe): jq exits 0 only when
+    # the WHOLE file parsed, and partial output printed before a parse
+    # failure is discarded (CodeRabbit PR #2898 round 2: `$(jq ... ||
+    # echo x)` preserved pre-failure output). The -s (slurp) mode
+    # additionally rejects multi-document streams: a trailing `{}`
+    # after an otherwise-clean report must not count as verified
+    # (CodeRabbit PR #2898 round 3). A report whose findings field is
+    # missing/null/non-array yields an empty state and count. The
+    # failure predicate uses STRING comparisons only -- a `[ x -gt 0 ]`
+    # integer test on a malformed value errors with exit 2, which an
+    # `if` treats as FALSE, silently routing to the success branch
+    # (probe-verified).
     BETTERLEAKS_FINDINGS=""
     BETTERLEAKS_STATE=""
     if [ -s "${BETTERLEAKS_REPORT}" ]; then
-        if BL_JQ_OUT=$(jq -r 'if (.findings | type) == "array" then (.scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" then (.[0].scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
             BETTERLEAKS_STATE="${BL_JQ_OUT}"
         fi
-        if BL_JQ_OUT=$(jq -r 'if (.findings | type) == "array" then (.findings | length) else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" then (.[0].findings | length) else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
             BETTERLEAKS_FINDINGS="${BL_JQ_OUT}"
         fi
     fi
