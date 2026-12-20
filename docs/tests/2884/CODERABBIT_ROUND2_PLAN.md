@@ -710,3 +710,20 @@ is an unrelated HTTP delete).
 |---|---|---|---|---|
 | R5-1 | ref + NotFound → fail closed (never a false "none recorded"); error names the analysis, bypasses ToUserFriendlyError | af_followup.go resolveInvestigationSummary | UT-AF-2884-021 cell flip (+ empty-prompts assertion) | green (`go test ./pkg/apifrontend/tools/... -count=1`); lint 0 |
 | R5-2 | no ref → "none recorded" stays a true fact | same | existing no-ref cell | green, unchanged |
+
+## Round-6 addendum — stale-thread reconciliation (2026-12-20)
+
+The 20:33 review batch anchored 14 threads to pre-2c700a19 code; the 21:42 review
+re-derived only the remaining gaps, and rounds 2-5 fixed + receipted those. Six threads
+from the 20:33 batch never received receipts and remained UNRESOLVED with outdated
+anchors. Triage against head 76df9bd70 — all six re-derived from current code and
+closed as FIXED with evidence (the bot's next pass is the backstop):
+
+| Thread | Finding | Current-code evidence |
+|---|---|---|
+| 4989813338 | terminal timestamp as cutoff/`context_as_of` | wiring delegates to the shared timeline adapter; `AssembleFollowupContext` passes `rec.TerminalAt` (Status.CompletedAt) as notAfter and as the as-of label — set before the timeline query, so an empty page still labels (af_followup.go:314-317, 331-341; superseded by I1/A2/R4-2 rounds) |
+| 4989813345 | keep the typed refusal when wiring is unavailable | mcp_a2a_handlers.go:57-66 — the wiring-error path passes an explicit `&handler.FollowupConfig{Enabled: false}` (comment cites this finding); disabled paths in buildFollowupConfig return explicit disabled configs too (UT-AF-2884-018) |
+| 4989813354 | echo the original JSON-RPC id verbatim | both decoders use `json.RawMessage` (mcp_followup.go:884; peek decoder); reqIDFromRequest preserves raw bytes, "0" fallback for absent/invalid (UT-019 cells echo ids) |
+| 4989813359 | preserve unread bytes/read errors when peeking | peekFollowupInitialize replays via `followupBodyReplay{MultiReader(buf, r.Body), Closer: r.Body}` — consumed prefix + unread tail + original closer; oversized/failed reads pass through unclassified to the SDK/router (mcp_followup.go:522-536) |
+| 4989813369 | per-call SAR must use the CURRENT request identity | checkFollowupSessionAccess re-runs SAR with `auth.UserIdentityFromContext(req.Context())` — the current HTTP request's identity, not the initialize-time connection context (mcp_followup.go:829-841); revoked-group mid-session proven by UT-011's per-call cell |
+| 4989813378 | reject an empty model answer | af_followup.go:446-452 — empty/safety-filtered answers return a typed failure before any answer_delivered audit; OUT_OF_SCOPE refusal preserved (comment cites this finding) |
