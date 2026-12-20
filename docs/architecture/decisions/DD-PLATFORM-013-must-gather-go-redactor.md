@@ -103,13 +103,17 @@ stage):
   single-quoted — unterminated/unquoted `value:` members in UNPARSEABLE
   Tekton fragments survive free text (identical to the old sed rules; the
   structural path masks them whenever the file parses).
-- **!!binary policy**: Secret `data:`/`stringData:` members tagged
-  `!!binary` are masked with `[REDACTED-BASE64]`. Any OTHER `!!binary`
-  scalar aborts the run fail-closed (exit 3): an opaque base64 blob cannot
-  be guaranteed masked by any content pattern. redact_struct.py failed
-  closed on every `!!binary` value too (PyYAML's dumper cannot represent
-  bytes), so this preserves the old fail-closed behavior while masking the
-  Secret-data case the old pipeline could not even redact.
+- **!!binary and unknown-tag policy**: Secret `data:`/`stringData:`
+  members tagged `!!binary` are masked with `[REDACTED-BASE64]` (the
+  identity baseline keeps them -- it is only compared, never shipped --
+  so the pipeline reaches the masking). Any OTHER `!!binary` scalar
+  aborts the run fail-closed (exit 3): an opaque base64 blob cannot be
+  guaranteed masked by any content pattern. Scalars, mapping keys, or
+  Secret-data keys carrying any other tag the pattern engine cannot
+  reason about (custom `!mytag` tags, non-scalar keys) fail as PARSE
+  failures (exit 2) so the caller falls back to the free-text rules,
+  which mask the content -- parity with redact_struct.py, whose
+  safe_load raised ConstructorError on unknown tags.
 
 ## Compliance Mapping
 

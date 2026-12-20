@@ -95,7 +95,7 @@ var (
 	// so a complete quoted value wins over an unterminated one and a
 	// quoted value over a bare run (leftmost-first alternation, matching
 	// the Python chain).
-	kvSep = `(["'\\]*[ \t]*[=:][ \t=:]*)`
+	kvSep   = `(["'\\]*[ \t]*[=:][ \t=:]*)`
 	kvValue = `"(?:[^"\\]|\\.)*"` +
 		`|"(?:[^"\\]|\\.)*` +
 		`|'(?:''|[^'])*'?` +

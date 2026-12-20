@@ -92,6 +92,18 @@ REDACT_TMP_DIR=$(mktemp -d) || {
 }
 trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"; rm -rf "${REDACT_TMP_DIR:-}"' EXIT
 
+# mg-redact stderr (parse-error positions, duplicate-key names, opaque-tag
+# diagnostics) is captured here instead of discarded, and echoed on any
+# fail-closed abort -- an operator must see WHY the run refused, not just
+# an exit number.
+REDACTOR_ERR_LOG="${REDACT_TMP_DIR}/redactor-errors.log"
+report_redactor_errors() {
+    if [ -s "${REDACTOR_ERR_LOG}" ]; then
+        echo "mg-redact diagnostics:"
+        cat "${REDACTOR_ERR_LOG}"
+    fi
+}
+
 echo "Starting data sanitization..."
 echo "Collection directory: ${COLLECTION_DIR}"
 
@@ -174,15 +186,18 @@ sanitize_file() {
         local identity_out="${REDACT_TMP_DIR}/identity.out"
         local redacted_out="${REDACT_TMP_DIR}/redacted.out"
         local red_status=0
-        "${REDACTOR}" --identity "${struct_fmt}" --out "${identity_out}" < "${temp_file}" 2>/dev/null || red_status=$?
+        : > "${REDACTOR_ERR_LOG}"
+        "${REDACTOR}" --identity "${struct_fmt}" --out "${identity_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || red_status=$?
         case "${red_status}" in
             0)
                 structural_applied=true
                 red_status=0
-                "${REDACTOR}" "${struct_fmt}" --out "${redacted_out}" < "${temp_file}" 2>/dev/null || red_status=$?
+                : > "${REDACTOR_ERR_LOG}"
+                "${REDACTOR}" "${struct_fmt}" --out "${redacted_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || red_status=$?
                 if [ "${red_status}" -ne 0 ]; then
                     rm -f "${temp_file}"
                     echo "ERROR: structural redaction failed for ${file} (mg-redact exit ${red_status}) after successful parse. Refusing to claim the collection is sanitized."
+                    report_redactor_errors
                     echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
                     exit 1
                 fi
@@ -204,12 +219,14 @@ sanitize_file() {
             4)
                 rm -f "${temp_file}"
                 echo "ERROR: duplicate mapping members in ${file} -- refusing to claim the collection is sanitized (the free-text fallback cannot guarantee complete masking of decoded keys)."
+                report_redactor_errors
                 echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
                 exit 1
                 ;;
             *)
                 rm -f "${temp_file}"
                 echo "ERROR: structural identity parse failed unexpectedly for ${file} (mg-redact exit ${red_status}). Refusing to claim the collection is sanitized."
+                report_redactor_errors
                 echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
                 exit 1
                 ;;
@@ -230,10 +247,12 @@ sanitize_file() {
     if [ "${structural_applied}" = "false" ]; then
         local free_out="${REDACT_TMP_DIR}/freetext.out"
         local free_status=0
-        "${REDACTOR}" text --out "${free_out}" < "${temp_file}" 2>/dev/null || free_status=$?
+        : > "${REDACTOR_ERR_LOG}"
+        "${REDACTOR}" text --out "${free_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || free_status=$?
         if [ "${free_status}" -ne 0 ]; then
             rm -f "${temp_file}"
             echo "ERROR: free-text redaction failed for ${file} (mg-redact exit ${free_status}). Refusing to claim the collection is sanitized."
+            report_redactor_errors
             echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
             exit 1
         fi

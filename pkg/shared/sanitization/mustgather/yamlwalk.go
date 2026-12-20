@@ -52,6 +52,12 @@ const (
 // recursively inside merge sources, while a legal explicit override of a
 // merged key still passes (CodeRabbit r4985857295/r4987802099/
 // r4989011472).
+//
+// Scalars and keys carrying tags the pattern engine cannot reason about
+// (custom tags like !mytag, !!binary outside Secret data, non-scalar
+// keys) fail as PARSE failures (exit 2) so the caller falls back to the
+// free-text rules, which mask the content -- parity with redact_struct.py,
+// whose safe_load raised ConstructorError on unknown tags.
 func RedactYAML(text string, identity bool) (string, ParseOutcome, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var buf bytes.Buffer
@@ -92,6 +98,12 @@ func redactYAMLDocument(doc *yaml.Node, identity bool) ([]byte, ParseOutcome, er
 			// fail closed rather than downgrade.
 			return nil, OutcomeDuplicateMembers, fmt.Errorf("%w: duplicate mapping key", ErrDuplicateMembers)
 		}
+		if errors.Is(err, errUnmaskableTag) {
+			// Exit 2: an opaque tag cannot be structurally masked --
+			// the caller falls back to the free-text rules, which mask
+			// the content (PyYAML ConstructorError parity).
+			return nil, OutcomeParseFailure, fmt.Errorf("parse failure: %w", err)
+		}
 		// Exit 3: unexpected error after successful parse.
 		return nil, OutcomeOK, fmt.Errorf("redaction failure: %w", err)
 	}
@@ -100,6 +112,40 @@ func redactYAMLDocument(doc *yaml.Node, identity bool) ([]byte, ParseOutcome, er
 		return nil, OutcomeOK, fmt.Errorf("redaction failure: re-encode: %w", err)
 	}
 	return encoded, OutcomeOK, nil
+}
+
+// errUnmaskableTag reports a scalar or key whose tag the pattern engine
+// cannot reason about (custom tags, !!binary outside Secret data,
+// non-scalar keys): the document must fall back to the free-text rules.
+var errUnmaskableTag = errors.New("scalar or key carries a tag that cannot be structurally masked")
+
+// standardScalarTags are the yaml.v3-resolved tags whose content the
+// pattern engine can treat as text or safely ignore (dates, numbers,
+// booleans, nulls carry no free-form credential text).
+var standardScalarTags = map[string]bool{
+	"!!str":       true,
+	"!!bool":      true,
+	"!!int":       true,
+	"!!float":     true,
+	"!!null":      true,
+	"!!timestamp": true,
+}
+
+func checkScalarTag(node *yaml.Node) error {
+	if node.Tag == binaryTag {
+		// An opaque base64 blob outside Secret data/stringData cannot
+		// be guaranteed masked by any content pattern; as a mapping KEY
+		// it must not silently pass through either.
+		return fmt.Errorf("%w: !!binary %q", errUnmaskableTag, node.Value)
+	}
+	if !standardScalarTags[node.Tag] {
+		// Custom tags (!mytag ...): PyYAML's safe_load raised
+		// ConstructorError here, sending the file to the free-text
+		// fallback; silently passing the content through would be a
+		// leak regression.
+		return fmt.Errorf("%w: %s", errUnmaskableTag, node.Tag)
+	}
+	return nil
 }
 
 // visitKey guards against cyclic anchor/alias graphs: a node is walked at
@@ -170,19 +216,7 @@ func (w *yamlWalker) walk(node *yaml.Node, inheritedKind string) error {
 		}
 		return w.walkSequence(node, inheritedKind)
 	case yaml.ScalarNode:
-		w.maskComments(node)
-		if node.Tag == binaryTag {
-			// An opaque base64 blob outside Secret data/stringData
-			// cannot be guaranteed masked by any content pattern.
-			// redact_struct.py failed closed here too (PyYAML's dumper
-			// cannot represent bytes -> exit 3 -> run abort); keep the
-			// fail-closed behavior instead of shipping the blob.
-			return fmt.Errorf("!!binary scalar %q cannot be guaranteed masked", node.Value)
-		}
-		if !w.identity && node.Tag == strTag {
-			node.Value = MaskStringValue(node.Value)
-		}
-		return nil
+		return w.walkScalar(node)
 	default: // zero Kind (empty document content) and anything else
 		return nil
 	}
@@ -194,6 +228,35 @@ func (w *yamlWalker) walkSequence(node *yaml.Node, inheritedKind string) error {
 		if err := w.walk(item, inheritedKind); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// walkScalar enforces the scalar-tag policy and masks string content.
+//
+// Tag policy (round-3 review): an opaque base64 blob (!!!binary) outside
+// Secret data/stringData cannot be guaranteed masked by any content
+// pattern -- redact mode fails closed (PyYAML's dumper could not
+// represent bytes either -> exit 3 -> run abort); identity mode skips
+// the gate (the dump is only compared, never shipped) so the Secret-data
+// !!binary masking stays reachable through sanitize-all.sh's
+// identity-first pipeline. Any other non-standard tag (custom !mytag)
+// fails as a PARSE failure in both modes -- PyYAML's safe_load raised
+// ConstructorError here, sending the file to the free-text fallback;
+// passing the content through verbatim would be a leak regression.
+func (w *yamlWalker) walkScalar(node *yaml.Node) error {
+	w.maskComments(node)
+	if node.Tag == binaryTag {
+		if !w.identity {
+			return fmt.Errorf("!!binary scalar %q cannot be guaranteed masked", node.Value)
+		}
+		return nil
+	}
+	if node.Tag != strTag {
+		return checkScalarTag(node) // dates, numbers, booleans, nulls pass
+	}
+	if !w.identity {
+		node.Value = MaskStringValue(node.Value)
 	}
 	return nil
 }
@@ -223,6 +286,14 @@ func (w *yamlWalker) walkMapping(node *yaml.Node, inheritedKind string) error {
 				return err
 			}
 			continue
+		}
+
+		// Keys carrying opaque tags (custom !tags, !!binary,
+		// non-scalar keys) must not silently pass through: PyYAML's
+		// safe_load rejected them, sending the file to the free-text
+		// fallback.
+		if keyNode.Kind != yaml.ScalarNode || !standardScalarTags[keyNode.Tag] {
+			return fmt.Errorf("%w: mapping key with tag %q", errUnmaskableTag, keyNode.Tag)
 		}
 
 		newKey := w.maskedKey(keyNode)
@@ -336,6 +407,11 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 				return err
 			}
 			continue
+		}
+		if keyNode.Kind != yaml.ScalarNode || !standardScalarTags[keyNode.Tag] {
+			// Opaque Secret data keys (!!binary, custom tags) must not
+			// silently pass through -- fall back to the free-text rules.
+			return fmt.Errorf("%w: secret data key with tag %q", errUnmaskableTag, keyNode.Tag)
 		}
 		newKey := uniqueYAMLKey(seen, w.maskedKey(keyNode))
 		w.applyKey(keyNode, newKey)

@@ -184,10 +184,65 @@ var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
 		_, _, err := mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", false)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("!!binary"))
-		// Identity mode aborts too (PyYAML's identity dump failed the
-		// same way -- RepresenterError -> exit 3).
-		_, _, err = mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", true)
+		// Identity mode skips the gate (the dump is compared and
+		// discarded); the run then aborts at the redact pass anyway.
+		_, _, idErr := mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", true)
+		Expect(idErr).NotTo(HaveOccurred())
+	})
+
+	It("masks Secret !!binary data end-to-end through identity-first pipeline order", func() {
+		// sanitize-all.sh runs identity FIRST; the identity baseline must
+		// succeed so the redact pass can mask the binary member.
+		input := "kind: Secret\ndata:\n  pw: !!binary c3VwZXJzZWNyZXQ=\n"
+		_, outcome, idErr := mustgather.RedactYAML(input, true)
+		Expect(idErr).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		redacted, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(redacted).NotTo(ContainSubstring("c3VwZXJzZWNyZXQ="))
+		Expect(redacted).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("sends custom-tagged scalars to the free-text fallback (PyYAML ConstructorError parity)", func() {
+		// The old loader raised ConstructorError -> exit 2 -> free-text
+		// rules masked the content; passing the content through verbatim
+		// would be a leak regression (round-3 review finding 1).
+		input := "kind: Pod\nitems:\n  - !mytag sk-proj-abcdef1234567890\n"
+		_, outcome, err := mustgather.RedactYAML(input, false)
 		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+		// Identity mode fails the same way (PyYAML's loader rejected the
+		// document before any identity dump existed).
+		_, outcome, err = mustgather.RedactYAML(input, true)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+		// A private key block under a custom tag must not ship either.
+		_, outcome, err = mustgather.RedactYAML("cfg: !mytag |\n  -----BEGIN PRIVATE KEY-----\n  MIIEow\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("rejects opaque mapping keys (custom tags, !!binary) via the free-text fallback", func() {
+		for _, input := range []string{
+			"kind: ConfigMap\n!!binary aGVsbG8=: value\n",
+			"kind: Secret\ndata:\n  !!binary a2V5: !!binary dmFsdWU=\n",
+			"kind: ConfigMap\n!mytag customkey: value\n",
+		} {
+			_, outcome, err := mustgather.RedactYAML(input, false)
+			Expect(err).To(HaveOccurred(), "input: %s", input)
+			Expect(outcome).To(Equal(mustgather.OutcomeParseFailure), "input: %s", input)
+		}
+	})
+
+	It("keeps standard-tagged non-string scalars (dates, numbers, booleans)", func() {
+		input := "when: 2026-01-04T12:00:00Z\ncount: 42\nenabled: true\nnothing: null\n"
+		out, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).To(ContainSubstring("2026-01-04T12:00:00Z"))
+		Expect(out).To(ContainSubstring("count: 42"))
+		Expect(out).To(ContainSubstring("enabled: true"))
 	})
 
 	It("masks CRLF kind: Secret base64 members (rule 7)", func() {
