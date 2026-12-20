@@ -65,6 +65,7 @@ func RedactYAML(text string, identity bool) (string, ParseOutcome, error) {
 	decoder := yaml.NewDecoder(strings.NewReader(text))
 	var buf bytes.Buffer
 	docs := 0
+	var parseFailure error
 	for {
 		var doc yaml.Node
 		err := decoder.Decode(&doc)
@@ -72,12 +73,24 @@ func RedactYAML(text string, identity bool) (string, ParseOutcome, error) {
 			break
 		}
 		if err != nil {
-			// Exit 2: not parseable; the caller falls back to the
-			// free-text rules.
-			return "", OutcomeParseFailure, fmt.Errorf("parse failure: %w", err)
+			// A stream decode error cannot be recovered from (the
+			// decoder cannot resync mid-stream).
+			if parseFailure == nil {
+				parseFailure = fmt.Errorf("parse failure: %w", err)
+			}
+			break
 		}
 		encoded, outcome, err := redactYAMLDocument(&doc, identity)
 		if err != nil {
+			// Exit 2 for THIS document defers, not aborts: a later
+			// document may carry a binary refusal (exit 3), which has
+			// precedence across the whole stream (CodeRabbit PR #2893
+			// round 3) -- otherwise the fallback would ship the later
+			// document's opaque content. Exit 3 and exit 4 abort
+			// immediately: both outrank any deferred exit-2.
+			if !deferDocError(outcome, err, &parseFailure) {
+				continue
+			}
 			return "", outcome, err
 		}
 		if docs > 0 {
@@ -86,10 +99,25 @@ func RedactYAML(text string, identity bool) (string, ParseOutcome, error) {
 		buf.Write(encoded)
 		docs++
 	}
+	if parseFailure != nil {
+		return "", OutcomeParseFailure, parseFailure
+	}
 	if docs == 0 {
 		return "", OutcomeParseFailure, fmt.Errorf("parse failure: no YAML document in input")
 	}
 	return buf.String(), OutcomeOK, nil
+}
+
+// deferDocError records a per-document walk error; it returns true when
+// the stream must abort immediately (exit 3/4 outrank a deferred exit-2).
+func deferDocError(outcome ParseOutcome, err error, parseFailure *error) bool {
+	if outcome == OutcomeParseFailure {
+		if *parseFailure == nil {
+			*parseFailure = err
+		}
+		return false
+	}
+	return true
 }
 
 func redactYAMLDocument(doc *yaml.Node, identity bool) ([]byte, ParseOutcome, error) {
@@ -105,6 +133,11 @@ func redactYAMLDocument(doc *yaml.Node, identity bool) ([]byte, ParseOutcome, er
 		// Deferred exit-2 errors surface only when no exit-3 refusal
 		// was encountered (refusal has precedence).
 		err = walker.deferredErr
+	}
+	if errors.Is(err, errUnmaskableTag) && walker.sawSecretBinary {
+		// The file would fall back to free text, which cannot decode
+		// the exempted Secret-data binary -- escalate to a refusal.
+		err = errBinaryRefusal
 	}
 	if err != nil {
 		if errors.Is(err, ErrDuplicateMembers) {
@@ -191,7 +224,7 @@ func checkKeyTag(node *yaml.Node) error {
 // accepted them; yaml.v3's typed decoders reject values above int64,
 // which would falsely route legitimate huge ints to the fallback --
 // CodeRabbit PR #2893 round 2).
-var yamlIntRe = regexp.MustCompile(`^[-+]?(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)$`)
+var yamlIntRe = regexp.MustCompile(`^[-+]?(0[xX][0-9a-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|[0-9][0-9_]*)$`)
 
 func scalarValueMatchesTag(node *yaml.Node) bool {
 	switch node.Tag {
@@ -252,6 +285,11 @@ type yamlWalker struct {
 	// file to the free-text fallback, which cannot inspect decoded
 	// binary content).
 	deferredErr error
+	// sawSecretBinary records that an identity-mode Secret-data binary
+	// was exempted by walkScalar. If the file ALSO carries a deferred
+	// exit-2 error, the pipeline would fall back to free text and ship
+	// that binary, so the deferral escalates to a refusal (round 3).
+	sawSecretBinary bool
 	// anchorRenames keeps anchor renames collision-free and consistent
 	// between the anchor definition and every alias referencing it.
 	anchorRenames map[string]string
@@ -423,6 +461,12 @@ func (w *yamlWalker) walkSequence(node *yaml.Node, inheritedKind string) error {
 func (w *yamlWalker) walkScalar(node *yaml.Node, kind string) error {
 	if node.Tag == binaryTag {
 		if w.identity && kind == secretKind {
+			// Clean-file pipeline exemption: identity succeeds so the
+			// redact pass can mask this member. If a deferred exit-2
+			// error also exists the file falls back instead, and the
+			// fallback would ship this binary -- redactYAMLDocument
+			// escalates to a refusal when it sees this flag.
+			w.sawSecretBinary = true
 			return nil
 		}
 		// Content is intentionally absent from the error (CWE-532).
@@ -482,7 +526,7 @@ func (w *yamlWalker) walkMapping(node *yaml.Node, inheritedKind string) error {
 			continue
 		}
 
-		skip, fatal := w.checkMemberKeyDeferred(keyNode)
+		skip, fatal := w.checkMemberKeyDeferred(keyNode, valueNode, kind)
 		if fatal != nil {
 			return fatal
 		}
@@ -532,17 +576,76 @@ func (w *yamlWalker) memberWalkKind(kind string, keyNode *yaml.Node, inheritedKi
 
 // checkMemberKeyDeferred wraps checkMemberKey with the walker's error
 // precedence: binary refusals are fatal (exit 3), unmaskable keys defer
-// the exit-2 error and skip the member (the whole file falls back).
-func (w *yamlWalker) checkMemberKeyDeferred(keyNode *yaml.Node) (skip bool, fatal error) {
-	err := w.checkMemberKey(keyNode)
-	if err == nil {
-		return false, nil
+// the exit-2 error and skip the member (the whole file falls back). A
+// skipped member's VALUE subtree is scanned for binary content first:
+// the free-text fallback cannot decode a base64 blob, so a refusal in
+// the subtree must outrank the deferred fallback (CodeRabbit PR #2893
+// round 3: `!mytag key: !!binary secret` previously shipped).
+func (w *yamlWalker) checkMemberKeyDeferred(keyNode, valueNode *yaml.Node, kind string) (skip bool, fatal error) {
+	if err := w.checkMemberKey(keyNode); err != nil {
+		if errors.Is(err, errBinaryRefusal) {
+			return true, err
+		}
+		if w.subtreeRefusesBinary(valueNode, kind, map[*yaml.Node]bool{}) {
+			return true, errBinaryRefusal
+		}
+		_ = w.deferUnmaskable(err)
+		return true, nil
 	}
-	if errors.Is(err, errBinaryRefusal) {
-		return true, err
+	return false, nil
+}
+
+// subtreeRefusesBinary reports whether a value subtree contains an
+// opaque !!binary scalar. The scan is STRICT (no Secret exemption): the
+// member being scanned is about to be SKIPPED, so its subtree will never
+// reach the structural masking path, and the free-text fallback cannot
+// decode a base64 blob (CodeRabbit PR #2893 round 3). The scan is
+// read-only, kind-aware (Secret data/stringData members inherit the
+// mapping's effective kind), and cycle-guarded.
+func (w *yamlWalker) subtreeRefusesBinary(node *yaml.Node, kind string, seen map[*yaml.Node]bool) bool {
+	node = resolveAlias(node)
+	if node == nil || seen[node] {
+		return false
 	}
-	_ = w.deferUnmaskable(err)
-	return true, nil
+	switch node.Kind {
+	case yaml.ScalarNode:
+		return node.Tag == binaryTag
+	case yaml.MappingNode:
+		seen[node] = true
+		defer delete(seen, node)
+		return w.binaryInMappingChildren(node, kind, seen)
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			if w.subtreeRefusesBinary(item, kind, seen) {
+				return true
+			}
+		}
+		return false
+	default: // DocumentNode, AliasNode (resolved above), and others carry no scalars
+		return false
+	}
+}
+
+// binaryInMappingChildren scans a mapping's member values for opaque
+// binaries; Secret data/stringData members inherit the effective kind.
+func (w *yamlWalker) binaryInMappingChildren(node *yaml.Node, kind string, seen map[*yaml.Node]bool) bool {
+	eff := effectiveKind(node, kind, map[*yaml.Node]bool{})
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		keyNode := node.Content[i]
+		valueNode := node.Content[i+1]
+		if keyNode.Tag == mergeTag {
+			for _, target := range mergeTargets(valueNode) {
+				if w.subtreeRefusesBinary(target, eff, seen) {
+					return true
+				}
+			}
+			continue
+		}
+		if w.subtreeRefusesBinary(valueNode, w.memberWalkKind(eff, keyNode, eff), seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // walkMergeMember masks and walks a merge value under the outer kind.
@@ -636,11 +739,11 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 			}
 			continue
 		}
-		if err := w.checkMemberKey(keyNode); err != nil {
-			if errors.Is(err, errBinaryRefusal) {
-				return err
-			}
-			_ = w.deferUnmaskable(err)
+		skip, fatal := w.checkMemberKeyDeferred(keyNode, resolved.Content[i+1], kind)
+		if fatal != nil {
+			return fatal
+		}
+		if skip {
 			continue
 		}
 		w.maskComments(keyNode)
@@ -661,6 +764,15 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 		}
 	}
 	return nil
+}
+
+// sensitiveNameMember reports whether a Tekton-style name: member carries
+// a sensitive-looking scalar value.
+func sensitiveNameMember(keyNode, valueNode *yaml.Node) bool {
+	return keyNode.Kind == yaml.ScalarNode && keyNode.Value == nameMember &&
+		valueNode.Kind == yaml.ScalarNode && valueNode.Tag == strTag &&
+		paramNameKeys.MatchString(valueNode.Value) &&
+		!excludedKeys.MatchString(valueNode.Value)
 }
 
 // sensitiveParamContext reports whether a mapping's value: member sits
@@ -684,29 +796,37 @@ func (w *yamlWalker) sensitiveCtx(node *yaml.Node, inProgress map[*yaml.Node]boo
 		keyNode := node.Content[i]
 		valueNode := resolveAlias(node.Content[i+1])
 		if keyNode.Tag == mergeTag {
-			target := resolveAlias(node.Content[i+1])
-			if w.sensitiveCtx(target, inProgress) {
-				return true
+			// Merge SEQUENCES contribute their members in order, the
+			// way the base loader flattened them (CodeRabbit PR #2893
+			// round 3: a sensitive name arriving via <<: [*p] counts).
+			for _, target := range mergeTargets(node.Content[i+1]) {
+				if w.sensitiveCtx(target, inProgress) {
+					return true
+				}
 			}
 			continue
 		}
-		if keyNode.Kind != yaml.ScalarNode || keyNode.Value == valueMember {
-			continue
-		}
-		if excludedKeys.MatchString(keyNode.Value) {
-			continue
-		}
-		if paramNameKeys.MatchString(keyNode.Value) {
-			return true
-		}
-		if keyNode.Value == nameMember &&
-			valueNode.Kind == yaml.ScalarNode && valueNode.Tag == strTag &&
-			paramNameKeys.MatchString(valueNode.Value) &&
-			!excludedKeys.MatchString(valueNode.Value) {
+		if sensitiveSiblingKey(keyNode, valueNode) {
 			return true
 		}
 	}
 	return false
+}
+
+// sensitiveSiblingKey reports whether a non-value sibling member of a
+// Tekton-style mapping makes its value: sensitive: a key whose own name
+// looks sensitive, or a name: member whose value does.
+func sensitiveSiblingKey(keyNode, valueNode *yaml.Node) bool {
+	if keyNode.Kind != yaml.ScalarNode || keyNode.Value == valueMember {
+		return false
+	}
+	if excludedKeys.MatchString(keyNode.Value) {
+		return false
+	}
+	if paramNameKeys.MatchString(keyNode.Value) {
+		return true
+	}
+	return sensitiveNameMember(keyNode, valueNode)
 }
 
 // checkDuplicateKeys enforces per-mapping-node uniqueness of explicit

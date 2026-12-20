@@ -231,3 +231,71 @@ var _ = Describe("CodeRabbit #2893 round-2 pins (BR-PLATFORM-001.9)", func() {
 		Expect(outcome).To(Equal(mustgather.OutcomeOK))
 	})
 })
+
+var _ = Describe("CodeRabbit #2893 round-3 pins (BR-PLATFORM-001.9)", func() {
+	It("accepts uppercase integer prefixes (0X/0O/0B)", func() {
+		out, outcome, err := mustgather.RedactYAML("x: !!int 0X1F\ny: !!int 0O17\nz: !!int 0B1010\n", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).To(ContainSubstring("x: !!int 0X1F"))
+	})
+
+	It("keeps binary-refusal precedence across the whole YAML stream", func() {
+		// Defect: an exit-2 document aborted the stream decode, so a
+		// binary refusal in a LATER document never fired and the
+		// fallback shipped its content.
+		_, outcome, err := mustgather.RedactYAML("weird: !mytag x\n---\nplain: !!binary c2Vrcml0\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK)) // exit-3 refusal path
+		// Without the later binary, the deferred custom tag still
+		// falls back.
+		_, outcome, err = mustgather.RedactYAML("weird: !mytag x\n---\nname: ok\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("refuses binaries under a custom-tagged key's value subtree", func() {
+		// Defect: the skipped member's value was never inspected, so
+		// `!mytag k: v` + a binary elsewhere in its subtree fell back.
+		_, outcome, err := mustgather.RedactYAML("!mytag k: v\nsec: !!binary c2Vrcml0\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK)) // exit-3 refusal path
+		// Nested and merge-carried binaries in the skipped subtree
+		// refuse too; a clean subtree does not.
+		_, outcome, err = mustgather.RedactYAML("!mytag k:\n  <<: {a: !!binary c2Vrcml0}\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		_, outcome, err = mustgather.RedactYAML("!mytag k: [!!binary c2Vrcml0]\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		_, outcome, err = mustgather.RedactYAML("!mytag k:\n  nested: {x: 1}\nname: ok\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure)) // clean subtree: deferred exit 2
+	})
+
+	It("escalates a deferred exit-2 that would ship an exempted Secret binary", func() {
+		// Defect: identity mode exempted the Secret-data binary (the
+		// clean-file pipeline exemption) even when a custom tag
+		// elsewhere deferred an exit-2 -- the file fell back to free
+		// text and the binary shipped.
+		input := "kind: Secret\n!mytag k: v\ndata:\n  pw: !!binary c3VwZXI=\n"
+		_, outcome, err := mustgather.RedactYAML(input, true) // identity runs first in the pipeline
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK)) // exit-3 refusal path
+		// The clean-file exemption itself still holds.
+		clean := "kind: Secret\ndata:\n  pw: !!binary c3VwZXI=\n"
+		_, outcome, idErr := mustgather.RedactYAML(clean, true)
+		Expect(idErr).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+	})
+
+	It("consults merge SEQUENCES for sensitive Tekton parameter names", func() {
+		// Defect: sensitiveCtx followed only mapping merge targets, so
+		// a name arriving via <<: [*p] did not count as a sibling and
+		// the value shipped.
+		input := "p: &p {name: REDIS_PASSWORD}\nparams:\n  - <<: [*p]\n    value: merged99\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("merged99"))
+	})
+})
