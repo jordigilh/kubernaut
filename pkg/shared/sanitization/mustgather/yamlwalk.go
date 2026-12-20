@@ -814,66 +814,83 @@ func sensitiveNameMember(keyNode, valueNode *yaml.Node) bool {
 // name looks sensitive (password_hint: ..., value: ...) or a Tekton-style
 // name: member whose VALUE looks sensitive
 // (- name: REDIS_PASSWORD / value: ...). Aliases are resolved, and merge
-// sources are consulted with YAML merge PRECEDENCE: an explicit member
-// shadows same-named merged members at every level (PyYAML flattening
-// parity -- an explicit `name: automountServiceAccountToken` overrides a
-// merged `name: REDIS_PASSWORD`, so the sibling value is not masked).
+// sources are consulted with full YAML merge PRECEDENCE (PyYAML
+// flattening parity): explicit members shadow same-named merged members
+// at every level, and EARLIER sources in a merge sequence shadow later
+// ones -- so an effective name from the first source decides, and a
+// later source's same-named member never contributes.
 func (w *yamlWalker) sensitiveParamContext(node *yaml.Node) bool {
-	return w.sensitiveCtx(node, map[*yaml.Node]bool{}, map[string]bool{})
+	sensitive, _ := w.sensitiveCtxKeys(node, map[*yaml.Node]bool{}, map[string]bool{})
+	return sensitive
 }
 
-func (w *yamlWalker) sensitiveCtx(node *yaml.Node, inProgress map[*yaml.Node]bool, shadowed map[string]bool) bool {
+// sensitiveCtxKeys walks a mapping's effective members under merge
+// precedence and returns whether any sibling is sensitive, plus the
+// mapping's EFFECTIVE member keys (explicit non-shadowed members plus
+// merged ones) so callers can shadow later merge sources correctly.
+func (w *yamlWalker) sensitiveCtxKeys(node *yaml.Node, inProgress map[*yaml.Node]bool, shadowed map[string]bool) (bool, map[string]bool) {
 	if node.Kind != yaml.MappingNode || inProgress[node] {
-		return false
+		return false, nil
 	}
 	inProgress[node] = true
 	defer delete(inProgress, node)
 
-	// Explicit keys of THIS mapping shadow same-named members in its
-	// merge sources (and transitively below).
-	explicit := map[string]bool{}
+	keys := map[string]bool{}
+	for k := range shadowed {
+		keys[k] = true
+	}
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
 		if keyNode.Kind == yaml.ScalarNode && keyNode.Tag != mergeTag {
-			explicit[keyNode.Value] = true
+			keys[keyNode.Value] = true
 		}
 	}
-	childShadow := map[string]bool{}
-	for k := range shadowed {
-		childShadow[k] = true
-	}
-	for k := range explicit {
-		childShadow[k] = true
-	}
 
+	if sensitive, effectiveKeys := w.checkExplicitSiblings(node, shadowed, keys); sensitive {
+		return true, effectiveKeys
+	}
+	return w.checkMergeSources(node, keys, inProgress)
+}
+
+// checkExplicitSiblings evaluates a mapping's non-merge members against
+// the sensitivity rules, skipping members shadowed by outer explicit
+// keys (they are overridden merged members from this perspective).
+func (w *yamlWalker) checkExplicitSiblings(node *yaml.Node, shadowed, keys map[string]bool) (bool, map[string]bool) {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		keyNode := node.Content[i]
-		valueNode := resolveAlias(node.Content[i+1])
-		if keyNode.Tag == mergeTag {
-			if w.sensitiveMergeSources(node.Content[i+1], childShadow, inProgress) {
-				return true
-			}
+		if keyNode.Tag == mergeTag || keyNode.Kind != yaml.ScalarNode {
 			continue
 		}
 		if shadowed[keyNode.Value] {
 			continue // an outer explicit member overrides this merged one
 		}
+		valueNode := resolveAlias(node.Content[i+1])
 		if sensitiveSiblingKey(keyNode, valueNode) {
-			return true
+			return true, keys
 		}
 	}
-	return false
+	return false, keys
 }
 
-// sensitiveMergeSources reports whether any merge source (flattened in
-// order) contributes a sensitive sibling under the given shadow set.
-func (w *yamlWalker) sensitiveMergeSources(valueNode *yaml.Node, childShadow map[string]bool, inProgress map[*yaml.Node]bool) bool {
-	for _, target := range mergeTargets(valueNode) {
-		if w.sensitiveCtx(target, inProgress, childShadow) {
-			return true
+// checkMergeSources evaluates the mapping's merge sources IN ORDER with
+// a cumulative shadow set: keys contributed by earlier sources shadow
+// same-named members of later sources (yaml merge precedence).
+func (w *yamlWalker) checkMergeSources(node *yaml.Node, keys map[string]bool, inProgress map[*yaml.Node]bool) (bool, map[string]bool) {
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		if node.Content[i].Tag != mergeTag {
+			continue
+		}
+		for _, target := range mergeTargets(node.Content[i+1]) {
+			sensitive, targetKeys := w.sensitiveCtxKeys(target, inProgress, keys)
+			if sensitive {
+				return true, keys
+			}
+			for k := range targetKeys {
+				keys[k] = true // later sources see earlier sources' keys as shadows
+			}
 		}
 	}
-	return false
+	return false, keys
 }
 
 // sensitiveSiblingKey reports whether a non-value sibling member of a

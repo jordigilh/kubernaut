@@ -359,4 +359,19 @@ var _ = Describe("CodeRabbit #2893 round-3 pins (BR-PLATFORM-001.9)", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(out).NotTo(ContainSubstring("secret99"))
 	})
+
+	It("honors merge-SEQUENCE order precedence for Tekton names (earlier source wins)", func() {
+		// Round-6 follow-up: earlier sources in a merge sequence shadow
+		// later same-named members, so the FIRST source's name decides.
+		benignFirst := "a: &a {name: replicas}\nb: &b {name: REDIS_PASSWORD}\nparams:\n  - <<: [*a, *b]\n    value: plain99\n"
+		out, _, err := mustgather.RedactYAML(benignFirst, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).To(ContainSubstring("value: plain99"),
+			"the earlier source's benign name wins over the later sensitive one")
+		sensitiveFirst := "a: &a {name: REDIS_PASSWORD}\nb: &b {name: replicas}\nparams:\n  - <<: [*a, *b]\n    value: secret99\n"
+		out, _, err = mustgather.RedactYAML(sensitiveFirst, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("secret99"),
+			"the earlier source's sensitive name still masks")
+	})
 })
