@@ -226,15 +226,27 @@ var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
 		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
 	})
 
-	It("rejects opaque mapping keys (custom tags, !!binary) via the free-text fallback", func() {
+	It("rejects opaque mapping keys (custom tags, !!binary) with the correct exit codes", func() {
+		// Custom-tag keys fall back to the free-text rules (exit 2,
+		// PyYAML ConstructorError parity)...
 		for _, input := range []string{
-			"kind: ConfigMap\n!!binary aGVsbG8=: value\n",
-			"kind: Secret\ndata:\n  !!binary a2V5: !!binary dmFsdWU=\n",
 			"kind: ConfigMap\n!mytag customkey: value\n",
+			"kind: ConfigMap\n? [complex, key]\n: value\n",
 		} {
 			_, outcome, err := mustgather.RedactYAML(input, false)
 			Expect(err).To(HaveOccurred(), "input: %s", input)
 			Expect(outcome).To(Equal(mustgather.OutcomeParseFailure), "input: %s", input)
+		}
+		// ...while !!binary keys ABORT fail-closed (exit 3): the
+		// free-text rules cannot decode a base64 blob in key position
+		// (CodeRabbit PR #2893 architecture finding).
+		for _, input := range []string{
+			"kind: ConfigMap\n!!binary aGVsbG8=: value\n",
+			"kind: Secret\ndata:\n  !!binary a2V5: !!binary dmFsdWU=\n",
+		} {
+			_, outcome, err := mustgather.RedactYAML(input, false)
+			Expect(err).To(HaveOccurred(), "input: %s", input)
+			Expect(outcome).To(Equal(mustgather.OutcomeOK), "exit-3 refusal path, input: %s", input)
 		}
 	})
 

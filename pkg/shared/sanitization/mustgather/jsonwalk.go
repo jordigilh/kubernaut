@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -175,6 +176,13 @@ func decodeJSONStream(text string) ([]any, ParseOutcome, error) {
 		}
 		docs = append(docs, value)
 	}
+	// More() is false at a top-level closing delimiter too, so EOF must
+	// be confirmed explicitly: for `] {"password":"..."}` the loop would
+	// otherwise decode nothing and return success, silently hiding the
+	// remaining input (CodeRabbit PR #2893, CWE-200).
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, OutcomeParseFailure, fmt.Errorf("parse failure: trailing data after JSON stream")
+	}
 	return docs, OutcomeOK, nil
 }
 
@@ -209,7 +217,9 @@ func decodeJSONObject(dec *json.Decoder) (*jsonObject, error) {
 			return nil, fmt.Errorf("object key is not a string: %v", keyTok)
 		}
 		if _, dup := obj.get(key); dup {
-			return nil, fmt.Errorf("%w: duplicate object member %q", ErrDuplicateMembers, key)
+			// The member's text is intentionally absent from the error
+			// (CWE-532: failure diagnostics are operator-visible).
+			return nil, fmt.Errorf("%w: duplicate object member", ErrDuplicateMembers)
 		}
 		value, err := decodeJSONValue(dec)
 		if err != nil {
@@ -293,7 +303,7 @@ func redactJSONMember(kindStr, key string, member any, value *jsonObject) (any, 
 		}
 		src, ok := member.(*jsonObject)
 		if !ok {
-			return nil, fmt.Errorf("secret member %q is not an object", key)
+			return nil, fmt.Errorf("secret member is not an object")
 		}
 		return redactJSONSecretMembers(src, mask)
 	case passwordKeys.MatchString(key):

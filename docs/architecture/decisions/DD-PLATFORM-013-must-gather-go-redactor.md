@@ -31,14 +31,19 @@ Dockerfile (Go builder stage → `CGO_ENABLED=0` static binary → UBI10 runtime
 stage):
 
 1. **Pattern ownership**: the redaction rule set lives in
-   `pkg/shared/sanitization` (the existing shared sanitization library used by
-   Gateway/Notification/KubernautAgent per DD-005), as a must-gather-specific
-   rule set on the existing `Rule`/`Sanitizer` engine. The must-gather rule set
-   ports the current, harder-won semantics (protected literals such as
-   `automountServiceAccountToken`, fail-closed duplicate-member rejection,
-   pinned masks `********` / `[REDACTED]` / `[REDACTED-BASE64]`) rather than
-   reusing `DefaultRules`, which are weaker in places (simpler quoted-value
-   boundaries, no protected literals, IPv4 masking that would destroy cluster
+   `pkg/shared/sanitization/mustgather`, a subpackage of the shared
+   sanitization library (used by Gateway/Notification/KubernautAgent per
+   DD-005). It is a DEDICATED rule set and masking pipeline — NOT built
+   on the parent package's `Rule`/`Sanitizer` regex engine, whose
+   substitution semantics do not provide the structural walkers and
+   fail-closed parsing must-gather needs; service-side changes to the
+   `Sanitizer` engine do not affect bundle redaction and vice versa. The
+   must-gather rule set ports the current, harder-won semantics
+   (protected literals such as `automountServiceAccountToken`,
+   fail-closed duplicate-member rejection, pinned masks `********` /
+   `[REDACTED]` / `[REDACTED-BASE64]`) rather than reusing `DefaultRules`,
+   which are weaker in places (simpler quoted-value boundaries, no
+   protected literals, IPv4 masking that would destroy cluster
    diagnostics).
 2. **Structural pass**: `gopkg.in/yaml.v3` Node API (already a direct module
    dependency) — comment-preserving, order-preserving, duplicate-key-rejecting —
@@ -79,12 +84,14 @@ stage):
 
 ## Consequences
 
-- **Positive**: one pattern owner (`pkg/shared/sanitization`) shared with
-  services; Ginkgo/Gomega coverage of every rule scenario (the bats suite can
-  only assert outcomes, not boundary semantics); comments preserved in
-  redacted YAML (PyYAML dropped them); the query-`@` residual fixed
-  structurally; python3/PyYAML and their dnf install step leave the image;
-  RE2's linear-time guarantee removes the quadratic-rescan defect class.
+- **Positive**: one pattern owner for must-gather bundle redaction
+  (`pkg/shared/sanitization/mustgather`, a sibling of the service
+  sanitizer under the shared package root); Ginkgo/Gomega coverage of
+  every rule scenario (the bats suite can only assert outcomes, not
+  boundary semantics); comments preserved in redacted YAML (PyYAML
+  dropped them); the query-`@` residual fixed structurally; python3/
+  PyYAML and their dnf install step leave the image; RE2's linear-time
+  guarantee removes the quadratic-rescan defect class.
 - **Negative/manageable**: build context moves from `cmd/must-gather` to the
   repo root — `Makefile` (two `podman build` invocations), `ci-pipeline.yml`
   (infra-images matrix), `release.yml` (`make image-build-must-gather` path),
@@ -106,14 +113,19 @@ stage):
 - **!!binary and unknown-tag policy**: Secret `data:`/`stringData:`
   members tagged `!!binary` are masked with `[REDACTED-BASE64]` (the
   identity baseline keeps them -- it is only compared, never shipped --
-  so the pipeline reaches the masking). Any OTHER `!!binary` scalar
-  aborts the run fail-closed (exit 3): an opaque base64 blob cannot be
-  guaranteed masked by any content pattern. Scalars, mapping keys, or
-  Secret-data keys carrying any other tag the pattern engine cannot
-  reason about (custom `!mytag` tags, non-scalar keys) fail as PARSE
-  failures (exit 2) so the caller falls back to the free-text rules,
-  which mask the content -- parity with redact_struct.py, whose
-  safe_load raised ConstructorError on unknown tags.
+  so the pipeline reaches the masking). Any OTHER `!!binary` content --
+  scalar values OR mapping keys -- aborts the run fail-closed (exit 3):
+  an opaque base64 blob cannot be guaranteed masked by any content
+  pattern, and the free-text fallback cannot decode it. Failure
+  diagnostics never include the offending content (CWE-532). Scalars,
+  mapping keys, or Secret-data keys carrying any other tag the pattern
+  engine cannot reason about (custom `!mytag` tags, non-scalar keys,
+  standard-tag values that do not validate against their tag, e.g.
+  `!!int not-a-number`) fail as PARSE failures (exit 2) so the caller
+  falls back to the free-text rules, which mask the content -- parity
+  with redact_struct.py, whose safe_load raised ConstructorError on
+  unknown tags. Cyclic merge graphs are rejected as duplicate members
+  (exit 4) instead of overflowing the stack.
 
 ## Compliance Mapping
 

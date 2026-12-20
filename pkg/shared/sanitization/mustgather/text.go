@@ -50,9 +50,12 @@ var (
 	// (postgresql://demo:pw@db/app?owner=a@b keeps host, path and
 	// query). A candidate that does not parse falls back to greedy-@
 	// masking (over-mask direction; never mask less than the rule it
-	// replaced).
+	// replaced). The run class stops at whitespace, double quotes and
+	// backticks only: an apostrophe is a legal URL password character
+	// (CodeRabbit PR #2893: `postgresql://u:pa'ssword@db` previously
+	// truncated at the apostrophe and shipped the password).
 	connStringRe = regexp.MustCompile(
-		"(?i)\\b(postgresql|postgres|mysql|mongodb|redis|amqp)://[^\\s\"'`]*")
+		"(?i)\\b(postgresql|postgres|mysql|mongodb|redis|amqp)://[^\\s\"`]*")
 
 	// greedyConnMask is the redact_struct.py greedy-@ fallback: the
 	// password group matches @-containing passwords up to the FINAL @

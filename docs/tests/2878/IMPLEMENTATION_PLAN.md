@@ -68,7 +68,8 @@ verified through the shipped binary.
 | 2 | b9c8f36 | 6 (1 MEDIUM !!binary pass-through leak, 2 LOW, 3 NIT) | 5 fixed in f4ea465; F6 (cosmetic separator residue, no leak) accepted |
 | 3 | f4ea465 | 4 (1 HIGH custom-tag verbatim leak, 2 MEDIUM, 1 NIT optional) | all 4 fixed in 7e7b382 |
 | 4 | 7e7b382 | 2 (1 HIGH unterminated escaped bearer leak — mislabeled as parity in round 3, 1 MEDIUM connection-string re-mask idempotency) + verification that rounds 1-3 fixes hold | both fixed in the round-4 commit; guarantee line-trace otherwise clean |
-| 5 | (post-fix verification) | pending | — |
+| 5 | 40ad19a | 0 — PR-ready | branch pushed, PR #2893 opened |
+| CodeRabbit on PR #2893 (at f82e3b1) | 12 inline (7 Major) + 3 architecture: JSON trailing-garbage acceptance (CWE-200), apostrophe URL passwords, Secret kind via merge, alias members/names under Secret data + Tekton params, cyclic-merge stack overflow, credential-bearing anchor names + alias comments, standard-tag values that do not validate, binary keys routed to fallback instead of refusal, credential values in failure diagnostics (CWE-532), missed build-context caller (BuildMustGatherImageForE2E), DD engine-claim inaccuracy | all fixed with discriminating pins in coderabbit_test.go; gitleaks allowlist scope answered per repo convention |
 
 Each round: full adversarial CodeRabbit-style subagent review grounded in facts via
 Engram MCP, empirical probes through the built binary, then fixes + discriminating

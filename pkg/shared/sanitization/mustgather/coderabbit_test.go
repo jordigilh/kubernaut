@@ -1,0 +1,158 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package mustgather_test
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+
+	"github.com/jordigilh/kubernaut/pkg/shared/sanitization/mustgather"
+)
+
+// CodeRabbit PR #2893 review round: each entry pins one reported finding.
+// Every test names the defect it would catch (adversarial probe from the
+// review, reproduced then fixed).
+var _ = Describe("CodeRabbit #2893 review round pins (BR-PLATFORM-001.9)", func() {
+	It("rejects trailing garbage after a JSON stream (CWE-200: hidden input)", func() {
+		// Defect: Decoder.More() is false at a top-level ']' too, so
+		// `] {"password":"x"}` decoded nothing and returned success,
+		// silently skipping the secret-bearing remainder.
+		_, outcome, err := mustgather.RedactJSON(`] {"password":"sekrit123"}`, false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+		_, outcome, err = mustgather.RedactJSON(`{"a":1} ]`, false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("masks URL passwords containing apostrophes", func() {
+		// Defect: the candidate run stopped at ' so the userinfo never
+		// parsed and the password shipped.
+		out, _, err := mustgather.RedactYAML("db: postgresql://u:pa'ssword@db/app\n", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("pa'ssword"))
+		Expect(out).To(ContainSubstring("postgresql://[REDACTED]:[REDACTED]@db/app"))
+	})
+
+	It("resolves a Secret kind supplied through a merge key (flatten parity)", func() {
+		// Defect: mappingKind only saw literal kind members, so data
+		// members of a Secret whose kind arrived via <<: got generic
+		// masking only and the base64 value shipped.
+		input := "base: &b {kind: Secret}\nobj:\n  <<: *b\n  data: {x: c3VwZXI=}\n"
+		out, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).NotTo(ContainSubstring("c3VwZXI="))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("masks scalar aliases inside Secret data", func() {
+		// Defect: an AliasNode member failed the ScalarNode check and
+		// fell to content-only masking; arbitrary base64 shipped.
+		input := "v: &v c3VwZXI=\nkind: Secret\ndata: {x: *v}\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("c3VwZXI="))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("resolves alias-valued Tekton parameter names before the sensitivity check", func() {
+		// Defect: `name: *n` (alias to REDIS_PASSWORD) failed the
+		// scalar check, so the sibling value shipped.
+		input := "n: &n REDIS_PASSWORD\nparams:\n  - name: *n\n    value: plain99\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("plain99"))
+	})
+
+	It("consults merge sources for sensitive parameter names", func() {
+		input := "p: &p {name: REDIS_PASSWORD}\nparams:\n  - <<: *p\n    value: merged99\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("merged99"))
+	})
+
+	It("rejects cyclic merge graphs as duplicate members instead of overflowing the stack", func() {
+		// Defect: checkDuplicateKeys recursed without an exit; the Go
+		// runtime's fatal stack-limit error is not a recoverable panic,
+		// so the process died with status 2 (fallback) not 4.
+		_, outcome, err := mustgather.RedactYAML("a: &a {<<: *a}\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeDuplicateMembers))
+	})
+
+	It("masks credential-bearing anchor identifiers to valid YAML anchor names", func() {
+		// Defect: Node.Anchor was never masked, so the marshal emitted
+		// the credential as an anchor; masking it naively broke marshal
+		// (brackets are invalid in anchor names).
+		input := "password: trigger\nx: &sk-proj-abcdefghijk plain\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("sk-proj-abcdefghijk"))
+		Expect(out).To(MatchRegexp(`&sk_proj__REDACTED_\b`))
+	})
+
+	It("masks comments attached to alias nodes", func() {
+		// Defect: the AliasNode branch never masked node comments.
+		input := "a: &a [plain]\nb: [*a # token: abcdefghijk\n]\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("abcdefghijk"))
+		Expect(out).To(ContainSubstring("# token: [REDACTED]"))
+	})
+
+	It("rejects standard-tag scalars whose value does not validate against the tag", func() {
+		// Defect: yaml.v3's Node API does not validate `!!int
+		// sk-proj-...`; the allowlist trusted the tag name and skipped
+		// content masking.
+		_, outcome, err := mustgather.RedactYAML("x: !!int sk-proj-abcdefghijk\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("aborts fail-closed on !!binary mapping keys (no fallback)", func() {
+		// The free-text rules cannot decode a base64 blob in key
+		// position, so the DD refusal guarantee requires exit 3, not
+		// the exit-2 fallback.
+		_, outcome, err := mustgather.RedactYAML("kind: Secret\ndata:\n  !!binary a2V5: dmFsdWU=\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK)) // exit 3 path
+	})
+
+	It("keeps credential values out of failure diagnostics (CWE-532)", func() {
+		// Defect: the binary refusal error quoted the encoded
+		// credential, exposing it in operator-visible logs.
+		_, _, err := mustgather.RedactYAML("blob: !!binary c2Vrcml0\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring("c2Vrcml0"))
+		Expect(err.Error()).NotTo(ContainSubstring("sekrit"))
+	})
+
+	It("keeps key text out of duplicate-member diagnostics (CWE-532)", func() {
+		_, _, err := mustgather.RedactYAML("kind: Secret\nsk-proj-abcdefghijk: a\nsk-proj-abcdefghijk: b\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).NotTo(ContainSubstring("sk-proj-abcdefghijk"))
+	})
+
+	It("still accepts valid tagged scalars and clean documents after the round", func() {
+		input := "when: 2026-01-04T12:00:00Z\ncount: !!int 42\nratio: !!float 1.5\nflag: !!bool true\nnone: !!null ~\n"
+		out, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).To(ContainSubstring("count: !!int 42"))
+	})
+})
