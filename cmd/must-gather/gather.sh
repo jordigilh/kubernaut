@@ -321,7 +321,9 @@ fi
 # whose scan.state is not "complete" -- so operators get the correct
 # diagnosis while ALL outcomes stay fail-closed. An incomplete scan is
 # diagnosed as a scanner error even when it emitted partial findings:
-# it proves nothing about the unscanned remainder.
+# it proves nothing about the unscanned remainder. Success likewise
+# requires the report itself to say "complete" -- the exit code alone
+# is not trusted.
 # NEVER pass -v / --validate / --analyze: those flags make network
 # calls to credential providers; the gate runs fully offline
 # (betterleaks fs with none of them opens zero sockets).
@@ -333,13 +335,19 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
         -c "${SANITIZERS_DIR}/betterleaks.toml" \
         -o "${BETTERLEAKS_REPORT}" \
         --redact --silent > /dev/null 2>&1 || BETTERLEAKS_STATUS=$?
-    if [ "${BETTERLEAKS_STATUS}" -ne 0 ]; then
-        BETTERLEAKS_FINDINGS=0
-        BETTERLEAKS_STATE=""
-        if [ -s "${BETTERLEAKS_REPORT}" ]; then
-            BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
-            BETTERLEAKS_STATE=$(jq -r '.scan.state // ""' "${BETTERLEAKS_REPORT}" 2>/dev/null)
-        fi
+    # Success requires ALL of: exit 0, a readable report, and
+    # scan.state "complete" -- a clean-looking exit code alone is not
+    # trusted (defense against future scanner-version drift). Both jq
+    # calls carry a || fallback so a malformed/partial report cannot
+    # abort this block under `set -e` and swallow the operator
+    # diagnosis below (post-implementation review finding).
+    BETTERLEAKS_FINDINGS=0
+    BETTERLEAKS_STATE=""
+    if [ -s "${BETTERLEAKS_REPORT}" ]; then
+        BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
+        BETTERLEAKS_STATE=$(jq -r '.scan.state // ""' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo "")
+    fi
+    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ]; then
         if [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null && [ "${BETTERLEAKS_STATE}" = "complete" ]; then
             echo "ERROR: secret scanner (betterleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${BETTERLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
         else
