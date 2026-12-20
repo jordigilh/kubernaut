@@ -323,7 +323,8 @@ fi
 # diagnosed as a scanner error even when it emitted partial findings:
 # it proves nothing about the unscanned remainder. Success likewise
 # requires the report itself to say "complete" -- the exit code alone
-# is not trusted.
+# is not trusted. Neither is a "complete" report that still carries
+# findings -- every signal must agree before the bundle may ship.
 # NEVER pass -v / --validate / --analyze: those flags make network
 # calls to credential providers; the gate runs fully offline
 # (betterleaks fs with none of them opens zero sockets).
@@ -347,11 +348,11 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
         BETTERLEAKS_FINDINGS=$(jq '.findings | length' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo 0)
         BETTERLEAKS_STATE=$(jq -r '.scan.state // ""' "${BETTERLEAKS_REPORT}" 2>/dev/null || echo "")
     fi
-    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ]; then
+    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
         if [ "${BETTERLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null && [ "${BETTERLEAKS_STATE}" = "complete" ]; then
             echo "ERROR: secret scanner (betterleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${BETTERLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
         else
-            echo "ERROR: secret scanner (betterleaks) failed to run (exit ${BETTERLEAKS_STATUS}; no complete findings report was produced). Refusing to ship without scanner verification."
+            echo "ERROR: secret scanner (betterleaks) verification did not complete (exit ${BETTERLEAKS_STATUS}; no complete findings report was produced). Refusing to ship without scanner verification."
         fi
         echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
         exit 1

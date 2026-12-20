@@ -116,6 +116,17 @@ incomplete scan proves nothing about the unscanned remainder. Never
 `-v`/`--validate`/`--analyze` (network). Keep `--redact`, the private-mktemp
 report dir, removal on success, and the quarantine messaging verbatim.
 
+**Addendum (post-implementation review, commits 5b4aa9e54/2a2af195b):** the
+shipped gate supersedes the snippet above in three ways: (a) the jq reads run
+unconditionally with `|| echo` fallbacks (a malformed partial report must not
+abort the block under `set -e` and swallow the operator diagnosis);
+(b) the failure predicate is `[ exit != 0 ] || [ state != "complete" ] ||
+[ findings > 0 ]` — the exit code alone is not trusted, and a "complete"
+report that still carries findings is rejected too; (c) the scanner-error
+message reads "verification did not complete" so it stays accurate when the
+exit code is 0. IT-MG-2839-006 asserts the findings-branch message
+specifically and preconditions on betterleaks being installed.
+
 ### 2.3 `cmd/must-gather/Dockerfile` — pinned, checksum-verified install
 
 Replace the gitleaks RUN block: download

@@ -59,6 +59,8 @@ CVE-2026-97047 exp:2027-06-16
 # a real `trivy rootfs` scan on any newer release binary before bumping
 # BETTERLEAKS_VERSION in the Dockerfile, and remove this entry if the new
 # binary clears it.
+# Note: the release also ships a sigstore bundle (checksums.txt.sigstore.json);
+# this image verifies only the sha256 digests embedded in the Dockerfile.
 # golang.org/x/crypto v0.58.0: the x/crypto/openpgp package is unmaintained
 # and unsafe by design; fixed advisory marker is 0.58.1-0.20261009181718.
 GO-2026-5932 exp:2027-06-20
