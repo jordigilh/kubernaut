@@ -243,6 +243,24 @@ type MCPConfig struct {
 	SessionIdleTimeout time.Duration            `yaml:"sessionIdleTimeout,omitempty"`
 	ToolTimeout        time.Duration            `yaml:"toolTimeout,omitempty"`
 	ToolTimeouts       map[string]time.Duration `yaml:"toolTimeouts,omitempty"`
+	// Followup configures the AF-managed terminal-remediation follow-up
+	// session class (#2884, BR-INTERACTIVE-012).
+	Followup FollowupMCPConfig `yaml:"followup"`
+}
+
+// FollowupMCPConfig holds the follow-up session class flags.
+type FollowupMCPConfig struct {
+	// Enabled gates the follow-up class. When false (or when no LLM
+	// provider is configured — answering requires the triager LLM),
+	// follow-up initialize is rejected fail-closed with a typed error.
+	Enabled bool `yaml:"enabled"`
+	// LifetimeCap is the hard follow-up session lifetime; expiry triggers
+	// the synthesized-DELETE reaper (SPIKE.md Q3). Default 4h; zero at the
+	// DefaultConfig level means "default", resolved at wiring.
+	LifetimeCap time.Duration `yaml:"lifetimeCap,omitempty"`
+	// MaxQuestionBytes bounds the follow-up question input (SI-10).
+	// Default 8192 when zero.
+	MaxQuestionBytes int `yaml:"maxQuestionBytes,omitempty"`
 }
 
 // AgentCardConfig holds the agent card endpoint configuration.
@@ -294,6 +312,11 @@ func DefaultConfig() *Config {
 			Enabled:            false,
 			SessionIdleTimeout: 30 * time.Minute,
 			ToolTimeout:        30 * time.Second,
+			Followup: FollowupMCPConfig{
+				Enabled:          true,
+				LifetimeCap:      4 * time.Hour,
+				MaxQuestionBytes: 8192,
+			},
 			ToolTimeouts: map[string]time.Duration{
 				"kubernaut_investigate":        15 * time.Minute,
 				"kubernaut_await_session":      3 * time.Minute,

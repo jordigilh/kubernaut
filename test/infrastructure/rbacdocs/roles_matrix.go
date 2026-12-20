@@ -101,6 +101,7 @@ var FocusAreaCatalog = []FocusArea{
 			{Tool: "kubernaut_list_workflows", Action: "List available workflows"},
 			{Tool: "kubernaut_get_effectiveness", Action: "Read effectiveness metrics for a remediation or workflow"},
 			{Tool: "kubernaut_get_audit_trail", Action: "Read the audit trail of a remediation"},
+			{Tool: "kubernaut_followup_query", Action: "Ask a terminal remediation a follow-up question from recorded context (#2884)"},
 		},
 	},
 	{

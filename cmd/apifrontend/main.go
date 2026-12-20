@@ -314,7 +314,7 @@ func buildHandlerDeps(p buildHandlerDepsParams) *handlerDeps {
 // (CM-02: drift detection + audit trail), and the agent-card/A2A handlers.
 // On error, the caller should return without deferring stopConfigWatcher.
 func buildMCPAndAgentHandlers(ctx context.Context, cfg *config.Config, hDeps *handlerDeps, auditor audit.Emitter, logger logr.Logger) (mcpHandler http.Handler, depsReady func() bool, agentCardHandler, a2aHandler http.Handler, stopConfigWatcher func(), err error) {
-	mcpHandler, depsReady, err = buildMCPHandler(hDeps)
+	mcpHandler, depsReady, err = buildMCPHandler(ctx, hDeps)
 	if err != nil {
 		logger.Error(err, "failed to create MCP handler")
 		return nil, nil, nil, nil, nil, err

@@ -485,7 +485,9 @@ func (r *Reconciler) emitCompletionAudit(ctx context.Context, rr *remediationv1.
 // emitFailureAudit emits an audit event for remediation failure.
 // Per ADR-032 §1: Audit is MANDATORY for RemediationOrchestrator (P0 service).
 // This function assumes auditStore is non-nil, enforced by cmd/remediationorchestrator/main.go:128.
-// Per DD-AUDIT-003: orchestrator.lifecycle.failed (P1)
+// Per DD-AUDIT-003: orchestrator.lifecycle.completed with failure outcome (P1) —
+// BuildFailureEvent shares EventTypeLifecycleCompleted (manager.go), so failure
+// terminal events ride the same wire type as every other terminal outcome.
 func (r *Reconciler) emitFailureAudit(ctx context.Context, rr *remediationv1.RemediationRequest, failurePhase remediationv1.FailurePhase, failureErr error, durationMs int64) {
 	logger := log.FromContext(ctx)
 
