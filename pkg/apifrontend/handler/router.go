@@ -168,6 +168,13 @@ func NewRouter(cfg RouterConfig) (http.Handler, error) { //nolint:gocritic // hu
 	mux.Handle("POST /a2a/invoke", a2aChain)
 	mux.Handle("POST /{$}", a2aChain)
 	mux.Handle("POST /mcp", mcpChain)
+	// #2884 (BR-INTERACTIVE-012 SC5, and the console's eager-dispose on the
+	// interactive class): explicit MCP session disposal goes through
+	// DELETE /mcp on the same authenticated chain — without this the Go 1.22
+	// method-pattern mux answers 405 before the MCP handler (and the
+	// follow-up dispatcher) ever sees the request, leaving the (principal,
+	// rr_id) registry bound until an idle/cap teardown.
+	mux.Handle("DELETE /mcp", mcpChain)
 
 	if cfg.StatusHandler != nil {
 		innerStatus := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, trackSSEConnection(cfg.SSETracker, cfg.StatusHandler)))

@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,10 +12,14 @@ import (
 
 // StatusSubscribeRequest represents a JSON-RPC 2.0 status/subscribe request.
 type StatusSubscribeRequest struct {
-	JSONRPC string                `json:"jsonrpc"`
-	ID      any                   `json:"id"`
-	Method  string                `json:"method"`
-	Params  StatusSubscribeParams `json:"params"`
+	JSONRPC string `json:"jsonrpc"`
+	// ID is the client's request id, kept as raw bytes: an `any` id would
+	// decode to float64 and lose precision above 2^53, and the error
+	// envelope must echo the token byte-for-byte (CodeRabbit round-7
+	// sibling sweep, PR #2887).
+	ID     json.RawMessage       `json:"id"`
+	Method string                `json:"method"`
+	Params StatusSubscribeParams `json:"params"`
 }
 
 // StatusSubscribeParams contains the parameters for a status/subscribe request.

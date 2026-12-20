@@ -10,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
@@ -18,6 +19,7 @@ import (
 func rrTestScheme() *runtime.Scheme {
 	s := runtime.NewScheme()
 	_ = remediationv1.AddToScheme(s)
+	_ = aianalysisv1.AddToScheme(s)
 	_ = remediationworkflowv1.AddToScheme(s)
 	return s
 }

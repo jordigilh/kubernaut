@@ -39,6 +39,7 @@ import (
 
 	eav1alpha1 "github.com/jordigilh/kubernaut/api/effectivenessassessment/v1alpha1"
 	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	remediationv1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
 	remediationworkflowv1 "github.com/jordigilh/kubernaut/api/remediationworkflow/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
@@ -597,6 +598,9 @@ timeoutSeconds: 120
 	Expect(isv1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(remediationv1.AddToScheme(scheme)).To(Succeed())
 	Expect(remediationworkflowv1.AddToScheme(scheme)).To(Succeed())
+	// Round-4 R4-1: the follow-up IT fixture creates an AIAnalysis (the
+	// recorded investigation summary read).
+	Expect(aianalysisv1.AddToScheme(scheme)).To(Succeed())
 	Expect(eav1alpha1.AddToScheme(scheme)).To(Succeed())
 	Expect(appsv1.AddToScheme(scheme)).To(Succeed())
 	Expect(corev1.AddToScheme(scheme)).To(Succeed())

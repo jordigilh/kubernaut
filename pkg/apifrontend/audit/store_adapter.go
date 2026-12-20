@@ -144,6 +144,7 @@ func errorDetails(e *Event) ogenclient.ErrorDetails {
 // below and the builder registry (eventDataBuilders) are deliberately
 // parallel maps over the same event-type set — two views of one registry,
 // not duplicated logic.
+//
 //nolint:dupl // parallel registry maps over the same EventType set (DD-AUDIT-008)
 var typedPayloadEvents = map[EventType]bool{
 	EventAuthSuccess:                         true,
@@ -195,6 +196,11 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleExecutionVerificationRead:    true,
 	EventConsoleExecutionHistoryListRead:     true,
 	EventConsoleExecutionHistoryGetRead:      true,
+	EventFollowupSessionStarted:              true,
+	EventFollowupQueryReceived:               true,
+	EventFollowupAnswerDelivered:             true,
+	EventFollowupOutOfScopeRefused:           true,
+	EventFollowupSessionDisposed:             true,
 }
 
 func hasTypedPayload(t EventType) bool {
@@ -213,6 +219,11 @@ var failureEvents = map[EventType]bool{
 	EventSessionAutoCancelled:    true,
 	EventSessionRetentionDeleted: true,
 	EventInteractiveSignalFailed: true,
+	// #2884: every follow-up refusal is a denial outcome (SAR denial,
+	// principal mismatch, out-of-scope, gate rejection) — failure-filtered
+	// audit queries must include them; started/delivered events stay
+	// successes (CodeRabbit I2).
+	EventFollowupOutOfScopeRefused: true,
 }
 
 func eventOutcome(e *Event) ogenclient.AuditEventRequestEventOutcome {
@@ -402,6 +413,11 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleExecutionVerificationRead:    buildConsoleExecutionVerificationReadPayload,
 	EventConsoleExecutionHistoryListRead:     buildConsoleExecutionHistoryListReadPayload,
 	EventConsoleExecutionHistoryGetRead:      buildConsoleExecutionHistoryGetReadPayload,
+	EventFollowupSessionStarted:              buildFollowupSessionStartedPayload,
+	EventFollowupQueryReceived:               buildFollowupQueryReceivedPayload,
+	EventFollowupAnswerDelivered:             buildFollowupAnswerDeliveredPayload,
+	EventFollowupOutOfScopeRefused:           buildFollowupOutOfScopeRefusedPayload,
+	EventFollowupSessionDisposed:             buildFollowupSessionDisposedPayload,
 }
 
 func buildEventDataChecked(e *Event) (ogenclient.AuditEventRequestEventData, error) {
@@ -576,6 +592,72 @@ func buildMCPSessionInitPayload(e *Event) ogenclient.AuditEventRequestEventData 
 		EventType:       ogenclient.ApifrontendMCPSessionInitPayloadEventTypeApifrontendMcpSessionInit,
 		McpSessionID:    detailStr(d, "mcp_session_id"),
 		ProtocolVersion: ogenclient.NewOptString(detailStr(d, "protocol_version")),
+	})
+}
+
+// #2884 (BR-INTERACTIVE-012): the five follow-up lifecycle/Q&A payloads.
+// Every text field arrives already sanitized at the emitter (the #2839
+// lesson applied at the capture path); the builders only project it.
+
+func buildFollowupSessionStartedPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	d := e.Detail
+	return ogenclient.NewApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupSessionStartedPayload{
+		EventType:     ogenclient.ApifrontendFollowupSessionStartedPayloadEventTypeApifrontendFollowupSessionStarted,
+		RrID:          detailStr(d, "rr_id"),
+		McpSessionID:  detailStr(d, "mcp_session_id"),
+		TerminalPhase: ogenclient.NewOptString(detailStr(d, "terminal_phase")),
+	})
+}
+
+func buildFollowupQueryReceivedPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	d := e.Detail
+	return ogenclient.NewApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupQueryReceivedPayload{
+		EventType:    ogenclient.ApifrontendFollowupQueryReceivedPayloadEventTypeApifrontendFollowupQueryReceived,
+		RrID:         detailStr(d, "rr_id"),
+		Question:     detailStr(d, "question"),
+		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+	})
+}
+
+func buildFollowupAnswerDeliveredPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	d := e.Detail
+	return ogenclient.NewApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupAnswerDeliveredPayload{
+		EventType:    ogenclient.ApifrontendFollowupAnswerDeliveredPayloadEventTypeApifrontendFollowupAnswerDelivered,
+		RrID:         detailStr(d, "rr_id"),
+		Question:     ogenclient.NewOptString(detailStr(d, "question")),
+		Answer:       detailStr(d, "answer"),
+		ContextAsOf:  detailStr(d, "context_as_of"),
+		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+	})
+}
+
+func buildFollowupOutOfScopeRefusedPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	d := e.Detail
+	return ogenclient.NewApifrontendFollowupOutOfScopeRefusedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupOutOfScopeRefusedPayload{
+		EventType:      ogenclient.ApifrontendFollowupOutOfScopeRefusedPayloadEventTypeApifrontendFollowupOutOfScopeRefused,
+		RrID:           detailStr(d, "rr_id"),
+		Reason:         detailStr(d, "reason"),
+		Question:       ogenclient.NewOptString(detailStr(d, "question")),
+		McpSessionID:   ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+		BoundPrincipal: ogenclient.NewOptString(detailStr(d, "bound_principal")),
+		// Round-4 AB2: the as-of-terminal timestamp survives on
+		// post-assembly refusals (unset on pre-assembly ones).
+		ContextAsOf: ogenclient.NewOptString(detailStr(d, "context_as_of")),
+		// Round-4 AB1: the requested target and the request-scoped
+		// correlation make gate/mismatch denials self-describing and
+		// queryable.
+		RequestedRrID:      ogenclient.NewOptString(detailStr(d, "requested_rr_id")),
+		RefusalCorrelation: ogenclient.NewOptString(detailStr(d, "refusal_correlation")),
+	})
+}
+
+func buildFollowupSessionDisposedPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	d := e.Detail
+	return ogenclient.NewApifrontendFollowupSessionDisposedPayloadAuditEventRequestEventData(ogenclient.ApifrontendFollowupSessionDisposedPayload{
+		EventType:    ogenclient.ApifrontendFollowupSessionDisposedPayloadEventTypeApifrontendFollowupSessionDisposed,
+		RrID:         detailStr(d, "rr_id"),
+		McpSessionID: detailStr(d, "mcp_session_id"),
+		Reason:       detailStr(d, "reason"),
 	})
 }
 
