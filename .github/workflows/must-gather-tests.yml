@@ -131,7 +131,7 @@ jobs:
         run: |
           echo "🐳 Building must-gather container for amd64..."
           echo "   Base: UBI10 standard"
-          echo "   Tools: kubectl, jq, mg-redact, gitleaks, tar, gzip"
+          echo "   Tools: kubectl, jq, mg-redact, betterleaks, tar, gzip"
           echo "   Scripts: collectors, sanitizers, utils"
           echo ""
           # DD-PLATFORM-013: repo-root context so the builder stage can

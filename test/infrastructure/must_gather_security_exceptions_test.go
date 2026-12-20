@@ -29,49 +29,40 @@ import (
 )
 
 var _ = Describe("Must-gather kubectl security exceptions [BR-SECURITY-2493]", func() {
-	// PR #2880 (Issue #2839): the gitleaks 8.30.1 binary added for the
-	// fail-closed secret-scanner gate is the latest upstream release and
-	// is built with go1.24.11, embedding golang.org/x/crypto v0.35.0 and
-	// klauspost/compress v1.17.11 -- no fixed release exists upstream
-	// (verified 2026-12-19 via `go version -m` and an isolated trivy
-	// rootfs scan of the release binary; all 42 findings below come from
-	// that binary alone). Same six-calendar-month window and renewal
-	// discipline as the kubectl exceptions: expiry must resurface the
-	// findings, not silently renew them. See cmd/must-gather/.trivyignore.
-	gitleaksCVEs := []string{
-		// stdlib (go1.24.11; fixed in 1.24.13/1.25.7 per CVE)
-		"CVE-2025-68121", "CVE-2025-61726", "CVE-2026-78667", "CVE-2026-78669",
-		"CVE-2026-97031", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053",
-		"CVE-2026-111943",
-		// golang.org/x/crypto v0.35.0 (fixed in 0.43.0+)
-		"CVE-2025-47913", "CVE-2026-39820", "CVE-2026-39821", "CVE-2026-39822",
-		"CVE-2026-39828", "CVE-2026-39829", "CVE-2026-39830", "CVE-2026-39831",
-		"CVE-2026-39832", "CVE-2026-39835", "CVE-2026-39836", "CVE-2026-42508",
-		"CVE-2026-46597",
-		// golang.org/x/net (gitleaks' copy; kubectl's already excepted)
-		"CVE-2026-25679", "CVE-2026-27145", "CVE-2026-32280", "CVE-2026-32281",
-		"CVE-2026-32283",
-		// klauspost/compress v1.17.11 (fixed in 1.18.7/1.20.2)
-		"CVE-2026-116591", "CVE-2026-63209",
-		// remaining gitleaks dep tree (fixed only upstream of the pinned release)
-		"CVE-2026-33811", "CVE-2026-33814", "CVE-2026-33818", "CVE-2026-42499",
-		"CVE-2026-42504", "CVE-2026-56851", "CVE-2026-56852", "CVE-2026-56853",
-		"CVE-2026-56854", "CVE-2026-56858", "CVE-2026-56859", "CVE-2026-56860",
-		"CVE-2026-56862",
-	}
+	// Issue #2891 (PR B of #2890): the gitleaks 8.30.1 binary (42 accepted
+	// CVEs, added in PR #2880 for the fail-closed secret-scanner gate) was
+	// replaced by Betterleaks 2.0.3 -- pinned, sha256-verified release
+	// tarball, MIT, built go1.27.5. An isolated trivy rootfs scan of the
+	// release binary (2026-12-20, trivy 0.72.0) shows exactly three
+	// findings: CVE-2026-97044/CVE-2026-97047 (x/net v0.62.0 -- the SAME
+	// CVE IDs as kubectl's existing exceptions, so they share the kubectl
+	// acceptance window) and GO-2026-5932 (UNKNOWN, golang.org/x/crypto
+	// openpgp unmaintained package). Same six-calendar-month window and
+	// renewal discipline as the kubectl exceptions: expiry must resurface
+	// the findings, not silently renew them. See cmd/must-gather/.trivyignore.
 
-	It("UT-SEC-2493-007: accepts only the observed kubectl and gitleaks CVEs for their approved six-calendar-month windows", func() {
+	// betterleaksAcceptedAt is the GO-2026-5932 risk-acceptance date
+	// (2026-12-20); the x/net pair keeps kubectl's earlier window.
+	betterleaksAcceptedAt, err := time.Parse(time.DateOnly, "2026-12-20")
+	if err != nil {
+		panic(err)
+	}
+	betterleaksExpiresAt := "exp:" + betterleaksAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
+
+	It("UT-SEC-2493-007: accepts only the observed kubectl and betterleaks findings for their approved six-calendar-month windows", func() {
 		body, err := os.ReadFile(filepath.Join(getProjectRoot(), "cmd/must-gather/.trivyignore")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		acceptedAt, err := time.Parse(time.DateOnly, "2026-12-16")
+		// kubectl x/net pair (accepted 2026-12-16); betterleaks embeds its
+		// own pre-v0.64.0 x/net v0.62.0 producing the same two IDs, so the
+		// shared entries carry one acceptance window.
+		kubectlAcceptedAt, err := time.Parse(time.DateOnly, "2026-12-16")
 		Expect(err).NotTo(HaveOccurred())
-		expiresAt := "exp:" + acceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
+		kubectlExpiresAt := "exp:" + kubectlAcceptedAt.AddDate(0, 6, 0).Format(time.DateOnly)
 		expectedExpirations := map[string]string{
-			"CVE-2026-97044": expiresAt,
-			"CVE-2026-97047": expiresAt,
-		}
-		for _, id := range gitleaksCVEs {
-			expectedExpirations[id] = expiresAt
+			"CVE-2026-97044": kubectlExpiresAt,
+			"CVE-2026-97047": kubectlExpiresAt,
+			// betterleaks 2.0.3 binary (accepted 2026-12-20)
+			"GO-2026-5932": betterleaksExpiresAt,
 		}
 		expectedIDs := make([]string, 0, len(expectedExpirations))
 		for id := range expectedExpirations {
@@ -96,7 +87,7 @@ var _ = Describe("Must-gather kubectl security exceptions [BR-SECURITY-2493]", f
 	It("UT-SEC-2493-008: records explicit risk acceptance without claiming the CVEs are fixed", func() {
 		body, err := os.ReadFile(filepath.Join(getProjectRoot(), "cmd/must-gather/.trivyignore")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		for _, evidence := range []string{"risk acceptance", "not vulnerability remediation", "2026-12-16", "2027-06-16", "Issue #1662", "DD-PLATFORM-003", "v1.38.0", "v1.36.2", "1.27.5", "v0.64.0", "CVE-2026-97044", "CVE-2026-97047"} {
+		for _, evidence := range []string{"risk acceptance", "not vulnerability remediation", "2026-12-16", "2027-06-16", "Issue #1662", "DD-PLATFORM-003", "v1.38.0", "v1.36.2", "1.27.5", "v0.64.0", "CVE-2026-97044", "CVE-2026-97047", "betterleaks", "2.0.3", "GO-2026-5932", "2026-12-20", "2027-06-20"} {
 			Expect(string(body)).To(ContainSubstring(evidence))
 		}
 		Expect(string(body)).NotTo(ContainSubstring("no fix available"))
