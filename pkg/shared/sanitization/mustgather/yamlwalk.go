@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -92,8 +93,20 @@ func RedactYAML(text string, identity bool) (string, ParseOutcome, error) {
 }
 
 func redactYAMLDocument(doc *yaml.Node, identity bool) ([]byte, ParseOutcome, error) {
-	walker := &yamlWalker{identity: identity, visited: map[visitKey]bool{}}
-	if err := walker.walk(doc, ""); err != nil {
+	walker := &yamlWalker{
+		identity:      identity,
+		visited:       map[visitKey]bool{},
+		preDone:       map[*yaml.Node]bool{},
+		anchorRenames: map[string]string{},
+		usedAnchors:   map[string]bool{},
+	}
+	err := walker.walk(doc, "")
+	if err == nil {
+		// Deferred exit-2 errors surface only when no exit-3 refusal
+		// was encountered (refusal has precedence).
+		err = walker.deferredErr
+	}
+	if err != nil {
 		if errors.Is(err, ErrDuplicateMembers) {
 			// Exit 4: the free-text fallback cannot guarantee
 			// complete masking of what the parser decodes --
@@ -172,14 +185,18 @@ func checkKeyTag(node *yaml.Node) error {
 }
 
 // scalarValueMatchesTag validates an explicitly tagged scalar's value
-// against its tag via yaml.v3's own decoder (the Node API accepts
-// `!!int not-a-number` without error; masking would skip it and ship the
-// content).
+// against its tag (the Node API accepts `!!int not-a-number` without
+// error; masking would skip it and ship the content). Integers are
+// validated by SYNTAX (yaml 1.1 integers are unbounded and PyYAML
+// accepted them; yaml.v3's typed decoders reject values above int64,
+// which would falsely route legitimate huge ints to the fallback --
+// CodeRabbit PR #2893 round 2).
+var yamlIntRe = regexp.MustCompile(`^[-+]?(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+|[0-9][0-9_]*)$`)
+
 func scalarValueMatchesTag(node *yaml.Node) bool {
 	switch node.Tag {
 	case "!!int":
-		var v int64
-		return node.Decode(&v) == nil
+		return yamlIntRe.MatchString(node.Value)
 	case "!!float":
 		var v float64
 		return node.Decode(&v) == nil
@@ -222,6 +239,38 @@ type visitKey struct {
 type yamlWalker struct {
 	identity bool
 	visited  map[visitKey]bool
+	// preDone marks nodes whose comments/anchors were already
+	// pre-processed: walk() can enter a node multiple times (e.g. an
+	// anchored value reached both directly and through its alias), and
+	// re-running maskAnchor would treat the already-renamed anchor name
+	// as a new original (CodeRabbit PR #2893 round 2).
+	preDone map[*yaml.Node]bool
+	// deferredErr holds the first exit-2 (unmaskable-tag) error while
+	// the walk continues, so an exit-3 binary refusal encountered LATER
+	// in the same document still wins (CodeRabbit PR #2893 round 2:
+	// otherwise a custom tag before the binary key routed the whole
+	// file to the free-text fallback, which cannot inspect decoded
+	// binary content).
+	deferredErr error
+	// anchorRenames keeps anchor renames collision-free and consistent
+	// between the anchor definition and every alias referencing it.
+	anchorRenames map[string]string
+	usedAnchors   map[string]bool
+}
+
+// deferUnmaskable records an exit-2 error for the end of the walk and
+// tells the caller to skip the node; binary refusals stay fatal.
+func (w *yamlWalker) deferUnmaskable(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errBinaryRefusal) {
+		return err
+	}
+	if w.deferredErr == nil {
+		w.deferredErr = err
+	}
+	return nil
 }
 
 // effectiveKind resolves the mapping's effective kind the way PyYAML's
@@ -251,14 +300,37 @@ func effectiveKind(node *yaml.Node, inheritedKind string, inProgress map[*yaml.N
 		if node.Content[i].Tag != mergeTag {
 			continue
 		}
-		target := resolveAlias(node.Content[i+1])
-		if target.Kind == yaml.MappingNode {
+		// Merge SEQUENCES are flattened in order (PyYAML parity):
+		// earlier sources take precedence, and the kind may arrive
+		// through any of them (CodeRabbit PR #2893 round 2).
+		for _, target := range mergeTargets(node.Content[i+1]) {
 			if kind := effectiveKind(target, "", inProgress); kind != "" {
 				return kind
 			}
 		}
 	}
 	return inheritedKind
+}
+
+// mergeTargets resolves a merge value into its source mappings: a single
+// mapping/alias, or each mapping member of a sequence.
+func mergeTargets(valueNode *yaml.Node) []*yaml.Node {
+	resolved := resolveAlias(valueNode)
+	switch resolved.Kind {
+	case yaml.MappingNode:
+		return []*yaml.Node{resolved}
+	case yaml.SequenceNode:
+		var targets []*yaml.Node
+		for _, item := range resolved.Content {
+			target := resolveAlias(item)
+			if target.Kind == yaml.MappingNode {
+				targets = append(targets, target)
+			}
+		}
+		return targets
+	default:
+		return nil
+	}
 }
 
 // resolveAlias follows an alias node to its target (no-op for others).
@@ -283,12 +355,16 @@ func (w *yamlWalker) walk(node *yaml.Node, inheritedKind string) error {
 		return nil
 	}
 	// Every node's attached comments and anchor identifier are masked
-	// wherever they hang (CodeRabbit PR #2893: an anchor named after a
-	// credential, or a comment on an alias node, previously shipped;
-	// masking is applied to identity==false only -- the identity dump
-	// is compared and discarded, never shipped).
-	w.maskComments(node)
-	w.maskAnchor(node)
+	// wherever they hang, exactly once per node (walk() can re-enter a
+	// node -- an anchored value reached both directly and through its
+	// alias -- and re-running maskAnchor would rename the renamed).
+	// Masking is applied to identity==false only -- the identity dump is
+	// compared and discarded, never shipped.
+	if !w.preDone[node] {
+		w.preDone[node] = true
+		w.maskComments(node)
+		w.maskAnchor(node)
+	}
 	switch node.Kind {
 	case yaml.DocumentNode:
 		if !w.visitOnce(node, inheritedKind) || len(node.Content) == 0 {
@@ -311,7 +387,7 @@ func (w *yamlWalker) walk(node *yaml.Node, inheritedKind string) error {
 		}
 		return w.walkSequence(node, inheritedKind)
 	case yaml.ScalarNode:
-		return w.walkScalar(node)
+		return w.walkScalar(node, inheritedKind)
 	default: // zero Kind (empty document content) and anything else
 		return nil
 	}
@@ -328,27 +404,32 @@ func (w *yamlWalker) walkSequence(node *yaml.Node, inheritedKind string) error {
 
 // walkScalar enforces the scalar-tag policy and masks string content.
 //
-// Tag policy: an opaque base64 blob (!!binary) outside Secret
-// data/stringData cannot be guaranteed masked by any content pattern --
-// redact mode fails closed (PyYAML's dumper could not represent bytes
-// either -> exit 3 -> run abort); identity mode skips the gate (the dump
-// is only compared, never shipped) so the Secret-data !!binary masking
-// stays reachable through sanitize-all.sh's identity-first pipeline. Any
-// other non-standard tag (custom !mytag) fails as a PARSE failure in both
-// modes -- PyYAML's safe_load raised ConstructorError here, sending the
-// file to the free-text fallback; passing the content through verbatim
-// would be a leak regression. Standard non-string tags (!!int etc.) must
-// VALIDATE against their value, or they fall back too.
-func (w *yamlWalker) walkScalar(node *yaml.Node) error {
+// Tag policy: an opaque base64 blob (!!binary) outside a Secret
+// data/stringData member cannot be guaranteed masked by any content
+// pattern -- it ABORTS fail-closed (exit 3) in BOTH modes, with
+// precedence over any deferred exit-2 error, so a custom tag earlier in
+// the file cannot route the binary content into the free-text fallback
+// (PyYAML's dumper could not represent bytes either -> run aborts).
+// Under a Secret kind, identity mode skips the gate so the Secret-data
+// !!binary masking stays reachable through sanitize-all.sh's
+// identity-first pipeline (the dump is only compared, never shipped);
+// redact mode refuses here only for NESTED binaries (direct members are
+// masked structurally before this walk). Any other non-standard tag
+// (custom !mytag) is DEFERRED as a parse failure in both modes --
+// PyYAML's safe_load raised ConstructorError here, sending the file to
+// the free-text fallback; passing the content through verbatim would be
+// a leak regression. Standard non-string tags (!!int etc.) must VALIDATE
+// against their value, or they fall back too.
+func (w *yamlWalker) walkScalar(node *yaml.Node, kind string) error {
 	if node.Tag == binaryTag {
-		if !w.identity {
-			// Content is intentionally absent from the error (CWE-532).
-			return errBinaryRefusal
+		if w.identity && kind == secretKind {
+			return nil
 		}
-		return nil
+		// Content is intentionally absent from the error (CWE-532).
+		return errBinaryRefusal
 	}
 	if node.Tag != strTag {
-		return validateTaggedScalar(node) // dates, numbers, booleans, nulls pass
+		return w.deferUnmaskable(validateTaggedScalar(node)) // dates, numbers, booleans, nulls pass
 	}
 	if !w.identity {
 		node.Value = MaskStringValue(node.Value)
@@ -395,15 +476,18 @@ func (w *yamlWalker) walkMapping(node *yaml.Node, inheritedKind string) error {
 		// members did in redact_struct.py (PyYAML flattened merges, so
 		// the outer kind applied to merged values).
 		if keyNode.Tag == mergeTag {
-			w.maskComments(valueNode)
-			if err := w.walk(valueNode, kind); err != nil {
+			if err := w.walkMergeMember(valueNode, kind); err != nil {
 				return err
 			}
 			continue
 		}
 
-		if err := w.checkMemberKey(keyNode); err != nil {
-			return err
+		skip, fatal := w.checkMemberKeyDeferred(keyNode)
+		if fatal != nil {
+			return fatal
+		}
+		if skip {
+			continue
 		}
 
 		// Comments attach to key and value nodes too (a leading
@@ -426,11 +510,45 @@ func (w *yamlWalker) walkMapping(node *yaml.Node, inheritedKind string) error {
 			}
 			continue
 		}
-		if err := w.walk(valueNode, inheritedKind); err != nil {
+		if err := w.walk(valueNode, w.memberWalkKind(kind, keyNode, inheritedKind)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// memberWalkKind returns the kind context for a member's generic walk:
+// Secret data/stringData members inherit the mapping's effective kind so
+// the binary-tag gate in walkScalar sees the Secret context (in identity
+// mode redactMember returns early; without this, direct !!binary members
+// refused in identity too and the pipeline never reached the redact-mode
+// masking -- CodeRabbit PR #2893 round 2).
+func (w *yamlWalker) memberWalkKind(kind string, keyNode *yaml.Node, inheritedKind string) string {
+	if kind == secretKind && (keyNode.Value == dataMember || keyNode.Value == stringDataMember) {
+		return kind
+	}
+	return inheritedKind
+}
+
+// checkMemberKeyDeferred wraps checkMemberKey with the walker's error
+// precedence: binary refusals are fatal (exit 3), unmaskable keys defer
+// the exit-2 error and skip the member (the whole file falls back).
+func (w *yamlWalker) checkMemberKeyDeferred(keyNode *yaml.Node) (skip bool, fatal error) {
+	err := w.checkMemberKey(keyNode)
+	if err == nil {
+		return false, nil
+	}
+	if errors.Is(err, errBinaryRefusal) {
+		return true, err
+	}
+	_ = w.deferUnmaskable(err)
+	return true, nil
+}
+
+// walkMergeMember masks and walks a merge value under the outer kind.
+func (w *yamlWalker) walkMergeMember(valueNode *yaml.Node, kind string) error {
+	w.maskComments(valueNode)
+	return w.walk(valueNode, kind)
 }
 
 // redactMember decides the member's value treatment. It returns the mask
@@ -519,13 +637,23 @@ func (w *yamlWalker) maskSecretMapping(resolved *yaml.Node, kind, secretDataKey,
 			continue
 		}
 		if err := w.checkMemberKey(keyNode); err != nil {
-			return err
+			if errors.Is(err, errBinaryRefusal) {
+				return err
+			}
+			_ = w.deferUnmaskable(err)
+			continue
 		}
 		w.maskComments(keyNode)
+		w.maskComments(resolved.Content[i+1])
 		newKey := uniqueYAMLKey(seen, w.maskedKey(keyNode))
 		w.applyKey(keyNode, newKey)
 		if member.Kind == yaml.ScalarNode && (member.Tag == strTag || member.Tag == binaryTag) {
 			w.replaceScalar(resolved.Content[i+1], mask)
+			// The replaced value's attached comments described the
+			// secret; they cannot be pattern-masked reliably, so they
+			// are dropped -- parity with redact_struct.py, whose
+			// rewrite dropped them (CodeRabbit PR #2893 round 2).
+			clearNodeComments(resolved.Content[i+1])
 			continue
 		}
 		if err := w.walk(resolved.Content[i+1], kind); err != nil {
@@ -652,6 +780,22 @@ func nodeIdentity(node *yaml.Node) string {
 	return node.Tag + "\x00" + node.Value
 }
 
+// clearNodeComments drops a node's attached comments (following aliases
+// to the overwritten target). Used when a Secret-data value is replaced
+// wholesale: its comments described the secret and cannot be
+// pattern-masked reliably.
+func clearNodeComments(node *yaml.Node) {
+	for node != nil {
+		node.HeadComment = ""
+		node.LineComment = ""
+		node.FootComment = ""
+		if node.Kind != yaml.AliasNode {
+			return
+		}
+		node = node.Alias
+	}
+}
+
 // replaceScalar overwrites a scalar node with a mask constant. The mask
 // literals are plain-safe strings, so style resets to plain.
 func (w *yamlWalker) replaceScalar(node *yaml.Node, mask string) {
@@ -695,22 +839,37 @@ func (w *yamlWalker) maskComments(node *yaml.Node) {
 }
 
 // maskAnchor masks credentials in a node's anchor identifier (and an
-// alias node's reference name). Renaming is consistent because the
-// transform is deterministic and applied to both the anchor definition
-// and every alias referencing it (alias resolution is by node pointer,
-// so the emitted names stay coherent). Masked names are sanitized to
-// yaml's anchor identifier charset -- MaskStringValue can emit
-// "[REDACTED]", and marshal rejects brackets in anchor names.
+// alias node's reference name). Renaming is consistent (the same map
+// entry is used for the anchor definition and every alias referencing
+// it -- alias resolution is by node pointer, so the emitted names stay
+// coherent) and collision-free: two distinct anchors that mask to the
+// same string get deterministic distinct suffixes, so the re-serialized
+// document remains unambiguous when re-parsed. Masked names are
+// sanitized to yaml's anchor identifier charset -- MaskStringValue can
+// emit "[REDACTED]", and marshal rejects brackets in anchor names.
 func (w *yamlWalker) maskAnchor(node *yaml.Node) {
 	if w.identity {
 		return
 	}
 	if node.Anchor != "" {
-		node.Anchor = sanitizeAnchorName(MaskStringValue(node.Anchor))
+		node.Anchor = w.renamedAnchor(node.Anchor)
 	}
 	if node.Kind == yaml.AliasNode && node.Value != "" {
-		node.Value = sanitizeAnchorName(MaskStringValue(node.Value))
+		node.Value = w.renamedAnchor(node.Value)
 	}
+}
+
+func (w *yamlWalker) renamedAnchor(original string) string {
+	if renamed, ok := w.anchorRenames[original]; ok {
+		return renamed
+	}
+	candidate := sanitizeAnchorName(MaskStringValue(original))
+	for n := 1; w.usedAnchors[candidate]; n++ {
+		candidate = fmt.Sprintf("%s_%d", sanitizeAnchorName(MaskStringValue(original)), n)
+	}
+	w.anchorRenames[original] = candidate
+	w.usedAnchors[candidate] = true
+	return candidate
 }
 
 // sanitizeAnchorName replaces every character outside yaml's anchor

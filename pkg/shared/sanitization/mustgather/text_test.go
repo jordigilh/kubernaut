@@ -187,10 +187,12 @@ var _ = Describe("Must-gather free-text masking (MaskFreeText)", func() {
 		_, _, err := mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", false)
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("!!binary"))
-		// Identity mode skips the gate (the dump is compared and
-		// discarded); the run then aborts at the redact pass anyway.
+		// Identity mode ALSO refuses (round-2 precedence fix): an exit-2
+		// unmaskable error elsewhere in the file must not route the
+		// binary content into the free-text fallback, and identity
+		// failing with exit 3 aborts the run before the fallback.
 		_, _, idErr := mustgather.RedactYAML("cfg: !!binary YWJjCg==\n", true)
-		Expect(idErr).NotTo(HaveOccurred())
+		Expect(idErr).To(HaveOccurred())
 	})
 
 	It("masks Secret !!binary data end-to-end through identity-first pipeline order", func() {

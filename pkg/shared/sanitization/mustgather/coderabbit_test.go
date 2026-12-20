@@ -156,3 +156,78 @@ var _ = Describe("CodeRabbit #2893 review round pins (BR-PLATFORM-001.9)", func(
 		Expect(out).To(ContainSubstring("count: !!int 42"))
 	})
 })
+
+var _ = Describe("CodeRabbit #2893 round-2 pins (BR-PLATFORM-001.9)", func() {
+	It("resolves a Secret kind supplied through a merge SEQUENCE", func() {
+		// Defect: effectiveKind skipped sequence-valued merges, so a
+		// Secret whose kind arrived via <<: [*base] shipped data values.
+		input := "base: &b {kind: Secret}\nobj:\n  <<: [*b]\n  data: {x: c3VwZXI=}\n"
+		out, outcome, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).NotTo(ContainSubstring("c3VwZXI="))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("gives binary refusal precedence over an earlier exit-2 condition, in both modes", func() {
+		// Defect: the walker returned on the first error, so a custom
+		// tag earlier in the file routed the whole file to the
+		// free-text fallback and the binary content shipped.
+		for _, mode := range []bool{false, true} {
+			_, outcome, err := mustgather.RedactYAML(
+				"weird: !mytag x\nkind: Secret\ndata:\n  !!binary a2V5: dmFsdWU=\n", mode)
+			Expect(err).To(HaveOccurred(), "identity=%v", mode)
+			Expect(outcome).To(Equal(mustgather.OutcomeOK), "exit-3 refusal path, identity=%v", mode)
+			_, outcome, err = mustgather.RedactYAML(
+				"weird: !mytag x\nplain: !!binary c2Vrcml0\n", mode)
+			Expect(err).To(HaveOccurred(), "identity=%v", mode)
+			Expect(outcome).To(Equal(mustgather.OutcomeOK), "exit-3 refusal path, identity=%v", mode)
+		}
+		// Without binary content, the custom tag alone still falls back.
+		_, outcome, err := mustgather.RedactYAML("weird: !mytag x\nname: ok\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("drops comments attached to replaced Secret data values (redact_struct.py parity)", func() {
+		// Defect: the value was replaced but its attached comment --
+		// which may describe the secret without matching any pattern --
+		// shipped alongside the mask.
+		input := "kind: Secret\ndata:\n  password: abc123 # InlineSecret88\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("InlineSecret88"))
+		Expect(out).NotTo(ContainSubstring("abc123"))
+		Expect(out).To(ContainSubstring(mustgather.MaskBase64))
+	})
+
+	It("accepts integers above the int64 range (PyYAML unbounded-int parity)", func() {
+		// Defect: the !!int check used int64/float64 decoders, which
+		// reject huge integers literals and falsely routed the file to
+		// the free-text fallback.
+		out, outcome, err := mustgather.RedactYAML("x: !!int 99999999999999999999999\nname: ok\n", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+		Expect(out).To(ContainSubstring("name: ok"))
+		// Garbage under a standard tag still falls back.
+		_, outcome, err = mustgather.RedactYAML("x: !!int sk-proj-abcdefghijk\n", false)
+		Expect(err).To(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeParseFailure))
+	})
+
+	It("keeps anchor renames collision-free and consistent with their aliases", func() {
+		// Defect: two anchors masking to the same string collided, and
+		// re-entered nodes renamed their already-renamed anchors,
+		// breaking anchor/alias correspondence in the output.
+		input := "a: &sk-proj-aaa111 one\nb: &sk-proj-bbb222 two\nr: [*sk-proj-aaa111, *sk-proj-bbb222]\npassword: trigger\n"
+		out, _, err := mustgather.RedactYAML(input, false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("sk-proj-aaa111"))
+		Expect(out).NotTo(ContainSubstring("sk-proj-bbb222"))
+		// The masked output must re-parse with every alias resolving:
+		// anchors and their aliases share the same masked name.
+		_, outcome, reErr := mustgather.RedactYAML(out, false)
+		Expect(reErr).NotTo(HaveOccurred())
+		Expect(outcome).To(Equal(mustgather.OutcomeOK))
+	})
+})
