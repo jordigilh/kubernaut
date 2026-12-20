@@ -208,13 +208,15 @@ func BuildMustGatherImageForE2E(ctx context.Context, writer io.Writer) (string, 
 	}
 
 	projectRoot := getProjectRoot()
-	mustGatherDir := filepath.Join(projectRoot, "cmd", "must-gather")
 
 	_, _ = fmt.Fprintf(writer, "🔨 Building must-gather image: %s\n", mustGatherE2EImageName)
+	// DD-PLATFORM-013: repo-root build context (the Dockerfile's builder
+	// stage COPYs pkg/shared/sanitization and go.mod; a cmd/must-gather
+	// context cannot resolve them).
 	buildCmd := exec.CommandContext(ctx, "podman", "build",
 		"-t", mustGatherE2EImageName,
-		"-f", filepath.Join(mustGatherDir, "Dockerfile"),
-		mustGatherDir,
+		"-f", filepath.Join(projectRoot, "cmd", "must-gather", "Dockerfile"),
+		projectRoot,
 	)
 	buildCmd.Stdout = writer
 	buildCmd.Stderr = writer

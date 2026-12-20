@@ -22,23 +22,29 @@
 # - FedRAMP AU-9 (protection of audit information -- the bundle carries
 #   DataStorage audit-event data)
 #
-# Issue #2839 design notes:
+# Issue #2839 design notes (amended by DD-PLATFORM-013 / Issue #2878):
 # - No unsanitized <file>.pre-sanitize original is ever created or left
 #   behind; originals are overwritten in place and any leftovers
 #   (*.pre-sanitize, *.sanitizing) are swept fail-closed at the end of
 #   the run (and again by gather.sh before checksums/archiving).
+# - The redaction engine is mg-redact, a static Go binary built in-image
+#   from pkg/shared/sanitization/mustgather -- the one pattern owner
+#   shared with the service-side sanitizers (Ginkgo-covered rule set,
+#   RE2's linear-time engine, net/url connection-string parsing).
 # - Structured documents (*.json, *.yaml, *.yml) are redacted
-#   STRUCTURALLY by redact_struct.py (python3 + PyYAML, both in the
-#   image): a real parser walks the document and replaces the complete
-#   value under each sensitive key plus secret content patterns inside
-#   string values. Value boundaries are exact by construction, so the
-#   regex defect class (quoted-key YAML/JSON ambiguity, flow-member
-#   separators, JSON punctuation corruption) cannot occur. Files that
-#   do not parse (e.g. the clusterroles.yaml collector fallback can
-#   emit grep-cut fragments) fall back to the free-text rules below.
-#   A redaction failure after a successful parse fails closed: the run
-#   aborts and gather.sh's gate prevents packaging.
-# - The regex rules below therefore apply ONLY to free text
+#   STRUCTURALLY: a real parser (encoding/json streaming with duplicate
+#   rejection; gopkg.in/yaml.v3 Node API, comment-preserving) walks the
+#   document and replaces the complete value under each sensitive key
+#   plus secret content patterns inside string values AND comments.
+#   Value boundaries are exact by construction. Comments are preserved
+#   and masked in place -- PyYAML dropped them, which forced the #2880
+#   comment sweep to strip every comment from a file whose comments
+#   merely mentioned a pattern. Files that do not parse (e.g. the
+#   clusterroles.yaml collector fallback can emit grep-cut fragments)
+#   fall back to the free-text rules below. A redaction failure after a
+#   successful parse fails closed: the run aborts and gather.sh's gate
+#   prevents packaging.
+# - The free-text rules therefore apply ONLY to free text
 #   (*.log, *.txt, unparseable structured files), where "mask the
 #   complete token" is always the correct boundary.
 
@@ -47,7 +53,22 @@ set -euo pipefail
 # Configuration
 COLLECTION_DIR="${1:-}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REDACTOR="${SCRIPT_DIR}/redact_struct.py"
+
+# DD-PLATFORM-013 / Issue #2878: the redaction engine is the static Go
+# binary built in-image from pkg/shared/sanitization/mustgather (the one
+# pattern owner shared with the service-side sanitizers). It replaces
+# redact_struct.py (python3 + PyYAML) for the structural pass and the
+# sed/ERE free-text rules below. MG_REDACT_BIN overrides for local
+# (non-container) debugging; a sibling binary next to this script is the
+# second choice.
+REDACTOR="${MG_REDACT_BIN:-/usr/local/bin/mg-redact}"
+if [ ! -x "${REDACTOR}" ] && [ -x "${SCRIPT_DIR}/mg-redact" ]; then
+    REDACTOR="${SCRIPT_DIR}/mg-redact"
+fi
+if [ ! -x "${REDACTOR}" ]; then
+    echo "ERROR: redactor binary not found (looked at /usr/local/bin/mg-redact, \${MG_REDACT_BIN}, ${SCRIPT_DIR}/mg-redact). Refusing to claim the collection is sanitized."
+    exit 1
+fi
 
 if [[ -z "${COLLECTION_DIR}" ]]; then
     echo "Usage: $0 <collection-directory>"
@@ -58,6 +79,30 @@ if [[ ! -d "${COLLECTION_DIR}" ]]; then
     echo "Error: Collection directory does not exist: ${COLLECTION_DIR}"
     exit 1
 fi
+
+# Per-run scratch space for the identity/redacted/free-text dumps. It
+# lives OUTSIDE the collection directory (mktemp -d) so no artifact of
+# the redaction pipeline can be swept into the bundle. The EXIT trap is
+# registered IMMEDIATELY after allocation (CodeRabbit r4989011477
+# lesson) and also covers the discovery/leftover list files allocated
+# below; usage-error exits above run before any allocation.
+REDACT_TMP_DIR=$(mktemp -d) || {
+    echo "ERROR: could not create redaction scratch directory. Refusing to claim the collection is sanitized."
+    exit 1
+}
+trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"; rm -rf "${REDACT_TMP_DIR:-}"' EXIT
+
+# mg-redact stderr (parse-error positions, duplicate-key names, opaque-tag
+# diagnostics) is captured here instead of discarded, and echoed on any
+# fail-closed abort -- an operator must see WHY the run refused, not just
+# an exit number.
+REDACTOR_ERR_LOG="${REDACT_TMP_DIR}/redactor-errors.log"
+report_redactor_errors() {
+    if [ -s "${REDACTOR_ERR_LOG}" ]; then
+        echo "mg-redact diagnostics:"
+        cat "${REDACTOR_ERR_LOG}"
+    fi
+}
 
 echo "Starting data sanitization..."
 echo "Collection directory: ${COLLECTION_DIR}"
@@ -79,6 +124,26 @@ EOF
 SANITIZED_COUNT=0
 FILES_PROCESSED=0
 
+# Function to compare two files by content (the must-gather image ships
+# no diff/cmp; md5sum from coreutils is always present). Fail closed on
+# any checksum failure: a hash that silently becomes the empty string
+# would compare equal and keep the UNSANITIZED original while the run
+# reports success.
+files_equal() {
+    local hash1 hash2
+    hash1=$(md5sum < "$1") || {
+        echo "ERROR: could not checksum $1. Refusing to claim the collection is sanitized."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    }
+    hash2=$(md5sum < "$2") || {
+        echo "ERROR: could not checksum $2. Refusing to claim the collection is sanitized."
+        echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+        exit 1
+    }
+    [ "${hash1}" = "${hash2}" ]
+}
+
 # Function to sanitize a single file
 sanitize_file() {
     local file="$1"
@@ -96,231 +161,106 @@ sanitize_file() {
     cp "${file}" "${temp_file}"
 
     # ---- Structural pass for parseable *.json / *.yaml / *.yml ----------
-    # The walker redacts by key and applies content patterns inside string
-    # values, so parsed files never see the regex rules at all.
+    # mg-redact walks the parsed document (key redaction + content
+    # patterns inside string values and comments), so parsed files never
+    # see the free-text rules at all (CodeRabbit r4985550058: gating the
+    # free-text rules on changes_made let a clean parsed file fall
+    # through to the file-wide value: rule and mask non-secret members).
+    # Exit codes branch exactly like redact_struct.py did:
+    #   0 parsed (identity/redacted dumps decide the rewrite, so clean
+    #     files keep their original bytes)
+    #   2 parse failure -> fall through to the free-text rules (e.g. the
+    #     clusterroles.yaml collector fallback can emit grep-cut
+    #     fragments)
+    #   4 duplicate mapping members -> FAIL CLOSED: the free-text rules
+    #     cannot guarantee complete masking of what the parser decodes
+    #     (escaped keys like pass\u0077ord, block scalars)
+    #   anything else -> FAIL CLOSED (a file that parses but cannot be
+    #     redacted must never be claimed sanitized)
     local struct_fmt=""
     case "${file}" in
         *.json) struct_fmt="json" ;;
         *.yaml|*.yml) struct_fmt="yaml" ;;
     esac
     if [ -n "${struct_fmt}" ]; then
-        local py_status=0 py_identity py_out
-        py_identity=$(python3 "${REDACTOR}" --identity "${struct_fmt}" < "${temp_file}" 2>/dev/null) || py_status=$?
-        if [ "${py_status}" -eq 0 ]; then
-            # Parsed successfully: the walker owns this file completely
-            # (key redaction + content patterns inside string values);
-            # the free-text regex rules must NOT also run over it
-            # (CodeRabbit r4985550058: gating them on changes_made let a
-            # clean parsed file fall through to the file-wide value: rule
-            # and mask non-secret members). Identity-vs-redacted decides
-            # only whether the file is rewritten.
-            structural_applied=true
-            py_status=0
-            py_out=$(python3 "${REDACTOR}" "${struct_fmt}" < "${temp_file}" 2>/dev/null) || py_status=$?
-            if [ "${py_status}" -ne 0 ]; then
+        local identity_out="${REDACT_TMP_DIR}/identity.out"
+        local redacted_out="${REDACT_TMP_DIR}/redacted.out"
+        local red_status=0
+        : > "${REDACTOR_ERR_LOG}"
+        "${REDACTOR}" --identity "${struct_fmt}" --out "${identity_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || red_status=$?
+        case "${red_status}" in
+            0)
+                structural_applied=true
+                red_status=0
+                : > "${REDACTOR_ERR_LOG}"
+                "${REDACTOR}" "${struct_fmt}" --out "${redacted_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || red_status=$?
+                if [ "${red_status}" -ne 0 ]; then
+                    rm -f "${temp_file}"
+                    echo "ERROR: structural redaction failed for ${file} (mg-redact exit ${red_status}) after successful parse. Refusing to claim the collection is sanitized."
+                    report_redactor_errors
+                    echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+                    exit 1
+                fi
+                # Only rewrite when redaction changed the document (semantic
+                # compare against the identity dump), so clean files keep
+                # their original bytes. Comments are preserved by the yaml
+                # walker, so a credential inside a comment makes the dumps
+                # differ (the masked-comment redacted dump is written); a
+                # clean comment keeps the original bytes.
+                if ! files_equal "${identity_out}" "${redacted_out}"; then
+                    cp "${redacted_out}" "${temp_file}"
+                    changes_made=true
+                fi
+                ;;
+            2)
+                : # Parse failure: the file is free text (or a grep-cut
+                  # fragment); fall through to the free-text rules unchanged.
+                ;;
+            4)
                 rm -f "${temp_file}"
-                echo "ERROR: structural redaction failed for ${file} (redact_struct.py exit ${py_status}) after successful parse. Refusing to claim the collection is sanitized."
+                echo "ERROR: duplicate mapping members in ${file} -- refusing to claim the collection is sanitized (the free-text fallback cannot guarantee complete masking of decoded keys)."
+                report_redactor_errors
                 echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
                 exit 1
-            fi
-            # Only rewrite when redaction changed the document (semantic
-            # compare against the identity dump), so clean files keep
-            # their original bytes.
-            if [ "${py_identity}" != "${py_out}" ]; then
-                printf '%s\n' "${py_out}" > "${temp_file}"
-                changes_made=true
-            elif [ "${struct_fmt}" = "yaml" ] \
-                && grep -E '(^|[[:space:]])#' "${temp_file}" 2>/dev/null \
-                    | sed -E 's/automountServiceAccountToken|password_validation_failures|token_expiration_time//g' \
-                    | grep -iE \
-                        -e "(password|passwd|pwd|secret|api[_-]?key|apikey|token|authorization)[\"'\\]*[[:space:]]*[=:]" \
-                        -e "(postgresql|postgres|mysql|mongodb|redis|amqp)://[^:/@[:space:]]+:[^@[:space:]]+@" \
-                        -e "(^|[^A-Za-z0-9])bearer[[:space:]]+[A-Za-z0-9._+'/=-]{20,}" \
-                        -e "(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+" \
-                        -e "[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}" > /dev/null; then
-                # Note: no grep -q -- it exits at the first match and
-                # SIGPIPEs the upstream grep/sed under pipefail, turning a
-                # true match into a false "no match" on large manifests
-                # (CodeRabbit r4988187739/r4988917101). The full stream is
-                # consumed and the output discarded instead.
-                # CodeRabbit r4985857299 + r4987802106/09/7812886: the
-                # parser DROPS comments, so a credential-bearing comment
-                # is invisible to both the walker and the identity dump,
-                # and byte-preservation would ship it (Helm manifests
-                # carry comments). Comment lines are checked against the
-                # FULL content-pattern set (assignments, connection
-                # strings, standalone bearer values, key literals, PII
-                # emails); the protected field names are stripped as
-                # TOKENS (sed), not line-scoped, so an inline comment on
-                # a protected-field line is still checked. Rewrite with
-                # the comment-stripped dump -- value content is unchanged
-                # (identity == redacted); only comments go. Over-mask
-                # direction: a comment merely mentioning a pattern also
-                # drops comments.
-                printf '%s\n' "${py_out}" > "${temp_file}"
-                changes_made=true
-            fi
-        elif [ "${py_status}" -eq 2 ]; then
-            : # Parse failure: the file is free text (or a grep-cut
-              # fragment); fall through to the regex rules unchanged.
-        elif [ "${py_status}" -eq 4 ]; then
-            # Duplicate mapping members: the free-text fallback cannot
-            # guarantee complete masking of what the parser decodes
-            # (escaped keys like pass\u0077ord, block scalars) -- fail
-            # closed (CodeRabbit r4987802096/r4987814291).
-            rm -f "${temp_file}"
-            echo "ERROR: duplicate mapping members in ${file} -- refusing to claim the collection is sanitized (the free-text fallback cannot guarantee complete masking of decoded keys)."
-            echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
-            exit 1
-        else
-            rm -f "${temp_file}"
-            echo "ERROR: structural identity parse failed unexpectedly for ${file} (redact_struct.py exit ${py_status}). Refusing to claim the collection is sanitized."
-            echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
-            exit 1
-        fi
+                ;;
+            *)
+                rm -f "${temp_file}"
+                echo "ERROR: structural identity parse failed unexpectedly for ${file} (mg-redact exit ${red_status}). Refusing to claim the collection is sanitized."
+                report_redactor_errors
+                echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+                exit 1
+                ;;
+        esac
     fi
 
     # ---- Free-text rules -------------------------------------------------
-    # Applied to *.log/*.txt and unparseable structured files. Boundary
-    # policy for free text: mask the COMPLETE value -- quoted values
-    # mask through their own closing quote (escape-aware, so a JSON
-    # string embedded in a log line masks whole), unterminated quotes
-    # mask to end of token, unquoted values mask the whole non-space
-    # run. A literal '\047' inside a POSIX ERE bracket expression is NOT
-    # an octal escape (it matches backslash, 0, 4 and 7, silently
-    # excluding digits 0/4/7 and leaking suffixes), so real quote
-    # characters are used via double-quoted patterns.
+    # Applied to *.log/*.txt and unparseable structured files. mg-redact
+    # text mode is the same content-pattern engine the structural pass
+    # applies inside string values, plus the two free-text-only gates
+    # (kind:Secret base64 members, Tekton value: members), so the
+    # free-text path can never mask LESS than the structural path.
+    # Boundary policy for free text: mask the COMPLETE value -- quoted
+    # values mask through their own closing quote (escape-aware, so a
+    # JSON string embedded in a log line masks whole), unterminated
+    # quotes mask to end of token, unquoted values mask the whole
+    # non-space run.
     if [ "${structural_applied}" = "false" ]; then
-
-    # 1. Redact passwords (password:, passwd:, pwd: -- any format)
-    if grep -qiE "(password|passwd|pwd)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
-        sed -i -E \
-            -e "s/(password|passwd|pwd)([\"']?)([[:space:]]*[:=][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"********\"/gI" \
-            -e "s/(password|passwd|pwd)([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/gI" \
-            -e "s/(password|passwd|pwd)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
-            -e "s/(password|passwd|pwd)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(password|passwd|pwd)([\"']?)([[:space:]]*[:=][[:space:]]*)([^\"'[:space:]][^[:space:]]*)/\1\2\3********/gI" \
-            "${temp_file}"
-        changes_made=true
-    fi
-
-    # 2. Redact long API keys and tokens (20+ chars, gate and sed share
-    #    the same escape-aware expression so a quoted value with escaped
-    #    quotes before the 20th character is both detected and masked;
-    #    value class includes . + / = for JWT/base64 forms; a
-    #    backslash-escaped quoted value (\"...\" -- JSON serialized
-    #    inside a log line) has its own alternatives so the free-text
-    #    path never masks less than the structural path)
-    if grep -qiE "(api[_-]?key|apikey|token|bearer)([\"']?[[:space:]:=]+)(\\\\\"([^\"\\\\]|\\\\.){20,}\\\\\"?|\"([^\"\\\\]|\\\\.){20,}\"?|[A-Za-z0-9_.'+/=-]{20,})" "${temp_file}" 2>/dev/null; then
-        sed -i -E \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\\\\\"(([^\"\\\\]|\\\\.){20,})\\\\\"/\\1\\2\\3\\\\\"[REDACTED]\\\\\"/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\\\\\"(([^\"\\\\]|\\\\.){20,})/\\1\\2\\3\\\\\"[REDACTED]/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"(([^\"\\\\]|\\\\.){20,})\"/\\1\\2\\3\"[REDACTED]\"/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)\"([^\"[:space:]]{20,})/\\1\\2\\3\"[REDACTED]/gI" \
-            -e "s/(api[_-]?key|apikey|token|bearer)([\"']?)([[:space:]:=]+)[A-Za-z0-9_.'+/=-]{20,}/\\1\\2\\3[REDACTED]/gI" \
-            "${temp_file}"
-        changes_made=true
-    fi
-
-    # 3. Redact Authorization headers (any length; value class includes
-    #    + / = so base64 tokens mask whole). Handles BOTH forms: with a
-    #    Bearer prefix (preserved verbatim) and without one (Basic and
-    #    raw credentials), matching the structural path's AUTH_NONBEARER
-    #    rule -- including backslash-escaped embedded-JSON keys/values
-    #    (\" absorbed greedily on both sides of the separator). The
-    #    value is a space-separated run bounded by quotes, so an
-    #    embedded JSON member after the credential survives.
-    if grep -qiE "Authorization[\"'\\\\]?[[:space:]]*[:=]" "${temp_file}" 2>/dev/null; then
-        sed -i -E "s#([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn])([\"'\\\\]*[[:space:]]*[:=][[:space:]]*[\"'\\\\]*)([Bb][Ee][Aa][Rr][Ee][Rr][[:space:]]+)?([^\"'[:space:]][^\"'[:space:]]*([[:space:]]+[^\"'[:space:]]+)*)#\1\2\3[REDACTED]#g" "${temp_file}"
-        changes_made=true
-    fi
-
-    # 4. Redact secret key literals (sk-proj-*, aws-key-*, user-key-*)
-    if grep -qE '(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/(sk-proj-|aws-key-|user-key-)[A-Za-z0-9_-]+/\1[REDACTED]/g' "${temp_file}"
-        changes_made=true
-    fi
-
-    # 4b. Redact token= patterns in logs. Case-insensitive and
-    #     boundary-free so compound keys carrying real secrets are
-    #     masked regardless of value length -- csrftoken=,
-    #     accesstoken=, accessToken=, service_token=, TOKEN=,
-    #     "accessToken": "..." -- while the one non-secret field name,
-    #     automountServiceAccountToken (a Kubernetes ServiceAccount
-    #     boolean), is protected by renaming it to an improbable marker
-    #     around the masking and restoring it after (ERE has no
-    #     lookbehind; a word boundary left accessToken= unmasked).
-    #     Residual: collected data containing the literal marker string
-    #     would be renamed on restore.
-    sed -i -E "s/automountServiceAccountToken/__KUBERNAUT_MG_PROTECTED_AUTOMOUNT_SA__/g" "${temp_file}"
-    if grep -qiE "token[\"']?[[:space:]]*[=:][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
-        sed -i -E \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"[REDACTED]\"/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'((''|[^'])*)'/\1\2\3'[REDACTED]'/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"[REDACTED]/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)'([^'[:space:]]*)/\1\2\3'[REDACTED]/gI" \
-            -e "s/(token)([\"']?)([[:space:]]*[=:][[:space:]]*)([^\"'[:space:]][^[:space:]]*)/\1\2\3[REDACTED]/gI" \
-            "${temp_file}"
-        changes_made=true
-    fi
-    sed -i -E "s/__KUBERNAUT_MG_PROTECTED_AUTOMOUNT_SA__/automountServiceAccountToken/g" "${temp_file}"
-
-    # 5. Redact email addresses (PII) - replace entire email with @[REDACTED]
-    if grep -qE '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}/@[REDACTED]/g' "${temp_file}"
-        changes_made=true
-    fi
-
-    # 6. Redact connection strings with credentials. The password group
-    #    matches @-containing passwords up to the FINAL @ delimiter
-    #    (greedy repetition), and the scheme set matches the structural
-    #    pass (redis/amqp included) so the free-text fallback never
-    #    masks less than the path it replaced.
-    if grep -qE '(postgresql|postgres|mysql|mongodb|redis|amqp)://[^:/@[:space:]]+:[^@[:space:]]+@' "${temp_file}" 2>/dev/null; then
-        sed -i -E 's#(postgresql|postgres|mysql|mongodb|redis|amqp)://([^:/@[:space:]]+):([^@[:space:]]+(@[^@[:space:]]+)*)@#\1://[REDACTED]:[REDACTED]@#g' "${temp_file}"
-        changes_made=true
-    fi
-
-    # 7. Redact base64 values in Kubernetes Secrets (data: field)
-    if grep -q "kind: Secret" "${temp_file}" 2>/dev/null; then
-        if grep -qE '^[[:space:]]+(username|password|token|api[_-]?(key|token)|tls\.(key|crt)):[[:space:]]+[A-Za-z0-9+/]' "${temp_file}" 2>/dev/null; then
-            sed -i -E 's/^([[:space:]]+(username|password|token|api[_-]?(key|token)|tls\.(key|crt)):[[:space:]]+)[A-Za-z0-9+/=.]+$/\1[REDACTED-BASE64]/g' "${temp_file}"
+        local free_out="${REDACT_TMP_DIR}/freetext.out"
+        local free_status=0
+        : > "${REDACTOR_ERR_LOG}"
+        "${REDACTOR}" text --out "${free_out}" < "${temp_file}" 2>>"${REDACTOR_ERR_LOG}" || free_status=$?
+        if [ "${free_status}" -ne 0 ]; then
+            rm -f "${temp_file}"
+            echo "ERROR: free-text redaction failed for ${file} (mg-redact exit ${free_status}). Refusing to claim the collection is sanitized."
+            report_redactor_errors
+            echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
+            exit 1
+        fi
+        if ! files_equal "${temp_file}" "${free_out}"; then
+            cp "${free_out}" "${temp_file}"
             changes_made=true
         fi
     fi
-
-    # 8. Redact TLS private keys
-    if grep -q "BEGIN PRIVATE KEY" "${temp_file}" 2>/dev/null || grep -q "BEGIN RSA PRIVATE KEY" "${temp_file}" 2>/dev/null; then
-        sed -i '/-----BEGIN.*PRIVATE KEY-----/,/-----END.*PRIVATE KEY-----/c\
------BEGIN PRIVATE KEY-----\
-[REDACTED-PRIVATE-KEY]\
------END PRIVATE KEY-----' "${temp_file}"
-        changes_made=true
-    fi
-
-    # 9. Redact environment variable secrets (DB_PASSWORD, etc.) --
-    #    case-insensitive so lowercase variants are masked, not just detected
-    if grep -qiE "(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)[\"']?[[:space:]]*[:=][[:space:]]*(\"[^\"]*\"?|'[^']*'?|[^\"'[:space:]]+)" "${temp_file}" 2>/dev/null; then
-        sed -i -E \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"(([^\"\\\\]|\\\\.)*)\"/\1\2\3\"********\"/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'((''|[^'])*)'/\1\2\3'********'/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)\"([^\"[:space:]]*)/\1\2\3\"********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)'([^'[:space:]]*)/\1\2\3'********/gI" \
-            -e "s/(DB_PASSWORD|REDIS_PASSWORD|AWS_SECRET_KEY|AWS_SECRET_ACCESS_KEY)([\"']?)([[:space:]]*[:=][[:space:]]*)([^\"'[:space:]][^[:space:]]*)/\1\2\3********/gI" \
-            "${temp_file}"
-        changes_made=true
-    fi
-
-    # 9b. Redact value: fields in YAML after password/secret parameter names
-    if grep -qiE '(PASSWORD|SECRET|KEY|TOKEN)' "${temp_file}" 2>/dev/null; then
-        sed -i -E \
-            -e "s/(value:[[:space:]]*\")(([^\"\\\\]|\\\\.)*)(\")/\1********\4/g" \
-            -e "s/(value:[[:space:]]*)'((''|[^'])*)'/\1'********'/g" \
-            "${temp_file}"
-        changes_made=true
-    fi
-
-    fi # end free-text rules (only when the structural pass did not run)
 
     if [[ "${changes_made}" == "true" ]]; then
         mv "${temp_file}" "${file}"
@@ -340,11 +280,9 @@ echo "Scanning for files to sanitize..."
 # discarded -- and `set -e` killed the substitution subshell before the
 # status capture could run, leaving the status EMPTY, which slips past a
 # numeric -ne 0 test). Abort on a missing OR nonzero status.
-# CodeRabbit r4989011477: both temp list files are registered for EXIT
-# cleanup at allocation time -- sanitize_file's fail-closed exits and
-# sweep-removal failures previously leaked them into /tmp.
+# CodeRabbit r4989011477: both temp list files are covered by the EXIT
+# trap registered at REDACT_TMP_DIR allocation time above.
 DISCOVERY_LIST_FILE=$(mktemp)
-trap 'rm -f "${DISCOVERY_LIST_FILE:-}" "${LEFTOVER_LIST_FILE:-}"' EXIT
 DISCOVERY_STATUS=0
 find "${COLLECTION_DIR}" -type f \( -name "*.yaml" -o -name "*.yml" -o -name "*.json" -o -name "*.log" -o -name "*.txt" \) ! -name "sanitization-report.txt" -print0 > "${DISCOVERY_LIST_FILE}" || DISCOVERY_STATUS=$?
 if [ -z "${DISCOVERY_STATUS}" ] || [ "${DISCOVERY_STATUS}" -ne 0 ]; then
@@ -397,35 +335,29 @@ Files unchanged: $((FILES_PROCESSED - SANITIZED_COUNT))
 
 Sanitization Patterns Applied:
 -------------------------------
-Structured documents (*.json, *.yaml, *.yml) -- structural redaction
-(redact_struct.py: python3 + PyYAML parser):
+All passes are performed by mg-redact, the static Go redactor built
+in-image from pkg/shared/sanitization/mustgather (DD-PLATFORM-013):
+
+Structured documents (*.json, *.yaml, *.yml) -- structural redaction:
   1. Complete values under sensitive keys (password/passwd/pwd/secret ->
      ********, token/apiKey/authorization -> [REDACTED]), including
      nested objects, arrays and JSON-key forms
   2. Content patterns inside string values: connection strings with
-     credentials, secret key literals (sk-proj-*, aws-key-*),
-     Authorization Bearer headers, password=/token= assignments, PII
-     email addresses, TLS private keys
+     credentials (parsed with net/url -- host, path and query survive),
+     secret key literals (sk-proj-*, aws-key-*), Authorization headers,
+     password=/token= assignments, PII email addresses, TLS private keys
   3. Kubernetes Secret data:/stringData: values -> [REDACTED-BASE64]
   4. Preserved verbatim: automountServiceAccountToken,
      password_validation_failures, token_expiration_time
-  5. Unparseable files fall back to the free-text rules below
+  5. Comments in YAML documents are preserved and masked in place (the
+     PyYAML-based redactor dropped them)
+  6. Unparseable files fall back to the free-text rules below
+  7. Duplicate mapping members abort the run fail-closed
 
-Free text (*.log, *.txt, unparseable files) -- regex rules:
-  6. Passwords (password:, passwd:, pwd:) -- including quoted and
-     JSON-key forms; values mask through their closing quote
-  7. API keys and tokens 20+ chars (apiKey:, token:, Bearer)
-  8. Authorization: Bearer <token> (any length)
-  9. Secret key literals (sk-proj-*, aws-key-*, user-key-*)
-  10. token= / Token: log forms of ANY length, incl. compound keys
-      (csrftoken=, accessToken=, service_token=);
-      automountServiceAccountToken preserved
-  11. Email addresses (PII - replaced with @[REDACTED])
-  12. Database connection strings (credentials redacted)
-  13. Kubernetes Secret base64 values (data: fields)
-  14. TLS private keys (-----BEGIN PRIVATE KEY-----)
-  15. Environment variable secrets (DB_PASSWORD, AWS_SECRET_KEY, etc.)
-  16. value: fields in YAML after password/secret parameter names
+Free text (*.log, *.txt, unparseable files) -- the same content-pattern
+engine plus the free-text-only gates:
+  8. Kubernetes Secret-style base64 members (kind: Secret documents)
+  9. value: members next to sensitive parameter names (Tekton params)
 
 Unsanitized Originals:
 ----------------------

@@ -561,9 +561,10 @@ cmd/must-gather/
 │   ├── helm.sh
 │   └── tekton.sh
 ├── sanitizers/
-│   ├── secrets.sh
-│   ├── logs.sh
-│   └── patterns.txt
+│   ├── sanitize-all.sh (redaction orchestrator)
+│   └── gitleaks.toml (verification-gate scanner config)
+│   (the redaction engine itself is mg-redact, a static Go binary built
+│    in-image from pkg/shared/sanitization/mustgather -- DD-PLATFORM-013)
 ├── utils/
 │   ├── checksum.sh (SHA256 checksum generation)
 │   ├── size-monitor.sh (collection size monitoring)

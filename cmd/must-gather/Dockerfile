@@ -2,7 +2,45 @@
 # BR-PLATFORM-001: Enterprise diagnostic collection following OpenShift must-gather pattern
 # Base: UBI10 Standard (includes tar, gzip, findutils, coreutils pre-installed)
 # Tools: kubectl, jq for Kubernetes diagnostics
+#
+# DD-PLATFORM-013 / Issue #2878: the sanitizer is mg-redact, a static Go
+# binary built in the builder stage below from
+# pkg/shared/sanitization/mustgather (the one pattern owner shared with
+# the service-side sanitizers). The build context is the REPO ROOT (see
+# Makefile / ci-pipeline.yml / release.yml / must-gather-tests.yml) so
+# COPY can reach pkg/shared/sanitization and go.mod.
+#
+# In-image build rationale (owner decision, DD-PLATFORM-013): the binary
+# is compiled with the CURRENT Go toolchain, keeping the trivy scan clean
+# -- unlike the frozen go1.24.11 gitleaks binary that needed 42 CVE
+# exceptions in .trivyignore. The builder image is pinned by digest;
+# cross-compilation mirrors the gitleaks pattern (GOARCH=$TARGETARCH).
 
+# ========================================
+# Stage 1: build the mg-redact sanitizer binary
+# ========================================
+FROM docker.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS redactor-builder
+
+# TARGETARCH is passed by CI (--build-arg TARGETARCH=amd64/arm64). When
+# unset (local podman build flows), the builder stage itself already runs
+# under the requested platform, so `go env GOARCH` is correct.
+ARG TARGETARCH
+
+WORKDIR /src
+
+# Module graph first (layer-cache-friendly); the redactor's only external
+# dependency is gopkg.in/yaml.v3.
+COPY go.mod go.sum ./
+COPY cmd/must-gather/redactor/ ./cmd/must-gather/redactor/
+COPY pkg/shared/sanitization/ ./pkg/shared/sanitization/
+
+RUN CGO_ENABLED=0 GOOS=linux \
+    GOARCH=$([ -n "${TARGETARCH}" ] && echo "${TARGETARCH}" || go env GOARCH) \
+    go build -trimpath -ldflags="-s -w" -o /out/mg-redact ./cmd/must-gather/redactor
+
+# ========================================
+# Stage 2: runtime image
+# ========================================
 FROM registry.access.redhat.com/ubi10/ubi:latest@sha256:dd6d48c8ee2c9f29f76f8b00edbd936a8993980a0804140a9cb5a1a90533b992
 
 ARG APP_VERSION=dev
@@ -40,17 +78,17 @@ RUN curl -LO "https://dl.k8s.io/release/v1.38.0/bin/linux/${TARGETARCH}/kubectl"
     chmod +x kubectl && \
     mv kubectl /usr/local/bin/kubectl
 
-# Install jq (JSON) and python3-pyyaml (YAML) for structural redaction.
-# CodeRabbit r4989011455: PyYAML is installed as its own REQUIRED dnf
-# step -- combining it with jq let a jq resolution failure abort the
-# whole transaction (leaving PyYAML uninstalled, failing the build at
-# `import yaml` later); the direct-download fallback applies to jq only.
+# Install jq (JSON). Python 3 + PyYAML left the image with the #2878
+# redactor replacement: mg-redact (built above) handles the structural
+# redaction of both JSON and YAML, so the python3-pyyaml dnf step and
+# the redact_struct.py script are gone. The direct-download fallback for
+# jq is kept (CodeRabbit r4989011455 lesson: a jq resolution failure
+# must not abort an unrelated install transaction).
 ARG TARGETARCH
-RUN dnf install -y python3-pyyaml && \
-    (dnf install -y jq || \
-     (if [ "${TARGETARCH}" = "arm64" ]; then JQ_ARCH="arm64"; else JQ_ARCH="amd64"; fi && \
-      curl -L "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${JQ_ARCH}" -o /usr/local/bin/jq && \
-      chmod +x /usr/local/bin/jq)) && \
+RUN (dnf install -y jq || \
+    (if [ "${TARGETARCH}" = "arm64" ]; then JQ_ARCH="arm64"; else JQ_ARCH="amd64"; fi && \
+     curl -L "https://github.com/jqlang/jq/releases/download/jq-1.7.1/jq-linux-${JQ_ARCH}" -o /usr/local/bin/jq && \
+     chmod +x /usr/local/bin/jq)) && \
     dnf clean all
 
 # Install gitleaks for the post-sanitization verification gate
@@ -65,19 +103,23 @@ RUN if [ "${TARGETARCH}" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; 
     | tar -xz -C /usr/local/bin gitleaks && \
     chmod +x /usr/local/bin/gitleaks
 
+# Copy the sanitizer binary from the builder stage (DD-PLATFORM-013)
+COPY --from=redactor-builder /out/mg-redact /usr/local/bin/mg-redact
+
 # Verify tools are available (skip kubectl version check due to runtime issues in build context)
 RUN jq --version && \
-    python3 -c "import yaml; print('pyyaml', yaml.__version__)" && \
     gitleaks version && \
+    echo "token: probe" | /usr/local/bin/mg-redact text | grep -F '[REDACTED]' && \
     tar --version && \
     gzip --version && \
     test -x /usr/local/bin/kubectl
 
-# Copy must-gather collection scripts
-COPY gather.sh /usr/bin/gather
-COPY collectors/ /usr/share/must-gather/collectors/
-COPY sanitizers/ /usr/share/must-gather/sanitizers/
-COPY utils/ /usr/share/must-gather/utils/
+# Copy must-gather collection scripts (paths are relative to the repo-root
+# build context)
+COPY cmd/must-gather/gather.sh /usr/bin/gather
+COPY cmd/must-gather/collectors/ /usr/share/must-gather/collectors/
+COPY cmd/must-gather/sanitizers/ /usr/share/must-gather/sanitizers/
+COPY cmd/must-gather/utils/ /usr/share/must-gather/utils/
 
 # Make scripts executable
 RUN chmod +x /usr/bin/gather && \
@@ -93,4 +135,3 @@ WORKDIR /must-gather
 
 # Default command
 ENTRYPOINT ["/usr/bin/gather"]
-
