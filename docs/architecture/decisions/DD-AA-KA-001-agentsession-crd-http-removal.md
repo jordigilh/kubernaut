@@ -373,6 +373,24 @@ deadline KA itself could enforce. Two concrete, still-open gaps followed from th
   a replica restart) and unconditionally write `Status.Phase = Failed` directly via `updateStatus`,
   deliberately bypassing the dispatched-map/`OnTerminal`-hook machinery (which assumes an
   in-memory session this same replica dispatched, not guaranteed true after a crash/restart).
+  **#2814 addendum (2026-12-18)**: when this replica *does* own the in-memory session,
+  `ForceCancelByRemediationID` fires the `OnTerminal` hook *synchronously before* the direct
+  `updateStatus`, so the hook's `Cancelled` write (now carrying the curated deadline-exceeded
+  reason in `Status.Error`, threaded through `TerminalSnapshot.CancelReason`) wins the terminal
+  transition and the direct `Failed` write no-ops on the terminal phase — the observed terminal
+  phase in that interleaving is `Cancelled`, not `Failed`. When the replica does NOT own the
+  session (`ErrSessionNotFound`), only the direct `Failed`+reason write runs. Both writers carry
+  the same curated reason, so the cause is recorded either way (SOC2 CC7.2; FedRAMP AU-3 for the
+  `aiagent.session.cancelled` audit event's `reason` payload). **Version-skew constraint (CodeRabbit
+  PR #2883 review)**: the `reason` reaches the DS unified audit table only via the typed
+  `AIAgentSessionCancelledPayload` (`AIAgentSessionCancelledPayload.reason`, optional). A DataStorage
+  binary older than this schema decodes the batch with no `reason` case, silently drops the field
+  before persisting `event_data` (typed decode/re-marshal, `openapi_conversion.go`), and still ACKs
+  the batch by event ID -- so an agent-first upgrade or DS rollback accepts cancellation events
+  whose timeout attribution is lost, unrecoverably for those rows. Deployment ordering therefore
+  MUST roll DataStorage to a version carrying this schema before kubernaut-agent's reason emission
+  is relied on for audits (standard additive-field ordering: consumer before producer). The
+  architectural hardening (preserving unknown payload fields at DS ingestion) is tracked separately.
 - **What this deliberately does *not* do**: reinstate IS-deletion as a control signal. IS's role
   stays narrowed to AF-side write-only bookkeeping (per the "IS interactive detection" note
   above) — its existence or deletion has no causal effect on KA/AA control flow. The one

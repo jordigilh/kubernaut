@@ -39,12 +39,16 @@ if ! podman login quay.io --get-login > /dev/null 2>&1; then
 fi
 
 # Build multi-arch image
+# DD-PLATFORM-013: repo-root build context (the Dockerfile COPYs
+# pkg/shared/sanitization and go.mod for the mg-redact builder stage);
+# this script lives in cmd/must-gather, so the root is two levels up.
 echo ""
 echo "Building multi-arch image (amd64, arm64)..."
 podman build --platform linux/amd64,linux/arm64 \
     -t "${REGISTRY}/${IMAGE_NAME}:${VERSION}" \
     -t "${REGISTRY}/${IMAGE_NAME}:latest" \
-    .
+    -f Dockerfile \
+    ../..
 
 echo ""
 echo "Build complete!"

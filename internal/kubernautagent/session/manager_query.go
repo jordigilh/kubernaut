@@ -362,7 +362,7 @@ func (m *Manager) CompleteUserDriving(id string, result *katypes.InvestigationRe
 	// the final, actually-stored result (finalResult), not the raw
 	// parameter, for the same #2020 reason the logging above reads it.
 	if sess != nil {
-		m.fireTerminalHook(id, correlationID, StatusCompleted, finalResult, nil)
+		m.fireTerminalHook(id, correlationID, StatusCompleted, finalResult, nil, "")
 	}
 	return nil
 }
@@ -456,9 +456,21 @@ func (m *Manager) ForceCompleteByRemediationID(rrID string, result *katypes.Inve
 		// out-of-band force-complete -- the cancelled goroutine's own later
 		// (rejected) store.Update, if any, will never reach this call site,
 		// closing the "no silent drop" race by construction.
-		m.fireTerminalHook(c.id, c.correlationID, StatusCompleted, result, nil)
+		m.fireTerminalHook(c.id, c.correlationID, StatusCompleted, result, nil, "")
 	}
 	return nil
+}
+
+// CancelledSession reports one session force-cancelled by
+// ForceCancelByRemediationID, carrying the InvestigationResult captured
+// under the cancellation lock at commit time (#2896 finding 1): the direct
+// timeout fallback uses this authoritative snapshot rather than a pre-cancel
+// store lookup (stale when the worker commits evidence in between) or a
+// post-cancel re-read (corruptible by the worker's storePartialResult
+// replacement).
+type CancelledSession struct {
+	SessionID string
+	Result    *katypes.InvestigationResult
 }
 
 // ForceCancelByRemediationID locates every non-terminal session (Running,
@@ -466,6 +478,15 @@ func (m *Manager) ForceCompleteByRemediationID(rrID string, result *katypes.Inve
 // one to StatusCancelled, cancelling its investigation goroutine if still
 // running. Mirrors ForceCompleteByRemediationID's (#1654) iterate-then-fire-
 // hooks-after-unlock pattern and multi-sibling-session semantics exactly.
+// It returns one CancelledSession per stopped session, with the result
+// captured at the cancellation commit (nil when that session held no result).
+//
+// cancelReason (#2814) is the curated (SI-11) cause threaded into the
+// TerminalSnapshot (so writeTerminalStatus records it as AgentSession
+// Status.Error) and into the aiagent.session.cancelled audit event's
+// `reason` payload (FedRAMP AU-3). Pass "" when there is no failure cause
+// to record (operator-initiated cancel, deletion cleanup): the terminal
+// status then stays exactly as sparse as it was pre-#2814.
 //
 // #2170 (DD-AA-KA-001 Amendment): this is the cleanup path for two
 // call sites that have no other way to stop an orphaned investigation
@@ -483,13 +504,9 @@ func (m *Manager) ForceCompleteByRemediationID(rrID string, result *katypes.Inve
 //     forever.
 //
 // Returns ErrSessionNotFound when no non-terminal session matched at all.
-func (m *Manager) ForceCancelByRemediationID(rrID string) error {
+func (m *Manager) ForceCancelByRemediationID(rrID, cancelReason string) ([]CancelledSession, error) {
 	m.store.mu.Lock()
-	type cancelledSession struct {
-		id            string
-		correlationID string
-	}
-	var cancelled []cancelledSession
+	var cancelled []CancelledSession
 	for id, sess := range m.store.sessions {
 		if sess.Metadata["remediation_id"] != rrID || IsTerminal(sess.Status) {
 			continue
@@ -497,32 +514,44 @@ func (m *Manager) ForceCancelByRemediationID(rrID string) error {
 		if sess.cancel != nil {
 			sess.cancel()
 		}
+		// Capture the stored result under the same lock that commits the
+		// Cancelled transition: this is the authoritative commit-time
+		// snapshot the direct timeout fallback consumes (#2896 finding 1).
+		captured := sess.Result
 		sess.Status = StatusCancelled
 		sess.lazySink.Set(nil)
 		if sess.eventChan != nil {
 			close(sess.eventChan)
 			sess.eventChan = nil
 		}
-		cancelled = append(cancelled, cancelledSession{id: id, correlationID: rrID})
+		cancelled = append(cancelled, CancelledSession{SessionID: id, Result: captured})
 	}
 	m.store.mu.Unlock()
 
 	if len(cancelled) == 0 {
-		return ErrSessionNotFound
+		return nil, ErrSessionNotFound
 	}
 
 	for _, c := range cancelled {
 		m.logger.Info("Force-cancelled session by remediation ID",
-			"remediation_id", rrID, "session_id", c.id)
+			"remediation_id", rrID, "session_id", c.SessionID, "reason", cancelReason)
+		var eventData []string
+		if cancelReason != "" {
+			// AU-3: the aiagent.session.cancelled catalog documents a
+			// `reason` payload field -- emit it whenever a cause exists.
+			eventData = append(eventData, "reason", cancelReason)
+		}
 		m.emitSessionEvent(context.Background(), sessionEventParams{
 			EventType: audit.EventTypeSessionCancelled, Action: audit.ActionSessionCancelled,
-			Outcome: audit.OutcomeSuccess, SessionID: c.id, CorrelationID: c.correlationID,
-		}, nil)
+			Outcome: audit.OutcomeSuccess, SessionID: c.SessionID, CorrelationID: rrID,
+		}, nil, eventData...)
 		// Mirrors ForceCompleteByRemediationID's winning-commit-point
 		// comment: firing the hook here (after unlock) is what makes this
 		// the authoritative terminal transition, regardless of whether the
 		// cancelled goroutine's own (now-rejected) completion race loses.
-		m.fireTerminalHook(c.id, c.correlationID, StatusCancelled, nil, nil)
+		// The captured result is passed through so terminalEvidenceStatus
+		// can carry its EvidenceStatus classification into the snapshot.
+		m.fireTerminalHook(c.SessionID, rrID, StatusCancelled, c.Result, nil, cancelReason)
 	}
-	return nil
+	return cancelled, nil
 }

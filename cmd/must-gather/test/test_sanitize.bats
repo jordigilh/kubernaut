@@ -495,8 +495,11 @@ EOF
     # Fresh-eyes round: quoted bearer values, YAML '' escapes inside
     # strings, compound aws secret-key assignments, authorization
     # without a bearer prefix, and the protected-literal split (a
-    # literal glued to an assignment value is preserved, not swallowed)
-    run grep -Fx '{"message":"bearer [REDACTED]"}' "${cfg}"
+    # literal glued to an assignment value is preserved, not swallowed).
+    # DD-PLATFORM-013: the unified engine keeps the bearer value's
+    # escaped-quote delimiters (the free-text rule's behavior); the
+    # PyYAML structural path used to drop them.
+    run grep -Fx '{"message":"bearer \\\"[REDACTED]\\\""}' "${cfg}"
     assert_success
     run grep -Fx "{\"message\":\"password:'********'\"}" "${cfg}"
     assert_success
@@ -528,9 +531,14 @@ EOF
     assert_success
     assert_file_not_contains "${cfg}" "CredentialAbc"
     # CodeRabbit r4985857293: escaped-quoted bearer at the source level
-    # (value contains backslash-quote) masks at the 20+ threshold
-    run grep -c -Fx '{"message":"bearer [REDACTED]"}' "${cfg}"
-    [ "$output" -eq 2 ]
+    # (value contains backslash-quote) masks at the 20+ threshold.
+    # DD-PLATFORM-013: the unified engine keeps the value's quote
+    # delimiters (free-text behavior), so each escaped level has its
+    # own masked shape instead of collapsing to one.
+    run grep -c -Fx '{"message":"bearer \"[REDACTED]\""}' "${cfg}"
+    [ "$output" -eq 1 ]
+    run grep -c -Fx '{"message":"bearer \\\"[REDACTED]\\\""}' "${cfg}"
+    [ "$output" -eq 1 ]
     # CodeRabbit r4985857294: quoted values containing SPACES and a
     # protected literal mask whole -- the value-open scan holds across
     # the space inside the quotes, both quote types, '' escapes included
@@ -630,7 +638,11 @@ EOF
     # the path it replaced)
     run grep -Fx "2026-01-04T12:00:12Z DEBUG db redis://[REDACTED]:[REDACTED]@host" "${log}"
     assert_success
-    run grep -Fx "2026-01-04T12:00:13Z DEBUG db postgresql://[REDACTED]:[REDACTED]@@host/db" "${log}"
+    # DD-PLATFORM-013: net/url masks the RFC-3986 userinfo (up to the
+    # LAST @ in the authority), so a password ending in @ masks whole
+    # and the host starts clean -- the ERE used to leave a stray @
+    # (it stopped at the first @ of the password's trailing run).
+    run grep -Fx "2026-01-04T12:00:13Z DEBUG db postgresql://[REDACTED]:[REDACTED]@host/db" "${log}"
     assert_success
     assert_file_not_contains "${log}" "RedisSecret99"
     assert_file_not_contains "${log}" "ssContains"
@@ -650,29 +662,24 @@ EOF
     # fails, the sanitizer must fail closed -- the previous behavior
     # (swallow the failure, let the free-text rules claim success over a
     # file whose structured values they cannot see) ships unsanitized
-    # structured data. Fault injection: a PATH python3 shim that fails
-    # ONLY for the redaction invocation (no --identity), execing the real
-    # python3 otherwise. FedRAMP AU-9.
+    # structured data. Fault injection (DD-PLATFORM-013): an mg-redact
+    # shim via MG_REDACT_BIN that fails ONLY for the redaction invocation
+    # (no --identity), execing the real binary otherwise. FedRAMP AU-9.
     mkdir -p "${MOCK_COLLECTION_DIR}/crds"
     cat > "${MOCK_COLLECTION_DIR}/crds/instance.yaml" <<EOF
 spec:
   client_secret: StructuralSecret123!
 EOF
     mkdir -p "${TEST_TEMP_DIR}/bin"
-    cat > "${TEST_TEMP_DIR}/bin/python3" <<'EOF'
+    cat > "${TEST_TEMP_DIR}/bin/mg-redact" <<'EOF'
 #!/bin/bash
 case "$*" in
-    *redact_struct.py*)
-        case "$*" in
-            *--identity*) exec /usr/bin/python3 "$@" ;;
-        esac
-        exit 5
-        ;;
-    *) exec /usr/bin/python3 "$@" ;;
+    *--identity*) exec /usr/local/bin/mg-redact "$@" ;;
+    *) exit 5 ;;
 esac
 EOF
-    chmod +x "${TEST_TEMP_DIR}/bin/python3"
-    PATH="${TEST_TEMP_DIR}/bin:${PATH}" \
+    chmod +x "${TEST_TEMP_DIR}/bin/mg-redact"
+    MG_REDACT_BIN="${TEST_TEMP_DIR}/bin/mg-redact" \
         run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
 
     assert_failure
@@ -924,17 +931,22 @@ EOF
     local f="${MOCK_COLLECTION_DIR}/helm/values.yaml"
     assert_file_not_contains "${f}" "CommentSecret99"
     assert_file_not_contains "${f}" "ConnComment99"
-    assert_file_not_contains "${f}" "#"
+    # DD-PLATFORM-013: the Go walker PRESERVES comments and masks the
+    # credential inside them in place (PyYAML dropped comments, forcing
+    # the #2880 sweep to strip every comment from the file). The
+    # comment lines survive, masked.
+    assert_file_contains "${f}" "# password=********"
+    assert_file_contains "${f}" "postgresql://[REDACTED]:[REDACTED]@db/app"
     assert_file_contains "${f}" "name: demo"
     assert_file_contains "${f}" "token_expiration_time: 3600"
     # Isolated inline-comment file (CodeRabbit r4988191033): the ONLY
     # credential is in the comment of a protected-field line, so the
     # test cannot pass via the other comments' rewrites -- the boolean
-    # field must survive while the comment goes
+    # field must survive while the comment credential is masked in place
     local g="${MOCK_COLLECTION_DIR}/helm/inline.yaml"
     assert_file_not_contains "${g}" "InlineSecret88"
-    assert_file_not_contains "${g}" "#"
     assert_file_contains "${g}" "automountServiceAccountToken: false"
+    assert_file_contains "${g}" "# password=********"
     # CodeRabbit r4988275197: an unquoted credential value ends at the
     # NEWLINE too (the forward walker initially only ended it at
     # space/tab, so a block scalar's next line got masked as part of the
@@ -944,6 +956,35 @@ EOF
     assert_file_contains "${b}" "automountServiceAccountToken: false"
     assert_file_not_contains "${b}" "token=abc"
     assert_file_contains "${b}" 'password="'
+}
+
+@test "UT-MG-2878-001 [BR-PLATFORM-001.9]: the mg-redact Go binary is wired into the sanitizer (DD-PLATFORM-013)" {
+    # Wiring Manifest row: mg-redact is constructed by the Dockerfile's
+    # builder stage (/usr/local/bin/mg-redact) and invoked by
+    # sanitize-all.sh; the bats suite runs inside the real image, so this
+    # proves the production dispatch path end-to-end.
+    test -x /usr/local/bin/mg-redact
+    run bash -c "echo 'token: probe' | /usr/local/bin/mg-redact text"
+    assert_success
+    [[ "${output}" == *"[REDACTED]"* ]]
+}
+
+@test "UT-MG-2878-002 [BR-PLATFORM-001.9]: connection strings with @ in the query keep host, path and query (r4989011464)" {
+    # Business Outcome: net/url parsing masks ONLY the userinfo -- the
+    # over-masking residual from #2880 (host/path/query lost when the
+    # query contained an @) is fixed structurally; the diagnostic value
+    # of the connection string survives for support engineers.
+    mkdir -p "${MOCK_COLLECTION_DIR}/datastorage"
+    cat > "${MOCK_COLLECTION_DIR}/datastorage/conn.yaml" <<'EOF'
+db_url: postgresql://demo:pw@db/app?owner=a@b
+EOF
+
+    run bash "${SANITIZERS_DIR}/sanitize-all.sh" "${MOCK_COLLECTION_DIR}"
+    assert_success
+
+    local f="${MOCK_COLLECTION_DIR}/datastorage/conn.yaml"
+    assert_file_not_contains "${f}" ":pw@"
+    assert_file_contains "${f}" "postgresql://[REDACTED]:[REDACTED]@db/app?owner=a@b"
 }
 
 @test "UT-MG-2839-013 [BR-PLATFORM-001.9]: keys that redact to the same placeholder do not overwrite each other" {

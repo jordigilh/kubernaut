@@ -65,11 +65,11 @@ permissions:
 jobs:
   # ========================================
   # UNIT TESTS: Containerized Bats Tests
-  # 52 tests validating business outcomes
+  # 95 tests validating business outcomes
   # Duration: ~3-5 minutes
   # ========================================
   unit-tests:
-    name: Unit Tests (52 bats tests)
+    name: Unit Tests (95 bats tests)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: ${{ !inputs.skip-tests }}
@@ -86,13 +86,14 @@ jobs:
       - name: Run unit tests
         working-directory: cmd/must-gather
         run: |
-          echo "🧪 Running 52 containerized unit tests..."
+          echo "🧪 Running 95 containerized unit tests..."
           echo "   - Checksum integrity: 8 tests"
-          echo "   - CRD collection: 5 tests"
+          echo "   - CRD collection: 7 tests"
           echo "   - DataStorage API: 11 tests"
-          echo "   - Orchestration: 12 tests"
-          echo "   - Logs: 7 tests"
-          echo "   - Sanitization: 9 tests"
+          echo "   - Orchestration: 18 tests"
+          echo "   - Logs: 12 tests"
+          echo "   - Sanitization: 28 tests"
+          echo "   - Cluster state / events / jobs / metrics: 11 tests"
           echo ""
           make test
 
@@ -127,18 +128,19 @@ jobs:
           podman version
 
       - name: Build must-gather container
-        working-directory: cmd/must-gather
         run: |
           echo "🐳 Building must-gather container for amd64..."
           echo "   Base: UBI10 standard"
-          echo "   Tools: kubectl, jq, tar, gzip"
+          echo "   Tools: kubectl, jq, mg-redact, gitleaks, tar, gzip"
           echo "   Scripts: collectors, sanitizers, utils"
           echo ""
+          # DD-PLATFORM-013: repo-root context so the builder stage can
+          # COPY pkg/shared/sanitization and go.mod.
           podman build \
             --platform linux/amd64 \
             --build-arg TARGETARCH=amd64 \
             -t localhost/must-gather:ci-test \
-            -f Dockerfile \
+            -f cmd/must-gather/Dockerfile \
             .
 
       - name: Verify container contents
@@ -184,6 +186,14 @@ jobs:
             localhost/must-gather:ci-test \
             -c "test -x /usr/share/must-gather/sanitizers/sanitize-all.sh"
           echo "✅ Sanitization framework present"
+
+          # DD-PLATFORM-013 / Issue #2878: the Go redactor binary built by
+          # the multi-stage builder must be present and functional.
+          podman run --rm --platform linux/amd64 \
+            --entrypoint sh \
+            localhost/must-gather:ci-test \
+            -c "test -x /usr/local/bin/mg-redact && echo 'token: probe' | /usr/local/bin/mg-redact text | grep -F '[REDACTED]'"
+          echo "✅ mg-redact sanitizer binary present and functional"
 
           # Verify tools
           echo "🔍 Verifying required tools..."

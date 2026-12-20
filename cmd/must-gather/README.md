@@ -315,20 +315,31 @@ jq '.data | group_by(.event_type) | map({event_type: .[0].event_type, count: len
 
 ## 🏗️ Building the Image
 
+The Dockerfile builds the `mg-redact` sanitizer binary in a multi-stage
+Go builder step, so the build context is the **repository root** (the
+builder stage COPYs `pkg/shared/sanitization` and `go.mod`; see
+DD-PLATFORM-013). Run the build from the repo root with an explicit
+`-f`, or use `make build-local` / `make build-multiarch` from
+`cmd/must-gather` which pass the root context for you.
+
 ### Build for Local Testing
 
 ```bash
-cd cmd/must-gather
-podman build -t kubernaut-must-gather:dev .
+# from the repo root
+podman build -t kubernaut-must-gather:dev -f cmd/must-gather/Dockerfile .
+
+# or from cmd/must-gather
+make build-local
 ```
 
 ### Build for Production
 
 ```bash
-# Multi-arch build
+# from the repo root: multi-arch build
 podman build --platform linux/amd64,linux/arm64 \
   -t quay.io/kubernaut/must-gather:v1.0.0 \
   -t quay.io/kubernaut/must-gather:latest \
+  -f cmd/must-gather/Dockerfile \
   .
 
 # Push to quay.io

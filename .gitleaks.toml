@@ -110,6 +110,13 @@ paths = [
   # matches the "unresolved" sentinel strings ("prod/unresolved/unresolved/
   # Pod/api") as key-like; individually inspected, no real credential.
   '''^pkg/shared/scope/group_2658_test\.go$''',
+  # #2878 (PR #2893): mg-redact Ginkgo fixtures -- synthetic credentials
+  # authored to prove BR-PLATFORM-001.9 masking (dummy "-----BEGIN RSA
+  # PRIVATE KEY-----\nMIIEow..." PEM, fake sk-proj-/aws-key- literals,
+  # quoted apiKey bearer strings). The private-key and generic-api-key
+  # rules match them; individually inspected, no real credential.
+  '''^pkg/shared/sanitization/mustgather/structural_test\.go$''',
+  '''^pkg/shared/sanitization/mustgather/text_test\.go$''',
   '''^pkg/kubernautagent/tools/sanitization/credential_test\.go$''',
   '''^pkg/kubernautagent/tools/sanitization/secret_test\.go$''',
   '''^pkg/kubernautagent/tools/sanitization/injection_test\.go$''',

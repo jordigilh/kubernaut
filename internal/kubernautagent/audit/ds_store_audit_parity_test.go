@@ -1084,4 +1084,48 @@ var _ = Describe("KA Audit Parity — TP-433-AUDIT-SOC2", func() {
 			Entry("Flux", "flux"),
 		)
 	})
+
+	Describe("UT-KA-2814-003: buildSessionCancelledPayload maps the curated cancel reason (FedRAMP AU-3, #2814)", func() {
+		It("should carry reason into the DS unified-audit projection when present", func() {
+			recorder := &fakeOgenClient{}
+			store := audit.NewDSAuditStore(recorder)
+
+			const reason = "investigation exceeded its TimesOutAt deadline"
+			event := audit.NewEvent(audit.EventTypeSessionCancelled, "corr-2814-cancel")
+			event.SessionID = "sess-2814"
+			event.Data["reason"] = reason
+
+			err := store.StoreAudit(context.Background(), event)
+			Expect(err).NotTo(HaveOccurred())
+
+			req := recorder.calls[0]
+			Expect(req.EventData.Type).To(Equal(ogenclient.AIAgentSessionCancelledPayloadAuditEventRequestEventData))
+
+			payload, ok := req.EventData.GetAIAgentSessionCancelledPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.SessionID).To(Equal("sess-2814"))
+			reasonVal, reasonSet := payload.Reason.Get()
+			Expect(reasonSet).To(BeTrue(),
+				"AU-3: the reason must survive the KA->DS audit lane, not exist only in KA's in-process event Data")
+			Expect(reasonVal).To(Equal(reason))
+		})
+
+		It("should leave reason unset when the cancel carried no cause (operator-initiated)", func() {
+			recorder := &fakeOgenClient{}
+			store := audit.NewDSAuditStore(recorder)
+
+			event := audit.NewEvent(audit.EventTypeSessionCancelled, "corr-2814-cancel-2")
+			event.SessionID = "sess-2814-b"
+
+			err := store.StoreAudit(context.Background(), event)
+			Expect(err).NotTo(HaveOccurred())
+
+			req := recorder.calls[0]
+			payload, ok := req.EventData.GetAIAgentSessionCancelledPayload()
+			Expect(ok).To(BeTrue())
+			_, reasonSet := payload.Reason.Get()
+			Expect(reasonSet).To(BeFalse(),
+				"operator-initiated cancels emit no reason; the optional field stays unset")
+		})
+	})
 })
