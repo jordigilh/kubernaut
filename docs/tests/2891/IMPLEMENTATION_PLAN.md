@@ -36,7 +36,10 @@ Probed the real pinned release artifacts (downloaded, sha256-verified against
 Built mg-redact from the current tree, masked a realistic corpus
 (Secret `data`/`stringData`, Pod env vars, JSON events, free-text log), and
 scanned the masked output with the ported config: **exit 0, zero findings**,
-`scan.state:"complete"`. Planted `AKIAJ2XNE5FLM3Q4ZB7K` alongside: found
+`scan.state:"complete"`. Planted a realistic AWS access-key ID (the same
+one IT-MG-2839-006 plants at runtime, `AKIA` + 16 more chars, written here
+as two parts so no committed file contains the contiguous literal that
+trips the repo's own secret-scanning lane) alongside: found
 (rule `aws-access-token`). Mask literals exercised: `********`,
 `[REDACTED]`, `[REDACTED-BASE64]`, `[REDACTED-PRIVATE-KEY]`, `@[REDACTED]`,
 plus the three protected field names.
@@ -174,7 +177,8 @@ sanitizer and the gitleaks gate both cover it") to say betterleaks
 ### 2.6 `cmd/must-gather/test/test_gather_main.bats`
 
 - IT-MG-2839-006: rename to "betterleaks gate aborts the run when masking
-  misses a credential"; keep the runtime-assembled `AKIA""J2XNE5FLM3Q4ZB7K`
+  misses a credential"; keep the runtime-assembled planted AWS key
+  (split literal, same discipline as IT-MG-2839-006)
   leak (verified detected by betterleaks aws-access-token), the
   `*"secret scanner"*` assertion, no-archive assertion, counted output
   discipline; update comments (allowlist note → filter note).
