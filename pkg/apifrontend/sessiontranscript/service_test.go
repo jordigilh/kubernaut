@@ -1,0 +1,393 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package sessiontranscript_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/go-logr/logr"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"google.golang.org/adk/v2/model"
+	adksession "google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
+
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
+	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+)
+
+// --- narrow-seam stubs (external deps only; all business logic real) ---
+
+type sourceStub struct {
+	owner        string
+	ownerErr     error
+	events       []adksession.Event
+	truncated    bool
+	readErr      error
+	resolveCalls int
+	readCalls    int
+	lastOwner    string
+}
+
+func (s *sourceStub) ResolveOwner(context.Context, string) (string, error) {
+	s.resolveCalls++
+	return s.owner, s.ownerErr
+}
+
+func (s *sourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, bool, error) {
+	s.readCalls++
+	s.lastOwner = owner
+	return s.events, s.truncated, s.readErr
+}
+
+type authorizerStub struct {
+	allow      bool
+	err        error
+	capability string
+}
+
+func (a *authorizerStub) Check(_ context.Context, _ string, _ []string, capability string) (bool, error) {
+	a.capability = capability
+	return a.allow, a.err
+}
+
+type auditRecorder struct{ events []*audit.Event }
+
+func (r *auditRecorder) Emit(_ context.Context, event *audit.Event) {
+	r.events = append(r.events, event)
+}
+
+// --- ADK event fixtures (ground-truth shapes, not wire fixtures) ---
+
+var (
+	turnTime = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+)
+
+func textPartEvent(inv string, ts time.Time, author, text string, thought bool) adksession.Event {
+	return adksession.Event{
+		LLMResponse: model.LLMResponse{
+			Content: &genai.Content{
+				Role:  "model",
+				Parts: []*genai.Part{{Text: text, Thought: thought}},
+			},
+		},
+		ID: "storage-assigned-id", Timestamp: ts, InvocationID: inv, Author: author,
+		Branch: "agent_1", IsolationScope: "internal-scope",
+	}
+}
+
+func toolCallEvent(inv string, ts time.Time, name string, args map[string]any) adksession.Event {
+	return adksession.Event{
+		LLMResponse: model.LLMResponse{
+			Content: &genai.Content{
+				Role:  "model",
+				Parts: []*genai.Part{{FunctionCall: &genai.FunctionCall{Name: name, Args: args}}},
+			},
+		},
+		ID: "storage-assigned-id", Timestamp: ts, InvocationID: inv, Author: "model",
+	}
+}
+
+func toolResultEvent(inv string, ts time.Time, name string, response map[string]any) adksession.Event {
+	return adksession.Event{
+		LLMResponse: model.LLMResponse{
+			Content: &genai.Content{
+				Role:  "model",
+				Parts: []*genai.Part{{FunctionResponse: &genai.FunctionResponse{Name: name, Response: response}}},
+			},
+		},
+		ID: "storage-assigned-id", Timestamp: ts, InvocationID: inv, Author: "model",
+	}
+}
+
+func decisionEvent(inv string, ts time.Time) adksession.Event {
+	args := map[string]any{
+		"session_id": "sess-2903",
+		"summary":    "Memory pressure; restart recommended",
+		"rca": map[string]any{
+			"causal_chain":     []any{"leak in worker", "OOM loop"},
+			"tool_calls_count": float64(3),
+		},
+		"options": []any{map[string]any{
+			"workflow_id": "wf-1", "name": "Restart deployment", "description": "Rollout restart", "recommended": true,
+		}},
+		"rr_id": "rr-alpha",
+	}
+	return toolCallEvent(inv, ts, "kubernaut_present_decision", args)
+}
+
+func newService(source sessiontranscript.Source, authorizer sessiontranscript.Authorizer, auditor audit.Emitter) *sessiontranscript.Service {
+	svc, err := sessiontranscript.NewService(sessiontranscript.Dependencies{
+		Source: source, Authorizer: authorizer, Auditor: auditor, Logger: logr.Discard(),
+	})
+	ExpectWithOffset(1, err).NotTo(HaveOccurred())
+	return svc
+}
+
+var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", func() {
+	var (
+		source     *sourceStub
+		authorizer *authorizerStub
+		auditor    *auditRecorder
+		svc        *sessiontranscript.Service
+	)
+
+	BeforeEach(func() {
+		source = &sourceStub{owner: "alice@corp"}
+		authorizer = &authorizerStub{allow: true}
+		auditor = &auditRecorder{}
+		svc = newService(source, authorizer, auditor)
+	})
+
+	read := func(query sessiontranscript.Query) (sessiontranscript.Page, error) {
+		return svc.Read(context.Background(), "alice@corp", []string{"sre"}, query)
+	}
+
+	Describe("UT-AF-2903-001: query validation (SI-10)", func() {
+		It("rejects invalid session IDs and out-of-bounds tail", func() {
+			for _, q := range []sessiontranscript.Query{
+				{SessionID: ""},
+				{SessionID: "sess 2903"},
+				{SessionID: "sess/2903"},
+				{SessionID: strings.Repeat("s", 254)},
+				{SessionID: "sess-2903", Tail: -1},
+				{SessionID: "sess-2903", Tail: 501},
+			} {
+				_, err := sessiontranscript.ValidateQuery(q)
+				ExpectWithOffset(1, err).To(MatchError(sessiontranscript.ErrInvalidQuery), "query %+v", q)
+			}
+		})
+
+		It("applies the default tail and accepts the documented bounds", func() {
+			valid, err := sessiontranscript.ValidateQuery(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(valid.Tail).To(Equal(sessiontranscript.DefaultTailLimit), "omitted tail defaults to 200")
+
+			valid, err = sessiontranscript.ValidateQuery(sessiontranscript.Query{SessionID: "sess-2903", Tail: 500})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(valid.Tail).To(Equal(500))
+		})
+	})
+
+	Describe("UT-AF-2903-002: SAR denial fails closed before the source", func() {
+		It("returns forbidden with zero events and emits the read audit", func() {
+			authorizer.allow = false
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(sessiontranscript.StateOf(err)).To(Equal(inventory.StateForbidden))
+			Expect(page.Events).To(BeEmpty())
+			Expect(source.resolveCalls).To(Equal(0), "a denied read must never query the session source")
+			Expect(authorizer.capability).To(Equal(sessiontranscript.TranscriptReadCapability),
+				"the narrow SAR verb must be checked (AC-6)")
+			Expect(auditor.events).To(HaveLen(1))
+			Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
+		})
+	})
+
+	Describe("UT-AF-2903-003: authorizer infrastructure error fails closed unavailable", func() {
+		It("never queries the source (seam-3 behavior)", func() {
+			authorizer.err = errors.New("sar backend down")
+			_, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(sessiontranscript.StateOf(err)).To(Equal(inventory.StateUnavailable),
+				"an authorization infrastructure failure must fail closed, never degrade to allowed")
+			Expect(source.resolveCalls).To(Equal(0), "ResolveOwner must not run on authorizer error")
+			Expect(source.readCalls).To(Equal(0), "ReadEvents must not run on authorizer error")
+			Expect(auditor.events).To(HaveLen(1))
+		})
+	})
+
+	Describe("UT-AF-2903-004: ownership mismatch fails closed", func() {
+		It("returns forbidden without reading another user's transcript", func() {
+			source.owner = "bob@corp"
+			_, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(sessiontranscript.StateOf(err)).To(Equal(inventory.StateForbidden))
+			Expect(source.readCalls).To(Equal(0), "a non-owner must never trigger a transcript read")
+			Expect(auditor.events).To(HaveLen(1))
+		})
+	})
+
+	Describe("UT-AF-2903-005: missing session fails closed not_found", func() {
+		It("wraps the store's not-found, never an empty success", func() {
+			source.ownerErr = fmt.Errorf("get session: %w", adksession.ErrNotFound)
+			_, err := read(sessiontranscript.Query{SessionID: "sess-gone"})
+			Expect(sessiontranscript.StateOf(err)).To(Equal(inventory.StateNotFound))
+		})
+
+		It("maps a source read error to unavailable", func() {
+			source.readErr = errors.New("store exploded")
+			_, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(sessiontranscript.StateOf(err)).To(Equal(inventory.StateUnavailable))
+		})
+	})
+
+	Describe("UT-AF-2903-006: console-typed projection", func() {
+		BeforeEach(func() {
+			source.events = []adksession.Event{
+				textPartEvent("inv-1", turnTime, "user", "what is wrong with prod?", false),
+				textPartEvent("inv-1", turnTime.Add(time.Second), "model", "analyzing", true),
+				toolCallEvent("inv-1", turnTime.Add(2*time.Second), "kubernaut_watch", map[string]any{"rr_id": "rr-1"}),
+				toolResultEvent("inv-1", turnTime.Add(3*time.Second), "kubernaut_watch", map[string]any{"status": "running"}),
+				decisionEvent("inv-1", turnTime.Add(4*time.Second)),
+			}
+		})
+
+		It("projects kinds, typed payloads and never leaks ADK internals", func() {
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.State).To(Equal(inventory.StateSuccess))
+			Expect(page.APIVersion).To(Equal("console.kubernaut.ai/v1"))
+			Expect(page.Kind).To(Equal("SessionTranscriptList"))
+			Expect(page.SessionID).To(Equal("sess-2903"))
+			Expect(page.Events).To(HaveLen(5))
+
+			Expect(page.Events[0].Kind).To(Equal("message"))
+			Expect(page.Events[0].Text).To(Equal("what is wrong with prod?"))
+			Expect(page.Events[0].Author).To(Equal("user"))
+
+			Expect(page.Events[1].Kind).To(Equal("reasoning"), "thought parts are a distinct kind (BR-AI-086 parity)")
+			Expect(page.Events[1].Text).To(Equal("analyzing"))
+
+			Expect(page.Events[2].Kind).To(Equal("tool_call"))
+			Expect(page.Events[2].Payload.ToolName).To(Equal("kubernaut_watch"))
+			Expect(page.Events[2].Payload.ToolArgs).To(HaveKeyWithValue("rr_id", "rr-1"))
+
+			Expect(page.Events[3].Kind).To(Equal("tool_result"))
+			Expect(page.Events[3].Payload.ToolName).To(Equal("kubernaut_watch"))
+			Expect(page.Events[3].Payload.ToolResult).To(HaveKeyWithValue("status", "running"))
+
+			Expect(page.Events[4].Kind).To(Equal("decision"))
+
+			encoded, err := json.Marshal(page)
+			Expect(err).NotTo(HaveOccurred())
+			wire := string(encoded)
+			Expect(wire).NotTo(ContainSubstring("storage-assigned-id"), "ADK event IDs never cross the wire")
+			Expect(wire).NotTo(ContainSubstring("agent_1"), "branch never crosses the wire")
+			Expect(wire).NotTo(ContainSubstring("internal-scope"), "isolation scope never crosses the wire")
+			Expect(wire).NotTo(ContainSubstring("stateDelta"), "state deltas never cross the wire")
+		})
+
+		It("carries a deterministic, always-present message_id per event", func() {
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			for i, evt := range page.Events {
+				Expect(evt.MessageID).NotTo(BeEmpty(), "event %d must always carry message_id", i)
+				Expect(evt.InvocationID).To(Equal("inv-1"))
+			}
+			ids := map[string]int{}
+			for _, evt := range page.Events {
+				ids[evt.MessageID]++
+			}
+			for id, count := range ids {
+				Expect(count).To(Equal(1), "message_id %s must be unique within the page", id)
+			}
+		})
+	})
+
+	Describe("UT-AF-2903-007: resolvable session with zero events after the floor", func() {
+		It("serves state=empty, never an empty stand-in for a missing session", func() {
+			source.events = nil
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.State).To(Equal(inventory.StateEmpty))
+			Expect(page.Events).To(BeEmpty())
+		})
+	})
+
+	Describe("UT-AF-2903-008: honest completeness", func() {
+		It("marks truncated when the tail window cut floor-satisfying events", func() {
+			source.truncated = true
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Completeness).To(Equal(sessiontranscript.CompletenessTruncated))
+		})
+
+		It("marks complete when nothing was cut", func() {
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
+		})
+	})
+
+	Describe("UT-AF-2903-009: MessageID determinism (BR-INTERACTIVE-013 SC-2)", func() {
+		It("is pure: same inputs yield the same id, distinct inputs distinct ids", func() {
+			a := sessiontranscript.MessageID("inv-1", turnTime, 0)
+			Expect(a).NotTo(BeEmpty())
+			Expect(sessiontranscript.MessageID("inv-1", turnTime, 0)).To(Equal(a), "re-derivation must be identical")
+			Expect(sessiontranscript.MessageID("inv-1", turnTime, 1)).NotTo(Equal(a), "sequence must discriminate")
+			Expect(sessiontranscript.MessageID("inv-2", turnTime, 0)).NotTo(Equal(a), "invocation must discriminate")
+			Expect(sessiontranscript.MessageID("inv-1", turnTime.Add(time.Nanosecond), 0)).NotTo(Equal(a), "timestamp must discriminate")
+		})
+
+		It("re-projection is stable across service instances (post-restart parity)", func() {
+			source.events = []adksession.Event{textPartEvent("inv-1", turnTime, "model", "hello", false)}
+			first, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+
+			fresh := newService(source, authorizer, auditor) // a cold instance must derive identical ids
+			second, err := fresh.Read(context.Background(), "alice@corp", []string{"sre"}, sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(second.Events).To(HaveLen(1))
+			Expect(second.Events[0].MessageID).To(Equal(first.Events[0].MessageID),
+				"the composite is stateless: cold start, mid-turn and post-restart are indistinguishable")
+		})
+	})
+
+	Describe("UT-AF-2903-010: decision projection and approval_ref only (SC-5)", func() {
+		It("projects typed decision payloads with the durable reference marker, never the approval card", func() {
+			source.events = []adksession.Event{decisionEvent("inv-1", turnTime)}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			decision := page.Events[0]
+			Expect(decision.Kind).To(Equal("decision"))
+			Expect(decision.Text).To(ContainSubstring("Memory pressure"), "text is the degraded rendering of the summary")
+			Expect(decision.Payload.CausalChain).To(Equal([]string{"leak in worker", "OOM loop"}))
+			Expect(decision.Payload.ToolCallsCount).To(Equal(3))
+			Expect(decision.Payload.WorkflowOptions).To(HaveLen(1))
+			Expect(decision.Payload.WorkflowOptions[0].Name).To(Equal("Restart deployment"))
+			Expect(decision.Payload.ApprovalRef).To(Equal("rr-alpha"),
+				"approval_ref is the durable reference derived from the stored present_decision function call")
+			encoded, err := json.Marshal(decision)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("review_token"), "the approval card never rides the transcript")
+		})
+	})
+
+	Describe("UT-AF-2903-011: read audit (AU-2/AU-3, CC7.2)", func() {
+		It("emits exactly one attributed event with as-of marker and fingerprinted session", func() {
+			source.events = []adksession.Event{textPartEvent("inv-1", turnTime, "model", "hello", false)}
+			_, err := read(sessiontranscript.Query{SessionID: "sess-2903", After: turnTime.Add(-time.Minute)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(auditor.events).To(HaveLen(1))
+			event := auditor.events[0]
+			Expect(event.Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
+			Expect(event.UserID).To(Equal("alice@corp"))
+			Expect(event.Detail["result_state"]).To(Equal(string(inventory.StateSuccess)))
+			Expect(event.Detail["as_of"]).NotTo(BeEmpty(), "the as-of marker is part of the read trail")
+			Expect(event.Detail["event_count"]).To(Equal("1"))
+			Expect(event.Detail["session_fingerprint"]).To(HavePrefix("sha256:"), "the session id is fingerprinted, never echoed raw")
+			for _, v := range event.Detail {
+				Expect(v).NotTo(ContainSubstring("sess-2903"), "the raw session id never appears in audit details")
+			}
+		})
+	})
+})

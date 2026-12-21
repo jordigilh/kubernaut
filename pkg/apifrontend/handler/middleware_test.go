@@ -98,6 +98,7 @@ func TestNormalizePath_ConsoleRoutes_BoundedCardinality(t *testing.T) {
 		consoleClusterListPath + "/prod-east":           consoleClusterListPath + "/{clusterID}",
 		consoleWorkflowListPath:                         consoleWorkflowListPath,
 		consoleWorkflowListPath + "/wf-1":               consoleWorkflowDetailPattern,
+		"/api/v1/console/sessions/s-1/events":           "/api/v1/console/sessions/{sessionID}/events",
 	}
 	for path, want := range fixed {
 		if got := normalizePath(path); got != want {

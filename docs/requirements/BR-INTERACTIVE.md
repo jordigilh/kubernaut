@@ -307,6 +307,73 @@ Console-side consumption: kubernaut-console#389.
 
 ---
 
+## BR-INTERACTIVE-013: Console Session-Transcript As-Of Read (Chat Resync)
+
+**Business Requirement ID**: BR-INTERACTIVE-013
+**Priority**: P1
+**Status**: Proposed
+**GitHub Issue**: [#2903](https://github.com/jordigilh/kubernaut/issues/2903)
+
+### Business Need
+
+When the Console chat client reconnects (browser reload, network gap, API
+Frontend pod replacement), the live SSE stream is gone. The user's in-memory
+chat rendering must be re-established from the server's own record of the
+session transcript so a resynced chat shows the same durable Q&A turns, tool
+results and decisions a never-disrupted session would show (durable-content
+parity) — without the user re-asking and without the system fabricating
+ephemeral progress that was never stored.
+
+### Scope
+
+One read-only endpoint in the existing Console read family:
+`GET /api/v1/console/sessions/{sessionID}/events` with an inclusive `after`
+timestamp floor and a most-recent-N `tail` window (composed
+tail-window-first-then-floor, matching the ADK store's execution-verified
+semantics). The contract of record is the committed OpenAPI spec
+(`api/apifrontend/openapi/apifrontend-v1.yaml`, pinned commit `c84b591c7`),
+consumed by kubernaut-console#402's adapter.
+
+### Success Criteria
+
+1. Authorization is the narrow `kubernaut_get_session_transcript` capability
+   SAR (AC-6) PLUS session ownership (caller must be the session's owning
+   user); service accounts are rejected; checks run fail-closed before the
+   session source is queried (authorizer infrastructure failure is
+   `unavailable`, never an allowed read).
+2. The response is a console-typed projection only: internal ADK event IDs,
+   state deltas, branch and isolation-scope metadata never cross the wire;
+   `message_id` is a server-assigned deterministic composite
+   (invocation_id + timestamp + sequence), always present, opaque and stable.
+3. Every read is audit-emitted (AU-2/AU-3) with actor, session, as-of marker
+   and result state; the same event live-streamed and resynced carries the
+   same `message_id` so Console stitching is exact-key for post-change
+   sessions (pre-change sessions fall back to timestamp dedup; forward-only).
+4. Honest limits are contract-documented, never silent: process-bound store
+   (restart => `not_found`), terminal retention deletion => `not_found`,
+   ephemeral progress never reconstructable, oversized tool results trimmed
+   at storage, over-budget responses fail closed `unavailable` (retryable
+   with a smaller `tail`), `completeness: truncated` when the tail window cut
+   events satisfying the floor (no backward paging — deliberate).
+5. Approvals appear only as a durable lightweight `approval_ref` reference
+   marker derived projection-side from the stored `kubernaut_present_decision`
+   function call; the approval action surface never rides the transcript
+   (RAR-08, NAV-04; console follow-up kubernaut-console#406).
+
+### Controls
+
+AC-6 (narrow SAR + ownership), AU-2/AU-3 (read audit with attribution),
+AU-9 (read-only path), SI-10 (query validation), CC7.2 (resync reconstruction
+support).
+
+### Contract Reference
+
+Test plan: `docs/tests/2903/TEST_PLAN.md`; spec pin: issue #2903 comment
+(issuecomment-7918891252, commit `c84b591c7`); console consumption:
+kubernaut-console#402, #406.
+
+---
+
 ## Traceability Matrix
 
 | BR ID | PR | Checkpoint | Test Tier |
@@ -322,3 +389,4 @@ Console-side consumption: kubernaut-console#389.
 | BR-INTERACTIVE-009 | #1169 | — | Unit + IT + E2E |
 | BR-INTERACTIVE-011 | #1853 | — | E2E (`E2E-FP-1853-001`, `E2E-FP-1853-002`) |
 | BR-INTERACTIVE-012 | #2884 | — | Unit + IT (`UT-AF-2884-*`, `IT-AF-2884-*`) |
+| BR-INTERACTIVE-013 | #2903 | — | Unit + IT (`UT-AF-2903-*`, `IT-AF-2903-*`) |

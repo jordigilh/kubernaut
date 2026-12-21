@@ -67,7 +67,12 @@ type RouterConfig struct {
 	// Milestone C). Registered only when non-nil, same authenticated
 	// middleware tier as the other Console reads.
 	ConsoleExecutionHistoryHandler http.Handler
-	Draining                       *atomic.Bool
+	// ConsoleSessionTranscriptHandler serves the authenticated
+	// session-transcript as-of read (#2903, BR-INTERACTIVE-013).
+	// Registered only when non-nil, same authenticated middleware tier
+	// as the other Console reads.
+	ConsoleSessionTranscriptHandler http.Handler
+	Draining                        *atomic.Bool
 }
 
 // PublicRouteConfig groups the unauthenticated agent card and Console
@@ -221,6 +226,27 @@ func registerConsoleReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes i
 	registerConsoleRemediationCaseRoutes(mux, cfg, maxBytes)
 	registerConsoleInvestigationCancelRoute(mux, cfg, maxBytes)
 	registerConsoleExecutionReadRoutes(mux, cfg, maxBytes)
+	registerConsoleSessionTranscriptRoute(mux, cfg, maxBytes)
+}
+
+// registerConsoleSessionTranscriptRoute registers the #2903 Console
+// session-transcript as-of read on the same middleware tier (auth, optional
+// pre/post auth, body and deadline bounds) as the other Console reads.
+// GET only (AU-9): the Go 1.22 method-pattern mux rejects every other
+// method with 405 before the handler runs.
+func registerConsoleSessionTranscriptRoute(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
+	if cfg.ConsoleSessionTranscriptHandler == nil {
+		return
+	}
+	inner := writeDeadlineMiddleware(maxBodyMiddleware(maxBytes, cfg.ConsoleSessionTranscriptHandler))
+	if cfg.PostAuthMiddleware != nil {
+		inner = cfg.PostAuthMiddleware(inner)
+	}
+	chain := cfg.AuthMiddleware(inner)
+	if cfg.PreAuthMiddleware != nil {
+		chain = cfg.PreAuthMiddleware(chain)
+	}
+	mux.Handle("GET "+consoleSessionTranscriptPathPattern, chain)
 }
 
 // registerConsoleInvestigationCancelRoute registers the #2370 browser-safe

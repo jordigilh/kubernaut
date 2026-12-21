@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -219,6 +220,38 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 // TTL controller. Full session hydration is deferred to PR7.
 func (s *CRDSessionService) Get(ctx context.Context, req *adksession.GetRequest) (*adksession.GetResponse, error) {
 	return s.delegate.Get(ctx, req)
+}
+
+// TranscriptRequest is the filtered transcript read for the Console
+// session-transcript as-of read (#2903, BR-INTERACTIVE-013). After is the
+// inclusive timestamp floor; NumRecentEvents is the most-recent-N window
+// applied by the ADK store BEFORE the floor (execution-verified ordering).
+type TranscriptRequest struct {
+	SessionID       string
+	UserID          string
+	After           time.Time
+	NumRecentEvents int
+}
+
+// TranscriptResult is the outcome of a filtered transcript read: the stored
+// events plus whether the tail window cut events.
+type TranscriptResult struct {
+	Events    []adksession.Event
+	Truncated bool
+}
+
+// ResolveOwner returns the owning username for a session (#2903,
+// BR-INTERACTIVE-013 SC-1): pendingConfigs first, then the CRD record via
+// crdIndex. A missing session returns an error wrapping
+// adksession.ErrNotFound.
+func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) (string, error) {
+	return "", errors.New("session: ResolveOwner not implemented (RED)")
+}
+
+// GetTranscript reads the owner's stored events with the ADK store's
+// tail-window-then-floor filters applied (#2903).
+func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptRequest) (TranscriptResult, error) {
+	return TranscriptResult{}, errors.New("session: GetTranscript not implemented (RED)")
 }
 
 // List delegates to the in-memory service.
