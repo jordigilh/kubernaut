@@ -2,6 +2,9 @@ package main
 
 import (
 	"flag"
+	"time"
+
+	"github.com/jordigilh/kubernaut/test/infrastructure"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -14,6 +17,33 @@ var _ = Describe("registerDemoFlags", func() {
 
 		Expect(flags.Parse([]string{"-operator-image-tag", "operator-3838"})).To(Succeed())
 		Expect(*values.operatorImageTag).To(Equal("operator-3838"))
+	})
+})
+
+var _ = Describe("monitoring TLS validity flag", func() {
+	It("UT-INFRA-FLEETDEMO-068 [BR-PLATFORM-014]: defaults -monitoring-tls-validity to 30 days", func() {
+		flags := flag.NewFlagSet("setup-demo-infra-test", flag.ContinueOnError)
+		values := registerDemoFlags(flags)
+
+		Expect(flags.Lookup("monitoring-tls-validity").DefValue).To(Equal(infrastructure.DefaultMonitoringTLSValidity.String()))
+		Expect(*values.monitoringTLSValidity).To(Equal(30 * 24 * time.Hour))
+	})
+
+	It("UT-INFRA-FLEETDEMO-069 [BR-PLATFORM-014]: parses an explicit validity override", func() {
+		flags := flag.NewFlagSet("setup-demo-infra-test", flag.ContinueOnError)
+		values := registerDemoFlags(flags)
+
+		Expect(flags.Parse([]string{"-monitoring-tls-validity", "48h"})).To(Succeed())
+		Expect(*values.monitoringTLSValidity).To(Equal(48 * time.Hour))
+	})
+
+	It("UT-INFRA-FLEETDEMO-070 [BR-PLATFORM-014]: rejects a validity override that does not apply to the selected mode", func() {
+		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeFleet, 48*time.Hour)).
+			To(MatchError(ContainSubstring("-monitoring-tls-validity only applies to -mode=local")))
+		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeFleet, infrastructure.DefaultMonitoringTLSValidity)).To(Succeed())
+		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeLocal, 48*time.Hour)).To(Succeed())
+		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeLocal, 30*time.Minute)).
+			To(MatchError(ContainSubstring("must be at least 1h")))
 	})
 })
 

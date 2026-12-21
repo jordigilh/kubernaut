@@ -321,7 +321,7 @@ func deployEMImagesAndCRDs(ctx context.Context, clusterName, kubeconfigPath, nam
 	if _, err := GenerateInterServiceTLS(ctx, kubeconfigPath, namespace, writer); err != nil {
 		return fmt.Errorf("failed to generate inter-service TLS: %w", err)
 	}
-	if err := EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, namespace, writer); err != nil {
+	if err := EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, namespace, DefaultMonitoringTLSValidity, writer); err != nil {
 		return fmt.Errorf("failed to generate monitoring TLS: %w", err)
 	}
 

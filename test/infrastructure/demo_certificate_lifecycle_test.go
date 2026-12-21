@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/pem"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,6 +160,86 @@ var _ = Describe("Issue #2602 long-lived demo certificate lifecycle", func() {
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(demoSource)).To(ContainSubstring("EnsureDemoDataStorageSigningCertificate("))
 		Expect(string(demoSource)).To(ContainSubstring("EnsureOperatorApplicationTLSForDemo("))
+	})
+
+	It("IT-INFRA-MONITORING-VALIDITY-004 [BR-PLATFORM-014]: threads the validity flag from setup-demo-infra through the local monitoring path", func() {
+		monitoringSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "monitoring_tls.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(monitoringSource)).To(ContainSubstring("func EnsureMonitoringTLS(ctx context.Context, kubeconfigPath, applicationNamespace, monitoringNamespace string, validity time.Duration, writer io.Writer) error {"))
+		// The skip-if-exists guard stays first-class: an existing valid secret is never regenerated.
+		Expect(string(monitoringSource)).To(ContainSubstring("if monitoringTLSReady(ctx, kubeconfigPath, applicationNamespace, monitoringNamespace, writer) {\n\t\treturn nil\n\t}"))
+		Expect(string(monitoringSource)).To(ContainSubstring("generateMonitoringCAWithValidity(validity + time.Hour)"))
+		Expect(string(monitoringSource)).NotTo(ContainSubstring("generateMonitoringCAWithValidity(24 * time.Hour)"))
+		Expect(string(monitoringSource)).NotTo(ContainSubstring("time.Now().Add(24 * time.Hour)"))
+
+		oidcSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "oidc_helm.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(oidcSource)).To(ContainSubstring("func SetupDemoMonitoringInfrastructure(ctx context.Context, kubeconfigPath string, monitoringTLSValidity time.Duration, writer io.Writer) error {"))
+		Expect(string(oidcSource)).To(ContainSubstring("EnsureMonitoringTLS(ctx, kubeconfigPath, kubernautSystem, monitoringNamespace, monitoringTLSValidity, writer)"))
+
+		fullpipelineSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "fullpipeline_e2e.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(fullpipelineSource)).To(ContainSubstring("EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, monitoringNamespace, DefaultMonitoringTLSValidity, writer)"))
+
+		effectivenessSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "test", "infrastructure", "effectivenessmonitor_e2e.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(effectivenessSource)).To(ContainSubstring("EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, namespace, DefaultMonitoringTLSValidity, writer)"))
+
+		mainSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "hack", "setup-demo-infra", "main.go"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(mainSource)).To(ContainSubstring(`fs.Duration("monitoring-tls-validity", infrastructure.DefaultMonitoringTLSValidity,`))
+		Expect(string(mainSource)).To(ContainSubstring("SetupDemoMonitoringInfrastructure(ctx, kubeconfigPath, monitoringTLSValidity, os.Stdout)"))
+	})
+
+	It("UT-INFRA-MONITORING-VALIDITY-001 [BR-PLATFORM-014]: defaults the monitoring CA and leaf to 30 days", func() {
+		Expect(DefaultMonitoringTLSValidity).To(Equal(30 * 24 * time.Hour))
+
+		ca, err := generateMonitoringCAWithValidity(DefaultMonitoringTLSValidity + time.Hour)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ca.certificate.NotAfter.Sub(ca.certificate.NotBefore)).To(BeNumerically(">=", DefaultMonitoringTLSValidity))
+
+		leafCertPEM, leafKeyPEM, err := generateMonitoringLeafCertificate(ca, "monitoring", DefaultMonitoringTLSValidity)
+		Expect(err).NotTo(HaveOccurred())
+		leafBlock, _ := pem.Decode(leafCertPEM)
+		Expect(leafBlock).NotTo(BeNil())
+		leafCertificate, err := x509.ParseCertificate(leafBlock.Bytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(leafCertificate.NotAfter.Sub(leafCertificate.NotBefore)).To(BeNumerically(">=", DefaultMonitoringTLSValidity))
+		Expect(leafCertificate.NotAfter).To(BeTemporally("<", ca.certificate.NotAfter))
+		matches, err := certificateSignedByCA(leafCertPEM, ca.certificate)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(matches).To(BeTrue())
+		Expect(leafKeyPEM).NotTo(BeEmpty())
+	})
+
+	It("UT-INFRA-MONITORING-VALIDITY-002 [BR-PLATFORM-014]: threads an explicit validity into both the CA and the leaf", func() {
+		const validity = 48 * time.Hour
+
+		ca, err := generateMonitoringCAWithValidity(validity)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(ca.certificate.NotAfter.Sub(ca.certificate.NotBefore)).To(BeNumerically(">=", validity))
+
+		leafCertPEM, _, err := generateMonitoringLeafCertificate(ca, "monitoring", validity)
+		Expect(err).NotTo(HaveOccurred())
+		leafBlock, _ := pem.Decode(leafCertPEM)
+		Expect(leafBlock).NotTo(BeNil())
+		leafCertificate, err := x509.ParseCertificate(leafBlock.Bytes)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(leafCertificate.NotAfter.Sub(leafCertificate.NotBefore)).To(BeNumerically(">=", validity))
+		Expect(leafCertificate.DNSNames).To(ContainElement("prometheus-svc.monitoring.svc.cluster.local"))
+		matches, err := certificateSignedByCA(leafCertPEM, ca.certificate)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(matches).To(BeTrue())
+	})
+
+	It("UT-INFRA-MONITORING-VALIDITY-003 [BR-PLATFORM-014]: rejects a non-positive monitoring TLS validity before any cluster lookup", func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+
+		for _, validity := range []time.Duration{0, -time.Hour} {
+			err := EnsureMonitoringTLS(ctx, filepath.Join(getProjectRoot(), "missing-kubeconfig"), "kubernaut-system", "monitoring", validity, io.Discard)
+			Expect(err).To(MatchError("monitoring TLS validity must be positive"))
+		}
 	})
 
 	It("IT-INFRA-2602-RELOAD-004 [BR-PLATFORM-014]: uses supported reload mechanisms for every certificate-consuming demo workload", func() {
