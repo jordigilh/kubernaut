@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,23 +189,30 @@ var _ = Describe("Issue #2602 long-lived demo certificate lifecycle", func() {
 		mainSource, err := os.ReadFile(filepath.Join(getProjectRoot(), "hack", "setup-demo-infra", "main.go"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(string(mainSource)).To(ContainSubstring(`fs.Duration("monitoring-tls-validity", infrastructure.DefaultMonitoringTLSValidity,`))
+		Expect(string(mainSource)).To(ContainSubstring("setupLocalDemoInfrastructure(ctx, config.clusterName, config.kubeconfigPath, config.autonomous, config.monitoringTLSValidity)"))
 		Expect(string(mainSource)).To(ContainSubstring("SetupDemoMonitoringInfrastructure(ctx, kubeconfigPath, monitoringTLSValidity, os.Stdout)"))
 	})
 
 	It("UT-INFRA-MONITORING-VALIDITY-001 [BR-PLATFORM-014]: defaults the monitoring CA and leaf to 30 days", func() {
 		Expect(DefaultMonitoringTLSValidity).To(Equal(30 * 24 * time.Hour))
 
+		issuedAt := time.Now()
 		ca, err := generateMonitoringCAWithValidity(DefaultMonitoringTLSValidity + time.Hour)
+		completedAt := time.Now()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(ca.certificate.NotAfter.Sub(ca.certificate.NotBefore)).To(BeNumerically(">=", DefaultMonitoringTLSValidity))
+		Expect(ca.certificate.NotAfter).To(BeTemporally(">=", issuedAt.Add(DefaultMonitoringTLSValidity+time.Hour-time.Second)))
+		Expect(ca.certificate.NotAfter).To(BeTemporally("<=", completedAt.Add(DefaultMonitoringTLSValidity+time.Hour)))
 
+		leafIssuedAt := time.Now()
 		leafCertPEM, leafKeyPEM, err := generateMonitoringLeafCertificate(ca, "monitoring", DefaultMonitoringTLSValidity)
+		leafCompletedAt := time.Now()
 		Expect(err).NotTo(HaveOccurred())
 		leafBlock, _ := pem.Decode(leafCertPEM)
 		Expect(leafBlock).NotTo(BeNil())
 		leafCertificate, err := x509.ParseCertificate(leafBlock.Bytes)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(leafCertificate.NotAfter.Sub(leafCertificate.NotBefore)).To(BeNumerically(">=", DefaultMonitoringTLSValidity))
+		Expect(leafCertificate.NotAfter).To(BeTemporally(">=", leafIssuedAt.Add(DefaultMonitoringTLSValidity-time.Second)))
+		Expect(leafCertificate.NotAfter).To(BeTemporally("<=", leafCompletedAt.Add(DefaultMonitoringTLSValidity)))
 		Expect(leafCertificate.NotAfter).To(BeTemporally("<", ca.certificate.NotAfter))
 		matches, err := certificateSignedByCA(leafCertPEM, ca.certificate)
 		Expect(err).NotTo(HaveOccurred())
@@ -215,24 +223,30 @@ var _ = Describe("Issue #2602 long-lived demo certificate lifecycle", func() {
 	It("UT-INFRA-MONITORING-VALIDITY-002 [BR-PLATFORM-014]: threads an explicit validity into both the CA and the leaf", func() {
 		const validity = 48 * time.Hour
 
+		issuedAt := time.Now()
 		ca, err := generateMonitoringCAWithValidity(validity)
+		completedAt := time.Now()
 		Expect(err).NotTo(HaveOccurred())
-		Expect(ca.certificate.NotAfter.Sub(ca.certificate.NotBefore)).To(BeNumerically(">=", validity))
+		Expect(ca.certificate.NotAfter).To(BeTemporally(">=", issuedAt.Add(validity-time.Second)))
+		Expect(ca.certificate.NotAfter).To(BeTemporally("<=", completedAt.Add(validity)))
 
+		leafIssuedAt := time.Now()
 		leafCertPEM, _, err := generateMonitoringLeafCertificate(ca, "monitoring", validity)
+		leafCompletedAt := time.Now()
 		Expect(err).NotTo(HaveOccurred())
 		leafBlock, _ := pem.Decode(leafCertPEM)
 		Expect(leafBlock).NotTo(BeNil())
 		leafCertificate, err := x509.ParseCertificate(leafBlock.Bytes)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(leafCertificate.NotAfter.Sub(leafCertificate.NotBefore)).To(BeNumerically(">=", validity))
+		Expect(leafCertificate.NotAfter).To(BeTemporally(">=", leafIssuedAt.Add(validity-time.Second)))
+		Expect(leafCertificate.NotAfter).To(BeTemporally("<=", leafCompletedAt.Add(validity)))
 		Expect(leafCertificate.DNSNames).To(ContainElement("prometheus-svc.monitoring.svc.cluster.local"))
 		matches, err := certificateSignedByCA(leafCertPEM, ca.certificate)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(matches).To(BeTrue())
 	})
 
-	It("UT-INFRA-MONITORING-VALIDITY-003 [BR-PLATFORM-014]: rejects a non-positive monitoring TLS validity before any cluster lookup", func() {
+	It("UT-INFRA-MONITORING-VALIDITY-003 [BR-PLATFORM-014]: rejects a non-positive or overflowing monitoring TLS validity before any cluster lookup", func() {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
 
@@ -240,6 +254,8 @@ var _ = Describe("Issue #2602 long-lived demo certificate lifecycle", func() {
 			err := EnsureMonitoringTLS(ctx, filepath.Join(getProjectRoot(), "missing-kubeconfig"), "kubernaut-system", "monitoring", validity, io.Discard)
 			Expect(err).To(MatchError("monitoring TLS validity must be positive"))
 		}
+		err := EnsureMonitoringTLS(ctx, filepath.Join(getProjectRoot(), "missing-kubeconfig"), "kubernaut-system", "monitoring", time.Duration(math.MaxInt64), io.Discard)
+		Expect(err).To(MatchError("monitoring TLS validity is too large"))
 	})
 
 	It("IT-INFRA-2602-RELOAD-004 [BR-PLATFORM-014]: uses supported reload mechanisms for every certificate-consuming demo workload", func() {

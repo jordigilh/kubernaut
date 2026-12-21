@@ -515,6 +515,11 @@ func EnsureMonitoringTLS(ctx context.Context, kubeconfigPath, applicationNamespa
 	if validity <= 0 {
 		return errors.New("monitoring TLS validity must be positive")
 	}
+	// The CA validity gains a one-hour margin so the CA outlives the leaf;
+	// reject values where that addition would overflow time.Duration.
+	if validity+time.Hour <= 0 {
+		return errors.New("monitoring TLS validity is too large")
+	}
 	if monitoringTLSReady(ctx, kubeconfigPath, applicationNamespace, monitoringNamespace, writer) {
 		return nil
 	}

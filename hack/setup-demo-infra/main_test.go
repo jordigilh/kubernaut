@@ -42,8 +42,8 @@ var _ = Describe("monitoring TLS validity flag", func() {
 			To(MatchError(ContainSubstring("-monitoring-tls-validity only applies to -mode=local")))
 		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeFleet, infrastructure.DefaultMonitoringTLSValidity)).To(Succeed())
 		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeLocal, 48*time.Hour)).To(Succeed())
-		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeLocal, 30*time.Minute)).
-			To(MatchError(ContainSubstring("must be at least 1h")))
+		Expect(validateMonitoringTLSValidity(infrastructure.DemoModeLocal, time.Hour)).
+			To(MatchError(ContainSubstring("must be at least 24h")))
 	})
 })
 

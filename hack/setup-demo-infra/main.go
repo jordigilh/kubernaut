@@ -218,13 +218,13 @@ func setupDemoInfrastructure(ctx context.Context, config demoCLIConfig) (*infras
 }
 
 // validateMonitoringTLSValidity rejects a -monitoring-tls-validity value that
-// cannot take effect: a value below one hour would be born expired for the
-// skip-if-exists guard (which requires at least an hour of remaining
-// validity), and the fleet demo provisions its own long-lived monitoring CA
-// and ignores the flag.
+// cannot take effect: a value below 24 hours leaves no meaningful reuse
+// window (the skip-if-exists guard requires at least an hour of remaining
+// validity, so a re-run would regenerate the CA and leaf every time), and the
+// fleet demo provisions its own long-lived monitoring CA and ignores the flag.
 func validateMonitoringTLSValidity(mode infrastructure.DemoMode, validity time.Duration) error {
-	if validity < time.Hour {
-		return fmt.Errorf("invalid -monitoring-tls-validity %q; must be at least 1h", validity)
+	if validity < 24*time.Hour {
+		return fmt.Errorf("invalid -monitoring-tls-validity %q; must be at least 24h so a re-run keeps the skip-if-exists reuse window", validity)
 	}
 	if mode == infrastructure.DemoModeFleet && validity != infrastructure.DefaultMonitoringTLSValidity {
 		return fmt.Errorf("-monitoring-tls-validity only applies to -mode=local; the fleet demo uses its own long-lived monitoring CA")
