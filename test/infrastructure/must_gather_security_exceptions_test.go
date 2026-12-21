@@ -182,17 +182,22 @@ func extractFilterGroup(filter, marker string) (string, error) {
 }
 
 // extractMatchesAnyLiterals returns the backtick-quoted regex literals of the
-// matchesAny(<call>, [...]) invocation inside group.
+// matchesAny(<call>, [...]) invocation inside group; the literals are all on
+// the call's line, which keeps values containing brackets parseable.
 func extractMatchesAnyLiterals(group, call string) ([]string, error) {
-	callPattern, err := regexp.Compile(regexp.QuoteMeta(call) + `\s*,\s*\[([^\]]*)\]`)
+	callPattern, err := regexp.Compile(regexp.QuoteMeta(call) + `\s*,\s*\[`)
 	if err != nil {
 		return nil, err
 	}
-	match := callPattern.FindStringSubmatch(group)
-	if match == nil {
+	loc := callPattern.FindStringIndex(group)
+	if loc == nil {
 		return nil, fmt.Errorf("no %s call in group", call)
 	}
-	literals := backtickLiteral.FindAllStringSubmatch(match[1], -1)
+	rest := group[loc[1]:]
+	if end := strings.IndexByte(rest, '\n'); end >= 0 {
+		rest = rest[:end]
+	}
+	literals := backtickLiteral.FindAllStringSubmatch(rest, -1)
 	if len(literals) == 0 {
 		return nil, fmt.Errorf("no regex literals in %s call", call)
 	}
@@ -201,6 +206,37 @@ func extractMatchesAnyLiterals(group, call string) ([]string, error) {
 		out = append(out, l[1])
 	}
 	return out, nil
+}
+
+// splitFilterGroups splits a `filter` Expr program into its scoped
+// allowance groups, separated by `//` comment blocks; join tokens between
+// groups are dropped.
+func splitFilterGroups(filter string) []string {
+	lines := strings.Split(filter, "\n")
+	var groups []string
+	var current []string
+	flush := func() {
+		if len(current) == 0 {
+			return
+		}
+		joined := strings.TrimSpace(strings.Join(current, "\n"))
+		joined = strings.TrimSpace(strings.TrimSuffix(joined, "||"))
+		groups = append(groups, joined)
+		current = nil
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			flush()
+			continue
+		}
+		if trimmed == "" || trimmed == "||" {
+			continue
+		}
+		current = append(current, line)
+	}
+	flush()
+	return groups
 }
 
 var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func() {
@@ -307,16 +343,42 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 			Expect(secrets).NotTo(BeEmpty(), "group %s must pin its values", marker)
 		}
 
-		// The global path triage covers the individually inspected fixture and
-		// doc paths (old gitleaks triage + the #2892 betterleaks retriage)...
+		// The two-class disposition (owner decision on the #2892 review):
+		// pure fixture/doc paths are path-excluded in the prefilter...
 		for _, path := range []string{
 			`^internal/audit/audit_test\.go$`,
 			`^pkg/shared/sanitization/mustgather/structural_test\.go$`,
-			`^test/integration/datastorage/config/db-secrets\.yaml$`,
-			`^config/integration-testing\.yaml$`,
 			`^docs/services/stateless/notification-service/security-configuration\.md$`,
 		} {
 			Expect(config.Prefilter).To(ContainSubstring("`" + path + "`"), "global path triage must cover %s", path)
+		}
+		// ...while live configuration, credential, script, workflow and
+		// source files triaged in the retriage are value-scoped in the
+		// filter instead -- any NEW value in them is still caught.
+		for _, path := range []string{
+			`^config/integration-testing\.yaml$`,
+			`^test/integration/datastorage/config/db-secrets\.yaml$`,
+			`^\.env\.development$`,
+			`^\.github/workflows/ci-pipeline\.yml$`,
+			`^README\.md$`,
+		} {
+			Expect(config.Prefilter).NotTo(ContainSubstring("`" + path + "`"), "live path %s must not be path-excluded", path)
+			Expect(config.Filter).To(ContainSubstring("`" + path + "`"), "live path %s must be value-scoped in the filter", path)
+		}
+		// Every group in the filter is a genuine rule+path+value conjunction;
+		// the exact count is a tripwire: any retriage change must consciously
+		// update it. 11 named groups + 145 retriaged live-configuration groups.
+		allGroups := splitFilterGroups(config.Filter)
+		Expect(allGroups).To(HaveLen(156), "scoped allowance group count changed; retriage consciously and update")
+		for _, group := range allGroups {
+			Expect(group).To(ContainSubstring(`finding["rule_id"]`), "every group must pin the rule")
+			Expect(group).NotTo(ContainSubstring("||"), "every group must be an AND conjunction")
+			paths, pathsErr := extractMatchesAnyLiterals(group, `matchesAny(attributes["path"]`)
+			Expect(pathsErr).NotTo(HaveOccurred())
+			Expect(paths).NotTo(BeEmpty())
+			secrets, secretsErr := extractMatchesAnyLiterals(group, `matchesAny(finding["secret"]`)
+			Expect(secretsErr).NotTo(HaveOccurred())
+			Expect(secrets).NotTo(BeEmpty())
 		}
 		// ...but never the narrowly scoped historical false-positive files:
 		// those stay rule+path+value so any other value or rule firing in

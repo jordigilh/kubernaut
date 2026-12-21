@@ -25,7 +25,16 @@
 #     gitleaks --all triage, extended by the 2026-12-20 betterleaks
 #     retriage) maps to the `prefilter` matchesAny below; scoped to
 #     exact paths, never directory wildcards, so a real secret added
-#     anywhere else is still caught
+#     anywhere else is still caught. TWO-CLASS DISPOSITION (owner
+#     decision on the #2892 review, 2026-12-21): only files whose
+#     content exists to be a test fixture or documentation are
+#     path-excluded here; every LIVE configuration, credential,
+#     script, workflow or source file triaged in the retriage is
+#     instead value-scoped in the `filter` groups below (rule + path +
+#     value AND), so any NEW value in those files -- including a real
+#     credential added later -- is still caught. Pre-existing
+#     owner-dispositioned global entries from the gitleaks era (e.g.
+#     deploy/integration/postgresql/secret.yaml) are kept verbatim.
 #   - every scoped gitleaks allowance (rule+path+value, condition AND)
 #     maps to one `||`-joined `(...)` group in `filter`, marked by a
 #     `//` comment carrying its original description (also the
@@ -153,18 +162,7 @@ matchesAny(attributes["path"], [
   `^test/unit/kubernautagent/transport/resolver_test\.go$`,
   `^test/unit/notification/sanitization_test\.go$`,
   `^test/unit/security/security_algorithms_test\.go$`,
-  `^\.cursor/mcp\.json$`,
-  `^\.cursor/rules/07-development-reference\.mdc$`,
-  `^\.cursor/rules/11-development-reference\.mdc$`,
-  `^\.env\.development$`,
   `^\.env\.development\.backup$`,
-  `^\.env\.example$`,
-  `^\.env\.external-deps$`,
-  `^\.env\.integration$`,
-  `^\.github/workflows/ci-pipeline\.yml$`,
-  `^\.github/workflows/e2e\.yml$`,
-  `^\.github/workflows/must-gather-tests\.yml$`,
-  `^\.github/workflows/stub-detection\.yml$`,
   `^AGNOSTIC_TEST_ENVIRONMENT\.md$`,
   `^BUSINESS_OUTCOME_FIXES_COMPLETE\.md$`,
   `^CI_COMPREHENSIVE_TRIAGE_V2\.md$`,
@@ -173,40 +171,10 @@ matchesAny(attributes["path"], [
   `^DAY12_E2E_TESTS_COMPLETE\.md$`,
   `^GATEWAY_UNIT_TESTS_BUSINESS_OUTCOME_AUDIT\.md$`,
   `^OPTION_A_INFRASTRUCTURE_ASSESSMENT\.md$`,
-  `^README\.md$`,
   `^charts/kubernaut/README\.md$`,
-  `^charts/kubernaut/values-demo\.yaml$`,
-  `^charts/kubernaut/values\.yaml$`,
-  `^cmd/dynamic-toolset-server/main\.go$`,
   `^cmd/must-gather/FINAL_TEST_STATUS\.md$`,
-  `^config\.app/integration-testing\.yaml$`,
-  `^config\.app/local-llm\.yaml$`,
-  `^config\.app/monitoring-example\.yaml$`,
-  `^config\.app/vector-database-example\.yaml$`,
-  `^config/context-api\.yaml$`,
-  `^config/data-storage\.yaml$`,
-  `^config/integration-testing\.yaml$`,
-  `^config/local-llm\.yaml$`,
-  `^config/monitoring-example\.yaml$`,
-  `^config/vector-database-example\.yaml$`,
-  `^deploy/context-api/configmap\.yaml$`,
   `^deploy/data-storage/README\.md$`,
-  `^deploy/data-storage/postgresql-infrastructure\.yaml$`,
-  `^deploy/data-storage/secret\.yaml$`,
-  `^deploy/demo/base/infrastructure/postgresql\.yaml$`,
-  `^deploy/demo/base/platform/datastorage\.yaml$`,
-  `^deploy/demo/base/secrets/db-secrets\.yaml$`,
-  `^deploy/demo/base/secrets/postgresql\.env$`,
-  `^deploy/demo/helm/kube-prometheus-stack-values\.yaml$`,
   `^deploy/demo/scenarios/gitops-drift/README\.md$`,
-  `^deploy/demo/scenarios/gitops/scripts/setup-argocd\.sh$`,
-  `^deploy/integration/monitoring/alertmanager/configmap\.yaml$`,
-  `^deploy/remediationprocessor/configmap\.yaml$`,
-  `^docker-compose\.container-bindings\.yml$`,
-  `^docker-compose\.test\.yml$`,
-  `^docker/holmesgpt-api/tests/conftest\.py$`,
-  `^docker/holmesgpt-api/tests/test_auth_api\.py$`,
-  `^docker/holmesgpt-api/tests/test_auth_service\.py$`,
   `^docs/DEPLOYMENT\.md$`,
   `^docs/analysis/ARCHITECTURE_DOCUMENT_UPDATE\.md$`,
   `^docs/analysis/PKG-CONTEXTAPI-QUERY-TRIAGE-CORRECTED\.md$`,
@@ -396,24 +364,14 @@ matchesAny(attributes["path"], [
   `^docs_backup_20250918_112920/test/e2e/E2E_TEST_COVERAGE_PLAN\.md$`,
   `^docs_backup_20250918_112920/test/integration/README\.md$`,
   `^docs_backup_20250918_112920/test/integration/TEST_EXECUTION_GUIDE\.md$`,
-  `^holmesgpt-api/podman-compose\.test\.yml$`,
-  `^holmesgpt-api/src/sanitization/__init__\.py$`,
-  `^holmesgpt-api/src/sanitization/llm_sanitizer\.py$`,
-  `^holmesgpt-api/tests/integration/docker-compose\.workflow-catalog\.yml$`,
-  `^holmesgpt-api/tests/integration/secrets/database-credentials\.yaml$`,
-  `^holmesgpt-api/tests/unit/test_workflow_catalog_container_image\.py$`,
-  `^holmesgpt-api/tests/unit/test_workflow_response_validation\.py$`,
-  `^internal/config/config\.go$`,
   `^internal/database/connection_test\.go$`,
   `^internal/kubernautagent/audit/decision_ledger_2520_test\.go$`,
-  `^internal/kubernautagent/config/config\.go$`,
   `^internal/kubernautagent/investigator/evidence_handoff_2496_test\.go$`,
   `^internal/kubernautagent/investigator/phase_guard_2498_test\.go$`,
   `^internal/kubernautagent/mcp/tools/select_workflow_test\.go$`,
   `^internal/kubernautagent/parser/repeat_selection_2496_test\.go$`,
   `^internal/kubernautagent/session/marshal_rca_subset_test\.go$`,
   `^internal/severity/llm_test\.go$`,
-  `^internal/testutil/data_factory\.go$`,
   `^pkg/apifrontend/agent/phase_guard_test\.go$`,
   `^pkg/apifrontend/ka/config_test\.go$`,
   `^pkg/apifrontend/launcher/completion_test\.go$`,
@@ -423,7 +381,6 @@ matchesAny(attributes["path"], [
   `^pkg/apifrontend/severity/llm_test\.go$`,
   `^pkg/apifrontend/tools/ka_investigate_rca_test\.go$`,
   `^pkg/apifrontend/tools/kubernaut_discover_workflows_test\.go$`,
-  `^pkg/contextapi/config/testdata/valid-config\.yaml$`,
   `^pkg/datastorage/config/config_test\.go$`,
   `^pkg/datastorage/config_test\.go$`,
   `^pkg/datastorage/history_selection_2496_test\.go$`,
@@ -438,43 +395,17 @@ matchesAny(attributes["path"], [
   `^pkg/kubernautagent/tools/sanitization/benchmark_test\.go$`,
   `^pkg/kubernautagent/types/live_selection_2496_test\.go$`,
   `^pkg/notification/sanitization_test\.go$`,
-  `^pkg/security/secrets\.go$`,
   `^pkg/shared/coverage_668_test\.go$`,
   `^pkg/shared/sanitization/gateway_sanitization_fallback_test\.go$`,
   `^pkg/shared/sanitization/gateway_sanitization_test\.go$`,
   `^pkg/shared/sanitization/gateway_test_helpers_test\.go$`,
   `^pkg/shared/sanitization/mustgather/coderabbit_test\.go$`,
-  `^pkg/shared/sanitization/mustgather/doc\.go$`,
   `^pkg/shared/sanitization/mustgather/mask_fuzz_test\.go$`,
   `^pkg/shared/sanitization/mustgather/scenario_test\.go$`,
-  `^pkg/shared/sanitization/mustgather/text\.go$`,
   `^pkg/shared/sanitization/notification_sanitizer_fallback_test\.go$`,
-  `^pkg/shared/sanitization/sanitizer\.go$`,
-  `^pkg/signalprocessing/conditions\.go$`,
   `^pkg/storage/vector/connection_pool_test\.go$`,
-  `^pkg/storage/vector/factory\.go$`,
-  `^pkg/testutil/kind/database\.go$`,
-  `^pkg/testutil/production/multi_service_workloads\.go$`,
   `^pkg/workflowexecution/audit/manager_test\.go$`,
   `^pkg/workflowexecution/awx_client_test\.go$`,
-  `^podman-compose\.test\.yml$`,
-  `^python-api/docker-compose\.yml$`,
-  `^python-api/env\.example$`,
-  `^run_day12_migration\.sh$`,
-  `^scripts/bootstrap-dev-environment\.sh$`,
-  `^scripts/bootstrap-external-deps\.sh$`,
-  `^scripts/bootstrap-kind-integration\.sh$`,
-  `^scripts/create_audit_events_partitions\.sh$`,
-  `^scripts/deploy-postgres\.sh$`,
-  `^scripts/enhance-vector-database\.sh$`,
-  `^scripts/run-database-integration-tests\.sh$`,
-  `^scripts/run-integration-tests\.sh$`,
-  `^scripts/setup-core-integration-environment\.sh$`,
-  `^scripts/setup-integration-infrastructure\.sh$`,
-  `^scripts/setup-test-containers\.sh$`,
-  `^scripts/test-contextapi-e2e-setup\.sh$`,
-  `^scripts/validate-milestone1-preserve-artifacts\.sh$`,
-  `^scripts/validate-priority2-documentation\.sh$`,
   `^test/DATABASE_INTEGRATION_TESTS\.md$`,
   `^test/INTEGRATION_TEST_SETUP\.md$`,
   `^test/e2e/apifrontend/e2e_suite_test\.go$`,
@@ -486,108 +417,41 @@ matchesAny(attributes["path"], [
   `^test/e2e/datastorage/datastorage_e2e_suite_test\.go$`,
   `^test/e2e/datastorage/datastorage_e2e_suite_test\.go\.ogenbackup$`,
   `^test/e2e/datastorage/datastorage_e2e_suite_test\.go\.tf$`,
-  `^test/e2e/datastorage/deployment_helpers\.go$`,
-  `^test/e2e/datastorage/kustomize/base/postgresql\.yaml$`,
-  `^test/e2e/datastorage/manifests/postgresql\.yaml$`,
-  `^test/e2e/datastorage/postgresql\.yaml$`,
   `^test/e2e/e2e_suite_test\.go$`,
   `^test/e2e/fullpipeline/08_af_a2a_interactive_test\.go$`,
   `^test/e2e/helpers_test\.go$`,
   `^test/e2e/workflow_engine/workflow_engine_e2e_test\.go$`,
-  `^test/infrastructure/\.generated-configs/aianalysis_datastorage_1/database-credentials\.yaml$`,
-  `^test/infrastructure/\.generated-configs/datastorage-aianalysis_datastorage_1-config\.yaml$`,
-  `^test/infrastructure/aianalysis\.go$`,
-  `^test/infrastructure/authwebhook_e2e\.go$`,
-  `^test/infrastructure/awx_e2e\.go$`,
-  `^test/infrastructure/container_management\.go$`,
   `^test/infrastructure/datastorage\.go\.backup$`,
-  `^test/infrastructure/datastorage_bootstrap\.go$`,
   `^test/infrastructure/datastorage_bootstrap\.go\.tmpbak$`,
-  `^test/infrastructure/dex_e2e\.go$`,
-  `^test/infrastructure/gateway\.go$`,
-  `^test/infrastructure/hapi_bootstrap\.go$`,
-  `^test/infrastructure/keycloak-realm-demo\.json$`,
-  `^test/infrastructure/keycloak-realm-fleet\.json$`,
-  `^test/infrastructure/keycloak_e2e\.go$`,
   `^test/infrastructure/keycloak_e2e_test\.go$`,
-  `^test/infrastructure/migrations\.go$`,
   `^test/infrastructure/must_gather_image_test\.go$`,
-  `^test/infrastructure/notification_integration\.go$`,
-  `^test/infrastructure/remediationorchestrator\.go$`,
   `^test/infrastructure/remediationorchestrator\.go\.tmpbak$`,
-  `^test/infrastructure/shared_integration_utils\.go$`,
-  `^test/infrastructure/signalprocessing\.go$`,
   `^test/infrastructure/workflowexecution\.go\.tmpbak$`,
-  `^test/infrastructure/workflowexecution_integration\.go$`,
-  `^test/infrastructure/workflowexecution_integration_infra\.go$`,
   `^test/integration/aianalysis/auditconfidence/audit_confidence_test\.go$`,
-  `^test/integration/aianalysis/config/db-secrets\.yaml$`,
-  `^test/integration/aianalysis/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/aianalysis/podman-compose\.yml$`,
-  `^test/integration/api_database/api_database_integration_suite\.go$`,
-  `^test/integration/apifrontend/config/db-secrets\.yaml$`,
   `^test/integration/apifrontend/history_selection_2496_test\.go$`,
-  `^test/integration/authwebhook/config/config\.yaml$`,
-  `^test/integration/authwebhook/config/db-secrets\.yaml$`,
-  `^test/integration/authwebhook/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/config/db-secrets\.yaml$`,
-  `^test/integration/datastorage/config/db-secrets\.yaml$`,
   `^test/integration/datastorage/config_integration_test\.go$`,
   `^test/integration/datastorage/graceful_shutdown_test\.go$`,
   `^test/integration/datastorage/suite_test\.go$`,
-  `^test/integration/docker-compose\.integration\.yml$`,
-  `^test/integration/effectivenessmonitor/config/db-secrets\.yaml$`,
-  `^test/integration/effectivenessmonitor/config/secrets/db-secrets\.yaml$`,
-  `^test/integration/gateway/config/db-secrets\.yaml$`,
-  `^test/integration/gateway/config/secrets/immudb-secrets\.yaml$`,
   `^test/integration/gateway/deduplication_ttl_test\.go$`,
   `^test/integration/gateway/deduplication_ttl_test\.go\.NEEDS_UPDATE$`,
-  `^test/integration/gateway/helpers_postgres\.go$`,
-  `^test/integration/gateway/podman-compose\.gateway\.test\.yml$`,
   `^test/integration/gateway/suite_test\.go$`,
   `^test/integration/gateway/webhook_integration_test\.go$`,
   `^test/integration/gateway/webhook_integration_test\.go\.NEEDS_UPDATE$`,
-  `^test/integration/holmesgptapi/config/database-credentials\.yaml$`,
   `^test/integration/infrastructure_integration/disaster_recovery_test\.go$`,
-  `^test/integration/kubernautagent/enrichment/config/db-secrets\.yaml$`,
-  `^test/integration/kubernautagent/investigator/config/db-secrets\.yaml$`,
-  `^test/integration/kubernautagent/mcp/config/db-secrets\.yaml$`,
-  `^test/integration/kubernautagent/tools/custom/config/db-secrets\.yaml$`,
   `^test/integration/notification/INTEGRATION_TEST_FAILURES_TRIAGE\.md$`,
   `^test/integration/notification/QUICK_FIX_GUIDE\.md$`,
   `^test/integration/notification/audit_batch_integration_test\.go$`,
   `^test/integration/notification/audit_integration_test\.go$`,
-  `^test/integration/notification/config/db-secrets\.yaml$`,
-  `^test/integration/notification/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/notification/podman-compose\.notification\.test\.yml$`,
-  `^test/integration/notification/setup-infrastructure\.sh$`,
-  `^test/integration/remediationorchestrator/config/db-secrets\.yaml$`,
-  `^test/integration/remediationorchestrator/config/secrets/db-secrets\.yaml$`,
-  `^test/integration/remediationorchestrator/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/remediationorchestrator/podman-compose\.remediationorchestrator\.test\.yml$`,
-  `^test/integration/scripts/bootstrap-integration-tests\.sh$`,
-  `^test/integration/shared/presets\.go$`,
-  `^test/integration/signalprocessing/config/db-secrets\.yaml$`,
-  `^test/integration/signalprocessing/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/signalprocessing/podman-compose\.signalprocessing\.test\.yml$`,
   `^test/integration/vector/disaster_recovery_test\.go$`,
-  `^test/integration/workflowexecution/config/db-secrets\.yaml$`,
-  `^test/integration/workflowexecution/config/secrets/immudb-secrets\.yaml$`,
-  `^test/integration/workflowexecution/podman-compose\.test\.yml$`,
-  `^test/integration/workflowexecution/setup-infrastructure\.sh$`,
   `^test/performance/datastorage/README\.md$`,
-  `^test/shared/helpers/secrets\.go$`,
   `^test/unit/datastorage/performance_hardening_test\.go$`,
   `^test/unit/datastorage/server_test\.go$`,
-  `^test/unit/gateway/logging/test_helpers\.go$`,
   `^test/unit/gateway/observability_test\.go$`,
   `^test/unit/kubernautagent/tools/sanitization/secret_test\.go$`,
   `^test/unit/main-app/action_repository_integration_test\.go$`,
   `^test/unit/shared/coverage_668_test\.go$`,
   `^test/unit/vector-db/production_vector_db_integration_test\.go$`,
   `^test/unit/workflowexecution/awx_client_test\.go$`,
-  `^test_adr033_migration\.sh$`,
-  `^test_migration\.sh$`,
 ])
 '''
 
@@ -667,6 +531,1022 @@ filter = '''
   finding["rule_id"] == "generic-api-key" &&
   matchesAny(attributes["path"], [`^docs/tests/2493/KUBECTL_EXCEPTIONS_EXECUTION\.md$`]) &&
   matchesAny(finding["secret"], [`^48145738263e06f371db6c1ac0557aae6a9d7bb1a209cf0364711e519a2f9c4b$`])
+)
+
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .cursor/mcp.json
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^\.cursor/mcp\.json$`]) &&
+  matchesAny(finding["secret"], [`^hindsight$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .cursor/rules/07-development-reference.mdc
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.cursor/rules/07-development-reference\.mdc$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .cursor/rules/11-development-reference.mdc
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.cursor/rules/11-development-reference\.mdc$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .env.development
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.env\.development$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .env.example
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.env\.example$`]) &&
+  matchesAny(finding["secret"], [`^your_secure_password_here$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .env.external-deps
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.env\.external-deps$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .env.integration
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.env\.integration$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .github/workflows/ci-pipeline.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.github/workflows/ci-pipeline\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-e2e\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .github/workflows/e2e.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.github/workflows/e2e\.yml$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .github/workflows/must-gather-tests.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.github/workflows/must-gather-tests\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-e2e\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): .github/workflows/stub-detection.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^\.github/workflows/stub-detection\.yml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): README.md
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^README\.md$`]) &&
+  matchesAny(finding["secret"], [`^pass$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): charts/kubernaut/values-demo.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^charts/kubernaut/values-demo\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^demo\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): charts/kubernaut/values.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^charts/kubernaut/values\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^demo\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): cmd/dynamic-toolset-server/main.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^cmd/dynamic-toolset-server/main\.go$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config.app/integration-testing.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config\.app/integration-testing\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config.app/local-llm.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config\.app/local-llm\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config.app/monitoring-example.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^config\.app/monitoring-example\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config.app/vector-database-example.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config\.app/vector-database-example\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^secure_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/context-api.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config/context-api\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/data-storage.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config/data-storage\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/integration-testing.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config/integration-testing\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/local-llm.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config/local-llm\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/monitoring-example.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^config/monitoring-example\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): config/vector-database-example.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^config/vector-database-example\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^secure_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/context-api/configmap.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/context-api/configmap\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^CHANGE_ME_IN_PRODUCTION$`, `^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/data-storage/postgresql-infrastructure.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/data-storage/postgresql-infrastructure\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/data-storage/secret.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/data-storage/secret\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password$`, `^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/base/infrastructure/postgresql.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/base/infrastructure/postgresql\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/base/platform/datastorage.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/base/platform/datastorage\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/base/secrets/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/base/secrets/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^demo\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/base/secrets/postgresql.env
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/base/secrets/postgresql\.env$`]) &&
+  matchesAny(finding["secret"], [`^demo\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/helm/kube-prometheus-stack-values.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/helm/kube-prometheus-stack-values\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/demo/scenarios/gitops/scripts/setup-argocd.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/demo/scenarios/gitops/scripts/setup-argocd\.sh$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/integration/monitoring/alertmanager/configmap.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/integration/monitoring/alertmanager/configmap\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^integration\-test$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): deploy/remediationprocessor/configmap.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^deploy/remediationprocessor/configmap\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^changeme$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): docker-compose.container-bindings.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^docker-compose\.container-bindings\.yml$`]) &&
+  matchesAny(finding["secret"], [`^admin$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): docker-compose.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^docker-compose\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): docker/holmesgpt-api/tests/conftest.py
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^docker/holmesgpt-api/tests/conftest\.py$`]) &&
+  matchesAny(finding["secret"], [`^eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\.expired\.token$`, `^eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\.invalid\.token$`, `^eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\.valid\.token$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): docker/holmesgpt-api/tests/test_auth_api.py
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^docker/holmesgpt-api/tests/test_auth_api\.py$`]) &&
+  matchesAny(finding["secret"], [`^admin123$`, `^operator123$`, `^secure123$`, `^test123$`, `^wrong_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): docker/holmesgpt-api/tests/test_auth_service.py
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^docker/holmesgpt-api/tests/test_auth_service\.py$`]) &&
+  matchesAny(finding["secret"], [`^password123$`, `^secure123$`, `^test123$`, `^test_password_123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/podman-compose.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/podman-compose\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/src/sanitization/__init__.py
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/src/sanitization/__init__\.py$`]) &&
+  matchesAny(finding["secret"], [`^secret123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/src/sanitization/llm_sanitizer.py
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/src/sanitization/llm_sanitizer\.py$`]) &&
+  matchesAny(finding["secret"], [`^secret$`, `^secret123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/tests/integration/docker-compose.workflow-catalog.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/tests/integration/docker-compose\.workflow-catalog\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/tests/integration/secrets/database-credentials.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/tests/integration/secrets/database-credentials\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/tests/unit/test_workflow_catalog_container_image.py
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/tests/unit/test_workflow_catalog_container_image\.py$`]) &&
+  matchesAny(finding["secret"], [`^4d5e6f7a\-8b9c\-0d1e\-2f3a\-4b5c6d7e8f9a$`, `^5e6f7a8b\-9c0d\-1e2f\-3a4b\-5c6d7e8f9a0b$`, `^6f7a8b9c\-0d1e\-2f3a\-4b5c\-6d7e8f9a0b1c$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): holmesgpt-api/tests/unit/test_workflow_response_validation.py
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^holmesgpt-api/tests/unit/test_workflow_response_validation\.py$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-token$`, `^secret123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): internal/config/config.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^internal/config/config\.go$`]) &&
+  matchesAny(finding["secret"], [`^slm_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): internal/kubernautagent/config/config.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^internal/kubernautagent/config/config\.go$`]) &&
+  matchesAny(finding["secret"], [`^sdk\.LLM\.OAuth2$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): internal/testutil/data_factory.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^internal/testutil/data_factory\.go$`]) &&
+  matchesAny(finding["secret"], [`^testpass$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/contextapi/config/testdata/valid-config.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/contextapi/config/testdata/valid-config\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/security/secrets.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/security/secrets\.go$`]) &&
+  matchesAny(finding["secret"], [`^DATABASE_PASSWORD$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/shared/sanitization/mustgather/doc.go
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^pkg/shared/sanitization/mustgather/doc\.go$`]) &&
+  matchesAny(finding["secret"], [`^pw$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/shared/sanitization/mustgather/text.go
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^pkg/shared/sanitization/mustgather/text\.go$`]) &&
+  matchesAny(finding["secret"], [`^pw$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/shared/sanitization/sanitizer.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/shared/sanitization/sanitizer\.go$`]) &&
+  matchesAny(finding["secret"], [`^secret123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/signalprocessing/conditions.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^pkg/signalprocessing/conditions\.go$`]) &&
+  matchesAny(finding["secret"], [`^K8sAPITimeout$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/storage/vector/factory.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/storage/vector/factory\.go$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/testutil/kind/database.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/testutil/kind/database\.go$`]) &&
+  matchesAny(finding["secret"], [`^postgres$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): pkg/testutil/production/multi_service_workloads.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/testutil/production/multi_service_workloads\.go$`]) &&
+  matchesAny(finding["secret"], [`^micro123$`, `^webapp123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): podman-compose.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^podman-compose\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): python-api/docker-compose.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^python-api/docker-compose\.yml$`]) &&
+  matchesAny(finding["secret"], [`^admin$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): python-api/env.example
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^python-api/env\.example$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): run_day12_migration.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^run_day12_migration\.sh$`]) &&
+  matchesAny(finding["secret"], [`^dev_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/bootstrap-dev-environment.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/bootstrap-dev-environment\.sh$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/bootstrap-external-deps.sh
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/bootstrap-external-deps\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/bootstrap-kind-integration.sh
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^scripts/bootstrap-kind-integration\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/create_audit_events_partitions.sh
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^scripts/create_audit_events_partitions\.sh$`]) &&
+  matchesAny(finding["secret"], [`^db_password$`, `^pass$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/deploy-postgres.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/deploy-postgres\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/enhance-vector-database.sh
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^scripts/enhance-vector-database\.sh$`]) &&
+  matchesAny(finding["secret"], [`^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/run-database-integration-tests.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/run-database-integration-tests\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/run-integration-tests.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/run-integration-tests\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/setup-core-integration-environment.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/setup-core-integration-environment\.sh$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/setup-integration-infrastructure.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/setup-integration-infrastructure\.sh$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/setup-test-containers.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/setup-test-containers\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test_password_123$`, `^vector_password_123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/test-contextapi-e2e-setup.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/test-contextapi-e2e-setup\.sh$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/validate-milestone1-preserve-artifacts.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/validate-milestone1-preserve-artifacts\.sh$`]) &&
+  matchesAny(finding["secret"], [`^\*\*\*REDACTED\*\*\*$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): scripts/validate-priority2-documentation.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^scripts/validate-priority2-documentation\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test\-secure\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/e2e/datastorage/deployment_helpers.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/e2e/datastorage/deployment_helpers\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/e2e/datastorage/kustomize/base/postgresql.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/e2e/datastorage/kustomize/base/postgresql\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/e2e/datastorage/manifests/postgresql.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/e2e/datastorage/manifests/postgresql\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/e2e/datastorage/postgresql.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/e2e/datastorage/postgresql\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/.generated-configs/aianalysis_datastorage_1/database-credentials.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/\.generated-configs/aianalysis_datastorage_1/database-credentials\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/.generated-configs/datastorage-aianalysis_datastorage_1-config.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/\.generated-configs/datastorage-aianalysis_datastorage_1-config\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/aianalysis.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/aianalysis\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/authwebhook_e2e.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/authwebhook_e2e\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/awx_e2e.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/awx_e2e\.go$`]) &&
+  matchesAny(finding["secret"], [`^%\[4\]s$`, `^%\[6\]s$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/container_management.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/container_management\.go$`]) &&
+  matchesAny(finding["secret"], [`^holmesgpt\-api\-aianalysis\-1734278400\-a1b2c3d4$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/datastorage_bootstrap.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/datastorage_bootstrap\.go$`]) &&
+  matchesAny(finding["secret"], [`^holmesgpt\-api\-aianalysis\-1734278400\-a1b2c3d4$`, `^immudb_test_password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/dex_e2e.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/dex_e2e\.go$`]) &&
+  matchesAny(finding["secret"], [`^dd\-auth\-mcp\-001\-v2$`, `^e2e\-test\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/gateway.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/gateway\.go$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/hapi_bootstrap.go
+(
+  matchesAny(finding["rule_id"], ["generic-api-key"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/hapi_bootstrap\.go$`]) &&
+  matchesAny(finding["secret"], [`^holmesgpt\-api\-aianalysis\-1734278400\-a1b2c3d4$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/keycloak-realm-demo.json
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak-realm-demo\.json$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/keycloak-realm-fleet.json
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak-realm-fleet\.json$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/keycloak_e2e.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/keycloak_e2e\.go$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/migrations.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/migrations\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/notification_integration.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/notification_integration\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/remediationorchestrator.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/remediationorchestrator\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/shared_integration_utils.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/shared_integration_utils\.go$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/signalprocessing.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/signalprocessing\.go$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/workflowexecution_integration.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/workflowexecution_integration\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/infrastructure/workflowexecution_integration_infra.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/infrastructure/workflowexecution_integration_infra\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/aianalysis/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/aianalysis/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/aianalysis/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/aianalysis/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/aianalysis/podman-compose.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/aianalysis/podman-compose\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/api_database/api_database_integration_suite.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/api_database/api_database_integration_suite\.go$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/apifrontend/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/apifrontend/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/authwebhook/config/config.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/authwebhook/config/config\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/authwebhook/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/authwebhook/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/authwebhook/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/authwebhook/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/datastorage/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/datastorage/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/docker-compose.integration.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/docker-compose\.integration\.yml$`]) &&
+  matchesAny(finding["secret"], [`^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/effectivenessmonitor/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/effectivenessmonitor/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/effectivenessmonitor/config/secrets/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/effectivenessmonitor/config/secrets/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/gateway/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/gateway/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/gateway/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/gateway/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/gateway/helpers_postgres.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/gateway/helpers_postgres\.go$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/gateway/podman-compose.gateway.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/gateway/podman-compose\.gateway\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/holmesgptapi/config/database-credentials.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/holmesgptapi/config/database-credentials\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/kubernautagent/enrichment/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/kubernautagent/enrichment/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/kubernautagent/investigator/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/kubernautagent/investigator/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/kubernautagent/mcp/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/kubernautagent/mcp/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/kubernautagent/tools/custom/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/kubernautagent/tools/custom/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/notification/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/notification/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/notification/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/notification/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/notification/podman-compose.notification.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/notification/podman-compose\.notification\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/notification/setup-infrastructure.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/notification/setup-infrastructure\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/remediationorchestrator/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/remediationorchestrator/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/remediationorchestrator/config/secrets/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/remediationorchestrator/config/secrets/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/remediationorchestrator/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/remediationorchestrator/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/remediationorchestrator/podman-compose.remediationorchestrator.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/remediationorchestrator/podman-compose\.remediationorchestrator\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/scripts/bootstrap-integration-tests.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/scripts/bootstrap-integration-tests\.sh$`]) &&
+  matchesAny(finding["secret"], [`^integration_redis_password$`, `^slm_password_dev$`, `^vector_password_dev$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/shared/presets.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/shared/presets\.go$`]) &&
+  matchesAny(finding["secret"], [`^password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/signalprocessing/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/signalprocessing/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`, `^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/signalprocessing/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/signalprocessing/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/signalprocessing/podman-compose.signalprocessing.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/signalprocessing/podman-compose\.signalprocessing\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^kubernaut\-test\-password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/workflowexecution/config/db-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/workflowexecution/config/db-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/workflowexecution/config/secrets/immudb-secrets.yaml
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/workflowexecution/config/secrets/immudb-secrets\.yaml$`]) &&
+  matchesAny(finding["secret"], [`^immudb_test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/workflowexecution/podman-compose.test.yml
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/workflowexecution/podman-compose\.test\.yml$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/integration/workflowexecution/setup-infrastructure.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/integration/workflowexecution/setup-infrastructure\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/shared/helpers/secrets.go
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test/shared/helpers/secrets\.go$`]) &&
+  matchesAny(finding["secret"], [`^secret123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test/unit/gateway/logging/test_helpers.go
+(
+  matchesAny(finding["rule_id"], ["generic-credential-uri"]) &&
+  matchesAny(attributes["path"], [`^test/unit/gateway/logging/test_helpers\.go$`]) &&
+  matchesAny(finding["secret"], [`^redispass123$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test_adr033_migration.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test_adr033_migration\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
+)
+ ||
+// Retriaged placeholder values in live configuration; known-fake (Issue #2892 retriage): test_migration.sh
+(
+  matchesAny(finding["rule_id"], ["generic-password"]) &&
+  matchesAny(attributes["path"], [`^test_migration\.sh$`]) &&
+  matchesAny(finding["secret"], [`^test_password$`])
 )
 '''
 

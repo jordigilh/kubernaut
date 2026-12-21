@@ -43,13 +43,23 @@ not quoted here to keep this document out of the detector) recorded in
 §Appendix A of the PR description and fully encoded in the new config.
 
 Disposition (matches the existing config's philosophy — the global path list is
-exactly this class of individually-triaged fixture/doc/config files):
+exactly this class of individually-triaged fixture/doc/config files), as
+ratified 2026-12-20 and amended 2026-12-21 after the pre-merge adversarial
+review (finding #1, owner decision):
 
 | Class | Count | Handling |
 |---|---|---|
-| Fixture/doc/dev-config paths (same class as the existing 114 global paths) | 437 paths | extend the global `prefilter` matchesAny path list (exact `^path$`, never directory wildcards) |
+| Fixture/doc/dev-config paths (same class as the existing 114 global paths) | 292 paths | extend the global `prefilter` matchesAny path list (exact `^path$`, never directory wildcards) |
+| LIVE configuration / credential / script / workflow / source paths (env files, config yamls, db-secrets yamls, compose files, scripts, workflows, README, non-test .go/.py/.json) | 145 paths | VALUE-SCOPED filter groups (rule + path + value AND) generated from the retriage report, so any NEW value in them — including a real credential added later — is still caught |
 | `cmd/must-gather/test/test_gather_main.bats` — new generic-password finding (bundle JSON fixture value) | 1 | NEW scoped filter group (rule+path+value AND), preserving PR #2880's owner-dispositioned narrow scoping for the gate fixture |
 | `docs/tests/2493/KUBECTL_EXCEPTIONS_EXECUTION.md` — generic-api-key on a public kubectl tarball sha256 | 1 | NEW scoped filter group (rule+path+value AND), mirroring the UT-SEC-2493-010/011 checksum-allowance precedent |
+
+Classification rule (mechanical): a retriaged path is path-excluded only if
+its basename is a test file (`*_test.go`, `*_test.py`, `.bats`), a `.md` doc
+(root `README.md` excepted — it is value-scoped), a backup-junk suffix
+(`.ogenbackup`, `.tmpbak`, `.backup`, `.tf`, `.NEEDS_UPDATE`), or it lives
+under a docs tree; everything else is value-scoped. Pre-existing
+owner-dispositioned global entries from the gitleaks era are kept verbatim.
 
 Existing six scoped groups (PR #2493, #2658, #2800, #2801, #2880, #2898) are
 ported verbatim (rule+path+value AND granularity preserved) and stay in force.
@@ -58,8 +68,8 @@ ported verbatim (rule+path+value AND granularity preserved) and stay in force.
 
 ### 3.1 `.betterleaks.toml` (new; `.gitleaks.toml` deleted)
 
-- `prefilter`: global path list = existing 114 + 437 retriaged paths (generated mechanically from the TOML port + retriage report; `config check` gates it).
-- `filter`: six ported scoped groups + two new scoped groups, one `(...)` group each, `||`-joined, each marked with a `//` comment carrying its original description (also the test's extraction anchor).
+- `prefilter`: global path list = existing 114 + 292 retriaged fixture/doc paths (generated mechanically from the TOML port + retriage report; `config check` gates it).
+- `filter`: six ported scoped groups + three #2801-lineage groups + two new retriage groups + 145 value-scoped live-configuration groups (owner decision 2026-12-21, review finding #1), one `(...)` group each, `||`-joined, each marked with a `//` comment carrying its description (also the test's extraction anchor).
 - `[extend] useDefault = true`.
 - Header documents polarity inversion, top-level-key-before-[extend] TOML scoping, auto-exclusion of the config file (P5), and porting provenance.
 
