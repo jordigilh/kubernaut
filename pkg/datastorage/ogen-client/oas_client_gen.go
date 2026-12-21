@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -30,11 +31,14 @@ type Invoker interface {
 	// CreateAuditEvent invokes createAuditEvent operation.
 	//
 	// Persists a unified audit event to the audit_events table (ADR-034).
-	// **Business Requirement**: BR-STORAGE-033 (Unified audit trail)
-	// **Behavior**:
-	// - Success: Returns 201 Created with event_id
-	// - Validation Error: Returns 400 Bad Request (RFC 7807)
-	// - Database Error: Returns 202 Accepted (DLQ fallback, DD-009).
+	//
+	// Business Requirement: BR-STORAGE-033 (Unified audit trail)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 201 Created with event_id
+	//  - Validation Error: Returns 400 Bad Request (RFC 7807)
+	//  - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
 	//
 	// POST /api/v1/audit/events
 	CreateAuditEvent(ctx context.Context, request *AuditEventRequest) (CreateAuditEventRes, error)
@@ -47,153 +51,176 @@ type Invoker interface {
 	// CreateNotificationAudit invokes createNotificationAudit operation.
 	//
 	// Persists a notification delivery attempt audit record.
-	// **Business Requirement**: BR-STORAGE-001 (Notification audit persistence)
-	// **Behavior**:
-	// - Success: Returns 201 Created with created record
-	// - Validation Error: Returns 400 Bad Request (RFC 7807)
-	// - Duplicate: Returns 409 Conflict (RFC 7807)
-	// - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
-	// **Metrics Emitted** (GAP-10):
-	// - `datastorage_audit_traces_total{service="notification", status="success|failure|dlq_fallback"}`
-	// - `datastorage_audit_lag_seconds{service="notification"}`
-	// - `datastorage_write_duration_seconds{table="notification_audit"}`
-	// - `datastorage_validation_failures_total{field="...", reason="..."}`.
+	//
+	// Business Requirement: BR-STORAGE-001 (Notification audit persistence)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 201 Created with created record
+	//  - Validation Error: Returns 400 Bad Request (RFC 7807)
+	//  - Duplicate: Returns 409 Conflict (RFC 7807)
+	//  - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
+	//
+	// Metrics Emitted (GAP-10):
+	//
+	//  - `datastorage_audit_traces_total{service="notification", status="success|failure|dlq_fallback"}`
+	//  - `datastorage_audit_lag_seconds{service="notification"}`
+	//  - `datastorage_write_duration_seconds{table="notification_audit"}`
+	//  - `datastorage_validation_failures_total{field="...", reason="..."}`
 	//
 	// POST /api/v1/audit/notifications
 	CreateNotificationAudit(ctx context.Context, request *NotificationAudit) (CreateNotificationAuditRes, error)
 	// ExportAuditEvents invokes exportAuditEvents operation.
 	//
-	// Exports audit events matching the specified filters with cryptographic signatures
-	// for tamper detection and compliance verification.
-	// **Business Requirement**: BR-AUDIT-007 (Audit Export)
-	// **SOC2 Requirements**: CC8.1 (Audit Export), AU-9 (Audit Protection)
-	// **Behavior**:
-	// - Success: Returns 200 OK with signed export (JSON)
-	// - Validation Error: Returns 400 Bad Request (invalid date range, etc.)
-	// - Unauthorized: Returns 401 if X-Auth-Request-User header missing
-	// - Too Many Records: Returns 413 Payload Too Large (>10,000 events, use pagination)
-	// **Authorization**: Requires X-Auth-Request-User header (oauth-proxy authenticated)
-	// **Export Formats**:
-	// - JSON: Complete event data with hash chain verification
-	// **Hash Chain Verification**:
-	// - Each export includes hash chain integrity status
-	// - Tampered events flagged with `hash_chain_valid: false`
-	// - Chain verification performed at export time
-	// **Digital Signature**:
-	// - Export signed with service x509 certificate
-	// - Signature included in `export_metadata.signature` field
-	// - Detached signature available via `include_detached_signature=true`
-	// **Pagination**:
-	// - Use `offset` and `limit` for large result sets
-	// - Maximum limit: 10,000 events per export
-	// - Signature covers ALL pages (use same query for verification)
-	// **Metrics Emitted**:
-	// - `datastorage_export_successes_total{format="json"}`
-	// - `datastorage_export_failures_total{reason="unauthorized|validation|..."}`.
+	// Exports audit events matching the specified filters with cryptographic signatures for tamper
+	// detection and compliance verification.
+	//
+	// Business Requirement: BR-AUDIT-007 (Audit Export) SOC2 Requirements: CC8.1 (Audit Export), AU-9
+	// (Audit Protection)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 200 OK with signed export (JSON)
+	//  - Validation Error: Returns 400 Bad Request (invalid date range, etc.)
+	//  - Unauthorized: Returns 401 if X-Auth-Request-User header missing
+	//  - Too Many Records: Returns 413 Payload Too Large (>10,000 events, use pagination)
+	//
+	// Authorization: Requires X-Auth-Request-User header (oauth-proxy authenticated)
+	//
+	// Export Formats:
+	//
+	//  - JSON: Complete event data with hash chain verification
+	//
+	// Hash Chain Verification:
+	//
+	//  - Each export includes hash chain integrity status
+	//  - Tampered events flagged with `hash_chain_valid: false`
+	//  - Chain verification performed at export time
+	//
+	// Digital Signature:
+	//
+	//  - Export signed with service x509 certificate
+	//  - Signature included in `export_metadata.signature` field
+	//  - Detached signature available via `include_detached_signature=true`
+	//
+	// Pagination:
+	//
+	//  - Use `offset` and `limit` for large result sets
+	//  - Maximum limit: 10,000 events per export
+	//  - Signature covers ALL pages (use same query for verification)
+	//
+	// Metrics Emitted:
+	//
+	//  - `datastorage_export_successes_total{format="json"}`
+	//  - `datastorage_export_failures_total{reason="unauthorized|validation|..."}`
 	//
 	// GET /api/v1/audit/export
 	ExportAuditEvents(ctx context.Context, params ExportAuditEventsParams) (ExportAuditEventsRes, error)
 	// GetEffectivenessScore invokes getEffectivenessScore operation.
 	//
-	// Computes the weighted effectiveness score for a given remediation lifecycle
-	// from component audit events in the audit trail.
-	// **Architecture**: Per ADR-EM-001 Principle 5, DataStorage computes the overall score.
-	// The Effectiveness Monitor emits raw component assessment events; this endpoint
-	// aggregates them and applies the DD-017 v2.1 scoring formula:
+	// Computes the weighted effectiveness score for a given remediation lifecycle from component audit
+	// events in the audit trail.
+	//
+	// Architecture: Per ADR-EM-001 Principle 5, DataStorage computes the overall score. The Effectiveness
+	// Monitor emits raw component assessment events; this endpoint aggregates them and applies the DD-017
+	// v2.1 scoring formula:
+	//
 	// score = (health_score * 0.40 + alert_score * 0.35 + metrics_score * 0.25) / total_weight
-	// **Business Requirements**: BR-EM-001 to BR-EM-004
-	// **Response includes**:
-	// - Weighted overall score (0.0 to 1.0)
-	// - Individual component scores (health, alert, metrics)
-	// - Hash comparison data (pre/post remediation spec hash per DD-EM-002)
-	// - Assessment status (no_data, in_progress, EffectivenessAssessed)
-	// **Authentication**: Protected by OAuth-proxy in production/E2E.
+	//
+	// Business Requirements: BR-EM-001 to BR-EM-004
+	//
+	// Response includes:
+	//
+	//  - Weighted overall score (0.0 to 1.0)
+	//  - Individual component scores (health, alert, metrics)
+	//  - Hash comparison data (pre/post remediation spec hash per DD-EM-002)
+	//  - Assessment status (no_data, in_progress, EffectivenessAssessed)
+	//
+	// Authentication: Protected by OAuth-proxy in production/E2E.
 	//
 	// GET /api/v1/effectiveness/{correlation_id}
 	GetEffectivenessScore(ctx context.Context, params GetEffectivenessScoreParams) (GetEffectivenessScoreRes, error)
 	// GetRemediationHistoryContext invokes getRemediationHistoryContext operation.
 	//
 	// Returns structured remediation history context for LLM prompt enrichment.
-	// **Business Requirements**: BR-KA-016 (Remediation history context)
-	// **Design Document**: DD-KA-016
-	// **Behavior**:
-	// Aggregates `remediation.workflow_created` (RO) and `effectiveness.assessment.completed` (EM)
-	// audit events into structured remediation chains for a target resource.
-	// **Two-Tier Query Design**:
-	// - **Tier 1** (default 24h): Detailed remediation chain with health checks, metric deltas,
-	// and full effectiveness data for the target resource.
-	// - **Tier 2** (default 90d): Summary chain activated when `currentSpecHash` matches a
-	// historical `preRemediationSpecHash` beyond the Tier 1 window, indicating configuration
-	// regression.
-	// **Hash Comparison**: For each entry, performs three-way comparison of `currentSpecHash`
-	// against `preRemediationSpecHash` and `postRemediationSpecHash`.
-	// **Regression Detection**: Sets `regressionDetected: true` if any entry's
-	// `preRemediationSpecHash` matches `currentSpecHash`.
-	// **Authentication**: Protected by OAuth-proxy in production/E2E.
-	// Integration tests use mock X-Auth-Request-User header.
+	//
+	// Business Requirements: BR-KA-016 (Remediation history context)
+	//
+	// Design Document: DD-KA-016
+	//
+	// Behavior: Aggregates `remediation.workflow_created` (RO) and `effectiveness.assessment.completed`
+	// (EM) audit events into structured remediation chains for a target resource.
+	//
+	// Two-Tier Query Design:
+	//
+	//  - Tier 1 (default 24h): Detailed remediation chain with health checks, metric deltas, and full
+	//    effectiveness data for the target resource.
+	//  - Tier 2 (default 90d): Summary chain activated when `currentSpecHash` matches a historical
+	//    `preRemediationSpecHash` beyond the Tier 1 window, indicating configuration regression.
+	//
+	// Hash Comparison: For each entry, performs three-way comparison of `currentSpecHash` against
+	// `preRemediationSpecHash` and `postRemediationSpecHash`.
+	//
+	// Regression Detection: Sets `regressionDetected: true` if any entry's `preRemediationSpecHash`
+	// matches `currentSpecHash`.
+	//
+	// Authentication: Protected by OAuth-proxy in production/E2E. Integration tests use mock
+	// X-Auth-Request-User header.
 	//
 	// GET /api/v1/remediation-history/context
 	GetRemediationHistoryContext(ctx context.Context, params GetRemediationHistoryContextParams) (GetRemediationHistoryContextRes, error)
 	// ListExecutionHistory invokes listExecutionHistory operation.
 	//
-	// Returns sanitized execution-history projection rows reconstructed
-	// SOLELY from audit events (unified audit_events table, ADR-034). No live
-	// CR state is consulted: deleted WorkflowExecutions appear as long as
-	// their audit events survive within the window.
-	// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
-	// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
-	// input validation)
-	// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
-	// **Query modes**:
-	// - **exact-identity**: pass `correlationId` to reconstruct every
-	// execution row for one remediation lifecycle (the CC7.2 reconstruction
-	// join key). No window is applied in this mode (`window.applied` is
-	// false).
-	// - **name-keyed**: pass `executionId` (without `correlationId`) to
-	// serve every execution row whose recorded execution name matches,
-	// across the correlations carrying that name; no window is applied
-	// (`window.applied` is false). Composable with `correlationId` (the
-	// chain read stays correlation-exact; only the named execution's rows
-	// are served).
-	// - **windowed LIST**: omit both identity keys to list execution rows
-	// whose events fall within the effective window (the tier 2 window,
-	// which must be greater than the tier 1 window — mirroring the
-	// context route's two-tier parameter contract).
-	// **Per-row honesty markers** (ratified per-dimension-marker policy):
-	// every row carries `source: "audit-reconstruction"`, `observed_at`
-	// (time of reconstruction), and a `missing_fields` array listing each
-	// dimension that could not be reconstructed from the events present.
-	// Absent-by-design dimensions are marked, never fabricated with zero
-	// values: `current_spec_hash` always reports "requires live assessment"
-	// and `signal_target` is always marked "no audit event carries it" —
-	// no recorded event type supplies that dimension today. Rows also mark
-	// audit events that were present in the trail but failed strict payload
-	// decoding (dimension = the event type): such a row is never `complete`.
-	// A contradictory event chain (e.g. both workflow.completed and
-	// workflow.failed present) fails the row closed with an explicit
-	// per-row `error` state instead of a best-effort row.
-	// **Effectiveness score**: the row-qualified DD-017 v2.1 weighted
-	// score (`verification.effectiveness`, #2842) is derived from exactly
-	// the provenance-qualified component evidence the row was
-	// reconstructed from — never a correlation-wide aggregate. A tainted
-	// (legacy unqualified or multi-match) or absent evidence set leaves
-	// an explicit `missing_fields` marker instead of a fabricated score;
-	// the RECORDED per-component assessed/score pairs
-	// (health/alert/metrics) remain as recorded evidence observations.
+	// Returns sanitized execution-history projection rows reconstructed SOLELY from audit events (unified
+	// audit_events table, ADR-034). No live CR state is consulted: deleted WorkflowExecutions appear as
+	// long as their audit events survive within the window.
+	//
+	// Business Requirements: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction completeness; FedRAMP AU-3
+	// record content; AU-11 window honesty; SI-10 input validation)
+	//
+	// Issue: #2833 Milestone B — post-CR-cleanup console execution history.
+	//
+	// Query modes:
+	//
+	//  - exact-identity: pass `correlationId` to reconstruct every execution row for one remediation
+	//    lifecycle (the CC7.2 reconstruction join key). No window is applied in this mode
+	//    (`window.applied` is false).
+	//  - name-keyed: pass `executionId` (without `correlationId`) to serve every execution row whose
+	//    recorded execution name matches, across the correlations carrying that name; no window is applied
+	//    (`window.applied` is false). Composable with `correlationId` (the chain read stays
+	//    correlation-exact; only the named execution's rows are served).
+	//  - windowed LIST: omit both identity keys to list execution rows whose events fall within the
+	//    effective window (the tier 2 window, which must be greater than the tier 1 window — mirroring
+	//    the context route's two-tier parameter contract).
+	//
+	// Per-row honesty markers (ratified per-dimension-marker policy): every row carries
+	// `source: "audit-reconstruction"`, `observed_at` (time of reconstruction), and a `missing_fields`
+	// array listing each dimension that could not be reconstructed from the events present.
+	// Absent-by-design dimensions are marked, never fabricated with zero values: `current_spec_hash`
+	// always reports "requires live assessment" and `signal_target` is always marked "no audit event
+	// carries it" — no recorded event type supplies that dimension today. Rows also mark audit events
+	// that were present in the trail but failed strict payload decoding (dimension = the event type): such
+	// a row is never `complete`. A contradictory event chain (e.g. both workflow.completed and
+	// workflow.failed present) fails the row closed with an explicit per-row `error` state instead of a
+	// best-effort row.
+	//
+	// Effectiveness score: the row-qualified DD-017 v2.1 weighted score (`verification.effectiveness`,
+	// #2842) is derived from exactly the provenance-qualified component evidence the row was reconstructed
+	// from — never a correlation-wide aggregate. A tainted (legacy unqualified or multi-match) or absent
+	// evidence set leaves an explicit `missing_fields` marker instead of a fabricated score; the RECORDED
+	// per-component assessed/score pairs (health/alert/metrics) remain as recorded evidence observations.
 	// This is not a row-keyed substitute for the per-correlation
 	// `GET /api/v1/effectiveness/{correlation_id}` route.
-	// **Window honesty (AU-11)**: the response echoes the window bounds
-	// actually served and never implies a total row count. Rows are returned
-	// newest-first; `next_cursor` is present when more rows exist. When the
-	// audit-event query reached its retrieval cap, `window.events_truncated`
-	// is `true` — the page was built from the NEWEST retained events and
-	// must not be read as the complete in-window population.
-	// **Authentication**: Protected by the Data Storage OAuth-proxy in
-	// production/E2E: a Bearer token is required (401 without it) and the
-	// authenticated principal must hold the `get` verb on
-	// `services/data-storage-service` (403 otherwise) — the same
-	// requirement the audit-write routes document. Integration tests
-	// authenticate with real TokenRequest bearer tokens against a real
+	//
+	// Window honesty (AU-11): the response echoes the window bounds actually served and never implies a
+	// total row count. Rows are returned newest-first; `next_cursor` is present when more rows exist. When
+	// the audit-event query reached its retrieval cap, `window.events_truncated` is `true` — the page
+	// was built from the NEWEST retained events and must not be read as the complete in-window population.
+	//
+	// Authentication: Protected by the Data Storage OAuth-proxy in production/E2E: a Bearer token is
+	// required (401 without it) and the authenticated principal must hold the `get` verb on
+	// `services/data-storage-service` (403 otherwise) — the same requirement the audit-write routes
+	// document. Integration tests authenticate with real TokenRequest bearer tokens against a real
 	// kube-apiserver (envtest) running the same production middleware.
 	//
 	// GET /api/v1/remediation-history/executions
@@ -201,32 +228,44 @@ type Invoker interface {
 	// ListLegalHolds invokes listLegalHolds operation.
 	//
 	// Returns a list of all active legal holds across all audit events.
-	// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-	// **SOC2 Gap**: Gap #8 (Legal Hold enforcement)
-	// **Behavior**:
-	// - Success: Returns 200 OK with array of active legal holds
-	// - No holds: Returns empty array
-	// **Authorization**: No authentication required (read-only operation)
-	// **Metrics Emitted**:
-	// - `datastorage_legal_hold_successes_total{operation="list"}`.
+	//
+	// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold
+	// enforcement)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 200 OK with array of active legal holds
+	//  - No holds: Returns empty array
+	//
+	// Authorization: No authentication required (read-only operation)
+	//
+	// Metrics Emitted:
+	//
+	//  - `datastorage_legal_hold_successes_total{operation="list"}`
 	//
 	// GET /api/v1/audit/legal-hold
 	ListLegalHolds(ctx context.Context) (*ListLegalHoldsOK, error)
 	// PlaceLegalHold invokes placeLegalHold operation.
 	//
-	// Places a legal hold on all audit events for a given correlation_id.
-	// Events with legal hold cannot be deleted (enforced by database trigger).
-	// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-	// **SOC2 Gap**: Gap #8 (Legal Hold enforcement for Sarbanes-Oxley, HIPAA)
-	// **Behavior**:
-	// - Success: Returns 200 OK with legal hold metadata
-	// - Validation Error: Returns 400 Bad Request (RFC 7807)
-	// - Not Found: Returns 404 Not Found if correlation_id doesn't exist
-	// - Unauthorized: Returns 401 if X-User-ID header missing
-	// **Authorization**: Requires X-User-ID header to track who placed the hold
-	// **Metrics Emitted**:
-	// - `datastorage_legal_hold_successes_total{operation="place"}`
-	// - `datastorage_legal_hold_failures_total{reason="missing_correlation_id|unauthorized|..."}`.
+	// Places a legal hold on all audit events for a given correlation_id. Events with legal hold cannot be
+	// deleted (enforced by database trigger).
+	//
+	// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold enforcement
+	// for Sarbanes-Oxley, HIPAA)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 200 OK with legal hold metadata
+	//  - Validation Error: Returns 400 Bad Request (RFC 7807)
+	//  - Not Found: Returns 404 Not Found if correlation_id doesn't exist
+	//  - Unauthorized: Returns 401 if X-User-ID header missing
+	//
+	// Authorization: Requires X-User-ID header to track who placed the hold
+	//
+	// Metrics Emitted:
+	//
+	//  - `datastorage_legal_hold_successes_total{operation="place"}`
+	//  - `datastorage_legal_hold_failures_total{reason="missing_correlation_id|unauthorized|..."}`
 	//
 	// POST /api/v1/audit/legal-hold
 	PlaceLegalHold(ctx context.Context, request *PlaceLegalHoldReq) (PlaceLegalHoldRes, error)
@@ -239,53 +278,71 @@ type Invoker interface {
 	// ReconstructRemediationRequest invokes reconstructRemediationRequest operation.
 	//
 	// Reconstructs a complete RemediationRequest CRD from audit trail events.
-	// **Business Requirement**: BR-RR-RECON-001 (SOC2 compliance)
-	// **Workflow**:
+	//
+	// Business Requirement: BR-RR-RECON-001 (SOC2 compliance)
+	//
+	// Workflow:
+	//
 	// 1. Query audit events for given correlation_id
 	// 2. Parse gateway and orchestrator events
 	// 3. Map audit data to RR Spec/Status fields
 	// 4. Build complete Kubernetes-compliant CRD
 	// 5. Validate completeness and quality
-	// **Use Cases**:
-	// - Disaster recovery (recreate lost RRs from audit trail)
-	// - Compliance audits (prove RR state at any point in time)
-	// - Debugging (understand RR evolution from audit events)
-	// **Returns**:
-	// - Reconstructed RR in YAML format
-	// - Validation result (completeness percentage, warnings, errors)
-	// **Authentication**: Protected by OAuth-proxy in production/E2E.
-	// Integration tests use mock X-Auth-Request-User header.
+	//
+	// Use Cases:
+	//
+	//  - Disaster recovery (recreate lost RRs from audit trail)
+	//  - Compliance audits (prove RR state at any point in time)
+	//  - Debugging (understand RR evolution from audit events)
+	//
+	// Returns:
+	//
+	//  - Reconstructed RR in YAML format
+	//  - Validation result (completeness percentage, warnings, errors)
+	//
+	// Authentication: Protected by OAuth-proxy in production/E2E. Integration tests use mock
+	// X-Auth-Request-User header.
 	//
 	// POST /api/v1/audit/remediation-requests/{correlation_id}/reconstruct
 	ReconstructRemediationRequest(ctx context.Context, params ReconstructRemediationRequestParams) (ReconstructRemediationRequestRes, error)
 	// ReleaseLegalHold invokes releaseLegalHold operation.
 	//
-	// Releases a legal hold on all audit events for a given correlation_id.
-	// Events can be deleted after legal hold is released.
-	// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-	// **SOC2 Gap**: Gap #8 (Legal Hold enforcement)
-	// **Behavior**:
-	// - Success: Returns 200 OK with release metadata
-	// - Validation Error: Returns 400 Bad Request (RFC 7807)
-	// - Not Found: Returns 404 Not Found if legal hold doesn't exist
-	// - Unauthorized: Returns 401 if X-User-ID header missing
-	// **Authorization**: Requires X-User-ID header to track who released the hold
-	// **Metrics Emitted**:
-	// - `datastorage_legal_hold_successes_total{operation="release"}`
-	// - `datastorage_legal_hold_failures_total{reason="unauthorized|not_found|..."}`.
+	// Releases a legal hold on all audit events for a given correlation_id. Events can be deleted after
+	// legal hold is released.
+	//
+	// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold
+	// enforcement)
+	//
+	// Behavior:
+	//
+	//  - Success: Returns 200 OK with release metadata
+	//  - Validation Error: Returns 400 Bad Request (RFC 7807)
+	//  - Not Found: Returns 404 Not Found if legal hold doesn't exist
+	//  - Unauthorized: Returns 401 if X-User-ID header missing
+	//
+	// Authorization: Requires X-User-ID header to track who released the hold
+	//
+	// Metrics Emitted:
+	//
+	//  - `datastorage_legal_hold_successes_total{operation="release"}`
+	//  - `datastorage_legal_hold_failures_total{reason="unauthorized|not_found|..."}`
 	//
 	// DELETE /api/v1/audit/legal-hold/{correlation_id}
 	ReleaseLegalHold(ctx context.Context, request *ReleaseLegalHoldReq, params ReleaseLegalHoldParams) (ReleaseLegalHoldRes, error)
 	// VerifyAuditChain invokes verifyAuditChain operation.
 	//
-	// Verifies the integrity of audit event hash chains for a given correlation_id.
-	// Returns verification status, any broken links, and tampered events.
-	// **Compliance**:
-	// - SOC 2 Type II: Tamper-evident audit logs (Trust Services Criteria CC8.1)
-	// - NIST 800-53: AU-9 (Protection of Audit Information)
-	// - Sarbanes-Oxley: Section 404 (Internal Controls)
-	// **Business Requirement**: BR-AUDIT-007 (SOC2 Gap #9)
-	// **Authentication**: Protected by OAuth-proxy in production/E2E.
+	// Verifies the integrity of audit event hash chains for a given correlation_id. Returns verification
+	// status, any broken links, and tampered events.
+	//
+	// Compliance:
+	//
+	//  - SOC 2 Type II: Tamper-evident audit logs (Trust Services Criteria CC8.1)
+	//  - NIST 800-53: AU-9 (Protection of Audit Information)
+	//  - Sarbanes-Oxley: Section 404 (Internal Controls)
+	//
+	// Business Requirement: BR-AUDIT-007 (SOC2 Gap #9)
+	//
+	// Authentication: Protected by OAuth-proxy in production/E2E.
 	//
 	// POST /api/v1/audit/verify-chain
 	VerifyAuditChain(ctx context.Context, request *VerifyChainRequest) (VerifyAuditChainRes, error)
@@ -333,11 +390,14 @@ func (c *Client) requestURL(ctx context.Context) *url.URL {
 // CreateAuditEvent invokes createAuditEvent operation.
 //
 // Persists a unified audit event to the audit_events table (ADR-034).
-// **Business Requirement**: BR-STORAGE-033 (Unified audit trail)
-// **Behavior**:
-// - Success: Returns 201 Created with event_id
-// - Validation Error: Returns 400 Bad Request (RFC 7807)
-// - Database Error: Returns 202 Accepted (DLQ fallback, DD-009).
+//
+// Business Requirement: BR-STORAGE-033 (Unified audit trail)
+//
+// Behavior:
+//
+//   - Success: Returns 201 Created with event_id
+//   - Validation Error: Returns 400 Bad Request (RFC 7807)
+//   - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
 //
 // POST /api/v1/audit/events
 func (c *Client) CreateAuditEvent(ctx context.Context, request *AuditEventRequest) (CreateAuditEventRes, error) {
@@ -401,7 +461,13 @@ func (c *Client) sendCreateAuditEvent(ctx context.Context, request *AuditEventRe
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateAuditEventResponse(resp)
@@ -478,7 +544,13 @@ func (c *Client) sendCreateAuditEventsBatch(ctx context.Context, request []Audit
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateAuditEventsBatchResponse(resp)
@@ -492,17 +564,22 @@ func (c *Client) sendCreateAuditEventsBatch(ctx context.Context, request []Audit
 // CreateNotificationAudit invokes createNotificationAudit operation.
 //
 // Persists a notification delivery attempt audit record.
-// **Business Requirement**: BR-STORAGE-001 (Notification audit persistence)
-// **Behavior**:
-// - Success: Returns 201 Created with created record
-// - Validation Error: Returns 400 Bad Request (RFC 7807)
-// - Duplicate: Returns 409 Conflict (RFC 7807)
-// - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
-// **Metrics Emitted** (GAP-10):
-// - `datastorage_audit_traces_total{service="notification", status="success|failure|dlq_fallback"}`
-// - `datastorage_audit_lag_seconds{service="notification"}`
-// - `datastorage_write_duration_seconds{table="notification_audit"}`
-// - `datastorage_validation_failures_total{field="...", reason="..."}`.
+//
+// Business Requirement: BR-STORAGE-001 (Notification audit persistence)
+//
+// Behavior:
+//
+//   - Success: Returns 201 Created with created record
+//   - Validation Error: Returns 400 Bad Request (RFC 7807)
+//   - Duplicate: Returns 409 Conflict (RFC 7807)
+//   - Database Error: Returns 202 Accepted (DLQ fallback, DD-009)
+//
+// Metrics Emitted (GAP-10):
+//
+//   - `datastorage_audit_traces_total{service="notification", status="success|failure|dlq_fallback"}`
+//   - `datastorage_audit_lag_seconds{service="notification"}`
+//   - `datastorage_write_duration_seconds{table="notification_audit"}`
+//   - `datastorage_validation_failures_total{field="...", reason="..."}`
 //
 // POST /api/v1/audit/notifications
 func (c *Client) CreateNotificationAudit(ctx context.Context, request *NotificationAudit) (CreateNotificationAuditRes, error) {
@@ -566,7 +643,13 @@ func (c *Client) sendCreateNotificationAudit(ctx context.Context, request *Notif
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeCreateNotificationAuditResponse(resp)
@@ -579,33 +662,47 @@ func (c *Client) sendCreateNotificationAudit(ctx context.Context, request *Notif
 
 // ExportAuditEvents invokes exportAuditEvents operation.
 //
-// Exports audit events matching the specified filters with cryptographic signatures
-// for tamper detection and compliance verification.
-// **Business Requirement**: BR-AUDIT-007 (Audit Export)
-// **SOC2 Requirements**: CC8.1 (Audit Export), AU-9 (Audit Protection)
-// **Behavior**:
-// - Success: Returns 200 OK with signed export (JSON)
-// - Validation Error: Returns 400 Bad Request (invalid date range, etc.)
-// - Unauthorized: Returns 401 if X-Auth-Request-User header missing
-// - Too Many Records: Returns 413 Payload Too Large (>10,000 events, use pagination)
-// **Authorization**: Requires X-Auth-Request-User header (oauth-proxy authenticated)
-// **Export Formats**:
-// - JSON: Complete event data with hash chain verification
-// **Hash Chain Verification**:
-// - Each export includes hash chain integrity status
-// - Tampered events flagged with `hash_chain_valid: false`
-// - Chain verification performed at export time
-// **Digital Signature**:
-// - Export signed with service x509 certificate
-// - Signature included in `export_metadata.signature` field
-// - Detached signature available via `include_detached_signature=true`
-// **Pagination**:
-// - Use `offset` and `limit` for large result sets
-// - Maximum limit: 10,000 events per export
-// - Signature covers ALL pages (use same query for verification)
-// **Metrics Emitted**:
-// - `datastorage_export_successes_total{format="json"}`
-// - `datastorage_export_failures_total{reason="unauthorized|validation|..."}`.
+// Exports audit events matching the specified filters with cryptographic signatures for tamper
+// detection and compliance verification.
+//
+// Business Requirement: BR-AUDIT-007 (Audit Export) SOC2 Requirements: CC8.1 (Audit Export), AU-9
+// (Audit Protection)
+//
+// Behavior:
+//
+//   - Success: Returns 200 OK with signed export (JSON)
+//   - Validation Error: Returns 400 Bad Request (invalid date range, etc.)
+//   - Unauthorized: Returns 401 if X-Auth-Request-User header missing
+//   - Too Many Records: Returns 413 Payload Too Large (>10,000 events, use pagination)
+//
+// Authorization: Requires X-Auth-Request-User header (oauth-proxy authenticated)
+//
+// Export Formats:
+//
+//   - JSON: Complete event data with hash chain verification
+//
+// Hash Chain Verification:
+//
+//   - Each export includes hash chain integrity status
+//   - Tampered events flagged with `hash_chain_valid: false`
+//   - Chain verification performed at export time
+//
+// Digital Signature:
+//
+//   - Export signed with service x509 certificate
+//   - Signature included in `export_metadata.signature` field
+//   - Detached signature available via `include_detached_signature=true`
+//
+// Pagination:
+//
+//   - Use `offset` and `limit` for large result sets
+//   - Maximum limit: 10,000 events per export
+//   - Signature covers ALL pages (use same query for verification)
+//
+// Metrics Emitted:
+//
+//   - `datastorage_export_successes_total{format="json"}`
+//   - `datastorage_export_failures_total{reason="unauthorized|validation|..."}`
 //
 // GET /api/v1/audit/export
 func (c *Client) ExportAuditEvents(ctx context.Context, params ExportAuditEventsParams) (ExportAuditEventsRes, error) {
@@ -823,7 +920,13 @@ func (c *Client) sendExportAuditEvents(ctx context.Context, params ExportAuditEv
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeExportAuditEventsResponse(resp)
@@ -836,19 +939,25 @@ func (c *Client) sendExportAuditEvents(ctx context.Context, params ExportAuditEv
 
 // GetEffectivenessScore invokes getEffectivenessScore operation.
 //
-// Computes the weighted effectiveness score for a given remediation lifecycle
-// from component audit events in the audit trail.
-// **Architecture**: Per ADR-EM-001 Principle 5, DataStorage computes the overall score.
-// The Effectiveness Monitor emits raw component assessment events; this endpoint
-// aggregates them and applies the DD-017 v2.1 scoring formula:
+// Computes the weighted effectiveness score for a given remediation lifecycle from component audit
+// events in the audit trail.
+//
+// Architecture: Per ADR-EM-001 Principle 5, DataStorage computes the overall score. The Effectiveness
+// Monitor emits raw component assessment events; this endpoint aggregates them and applies the DD-017
+// v2.1 scoring formula:
+//
 // score = (health_score * 0.40 + alert_score * 0.35 + metrics_score * 0.25) / total_weight
-// **Business Requirements**: BR-EM-001 to BR-EM-004
-// **Response includes**:
-// - Weighted overall score (0.0 to 1.0)
-// - Individual component scores (health, alert, metrics)
-// - Hash comparison data (pre/post remediation spec hash per DD-EM-002)
-// - Assessment status (no_data, in_progress, EffectivenessAssessed)
-// **Authentication**: Protected by OAuth-proxy in production/E2E.
+//
+// Business Requirements: BR-EM-001 to BR-EM-004
+//
+// Response includes:
+//
+//   - Weighted overall score (0.0 to 1.0)
+//   - Individual component scores (health, alert, metrics)
+//   - Hash comparison data (pre/post remediation spec hash per DD-EM-002)
+//   - Assessment status (no_data, in_progress, EffectivenessAssessed)
+//
+// Authentication: Protected by OAuth-proxy in production/E2E.
 //
 // GET /api/v1/effectiveness/{correlation_id}
 func (c *Client) GetEffectivenessScore(ctx context.Context, params GetEffectivenessScoreParams) (GetEffectivenessScoreRes, error) {
@@ -948,7 +1057,13 @@ func (c *Client) sendGetEffectivenessScore(ctx context.Context, params GetEffect
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeGetEffectivenessScoreResponse(resp)
@@ -962,23 +1077,29 @@ func (c *Client) sendGetEffectivenessScore(ctx context.Context, params GetEffect
 // GetRemediationHistoryContext invokes getRemediationHistoryContext operation.
 //
 // Returns structured remediation history context for LLM prompt enrichment.
-// **Business Requirements**: BR-KA-016 (Remediation history context)
-// **Design Document**: DD-KA-016
-// **Behavior**:
-// Aggregates `remediation.workflow_created` (RO) and `effectiveness.assessment.completed` (EM)
-// audit events into structured remediation chains for a target resource.
-// **Two-Tier Query Design**:
-// - **Tier 1** (default 24h): Detailed remediation chain with health checks, metric deltas,
-// and full effectiveness data for the target resource.
-// - **Tier 2** (default 90d): Summary chain activated when `currentSpecHash` matches a
-// historical `preRemediationSpecHash` beyond the Tier 1 window, indicating configuration
-// regression.
-// **Hash Comparison**: For each entry, performs three-way comparison of `currentSpecHash`
-// against `preRemediationSpecHash` and `postRemediationSpecHash`.
-// **Regression Detection**: Sets `regressionDetected: true` if any entry's
-// `preRemediationSpecHash` matches `currentSpecHash`.
-// **Authentication**: Protected by OAuth-proxy in production/E2E.
-// Integration tests use mock X-Auth-Request-User header.
+//
+// Business Requirements: BR-KA-016 (Remediation history context)
+//
+// Design Document: DD-KA-016
+//
+// Behavior: Aggregates `remediation.workflow_created` (RO) and `effectiveness.assessment.completed`
+// (EM) audit events into structured remediation chains for a target resource.
+//
+// Two-Tier Query Design:
+//
+//   - Tier 1 (default 24h): Detailed remediation chain with health checks, metric deltas, and full
+//     effectiveness data for the target resource.
+//   - Tier 2 (default 90d): Summary chain activated when `currentSpecHash` matches a historical
+//     `preRemediationSpecHash` beyond the Tier 1 window, indicating configuration regression.
+//
+// Hash Comparison: For each entry, performs three-way comparison of `currentSpecHash` against
+// `preRemediationSpecHash` and `postRemediationSpecHash`.
+//
+// Regression Detection: Sets `regressionDetected: true` if any entry's `preRemediationSpecHash`
+// matches `currentSpecHash`.
+//
+// Authentication: Protected by OAuth-proxy in production/E2E. Integration tests use mock
+// X-Auth-Request-User header.
 //
 // GET /api/v1/remediation-history/context
 func (c *Client) GetRemediationHistoryContext(ctx context.Context, params GetRemediationHistoryContextParams) (GetRemediationHistoryContextRes, error) {
@@ -1164,7 +1285,13 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeGetRemediationHistoryContextResponse(resp)
@@ -1177,64 +1304,56 @@ func (c *Client) sendGetRemediationHistoryContext(ctx context.Context, params Ge
 
 // ListExecutionHistory invokes listExecutionHistory operation.
 //
-// Returns sanitized execution-history projection rows reconstructed
-// SOLELY from audit events (unified audit_events table, ADR-034). No live
-// CR state is consulted: deleted WorkflowExecutions appear as long as
-// their audit events survive within the window.
-// **Business Requirements**: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction
-// completeness; FedRAMP AU-3 record content; AU-11 window honesty; SI-10
-// input validation)
-// **Issue**: #2833 Milestone B — post-CR-cleanup console execution history.
-// **Query modes**:
-// - **exact-identity**: pass `correlationId` to reconstruct every
-// execution row for one remediation lifecycle (the CC7.2 reconstruction
-// join key). No window is applied in this mode (`window.applied` is
-// false).
-// - **name-keyed**: pass `executionId` (without `correlationId`) to
-// serve every execution row whose recorded execution name matches,
-// across the correlations carrying that name; no window is applied
-// (`window.applied` is false). Composable with `correlationId` (the
-// chain read stays correlation-exact; only the named execution's rows
-// are served).
-// - **windowed LIST**: omit both identity keys to list execution rows
-// whose events fall within the effective window (the tier 2 window,
-// which must be greater than the tier 1 window — mirroring the
-// context route's two-tier parameter contract).
-// **Per-row honesty markers** (ratified per-dimension-marker policy):
-// every row carries `source: "audit-reconstruction"`, `observed_at`
-// (time of reconstruction), and a `missing_fields` array listing each
-// dimension that could not be reconstructed from the events present.
-// Absent-by-design dimensions are marked, never fabricated with zero
-// values: `current_spec_hash` always reports "requires live assessment"
-// and `signal_target` is always marked "no audit event carries it" —
-// no recorded event type supplies that dimension today. Rows also mark
-// audit events that were present in the trail but failed strict payload
-// decoding (dimension = the event type): such a row is never `complete`.
-// A contradictory event chain (e.g. both workflow.completed and
-// workflow.failed present) fails the row closed with an explicit
-// per-row `error` state instead of a best-effort row.
-// **Effectiveness score**: the row-qualified DD-017 v2.1 weighted
-// score (`verification.effectiveness`, #2842) is derived from exactly
-// the provenance-qualified component evidence the row was
-// reconstructed from — never a correlation-wide aggregate. A tainted
-// (legacy unqualified or multi-match) or absent evidence set leaves
-// an explicit `missing_fields` marker instead of a fabricated score;
-// the RECORDED per-component assessed/score pairs
-// (health/alert/metrics) remain as recorded evidence observations.
+// Returns sanitized execution-history projection rows reconstructed SOLELY from audit events (unified
+// audit_events table, ADR-034). No live CR state is consulted: deleted WorkflowExecutions appear as
+// long as their audit events survive within the window.
+//
+// Business Requirements: BR-AUDIT-005 v2.0 (SOC2 CC7.2 reconstruction completeness; FedRAMP AU-3
+// record content; AU-11 window honesty; SI-10 input validation)
+//
+// Issue: #2833 Milestone B — post-CR-cleanup console execution history.
+//
+// Query modes:
+//
+//   - exact-identity: pass `correlationId` to reconstruct every execution row for one remediation
+//     lifecycle (the CC7.2 reconstruction join key). No window is applied in this mode
+//     (`window.applied` is false).
+//   - name-keyed: pass `executionId` (without `correlationId`) to serve every execution row whose
+//     recorded execution name matches, across the correlations carrying that name; no window is applied
+//     (`window.applied` is false). Composable with `correlationId` (the chain read stays
+//     correlation-exact; only the named execution's rows are served).
+//   - windowed LIST: omit both identity keys to list execution rows whose events fall within the
+//     effective window (the tier 2 window, which must be greater than the tier 1 window — mirroring
+//     the context route's two-tier parameter contract).
+//
+// Per-row honesty markers (ratified per-dimension-marker policy): every row carries
+// `source: "audit-reconstruction"`, `observed_at` (time of reconstruction), and a `missing_fields`
+// array listing each dimension that could not be reconstructed from the events present.
+// Absent-by-design dimensions are marked, never fabricated with zero values: `current_spec_hash`
+// always reports "requires live assessment" and `signal_target` is always marked "no audit event
+// carries it" — no recorded event type supplies that dimension today. Rows also mark audit events
+// that were present in the trail but failed strict payload decoding (dimension = the event type): such
+// a row is never `complete`. A contradictory event chain (e.g. both workflow.completed and
+// workflow.failed present) fails the row closed with an explicit per-row `error` state instead of a
+// best-effort row.
+//
+// Effectiveness score: the row-qualified DD-017 v2.1 weighted score (`verification.effectiveness`,
+// #2842) is derived from exactly the provenance-qualified component evidence the row was reconstructed
+// from — never a correlation-wide aggregate. A tainted (legacy unqualified or multi-match) or absent
+// evidence set leaves an explicit `missing_fields` marker instead of a fabricated score; the RECORDED
+// per-component assessed/score pairs (health/alert/metrics) remain as recorded evidence observations.
 // This is not a row-keyed substitute for the per-correlation
 // `GET /api/v1/effectiveness/{correlation_id}` route.
-// **Window honesty (AU-11)**: the response echoes the window bounds
-// actually served and never implies a total row count. Rows are returned
-// newest-first; `next_cursor` is present when more rows exist. When the
-// audit-event query reached its retrieval cap, `window.events_truncated`
-// is `true` — the page was built from the NEWEST retained events and
-// must not be read as the complete in-window population.
-// **Authentication**: Protected by the Data Storage OAuth-proxy in
-// production/E2E: a Bearer token is required (401 without it) and the
-// authenticated principal must hold the `get` verb on
-// `services/data-storage-service` (403 otherwise) — the same
-// requirement the audit-write routes document. Integration tests
-// authenticate with real TokenRequest bearer tokens against a real
+//
+// Window honesty (AU-11): the response echoes the window bounds actually served and never implies a
+// total row count. Rows are returned newest-first; `next_cursor` is present when more rows exist. When
+// the audit-event query reached its retrieval cap, `window.events_truncated` is `true` — the page
+// was built from the NEWEST retained events and must not be read as the complete in-window population.
+//
+// Authentication: Protected by the Data Storage OAuth-proxy in production/E2E: a Bearer token is
+// required (401 without it) and the authenticated principal must hold the `get` verb on
+// `services/data-storage-service` (403 otherwise) — the same requirement the audit-write routes
+// document. Integration tests authenticate with real TokenRequest bearer tokens against a real
 // kube-apiserver (envtest) running the same production middleware.
 //
 // GET /api/v1/remediation-history/executions
@@ -1419,7 +1538,13 @@ func (c *Client) sendListExecutionHistory(ctx context.Context, params ListExecut
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeListExecutionHistoryResponse(resp)
@@ -1433,14 +1558,20 @@ func (c *Client) sendListExecutionHistory(ctx context.Context, params ListExecut
 // ListLegalHolds invokes listLegalHolds operation.
 //
 // Returns a list of all active legal holds across all audit events.
-// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-// **SOC2 Gap**: Gap #8 (Legal Hold enforcement)
-// **Behavior**:
-// - Success: Returns 200 OK with array of active legal holds
-// - No holds: Returns empty array
-// **Authorization**: No authentication required (read-only operation)
-// **Metrics Emitted**:
-// - `datastorage_legal_hold_successes_total{operation="list"}`.
+//
+// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold
+// enforcement)
+//
+// Behavior:
+//
+//   - Success: Returns 200 OK with array of active legal holds
+//   - No holds: Returns empty array
+//
+// Authorization: No authentication required (read-only operation)
+//
+// Metrics Emitted:
+//
+//   - `datastorage_legal_hold_successes_total{operation="list"}`
 //
 // GET /api/v1/audit/legal-hold
 func (c *Client) ListLegalHolds(ctx context.Context) (*ListLegalHoldsOK, error) {
@@ -1501,7 +1632,13 @@ func (c *Client) sendListLegalHolds(ctx context.Context) (res *ListLegalHoldsOK,
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeListLegalHoldsResponse(resp)
@@ -1514,19 +1651,25 @@ func (c *Client) sendListLegalHolds(ctx context.Context) (res *ListLegalHoldsOK,
 
 // PlaceLegalHold invokes placeLegalHold operation.
 //
-// Places a legal hold on all audit events for a given correlation_id.
-// Events with legal hold cannot be deleted (enforced by database trigger).
-// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-// **SOC2 Gap**: Gap #8 (Legal Hold enforcement for Sarbanes-Oxley, HIPAA)
-// **Behavior**:
-// - Success: Returns 200 OK with legal hold metadata
-// - Validation Error: Returns 400 Bad Request (RFC 7807)
-// - Not Found: Returns 404 Not Found if correlation_id doesn't exist
-// - Unauthorized: Returns 401 if X-User-ID header missing
-// **Authorization**: Requires X-User-ID header to track who placed the hold
-// **Metrics Emitted**:
-// - `datastorage_legal_hold_successes_total{operation="place"}`
-// - `datastorage_legal_hold_failures_total{reason="missing_correlation_id|unauthorized|..."}`.
+// Places a legal hold on all audit events for a given correlation_id. Events with legal hold cannot be
+// deleted (enforced by database trigger).
+//
+// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold enforcement
+// for Sarbanes-Oxley, HIPAA)
+//
+// Behavior:
+//
+//   - Success: Returns 200 OK with legal hold metadata
+//   - Validation Error: Returns 400 Bad Request (RFC 7807)
+//   - Not Found: Returns 404 Not Found if correlation_id doesn't exist
+//   - Unauthorized: Returns 401 if X-User-ID header missing
+//
+// Authorization: Requires X-User-ID header to track who placed the hold
+//
+// Metrics Emitted:
+//
+//   - `datastorage_legal_hold_successes_total{operation="place"}`
+//   - `datastorage_legal_hold_failures_total{reason="missing_correlation_id|unauthorized|..."}`
 //
 // POST /api/v1/audit/legal-hold
 func (c *Client) PlaceLegalHold(ctx context.Context, request *PlaceLegalHoldReq) (PlaceLegalHoldRes, error) {
@@ -1590,7 +1733,13 @@ func (c *Client) sendPlaceLegalHold(ctx context.Context, request *PlaceLegalHold
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodePlaceLegalHoldResponse(resp)
@@ -1855,7 +2004,13 @@ func (c *Client) sendQueryAuditEvents(ctx context.Context, params QueryAuditEven
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeQueryAuditEventsResponse(resp)
@@ -1869,22 +2024,30 @@ func (c *Client) sendQueryAuditEvents(ctx context.Context, params QueryAuditEven
 // ReconstructRemediationRequest invokes reconstructRemediationRequest operation.
 //
 // Reconstructs a complete RemediationRequest CRD from audit trail events.
-// **Business Requirement**: BR-RR-RECON-001 (SOC2 compliance)
-// **Workflow**:
+//
+// Business Requirement: BR-RR-RECON-001 (SOC2 compliance)
+//
+// Workflow:
+//
 // 1. Query audit events for given correlation_id
 // 2. Parse gateway and orchestrator events
 // 3. Map audit data to RR Spec/Status fields
 // 4. Build complete Kubernetes-compliant CRD
 // 5. Validate completeness and quality
-// **Use Cases**:
-// - Disaster recovery (recreate lost RRs from audit trail)
-// - Compliance audits (prove RR state at any point in time)
-// - Debugging (understand RR evolution from audit events)
-// **Returns**:
-// - Reconstructed RR in YAML format
-// - Validation result (completeness percentage, warnings, errors)
-// **Authentication**: Protected by OAuth-proxy in production/E2E.
-// Integration tests use mock X-Auth-Request-User header.
+//
+// Use Cases:
+//
+//   - Disaster recovery (recreate lost RRs from audit trail)
+//   - Compliance audits (prove RR state at any point in time)
+//   - Debugging (understand RR evolution from audit events)
+//
+// Returns:
+//
+//   - Reconstructed RR in YAML format
+//   - Validation result (completeness percentage, warnings, errors)
+//
+// Authentication: Protected by OAuth-proxy in production/E2E. Integration tests use mock
+// X-Auth-Request-User header.
 //
 // POST /api/v1/audit/remediation-requests/{correlation_id}/reconstruct
 func (c *Client) ReconstructRemediationRequest(ctx context.Context, params ReconstructRemediationRequestParams) (ReconstructRemediationRequestRes, error) {
@@ -1964,7 +2127,13 @@ func (c *Client) sendReconstructRemediationRequest(ctx context.Context, params R
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeReconstructRemediationRequestResponse(resp)
@@ -1977,19 +2146,25 @@ func (c *Client) sendReconstructRemediationRequest(ctx context.Context, params R
 
 // ReleaseLegalHold invokes releaseLegalHold operation.
 //
-// Releases a legal hold on all audit events for a given correlation_id.
-// Events can be deleted after legal hold is released.
-// **Business Requirement**: BR-AUDIT-004 (Legal Hold & Retention)
-// **SOC2 Gap**: Gap #8 (Legal Hold enforcement)
-// **Behavior**:
-// - Success: Returns 200 OK with release metadata
-// - Validation Error: Returns 400 Bad Request (RFC 7807)
-// - Not Found: Returns 404 Not Found if legal hold doesn't exist
-// - Unauthorized: Returns 401 if X-User-ID header missing
-// **Authorization**: Requires X-User-ID header to track who released the hold
-// **Metrics Emitted**:
-// - `datastorage_legal_hold_successes_total{operation="release"}`
-// - `datastorage_legal_hold_failures_total{reason="unauthorized|not_found|..."}`.
+// Releases a legal hold on all audit events for a given correlation_id. Events can be deleted after
+// legal hold is released.
+//
+// Business Requirement: BR-AUDIT-004 (Legal Hold & Retention) SOC2 Gap: Gap #8 (Legal Hold
+// enforcement)
+//
+// Behavior:
+//
+//   - Success: Returns 200 OK with release metadata
+//   - Validation Error: Returns 400 Bad Request (RFC 7807)
+//   - Not Found: Returns 404 Not Found if legal hold doesn't exist
+//   - Unauthorized: Returns 401 if X-User-ID header missing
+//
+// Authorization: Requires X-User-ID header to track who released the hold
+//
+// Metrics Emitted:
+//
+//   - `datastorage_legal_hold_successes_total{operation="release"}`
+//   - `datastorage_legal_hold_failures_total{reason="unauthorized|not_found|..."}`
 //
 // DELETE /api/v1/audit/legal-hold/{correlation_id}
 func (c *Client) ReleaseLegalHold(ctx context.Context, request *ReleaseLegalHoldReq, params ReleaseLegalHoldParams) (ReleaseLegalHoldRes, error) {
@@ -2071,7 +2246,13 @@ func (c *Client) sendReleaseLegalHold(ctx context.Context, request *ReleaseLegal
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeReleaseLegalHoldResponse(resp)
@@ -2084,14 +2265,18 @@ func (c *Client) sendReleaseLegalHold(ctx context.Context, request *ReleaseLegal
 
 // VerifyAuditChain invokes verifyAuditChain operation.
 //
-// Verifies the integrity of audit event hash chains for a given correlation_id.
-// Returns verification status, any broken links, and tampered events.
-// **Compliance**:
-// - SOC 2 Type II: Tamper-evident audit logs (Trust Services Criteria CC8.1)
-// - NIST 800-53: AU-9 (Protection of Audit Information)
-// - Sarbanes-Oxley: Section 404 (Internal Controls)
-// **Business Requirement**: BR-AUDIT-007 (SOC2 Gap #9)
-// **Authentication**: Protected by OAuth-proxy in production/E2E.
+// Verifies the integrity of audit event hash chains for a given correlation_id. Returns verification
+// status, any broken links, and tampered events.
+//
+// Compliance:
+//
+//   - SOC 2 Type II: Tamper-evident audit logs (Trust Services Criteria CC8.1)
+//   - NIST 800-53: AU-9 (Protection of Audit Information)
+//   - Sarbanes-Oxley: Section 404 (Internal Controls)
+//
+// Business Requirement: BR-AUDIT-007 (SOC2 Gap #9)
+//
+// Authentication: Protected by OAuth-proxy in production/E2E.
 //
 // POST /api/v1/audit/verify-chain
 func (c *Client) VerifyAuditChain(ctx context.Context, request *VerifyChainRequest) (VerifyAuditChainRes, error) {
@@ -2155,7 +2340,13 @@ func (c *Client) sendVerifyAuditChain(ctx context.Context, request *VerifyChainR
 		return res, errors.Wrap(err, "do request")
 	}
 	body := resp.Body
-	defer body.Close()
+	defer func() {
+		// Drain the body to EOF before closing, so the underlying
+		// connection can be reused by the Transport regardless of the
+		// response status code. See https://github.com/ogen-go/ogen/issues/1670.
+		_, _ = io.Copy(io.Discard, body)
+		_ = body.Close()
+	}()
 
 	stage = "DecodeResponse"
 	result, err := decodeVerifyAuditChainResponse(resp)
