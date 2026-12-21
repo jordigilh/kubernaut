@@ -221,3 +221,32 @@ unreachable objects; the default include set is exactly the old
 `gitleaks detect --source .` semantics). Option (b) requires the #2892 owner
 to record the ratified decision on the issue citing probe P7 — owner action,
 surfaced in the PR reply.
+
+## 9. Retrospective: the conjunction-validation rounds (CodeRabbit r5001334860 → r5003310120)
+
+CodeRabbit's round-1 finding offered two resolutions: exact normalized
+comparison, or evaluation of the actual expression. Rounds 1–3 instead
+invented a third, weaker strategy — token-shape checks (`&&` count, no `||`,
+prefix matching) — and each round blacklisted the newest bypass (`!` in
+round 3, `== false` in round 4) instead of adopting either offered
+resolution. Root causes, in order of contribution:
+
+1. **Enumeration instead of verification.** Each fix was reactive to the
+   newest bypass rather than derived from the original requirement, which
+   had already named the correct strategy.
+2. **Reviewer anchoring.** Plan/diff reviewers received my plan (which
+   embedded the weak strategy) alongside condensed finding text, and
+   validated my framing; the round-3 batch skipped the post-implementation
+   fresh-eyes pass — exactly the step whose raw-findings-only charter would
+   have caught the gap.
+3. **Thread-history context bloat (secondary).** By round 3 the loop
+   optimized for the newest comment's literal text instead of re-deriving
+   from the round-1 requirement.
+
+Resolution (commit `b11d505c3`): UT-SEC-2493-010 exact-compares the
+checksum group's normalized expression (option 1, no new dependency); the
+156-group structural pass validates each predicate's COMPLETE text against
+its exact generated shape. Probes: `!`, `== false`, and `&& true` tampering
+each fail both specs; the restored config passes. Evaluation of the actual
+Expr (option 2) remains available if ever wanted, but requires a new
+expr-lang dependency — an owner decision.
