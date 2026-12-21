@@ -78,8 +78,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
@@ -95,7 +93,9 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/status"
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	"github.com/jordigilh/kubernaut/pkg/cert"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	"github.com/jordigilh/kubernaut/test/shared/integration"
 )
 
@@ -105,11 +105,12 @@ const goosLinux = "linux"
 
 // DD-TEST-010: Per-process variables (no shared state between processes)
 var (
-	ctx        context.Context
-	cancel     context.CancelFunc
-	k8sClient  client.Client
-	k8sManager ctrl.Manager
-	auditStore audit.AuditStore
+	controllerOutput controllerlogs.ControllerOutput
+	ctx              context.Context
+	cancel           context.CancelFunc
+	k8sClient        client.Client
+	k8sManager       ctrl.Manager
+	auditStore       audit.AuditStore
 
 	// DD-AUTH-014: Authenticated DataStorage clients (audit + OpenAPI with ServiceAccount tokens)
 	dsClients *integration.AuthenticatedDataStorageClients
@@ -162,6 +163,7 @@ var (
 )
 
 func TestAIAnalysisIntegration(t *testing.T) {
+	controllerOutput.Install(kubelog.ServiceAIAnalysis)
 	RegisterFailHandler(Fail)
 	RunSpecs(t, "AIAnalysis Controller Integration Suite (Envtest)")
 }
@@ -180,7 +182,6 @@ var _ = SynchronizedBeforeSuite(NodeTimeout(10*time.Minute), func(specCtx SpecCo
 	// ═══════════════════════════════════════════════════════════════════════════════
 	// Per DD-TEST-010: Phase 1 starts ONLY shared infrastructure containers
 	// NO envtest, NO controller, NO metrics - these are created per-process in Phase 2
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	GinkgoWriter.Println("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━")
 	GinkgoWriter.Println("AIAnalysis Integration - DD-TEST-010 + DD-AUTH-014")
@@ -469,7 +470,6 @@ var _ = SynchronizedBeforeSuite(NodeTimeout(10*time.Minute), func(specCtx SpecCo
 	// Phase 2: Per-Process Controller Environment (ALL Processes)
 	// ═══════════════════════════════════════════════════════════════════════════════
 	// Per DD-TEST-010: Each process gets its own controller, envtest, metrics, etc.
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
 
 	// DD-AUTH-014 + DD-TEST-010: Deserialize token, workflow UUIDs, the
 	// pre-built KA image tag, and the shared envtest kubeconfig path from
@@ -650,7 +650,7 @@ var _ = SynchronizedBeforeSuite(NodeTimeout(10*time.Minute), func(specCtx SpecCo
 
 	auditConfig := audit.DefaultConfig()
 	auditConfig.FlushInterval = 100 * time.Millisecond // Faster flush for tests
-	auditLogger := zap.New(zap.WriteTo(GinkgoWriter))
+	auditLogger := ctrl.Log.WithName("audit")
 
 	auditStore, err = audit.NewBufferedStore(dsClients.AuditClient, auditConfig, "aianalysis", auditLogger)
 	Expect(err).ToNot(HaveOccurred(), "Audit store creation must succeed for DD-AUDIT-003")

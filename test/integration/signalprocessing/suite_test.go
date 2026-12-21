@@ -56,8 +56,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
-	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	remediationv1alpha1 "github.com/jordigilh/kubernaut/api/remediation/v1alpha1"
@@ -66,6 +64,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/audit"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
 	"github.com/jordigilh/kubernaut/pkg/fleet/mcpclient"
+	kubelog "github.com/jordigilh/kubernaut/pkg/log"
 	spaudit "github.com/jordigilh/kubernaut/pkg/signalprocessing/audit"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/classifier"
 	"github.com/jordigilh/kubernaut/pkg/signalprocessing/enricher"
@@ -74,6 +73,7 @@ import (
 	spstatus "github.com/jordigilh/kubernaut/pkg/signalprocessing/status"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
 	mockgw "github.com/jordigilh/kubernaut/test/services/mock-mcp-gateway/testutil"
+	"github.com/jordigilh/kubernaut/test/shared/controllerlogs"
 	"github.com/jordigilh/kubernaut/test/shared/helpers"
 	"github.com/jordigilh/kubernaut/test/shared/integration"
 )
@@ -86,6 +86,8 @@ const (
 
 // Package-level variables for test environment
 var (
+	controllerOutput controllerlogs.ControllerOutput
+
 	ctx        context.Context
 	cancel     context.CancelFunc
 	testEnv    *envtest.Environment
@@ -121,7 +123,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 	// PROCESS 1 ONLY: Start shared infrastructure (runs ONCE)
 	// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceSignalProcessing)
 
 	ctx, cancel = context.WithCancel(context.TODO())
 
@@ -283,7 +285,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// PHASE 2: ALL PROCESSES (DD-TEST-010 Multi-Controller Pattern)
 	// Each process creates: envtest + k8sManager + controller + all dependencies
 	// ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-	logf.SetLogger(zap.New(zap.WriteTo(GinkgoWriter), zap.UseDevMode(true)))
+	controllerOutput.Install(kubelog.ServiceSignalProcessing)
 
 	// Create per-process context
 	ctx, cancel = context.WithCancel(context.TODO())
@@ -337,7 +339,7 @@ var _ = SynchronizedBeforeSuite(func() []byte {
 	// SP-CACHE-001: Create audit store per-process (uses shared DataStorage infrastructure)
 	auditConfig := audit.DefaultConfig()
 	auditConfig.FlushInterval = 100 * time.Millisecond // Faster flush for tests
-	logger := zap.New(zap.WriteTo(GinkgoWriter))
+	logger := ctrl.Log
 
 	auditStore, err = audit.NewBufferedStore(dsClients.AuditClient, auditConfig, "signalprocessing", logger)
 	Expect(err).NotTo(HaveOccurred(), "Audit store creation must succeed for BR-SP-090")

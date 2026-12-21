@@ -113,7 +113,7 @@ func (c *AIAnalysisCreator) Create(
 ) (string, error) {
 	logger := log.FromContext(ctx).WithValues(
 		"remediationRequest", rr.Name,
-		"namespace", rr.Namespace,
+		"rrNamespace", rr.Namespace,
 		"signalProcessing", sp.Name,
 	)
 
@@ -138,7 +138,7 @@ func (c *AIAnalysisCreator) Create(
 			return "", err
 		}
 		// Already exists, return existing name
-		logger.Info("AIAnalysis already exists, reusing", "name", name)
+		logger.Info("AIAnalysis already exists, reusing", "childName", name)
 		return name, nil
 	}
 	if !apierrors.IsNotFound(err) {
@@ -178,7 +178,7 @@ func (c *AIAnalysisCreator) Create(
 	// Note: Reconciler will handle Status().Update() after this call
 	rrconditions.SetAIAnalysisReady(rr, true, fmt.Sprintf("AIAnalysis CRD %s created successfully", name), c.metrics)
 
-	logger.Info("Created AIAnalysis CRD", "name", name)
+	logger.Info("Created AIAnalysis CRD", "childName", name)
 	return name, nil
 }
 

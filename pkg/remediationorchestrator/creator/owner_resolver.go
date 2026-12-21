@@ -69,14 +69,14 @@ func ResolveOwnerLabels(ctx context.Context, c client.Client, target remediation
 	// Namespace fallback for namespaced resources only
 	if target.Namespace == "" {
 		logger.V(1).Info("Cluster-scoped resource with no owner labels, returning empty",
-			"kind", target.Kind, "name", target.Name)
+			"kind", target.Kind, "targetName", target.Name)
 		return map[string]string{}, nil
 	}
 
 	nsLabels := extractNamespaceLabels(ctx, c, target.Namespace)
 	if hasAnyOwnerLabel(nsLabels) {
 		logger.V(1).Info("Owner labels resolved from namespace",
-			"namespace", target.Namespace)
+			"targetNamespace", target.Namespace)
 		return filterOwnerLabels(nsLabels), nil
 	}
 
@@ -146,7 +146,7 @@ func extractNamespaceLabels(ctx context.Context, c client.Client, namespace stri
 	ns := &corev1.Namespace{}
 	if err := c.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
 		if !apierrors.IsNotFound(err) {
-			logger.V(1).Info("Failed to get namespace labels", "namespace", namespace, "error", err)
+			logger.V(1).Info("Failed to get namespace labels", "targetNamespace", namespace, "error", err)
 		}
 		return nil
 	}
