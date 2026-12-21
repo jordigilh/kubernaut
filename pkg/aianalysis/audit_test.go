@@ -267,6 +267,112 @@ var _ = Describe("AuditClient RecordError", func() {
 		})
 	})
 
+	// ========================================
+	// UT-AUDIT-2885 / BR-AUDIT-005 (issue #2885, CodeRabbit PR #2901 review):
+	// the TimesOutAt deadline force-cancel's audit errors must classify as
+	// ERR_UPSTREAM_TIMEOUT, not degrade to ERR_UPSTREAM_FAILURE. Both AA
+	// cancellation paths carry the curated "…its TimesOutAt deadline"
+	// wording (no literal lowercase "timeout"), so the generic substring
+	// case at classifyAnalysisFailureError misses them. Probes assert the
+	// STORED AUDIT PAYLOAD's error_details (Code + RetryPossible + Message),
+	// not just the handler-side error text.
+	// ========================================
+	var _ = Describe("AuditClient RecordAnalysisFailed timeout classification (#2885)", func() {
+		var (
+			mockStore   *mockAuditStore
+			auditClient *audit.AuditClient
+			analysis    *aianalysisv1.AIAnalysis
+			ctx         context.Context
+		)
+
+		BeforeEach(func() {
+			mockStore = newMockAuditStore()
+			auditClient = audit.NewAuditClient(mockStore, logr.Discard())
+			ctx = context.Background()
+			analysis = &aianalysisv1.AIAnalysis{
+				ObjectMeta: metav1.ObjectMeta{Name: "test-analysis-2885", Namespace: "default"},
+				Spec: aianalysisv1.AIAnalysisSpec{
+					RemediationRequestRef: corev1.ObjectReference{Name: "test-rr", Namespace: "default"},
+					RemediationID:         "test-remediation-2885",
+				},
+			}
+		})
+
+		failedPayload := func() (ogenclient.AIAnalysisAuditPayload, bool) {
+			Expect(mockStore.StoredEvents).To(HaveLen(1))
+			return mockStore.StoredEvents[0].EventData.GetAIAnalysisAuditPayload()
+		}
+
+		It("UT-AUDIT-2885-001: classifies the Cancelled-path deadline error as ERR_UPSTREAM_TIMEOUT", func() {
+			// The exact string handleSessionCancelled builds for a
+			// TimesOutAt force-cancel (investigating.go, #2885 branch).
+			Expect(auditClient.RecordAnalysisFailed(ctx, analysis,
+				errors.New("KA session cancelled: investigation exceeded its TimesOutAt deadline"))).To(Succeed())
+
+			payload, ok := failedPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.ErrorDetails.Value.Code).To(Equal("ERR_UPSTREAM_TIMEOUT"),
+				"#2885 CodeRabbit finding: deadline force-cancels must keep the timeout classification in error_details.code")
+			Expect(payload.ErrorDetails.Value.RetryPossible).To(BeTrue(),
+				"same transient taxonomy as the existing upstream-timeout row")
+			Expect(payload.ErrorDetails.Value.Message).To(Equal("KA session cancelled: investigation exceeded its TimesOutAt deadline"),
+				"the audit message is preserved verbatim")
+		})
+
+		It("UT-AUDIT-2885-002: classifies the Failed-path deadline error as ERR_UPSTREAM_TIMEOUT (sibling site)", func() {
+			// Sibling: handleSessionFailed wraps KA's curated
+			// Status.Error ("investigation exceeded its TimesOutAt
+			// deadline", cancelOnTimeout's direct Failed write).
+			Expect(auditClient.RecordAnalysisFailed(ctx, analysis,
+				errors.New("KA session failed: investigation exceeded its TimesOutAt deadline"))).To(Succeed())
+
+			payload, ok := failedPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.ErrorDetails.Value.Code).To(Equal("ERR_UPSTREAM_TIMEOUT"))
+			Expect(payload.ErrorDetails.Value.RetryPossible).To(BeTrue())
+		})
+
+		It("UT-AUDIT-2885-003: does not over-match a bare TimesOutAt mention without the deadline phrase", func() {
+			// Rejected shape: "TimesOutAt" alone (prefix without
+			// "deadline") must not classify as a timeout.
+			Expect(auditClient.RecordAnalysisFailed(ctx, analysis,
+				errors.New("KA session failed: malformed TimesOutAt"))).To(Succeed())
+
+			payload, ok := failedPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.ErrorDetails.Value.Code).To(Equal("ERR_UPSTREAM_FAILURE"))
+			Expect(payload.ErrorDetails.Value.RetryPossible).To(BeTrue())
+		})
+
+		It("UT-AUDIT-2885-004: the shared RecordError surface classifies the deadline error identically", func() {
+			// classifyAnalysisFailureError is shared with RecordError;
+			// no production RecordError caller carries this wording
+			// today (swept: cancellation.go hits the retry-budget
+			// branch), but the shared classifier must stay consistent.
+			auditClient.RecordError(ctx, analysis, "Investigating",
+				errors.New("KA session cancelled: investigation exceeded its TimesOutAt deadline"))
+
+			Expect(mockStore.StoredEvents).To(HaveLen(1))
+			payload, _ := mockStore.StoredEvents[0].EventData.GetAIAnalysisErrorPayload()
+			Expect(payload.ErrorDetails.Code).To(Equal("ERR_UPSTREAM_TIMEOUT"))
+			Expect(payload.ErrorDetails.RetryPossible).To(BeTrue())
+		})
+
+		It("UT-AUDIT-2885-005: classifies AA's own 'timed out after' self-enforcement message as ERR_UPSTREAM_TIMEOUT", func() {
+			// #2885 area review (sibling): checkInvestigationTimeout's
+			// pre-existing message contains "timed out" (not "timeout")
+			// and previously degraded to ERR_UPSTREAM_FAILURE -- same
+			// business cause (Spec.TimesOutAt exceeded), same taxonomy.
+			Expect(auditClient.RecordAnalysisFailed(ctx, analysis,
+				errors.New("investigation timed out after 25m0s (limit: TimesOutAt 2026-12-21T00:00:00Z)"))).To(Succeed())
+
+			payload, ok := failedPayload()
+			Expect(ok).To(BeTrue())
+			Expect(payload.ErrorDetails.Value.Code).To(Equal("ERR_UPSTREAM_TIMEOUT"))
+			Expect(payload.ErrorDetails.Value.RetryPossible).To(BeTrue())
+		})
+	})
+
 	Context("Graceful degradation", func() {
 		It("should not fail reconciliation when audit store fails", func() {
 			// Given: Mock store that returns error

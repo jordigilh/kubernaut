@@ -192,6 +192,28 @@ func (m *MockAgentClient) WithCancelled() *MockAgentClient {
 	return m
 }
 
+// WithCancelledTimeoutExceeded marks the session Cancelled with the
+// machine-readable #2885 timeout marker: the shape KA's #2814 force-cancel
+// path writes when the TimesOutAt deadline self-enforcement stops the
+// investigation (curated cause in Error, Reason set so AA can branch without
+// string coupling).
+func (m *MockAgentClient) WithCancelledTimeoutExceeded(curatedErr string) *MockAgentClient {
+	m.WithCancelled()
+	m.AgentSession.Status.Error = curatedErr
+	m.AgentSession.Status.Reason = agentsessionv1.AgentSessionReasonTimesOutExceeded
+	return m
+}
+
+// WithFailedTimeoutExceeded marks the session Failed with the machine-
+// readable #2885 timeout marker: the shape cancelOnTimeout's direct Failed
+// write produces when this replica does not own the in-memory session
+// (curated cause in Error, Reason set alongside it).
+func (m *MockAgentClient) WithFailedTimeoutExceeded(curatedErr string) *MockAgentClient {
+	m.WithFailed(curatedErr)
+	m.AgentSession.Status.Reason = agentsessionv1.AgentSessionReasonTimesOutExceeded
+	return m
+}
+
 // WithError configures GetOrCreate to return err instead of an AgentSession
 // (simulates a K8s API failure, e.g. transient 5xx or a permanent 4xx).
 func (m *MockAgentClient) WithError(err error) *MockAgentClient {

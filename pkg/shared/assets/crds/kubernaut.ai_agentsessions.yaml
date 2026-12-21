@@ -501,13 +501,18 @@ spec:
                 type: string
               reason:
                 description: |-
-                  Reason is a curated, machine-readable failure classification, set
-                  alongside Error on the Failed transition. Currently the sole defined
-                  value is AgentSessionReasonCapacityExceeded (BR-AI-009, DD-AA-KA-001
-                  amendment) -- distinguishing a transient, self-resolving capacity
-                  rejection (session.ErrMaxInvestigationsReached) from any other
-                  investigation failure, so AA can retry instead of permanently
-                  failing the AIAnalysis. Empty for all other failure causes.
+                  Reason is a curated, machine-readable classification, set
+                  alongside Error. Defined values: AgentSessionReasonCapacityExceeded
+                  (BR-AI-009, DD-AA-KA-001 amendment) -- distinguishing a transient,
+                  self-resolving capacity rejection
+                  (session.ErrMaxInvestigationsReached) from any other investigation
+                  failure, so AA can retry instead of permanently failing the
+                  AIAnalysis; and AgentSessionReasonTimesOutExceeded (#2885) -- set on
+                  both terminal writes the TimesOutAt deadline self-enforcement can
+                  produce (Failed via cancelOnTimeout's direct write, Cancelled via
+                  the force-cancel hook), so AA attributes a deadline force-cancel as
+                  a timeout rather than an interactive cancel. Empty for all other
+                  failure and cancel causes.
                 type: string
               result:
                 description: |-
