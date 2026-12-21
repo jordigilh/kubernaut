@@ -75,8 +75,11 @@ func (h *ConsoleSessionTranscriptHandler) ServeHTTP(w http.ResponseWriter, r *ht
 	}
 	// The narrow grant is human-only (AC-6): service accounts never read a
 	// user's transcript, fail closed forbidden before the store is queried.
+	// The rejection is audited with whatever attribution the request carried
+	// (path session ID, lenient after marker) so the denied access is part
+	// of the read trail (CC7.2) without parsing the full query.
 	if user.IsServiceAccount {
-		h.emitOutcome(r, user.Username, "", time.Time{}, inventory.StateForbidden, 0, false)
+		h.emitOutcome(r, user.Username, r.PathValue("sessionID"), lenientAfter(r), inventory.StateForbidden, 0, false)
 		h.writeState(w, r, inventory.StateForbidden)
 		return
 	}
@@ -188,6 +191,18 @@ func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontran
 	return validated, nil
 }
 
+// lenientAfter extracts a valid after marker for attribution-only audit
+// paths (the SA denial runs before full query parsing): a malformed or
+// absent marker audits as no floor rather than rejecting the audit.
+func lenientAfter(r *http.Request) time.Time {
+	if raw := r.URL.Query().Get("after"); raw != "" {
+		if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+			return parsed
+		}
+	}
+	return time.Time{}
+}
+
 func (h *ConsoleSessionTranscriptHandler) writeReadError(w http.ResponseWriter, r *http.Request, err error) {
 	if errors.Is(err, sessiontranscript.ErrInvalidQuery) {
 		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid session transcript query")
@@ -224,10 +239,11 @@ func (h *ConsoleSessionTranscriptHandler) writePage(w http.ResponseWriter, r *ht
 	if int64(len(body)) > maxSessionTranscriptResponseBytes {
 		// Retryable with a smaller tail (documented in the pinned spec's
 		// 503 description); fail closed, never an oversized 200. The audit
-		// outcome is the SERVED state (unavailable), never the projected
-		// success the client did not receive (#2903 finding A3).
+		// outcome is the SERVED state (unavailable) with ZERO served
+		// events — the client received an envelope, not the page (#2903
+		// finding A3 + CodeRabbit: event_count counts what was served).
 		h.logger.Error(fmt.Errorf("serialized Console session transcript response exceeds provisional response budget"), "reject Console session transcript response", "bytes", len(body))
-		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, len(page.Events), truncated)
+		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, 0, truncated)
 		h.writeState(w, r, inventory.StateUnavailable)
 		return
 	}

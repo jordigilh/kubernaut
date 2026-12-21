@@ -380,6 +380,29 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 	})
 
 	Describe("UT-AF-2903-010: decision projection and approval_ref only (SC-5)", func() {
+		It("accepts the grounding guard's native callback types alongside JSON-decoded shapes", func() {
+			// canonicalGroundedRCA (agent/phase_guard.go) backfills
+			// rca.CausalChain as []string and rca.TotalToolCalls as int;
+			// JSON-decoded model output carries []any/float64. Both must
+			// project (#2903 CodeRabbit review).
+			native := toolCallEvent("inv-1", turnTime, "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "Memory pressure; restart recommended",
+				"rca": map[string]any{
+					"causal_chain":     []string{"native leak", "native OOM"},
+					"tool_calls_count": 7,
+				},
+				"rr_id": "rr-native",
+			})
+			source.events = []adksession.Event{native}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			Expect(page.Events[0].Payload.CausalChain).To(Equal([]string{"native leak", "native OOM"}))
+			Expect(page.Events[0].Payload.ToolCallsCount).To(Equal(7))
+			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-native"))
+		})
+
 		It("projects typed decision payloads with the durable reference marker, never the approval card", func() {
 			source.events = []adksession.Event{decisionEvent("inv-1", turnTime)}
 			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})

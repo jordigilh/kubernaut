@@ -264,13 +264,17 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 // reference marker derived from the stored rr_id (#2903 gap 2): the
 // approval card, its payload and its action surface never ride the
 // transcript (RAR-08, NAV-04).
+//
+// The args carry TWO shapes (#2903 CodeRabbit review): JSON-decoded model
+// output (causal_chain []any, tool_calls_count float64) and the grounding
+// guard's native backfill (canonicalGroundedRCA writes rca.CausalChain as
+// []string and rca.TotalToolCalls as int — agent/phase_guard.go). Both are
+// accepted; anything else is skipped, never a raw pass-through (SI-10).
 func projectDecision(args map[string]any) *Payload {
 	payload := &Payload{}
 	if rca, ok := args["rca"].(map[string]any); ok {
 		payload.CausalChain = projectCausalChain(rca["causal_chain"])
-		if count, ok := rca["tool_calls_count"].(float64); ok {
-			payload.ToolCallsCount = int(count)
-		}
+		payload.ToolCallsCount = projectCount(rca["tool_calls_count"])
 	}
 	payload.WorkflowOptions = projectWorkflowOptions(args["options"])
 	if rrID, ok := args["rr_id"].(string); ok {
@@ -279,20 +283,38 @@ func projectDecision(args map[string]any) *Payload {
 	return payload
 }
 
-// projectCausalChain extracts the recorded causal-chain entries as strings;
-// non-string entries are skipped (SI-10: never a raw pass-through).
+// projectCausalChain extracts the recorded causal-chain entries from either
+// stored shape; non-string entries are skipped (SI-10).
 func projectCausalChain(raw any) []string {
-	chain, ok := raw.([]any)
-	if !ok {
+	switch chain := raw.(type) {
+	case []string:
+		return append([]string(nil), chain...)
+	case []any:
+		entries := make([]string, 0, len(chain))
+		for _, entry := range chain {
+			if s, ok := entry.(string); ok {
+				entries = append(entries, s)
+			}
+		}
+		return entries
+	default:
 		return nil
 	}
-	entries := make([]string, 0, len(chain))
-	for _, entry := range chain {
-		if s, ok := entry.(string); ok {
-			entries = append(entries, s)
-		}
+}
+
+// projectCount extracts the recorded tool-call count from either stored
+// shape: the grounding guard's native int or the JSON-decoded float64.
+func projectCount(raw any) int {
+	switch count := raw.(type) {
+	case int:
+		return count
+	case int64:
+		return int(count)
+	case float64:
+		return int(count)
+	default:
+		return 0
 	}
-	return entries
 }
 
 // projectWorkflowOptions extracts the recorded workflow options; entries

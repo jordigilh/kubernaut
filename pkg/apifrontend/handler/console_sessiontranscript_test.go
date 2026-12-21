@@ -150,6 +150,27 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		Expect(source.readCalls).To(Equal(0), "a non-owner never triggers a transcript read")
 	})
 
+	It("IT-AF-2903-002b [AU-2, AC-6]: a service-account denial is audited with the request's attribution", func() {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/console/sessions/sess-sa/events?after=2026-12-21T12:00:00Z", http.NoBody)
+		request = request.WithContext(auth.WithUserIdentity(request.Context(), &auth.UserIdentity{Username: "system:sa", Groups: []string{"sa"}, IsServiceAccount: true}))
+		recorder := httptest.NewRecorder()
+		read.ServeHTTP(recorder, request)
+		Expect(recorder.Code).To(Equal(http.StatusForbidden))
+
+		Expect(auditor.events).To(HaveLen(1), "the SA rejection is part of the read trail (CC7.2)")
+		event := auditor.events[0]
+		Expect(event.Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
+		Expect(event.UserID).To(Equal("system:sa"))
+		Expect(event.Detail["result_state"]).To(Equal("forbidden"))
+		Expect(event.Detail["session_fingerprint"]).To(HavePrefix("sha256:"),
+			"the audited denial fingerprints the REQUESTED session id, not an empty string")
+		for _, v := range event.Detail {
+			Expect(v).NotTo(ContainSubstring("sess-sa"), "the raw session id never appears in audit details")
+		}
+		Expect(event.Detail["as_of"]).To(Equal("2026-12-21T12:00:00Z"),
+			"the lenient after marker is attributed even though the query was never parsed")
+	})
+
 	It("IT-AF-2903-003 [SI-10]: invalid, duplicated, unsupported or supplied-but-empty parameters get a 400 problem envelope", func() {
 		for _, query := range []string{
 			"after=not-a-timestamp",
@@ -246,5 +267,7 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("unavailable"),
 			"the over-budget downgrade audits the served wire state")
+		Expect(auditor.events[0].Detail["event_count"]).To(Equal("0"),
+			"an over-budget response serves an envelope, not the page: zero events were served")
 	})
 })
