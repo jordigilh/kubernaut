@@ -129,6 +129,11 @@ jobs:
               - 'docker/**'
               - 'config/**'
               - 'hack/**'
+              # Root .betterleaks.toml sets the secret-scan allowances whose
+              # rule+path+value constraints the must-gather contract job
+              # asserts (UT-SEC-2493-010/011, UT-SEC-2892-001). A config-only
+              # PR must not skip those contract tests (CodeRabbit, PR #2904).
+              - '.betterleaks.toml'
               # The generated roles doc is parity-checked by lint-go
               # (UT-INFRA-RBAC-003); a hand-edit to it must not skip CI.
               - 'docs/user/ROLES_AND_CAPABILITIES.md'
@@ -1801,9 +1806,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Run must-gather contract tests
+        # Second invocation (Issue #2892): the Betterleaks repo-history
+        # lane specs (UT-SEC-2892-001/002) and the verified-checksum
+        # specs (UT-SEC-2493-010/011) share this test file but match
+        # neither focus above -- the unit-tests matrix is per-service and
+        # never runs test/infrastructure, so without this invocation the
+        # lane's config/workflow contract specs execute nowhere in CI.
+        # Hosted here (same file, same file-read-only cost) rather than
+        # as a new job, to avoid branch-protection check-name churn; the
+        # must-gather job name not surfacing a Betterleaks failure by
+        # name is an accepted trade-off.
         run: |
           set -euo pipefail
           go test ./test/infrastructure -ginkgo.focus='Must-gather|must-gather' -count=1
+          go test ./test/infrastructure -ginkgo.focus='Betterleaks repo-history CI lane|Verified archive checksum exception' -count=1
           echo "No live application-chart deployment is performed by this contract job."
 
   # ========================================
@@ -2068,6 +2084,34 @@ jobs:
           elif [ "${{ needs.build-images.result }}" == "cancelled" ]; then
             echo ""
             echo "⚠️  Image builds cancelled"
+            exit 1
+          fi
+
+          # Check for must-gather contract checks (must-gather fixture
+          # contracts + the Betterleaks exception-policy contracts,
+          # UT-SEC-2493-010/011 and UT-SEC-2892-001/002; Issue #2892).
+          # Test Suite Summary is a REQUIRED branch-protection check, so it
+          # must fail when the contract job fails -- otherwise a security
+          # policy regression can pass the required checks (CodeRabbit
+          # architecture finding on PR #2904).
+          if [ "${{ needs.must-gather-e2e-test.result }}" == "failure" ]; then
+            echo ""
+            echo "❌ Must-Gather contract checks failed (must-gather fixtures + Betterleaks exception policy)"
+            exit 1
+          elif [ "${{ needs.must-gather-e2e-test.result }}" == "cancelled" ]; then
+            echo ""
+            echo "⚠️  Must-Gather contract checks cancelled"
+            exit 1
+          fi
+
+          # Same class: the RBAC parity contract job (sibling pattern).
+          if [ "${{ needs.rbac-parity-contract-checks.result }}" == "failure" ]; then
+            echo ""
+            echo "❌ RBAC parity contract checks failed"
+            exit 1
+          elif [ "${{ needs.rbac-parity-contract-checks.result }}" == "cancelled" ]; then
+            echo ""
+            echo "⚠️  RBAC parity contract checks cancelled"
             exit 1
           fi
 
