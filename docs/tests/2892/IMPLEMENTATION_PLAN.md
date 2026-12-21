@@ -1,6 +1,8 @@
 # Implementation Plan — Issue #2892: Betterleaks repo-history CI lane (PR C of #2890)
 
-Status: DRAFT — pending owner ratification on the issue.
+Status: RATIFIED on the issue (2026-12-20): triage disposition as proposed
+(437 global paths + 2 scoped groups), drop `--include` (probe P7), jq
+JSON→SARIF conversion with upload, 45-minute timeout.
 Branch: `fix/2892-betterleaks-ci-lane` (from `origin/main` 84ce31fa1 = merged PR #2898).
 BR lineage: BR-SECURITY-2493 (scoped-allowance discipline, UT-SEC-2493-010/011),
 BR-SECURITY-2892 (this lane swap). Audit angle: the lane itself is change
