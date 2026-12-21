@@ -505,7 +505,9 @@ const timeoutCancelReason = "investigation exceeded its TimesOutAt deadline"
 // attempts a direct terminal Failed Status write -- a no-op if the
 // force-cancel's OnTerminal hook already landed a terminal Cancelled+reason
 // write for this same deadline (#2814 addendum: whichever write this replica
-// is positioned to make, the reason is recorded either way). Unlike
+// is positioned to make, the reason is recorded either way). #2815: the
+// summary log distinguishes the applied write from the already-terminal
+// no-op, so it never claims a phase the CR did not get. Unlike
 // cancelOnDelete, the AgentSession CRD still exists here, so writing the
 // terminal status directly (rather than routing through the
 // dispatched-map/OnTerminal-hook machinery, which assumes an in-memory
@@ -528,9 +530,9 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 	evidence := d.timeoutFallbackEvidence(as, cancelled)
 
 	key := crclient.ObjectKeyFromObject(as)
-	d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) {
+	applied, phase := d.updateStatus(ctx, key, func(fresh *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(fresh.Status.Phase) {
-			return
+			return false
 		}
 		now := metav1.Now()
 		fresh.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
@@ -545,9 +547,22 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		if evidence != nil && fresh.Status.SessionID == lookupSessionID {
 			fresh.Status.EvidenceStatus = mapEvidenceStatus(evidence)
 		}
+		return true
 	})
-	d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
-		"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)
+	// #2815: the summary log must report the outcome that actually landed.
+	// A no-op (the force-cancel hook's Cancelled write won the race, or the
+	// CR was already terminal) logs the observed phase instead of claiming a
+	// Failed write that never happened; when nothing landed (NotFound,
+	// update failure, retries exhausted), updateStatus already logged the
+	// error and no summary is emitted -- silence is truthful there.
+	switch {
+	case applied:
+		d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
+			"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)
+	case phase != "":
+		d.logger.Info("AgentSession exceeded TimesOutAt, status already terminal",
+			"agentSession", as.Name, "namespace", as.Namespace, "phase", phase, "timesOutAt", as.Spec.TimesOutAt)
+	}
 }
 
 // timeoutFallbackEvidence resolves the evidence classification for
@@ -933,16 +948,17 @@ func (d *Dispatcher) OnInteractiveUpgrade(sessionID, remediationID, username str
 			"current_session_id", entry.sessionID)
 		return
 	}
-	d.updateStatus(context.Background(), entry.key, func(as *agentsessionv1.AgentSession) {
+	d.updateStatus(context.Background(), entry.key, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
-			return
+			return false
 		}
 		if as.Status.SessionID != "" && as.Status.SessionID != sessionID {
-			return
+			return false
 		}
 		as.Status.Interactive = true
 		as.Status.ActingUser = username
 		as.Status.ActingUserGroups = groups
+		return true
 	})
 }
 
