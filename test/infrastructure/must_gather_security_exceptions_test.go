@@ -17,6 +17,7 @@ limitations under the License.
 package infrastructure
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -114,64 +115,122 @@ var _ = Describe("Must-gather kubectl security exceptions [BR-SECURITY-2493]", f
 	)
 })
 
-type gitleaksChecksumConfig struct {
-	Extend struct {
+// Issue #2892 (PR C of #2890): the repo-history CI lane swapped from
+// gitleaks 8.30.1 to Betterleaks 2.0.3. Betterleaks v2 replaced gitleaks'
+// [[allowlists]] tables with top-level Expr expressions: `prefilter`
+// (pre-regex, sees only `attributes`) and `filter` (post-match,
+// additionally sees `finding` data). A `true` result DISCARDS the match --
+// polarity is inverted relative to gitleaks allowlists. Every gitleaks
+// allowance (rule+path+value, condition AND) is ported as one `||`-joined
+// `(...)` group in the single `filter` expression, marked by a `//`
+// comment carrying its original description; those comments are the
+// extraction anchors for the specs below.
+
+// betterleaksConfig mirrors the shapes the specs below assert on; it
+// deliberately omits fields that must NOT exist (the old [[allowlists]]
+// tables are gone in v2).
+type betterleaksConfig struct {
+	Title     string `toml:"title"`
+	Prefilter string `toml:"prefilter"`
+	Filter    string `toml:"filter"`
+	Extend    struct {
 		UseDefault    bool     `toml:"useDefault"`
 		DisabledRules []string `toml:"disabledRules"`
 	} `toml:"extend"`
-	Allowlists []gitleaksChecksumAllowance `toml:"allowlists"`
 }
 
-type gitleaksChecksumAllowance struct {
-	Description string   `toml:"description"`
-	Condition   string   `toml:"condition"`
-	TargetRules []string `toml:"targetRules"`
-	RegexTarget string   `toml:"regexTarget"`
-	Paths       []string `toml:"paths"`
-	Regexes     []string `toml:"regexes"`
-	Commits     []string `toml:"commits"`
-	Stopwords   []string `toml:"stopwords"`
+var backtickLiteral = regexp.MustCompile("`([^`]*)`")
+
+// extractFilterGroup returns the lines of the `filter` Expr program between
+// the `//` marker comment containing marker and the next `//` comment (or the
+// end of the program): one scoped allowance group.
+func extractFilterGroup(filter, marker string) (string, error) {
+	lines := strings.Split(filter, "\n")
+	var group []string
+	inGroup := false
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "//") {
+			if inGroup {
+				break
+			}
+			inGroup = strings.Contains(line, marker)
+			continue
+		}
+		if inGroup {
+			group = append(group, line)
+		}
+	}
+	if !inGroup {
+		return "", fmt.Errorf("no filter group marked %q", marker)
+	}
+	// Groups are `||`-joined; drop the join token so the returned group is
+	// only this allowance's conjunction.
+	joined := strings.TrimSpace(strings.Join(group, "\n"))
+	joined = strings.TrimSpace(strings.TrimSuffix(joined, "||"))
+	return joined, nil
+}
+
+// extractMatchesAnyLiterals returns the backtick-quoted regex literals of the
+// matchesAny(<call>, [...]) invocation inside group.
+func extractMatchesAnyLiterals(group, call string) ([]string, error) {
+	callPattern, err := regexp.Compile(regexp.QuoteMeta(call) + `\s*,\s*\[([^\]]*)\]`)
+	if err != nil {
+		return nil, err
+	}
+	match := callPattern.FindStringSubmatch(group)
+	if match == nil {
+		return nil, fmt.Errorf("no %s call in group", call)
+	}
+	literals := backtickLiteral.FindAllStringSubmatch(match[1], -1)
+	if len(literals) == 0 {
+		return nil, fmt.Errorf("no regex literals in %s call", call)
+	}
+	out := make([]string, 0, len(literals))
+	for _, l := range literals {
+		out = append(out, l[1])
+	}
+	return out, nil
 }
 
 var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func() {
 	const archiveDigest = "03ad405812c6f0574da6f89c7e13c063250192db43c517f877b84f3565913a65"
-	var allowance gitleaksChecksumAllowance
+	var allowanceGroup string
 
 	BeforeEach(func() {
-		body, err := os.ReadFile(filepath.Join(getProjectRoot(), ".gitleaks.toml")) //nolint:gosec // G304: known project path
+		body, err := os.ReadFile(filepath.Join(getProjectRoot(), ".betterleaks.toml")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		var config gitleaksChecksumConfig
+		var config betterleaksConfig
 		Expect(toml.Unmarshal(body, &config)).To(Succeed())
 		Expect(config.Extend.UseDefault).To(BeTrue(), "keep all built-in secret detection rules")
 		Expect(config.Extend.DisabledRules).NotTo(ContainElement("generic-api-key"))
-		var matches []gitleaksChecksumAllowance
-		for _, candidate := range config.Allowlists {
-			if strings.Contains(candidate.Description, "Verified must-gather archive SHA-256") {
-				matches = append(matches, candidate)
-			}
-		}
-		Expect(matches).To(HaveLen(1), "one exact false-positive exception, not a blanket documentation allowance")
-		allowance = matches[0]
+		var errGroup error
+		allowanceGroup, errGroup = extractFilterGroup(config.Filter, "Verified must-gather archive SHA-256")
+		Expect(errGroup).NotTo(HaveOccurred(), "one exact false-positive exception, not a blanket documentation allowance")
 	})
 
 	It("UT-SEC-2493-010: narrows the exception to the rule, file and extracted checksum", func() {
-		Expect(allowance.Condition).To(Equal("AND"))
-		Expect(allowance.TargetRules).To(ConsistOf("generic-api-key"))
-		Expect(allowance.RegexTarget).To(Equal("secret"))
-		Expect(allowance.Paths).To(ConsistOf(`^docs/tests/2502/TEST_PLAN\.md$`))
-		Expect(allowance.Regexes).To(ConsistOf("^" + archiveDigest + "$"))
-		Expect(allowance.Commits).To(BeEmpty(), "do not exempt an entire commit's contents")
-		Expect(allowance.Stopwords).To(BeEmpty())
+		Expect(allowanceGroup).To(ContainSubstring(`finding["rule_id"] == "generic-api-key"`))
+		Expect(allowanceGroup).NotTo(ContainSubstring("||"), "rule, path and value must be AND-ed: do not exempt an entire commit's or rule's contents")
+		paths, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(attributes["path"]`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(paths).To(ConsistOf(`^docs/tests/2502/TEST_PLAN\.md$`))
+		secrets, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(finding["secret"]`)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(secrets).To(ConsistOf("^" + archiveDigest + "$"))
 	})
 
 	DescribeTable("UT-SEC-2493-011: preserves detection outside the exact false positive",
 		func(path string, digest string, expected bool) {
-			Expect(allowance.Condition).To(Equal("AND"))
-			Expect(allowance.Paths).To(HaveLen(1))
-			Expect(allowance.Regexes).To(HaveLen(1))
-			pathPattern, err := regexp.Compile(allowance.Paths[0])
+			paths, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(attributes["path"]`)
 			Expect(err).NotTo(HaveOccurred())
-			digestPattern, err := regexp.Compile(allowance.Regexes[0])
+			Expect(paths).To(HaveLen(1))
+			secrets, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(finding["secret"]`)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(secrets).To(HaveLen(1))
+			pathPattern, err := regexp.Compile(paths[0])
+			Expect(err).NotTo(HaveOccurred())
+			digestPattern, err := regexp.Compile(secrets[0])
 			Expect(err).NotTo(HaveOccurred())
 			Expect(pathPattern.MatchString(path) && digestPattern.MatchString(digest)).To(Equal(expected))
 		},
@@ -179,4 +238,110 @@ var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func(
 		Entry("different value in the same document", "docs/tests/2502/TEST_PLAN.md", "1"+archiveDigest[1:], false),
 		Entry("same value in another document", "docs/tests/2502/OTHER.md", archiveDigest, false),
 	)
+})
+
+var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
+	// Issue #2892 (PR C of #2890): the repo-history secret scan
+	// (.github/workflows/betterleaks.yml) runs pinned Betterleaks 2.0.3 with
+	// the root .betterleaks.toml, whose Expr `prefilter`/`filter` replace the
+	// retired .gitleaks.toml allowlists at rule+path+value granularity.
+	const (
+		betterleaksVersion = "2.0.3"
+		betterleaksSHA256  = "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac"
+	)
+
+	var config betterleaksConfig
+
+	BeforeEach(func() {
+		body, err := os.ReadFile(filepath.Join(getProjectRoot(), ".betterleaks.toml")) //nolint:gosec // G304: known project path
+		Expect(err).NotTo(HaveOccurred())
+		Expect(toml.Unmarshal(body, &config)).To(Succeed())
+	})
+
+	It("UT-SEC-2892-001: ports every scoped allowance and the global path triage to the betterleaks config", func() {
+		Expect(config.Title).NotTo(BeEmpty())
+		Expect(config.Prefilter).NotTo(BeEmpty(), "global path triage must exist")
+		Expect(config.Filter).NotTo(BeEmpty(), "scoped allowances must exist")
+		Expect(config.Extend.UseDefault).To(BeTrue())
+		Expect(config.Extend.DisabledRules).NotTo(ContainElement("generic-api-key"))
+
+		// Every scoped allowance (six ported from .gitleaks.toml plus two new
+		// from the #2892 retriage) is its own marker-commented filter group.
+		markers := []string{
+			"Verified must-gather archive SHA-256",
+			"Verified resource-identity test fixture",
+			"Redaction regression fixture",
+			"Credential redaction regression fixtures",
+			"Verified gitleaks-gate fixture",
+			"Verified must-gather gate fixture quoted in plan doc",
+			"Verified must-gather bundle JSON fixture",
+			"Verified kubectl tarball checksum",
+		}
+		for _, marker := range markers {
+			_, err := extractFilterGroup(config.Filter, marker)
+			Expect(err).NotTo(HaveOccurred(), "missing scoped allowance group: %s", marker)
+		}
+
+		// The global path triage covers the individually inspected fixture and
+		// doc paths (old gitleaks triage + the #2892 betterleaks retriage)...
+		for _, path := range []string{
+			`^internal/audit/audit_test\.go$`,
+			`^pkg/shared/sanitization/mustgather/structural_test\.go$`,
+			`^test/integration/datastorage/config/db-secrets\.yaml$`,
+			`^config/integration-testing\.yaml$`,
+			`^docs/services/stateless/notification-service/security-configuration\.md$`,
+		} {
+			Expect(config.Prefilter).To(ContainSubstring("`" + path + "`"), "global path triage must cover %s", path)
+		}
+		// ...but never the narrowly scoped historical false-positive files:
+		// those stay rule+path+value so any other value or rule firing in
+		// them is caught.
+		Expect(config.Prefilter).NotTo(ContainSubstring("2502/TEST_PLAN"))
+		Expect(config.Prefilter).NotTo(ContainSubstring("triage_discriminator_2787"))
+
+		// The retired gitleaks config must be gone: one lane, one config.
+		_, err := os.Stat(filepath.Join(getProjectRoot(), ".gitleaks.toml"))
+		Expect(err).To(HaveOccurred(), ".gitleaks.toml must be deleted in the betterleaks swap")
+	})
+
+	It("UT-SEC-2892-002: the workflow pins betterleaks, stays offline and gates on report content", func() {
+		body, err := os.ReadFile(filepath.Join(getProjectRoot(), ".github/workflows/betterleaks.yml")) //nolint:gosec // G304: known project path
+		Expect(err).NotTo(HaveOccurred())
+		workflow := string(body)
+
+		// Pinned, checksum-verified release binary (mirrors the must-gather
+		// Dockerfile pin from PR #2898).
+		Expect(workflow).To(ContainSubstring("BETTERLEAKS_VERSION: '" + betterleaksVersion + "'"))
+		Expect(workflow).To(ContainSubstring("BETTERLEAKS_SHA256: '" + betterleaksSHA256 + "'"))
+		Expect(workflow).To(ContainSubstring("sha256sum -c -"))
+
+		// The scan runs offline: provider mode is env-gated, so inherited
+		// BETTERLEAKS_VALIDATE/BETTERLEAKS_ANALYZE values are neutralized, and
+		// the provider-mode flags must never appear anywhere in the lane.
+		Expect(workflow).To(ContainSubstring("env -u BETTERLEAKS_VALIDATE"))
+		Expect(workflow).To(ContainSubstring("-u BETTERLEAKS_ANALYZE"))
+		Expect(workflow).NotTo(ContainSubstring("--validate"))
+		Expect(workflow).NotTo(ContainSubstring("--analyze"))
+
+		// Git-mode scan of the full checked-out ref history with the ported
+		// config; single-ref checkout plus deepen keeps the scan PR-local.
+		Expect(workflow).To(ContainSubstring("betterleaks git . -c .betterleaks.toml"))
+		Expect(workflow).To(ContainSubstring("fetch-depth: 1"))
+		Expect(workflow).To(ContainSubstring("--unshallow"))
+
+		// Report-content branching: betterleaks exits 1 for findings AND for
+		// scanner errors, so the gate branches on the JSON report -- findings
+		// count plus scan.state -- with every comparison inside jq.
+		Expect(workflow).To(ContainSubstring(`.[0].scan.state == "complete"`))
+		Expect(workflow).To(ContainSubstring("findings | length"))
+
+		// Findings surface in the Security tab via SARIF, uploaded only when
+		// the scanner produced a complete report.
+		Expect(workflow).To(ContainSubstring("upload-sarif"))
+		Expect(workflow).To(ContainSubstring("results.sarif"))
+
+		// One lane: the gitleaks workflow is gone.
+		_, statErr := os.Stat(filepath.Join(getProjectRoot(), ".github/workflows/gitleaks.yml"))
+		Expect(statErr).To(HaveOccurred(), "gitleaks.yml must be deleted in the betterleaks swap")
+	})
 })

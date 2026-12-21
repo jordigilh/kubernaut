@@ -1,0 +1,167 @@
+name: Betterleaks secret scan
+
+# Scans the full git history of the checked-out ref for hardcoded secrets
+# using the open-source betterleaks CLI (MIT-licensed), installed directly
+# from a checksum-verified release binary (Issue #2892 / PR C of #2890;
+# previously gitleaks 8.30.1). Known-fake credentials in test fixtures,
+# docs and dev configs are pre-triaged in .betterleaks.toml (Expr
+# prefilter/filter; polarity inverted vs gitleaks: a `true` result
+# DISCARDS the match) so only genuinely new findings fail the job.
+#
+# Offline discipline: betterleaks binds provider mode to the
+# BETTERLEAKS_VALIDATE / BETTERLEAKS_ANALYZE environment variables, so the
+# scan step neutralizes them with env -u (mirroring cmd/must-gather's
+# gather.sh); the provider-mode flags are never passed.
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 3' # weekly, Wednesday 05:17 UTC
+
+permissions: read-all
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BETTERLEAKS_VERSION: '2.0.3'
+  BETTERLEAKS_SHA256: '08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac'
+
+jobs:
+  scan:
+    name: Scan for secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      security-events: write # to upload SARIF results
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          # Single ref, shallow. The scan walks EVERY ref the checkout
+          # fetched: fetch-depth: 0 fetches all repository branches, so
+          # another PR's not-yet-allowlisted fixture (present only on
+          # that PR's branch) fails THIS PR's scan — observed on #2796,
+          # which failed on a fixture that exists only on the #2800 branch.
+          # Scoping the fetch to the scanned ref keeps the scan
+          # deterministic and PR-local; the next step deepens just this
+          # ref's history to keep the full-history guarantee.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Deepen the scanned ref to full history
+        # Equivalent to fetch-depth: 0 for the ONE ref under scan: the
+        # scanner (in-process go-git) sees the complete history of the PR
+        # head (or the pushed branch on main), and nothing from unrelated
+        # branches. Fetch the exact SHA the checkout selected: the live PR
+        # ref can move (force-push) between checkout and fetch, decoupling
+        # the fetched history from the scanned commit and silently
+        # truncating at the shallow boundary. An unfetchable SHA fails
+        # loudly here, which is preferable to a silent partial scan.
+        run: |
+          SCAN_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${SCAN_SHA}"
+
+      - name: Install betterleaks (pinned release, checksum-verified)
+        # NOTE: betterleaks, like gitleaks before it, names its amd64 asset
+        # linux_x64, and the release tag carries a leading v while the
+        # tarball filename does not. The sha256 matches the checksums.txt
+        # asset on the release and the pin in cmd/must-gather/Dockerfile
+        # (PR #2898).
+        run: |
+          curl -sSL -o betterleaks.tar.gz "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${BETTERLEAKS_SHA256}  betterleaks.tar.gz" | sha256sum -c -
+          tar -xzf betterleaks.tar.gz betterleaks
+          chmod +x betterleaks
+          ./betterleaks version
+          # Fail early (rather than mid-scan) on config schema churn: the
+          # pinned binary must accept the config as-is.
+          ./betterleaks config check .betterleaks.toml
+
+      - name: Run betterleaks (uses .betterleaks.toml prefilter/filter)
+        # `|| true`: betterleaks exits 1 for findings AND for scanner
+        # errors, so this step alone cannot gate; the "Fail if leaks found"
+        # step branches on the report CONTENT below. Git mode with the
+        # default include set (history, without merge patches) matches the
+        # old `gitleaks detect --source .` semantics exactly; a fresh CI
+        # clone has no reflogs or unreachable objects, and including them
+        # only produces pathless findings that the path-scoped filters
+        # cannot suppress (probe-verified; see
+        # docs/tests/2892/IMPLEMENTATION_PLAN.md probe P7).
+        run: |
+          env -u BETTERLEAKS_VALIDATE -u BETTERLEAKS_ANALYZE -u BETTERLEAKS_CONFIG -u BETTERLEAKS_CONFIG_TOML \
+            ./betterleaks git . -c .betterleaks.toml -o results.json --redact -s || true
+
+      - name: Convert findings to SARIF
+        # betterleaks emits JSON/JSONL only (no SARIF), so convert the
+        # report for the Security tab. Guarded jq discipline: the read is
+        # guarded by exit status inside if; exactly one JSON document is
+        # required (jq -s, length == 1); all string comparisons happen
+        # inside jq with fixed markers. A missing/unreadable/incomplete
+        # report skips the upload (the gate step fails the job instead) --
+        # a crashed scanner must never upload a falsely-clean SARIF that
+        # would resolve existing alerts.
+        if: always()
+        run: |
+          if ! jq -e -s 'length == 1 and .[0].scan.state == "complete"' results.json >/dev/null 2>&1; then
+            echo "::warning::no complete betterleaks report (results.json missing, unreadable, or scan incomplete); skipping SARIF conversion"
+            exit 0
+          fi
+          jq -s -r '.[0].findings
+            | map({
+                ruleId: .rule_id,
+                level: "error",
+                message: {text: (.description // "potential secret detected")},
+                locations: [{
+                  physicalLocation: {
+                    artifactLocation: {uri: (.location.path // "")},
+                    region: {startLine: (.location.start_line // 1)}
+                  }
+                }]
+              })
+            | . as $results
+            | {
+                "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+                version: "2.1.0",
+                runs: [{
+                  tool: {
+                    driver: {
+                      name: "Betterleaks",
+                      informationUri: "https://github.com/betterleaks/betterleaks",
+                      rules: ($results | map(.ruleId) | unique | map({id: .}))
+                    }
+                  },
+                  results: $results
+                }]
+              }' results.json > results.sarif
+
+      - name: Upload SARIF to code scanning
+        if: always() && hashFiles('results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          sarif_file: results.sarif
+
+      - name: Fail if leaks found
+        # Report-content branching (all comparisons inside jq, fixed
+        # markers, no shell numeric predicates):
+        #   - findings > 0 and scan complete -> fail (secrets detected)
+        #   - scan complete and no findings   -> pass
+        #   - anything else (report missing, unreadable, or scan not
+        #     complete) -> fail as a scanner error (fail-closed)
+        run: |
+          if jq -e -s 'length == 1 and .[0].scan.state == "complete" and (.[0].findings | length) > 0' results.json >/dev/null 2>&1; then
+            count=$(jq -r '.findings | length' results.json)
+            echo "::error::betterleaks detected $count potential secret(s) not covered by .betterleaks.toml -- review the Security tab (code scanning alerts)"
+            exit 1
+          elif jq -e -s 'length == 1 and .[0].scan.state == "complete"' results.json >/dev/null 2>&1; then
+            echo "No uncategorized secrets detected."
+          else
+            echo "::error::betterleaks report missing, unreadable, or scan did not complete -- treating as scanner failure"
+            exit 1
+          fi
