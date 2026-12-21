@@ -2087,6 +2087,34 @@ jobs:
             exit 1
           fi
 
+          # Check for must-gather contract checks (must-gather fixture
+          # contracts + the Betterleaks exception-policy contracts,
+          # UT-SEC-2493-010/011 and UT-SEC-2892-001/002; Issue #2892).
+          # Test Suite Summary is a REQUIRED branch-protection check, so it
+          # must fail when the contract job fails -- otherwise a security
+          # policy regression can pass the required checks (CodeRabbit
+          # architecture finding on PR #2904).
+          if [ "${{ needs.must-gather-e2e-test.result }}" == "failure" ]; then
+            echo ""
+            echo "❌ Must-Gather contract checks failed (must-gather fixtures + Betterleaks exception policy)"
+            exit 1
+          elif [ "${{ needs.must-gather-e2e-test.result }}" == "cancelled" ]; then
+            echo ""
+            echo "⚠️  Must-Gather contract checks cancelled"
+            exit 1
+          fi
+
+          # Same class: the RBAC parity contract job (sibling pattern).
+          if [ "${{ needs.rbac-parity-contract-checks.result }}" == "failure" ]; then
+            echo ""
+            echo "❌ RBAC parity contract checks failed"
+            exit 1
+          elif [ "${{ needs.rbac-parity-contract-checks.result }}" == "cancelled" ]; then
+            echo ""
+            echo "⚠️  RBAC parity contract checks cancelled"
+            exit 1
+          fi
+
           # Check for integration tests (handle skipped if dependencies failed)
           if [ "${{ needs.integration-tests.result }}" == "failure" ]; then
             echo ""

@@ -514,8 +514,12 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		// filter.
 		ciPipeline, err := os.ReadFile(filepath.Join(getProjectRoot(), ".github/workflows/ci-pipeline.yml")) //nolint:gosec // G304: known project path
 		Expect(err).NotTo(HaveOccurred())
-		Expect(string(ciPipeline)).To(ContainSubstring("Betterleaks repo-history CI lane|Verified archive checksum exception"),
-			"the contract job must invoke the lane specs' ginkgo focus")
+		// Live run LINE, not a substring: a commented-out copy of the go
+		// test command (or text elsewhere in the file) must not satisfy
+		// this; the regex anchors at line start after leading whitespace.
+		focusInvocation := regexp.MustCompile(`(?m)^\s*go test \./test/infrastructure -ginkgo\.focus='Betterleaks repo-history CI lane\|Verified archive checksum exception'`)
+		Expect(focusInvocation.MatchString(string(ciPipeline))).To(BeTrue(),
+			"the contract job must run the lane specs' ginkgo focus as a live command line")
 		Expect(string(ciPipeline)).To(ContainSubstring("- '.betterleaks.toml'"),
 			"a config-only PR must set code_changed and run the allowance contract tests")
 
