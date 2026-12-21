@@ -96,7 +96,7 @@ const (
 
 // AIAnalysisReason represents the umbrella failure or completion reason.
 // Per K8s convention, reasons cover all terminal states (success and failure).
-// +kubebuilder:validation:Enum=AnalysisCompleted;WorkflowResolutionFailed;WorkflowNotNeeded;NoWorkflowSelected;RegoEvaluationError;TransientError;APIError;InteractiveCancelled;ParentCancelled
+// +kubebuilder:validation:Enum=AnalysisCompleted;WorkflowResolutionFailed;WorkflowNotNeeded;NoWorkflowSelected;RegoEvaluationError;TransientError;APIError;InteractiveCancelled;ParentCancelled;TimesOutExceeded
 type AIAnalysisReason string
 
 const (
@@ -109,6 +109,14 @@ const (
 	ReasonAPIError                 AIAnalysisReason = "APIError"
 	ReasonInteractiveCancelled     AIAnalysisReason = "InteractiveCancelled"
 	ReasonParentCancelled          AIAnalysisReason = "ParentCancelled"
+	// ReasonTimesOutExceeded means the investigation was force-cancelled
+	// by the TimesOutAt deadline self-enforcement (KA #2814 force-cancel
+	// path, #2885): the AgentSession landed Cancelled with
+	// Status.Reason=AgentSessionReasonTimesOutExceeded. Distinct from
+	// ReasonInteractiveCancelled so downstream attribution (RR
+	// conditions, DS projections, audit -- FedRAMP AU-3) names the real
+	// cause instead of an operator-driven cancel.
+	ReasonTimesOutExceeded AIAnalysisReason = "TimesOutExceeded"
 )
 
 // PolicyDecision represents the Rego policy evaluation outcome.

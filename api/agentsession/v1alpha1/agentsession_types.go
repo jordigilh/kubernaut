@@ -98,6 +98,19 @@ const (
 	// failure. BR-AI-009 (retry transient errors with backoff): AA treats
 	// this Reason as retryable, distinct from all other Failed causes.
 	AgentSessionReasonCapacityExceeded = "CapacityExceeded"
+
+	// AgentSessionReasonTimesOutExceeded means the TimesOutAt deadline
+	// self-enforcement (#2170) force-cancelled the investigation (#2814
+	// force-cancel path) -- the session died because its deadline lapsed,
+	// not because an operator cancelled it. Set alongside the curated
+	// Status.Error cause on both terminal writes cancelOnTimeout can
+	// produce (its direct Failed write and the force-cancel hook's
+	// Cancelled write). #2885: AA's CONTROL-FLOW attribution branches on
+	// this machine-readable marker (not on the curated SI-11 text);
+	// AA's audit error_details.code classification additionally matches
+	// the wording, same as its other classifier branches (FedRAMP AU-3).
+	// Empty for operator-initiated cancels.
+	AgentSessionReasonTimesOutExceeded = "TimesOutExceeded"
 )
 
 // ObjectRef is a reference to a namespaced Kubernetes object.
@@ -440,13 +453,18 @@ type AgentSessionStatus struct {
 	// +optional
 	Error string `json:"error,omitempty"`
 
-	// Reason is a curated, machine-readable failure classification, set
-	// alongside Error on the Failed transition. Currently the sole defined
-	// value is AgentSessionReasonCapacityExceeded (BR-AI-009, DD-AA-KA-001
-	// amendment) -- distinguishing a transient, self-resolving capacity
-	// rejection (session.ErrMaxInvestigationsReached) from any other
-	// investigation failure, so AA can retry instead of permanently
-	// failing the AIAnalysis. Empty for all other failure causes.
+	// Reason is a curated, machine-readable classification, set
+	// alongside Error. Defined values: AgentSessionReasonCapacityExceeded
+	// (BR-AI-009, DD-AA-KA-001 amendment) -- distinguishing a transient,
+	// self-resolving capacity rejection
+	// (session.ErrMaxInvestigationsReached) from any other investigation
+	// failure, so AA can retry instead of permanently failing the
+	// AIAnalysis; and AgentSessionReasonTimesOutExceeded (#2885) -- set on
+	// both terminal writes the TimesOutAt deadline self-enforcement can
+	// produce (Failed via cancelOnTimeout's direct write, Cancelled via
+	// the force-cancel hook), so AA attributes a deadline force-cancel as
+	// a timeout rather than an interactive cancel. Empty for all other
+	// failure and cancel causes.
 	// +optional
 	Reason string `json:"reason,omitempty"`
 

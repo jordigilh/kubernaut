@@ -40,8 +40,24 @@ const maxStatusUpdateRetries = 3
 // updateStatus fetches the current AgentSession, applies mutate, and
 // updates the Status subresource, retrying on Conflict. mutate observes and
 // may adjust the current Status in place; it is responsible for its own
-// idempotency (e.g. refusing to regress a terminal phase).
-func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, mutate func(*agentsessionv1.AgentSession)) {
+// idempotency (e.g. refusing to regress a terminal phase) and returns
+// whether it applied an intended write (guard-passed semantics -- true even
+// when the written values happen to equal the existing ones, false on every
+// guard that skipped the write).
+//
+// The return value is the truth #2815 requires of summary logs: applied is
+// true only when mutate reported an applied write AND the subsequent Update
+// succeeded (so a mutate whose Update lost to conflict-exhaustion or a
+// transport error reports false -- only this retry loop knows whether a
+// write actually landed). phase is the phase observed on the object whose
+// Update succeeded: the phase just written when applied, the already-terminal
+// phase when the write no-opped, and empty when nothing landed (NotFound,
+// Get/Update failure, retries exhausted -- those paths already log their own
+// errors, and callers must not emit a summary that claims an outcome).
+//
+// The no-op path still issues the unchanged Update today (preserving the
+// pre-#2815 behavior); skipping it is deliberately out of scope here.
+func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, mutate func(*agentsessionv1.AgentSession) bool) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	for attempt := 0; attempt < maxStatusUpdateRetries; attempt++ {
 		// Bounded per-call deadline (same rationale as dispatcher.go's
 		// listTimeout uses): callers such as OnTerminal/OnInteractiveUpgrade
@@ -54,12 +70,12 @@ func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, m
 			cancel()
 			if apierrors.IsNotFound(err) {
 				d.logger.Info("agentsession no longer exists, skipping status write", "agentSession", key.Name, "namespace", key.Namespace)
-				return
+				return false, ""
 			}
 			d.logger.Error(err, "failed to get agentsession for status update", "agentSession", key.Name)
-			return
+			return false, ""
 		}
-		mutate(as)
+		applied = mutate(as)
 		err := d.client.Status().Update(callCtx, as)
 		cancel()
 		if err != nil {
@@ -67,11 +83,12 @@ func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, m
 				continue
 			}
 			d.logger.Error(err, "failed to update agentsession status", "agentSession", key.Name)
-			return
+			return false, ""
 		}
-		return
+		return applied, as.Status.Phase
 	}
 	d.logger.Error(nil, "agentsession status update: retries exhausted", "agentSession", key.Name, "namespace", key.Namespace)
+	return false, ""
 }
 
 // writeDispatchedStatus records that this replica won the dispatch Lease
@@ -86,12 +103,12 @@ func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, m
 // takeover, allowing the new attempt identity to replace the old non-terminal
 // SessionID without weakening the normal duplicate-dispatch guard.
 func (d *Dispatcher) writeDispatchedStatus(ctx context.Context, key crclient.ObjectKey, sessionID string, interactive, recovered bool) {
-	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) {
+	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
-			return
+			return false
 		}
 		if !recovered && as.Status.Phase != "" && as.Status.Phase != agentsessionv1.AgentSessionPhasePending {
-			return
+			return false
 		}
 		as.Status.SessionID = sessionID
 		if interactive {
@@ -101,11 +118,12 @@ func (d *Dispatcher) writeDispatchedStatus(ctx context.Context, key crclient.Obj
 			// launches (LaunchDeferredInvestigation), not here.
 			as.Status.Phase = agentsessionv1.AgentSessionPhasePending
 			as.Status.Interactive = true
-			return
+			return true
 		}
 		as.Status.Phase = agentsessionv1.AgentSessionPhaseInvestigating
 		now := metav1.Now()
 		as.Status.DispatchedAt = &now
+		return true
 	})
 }
 
@@ -118,16 +136,31 @@ func (d *Dispatcher) writeDispatchedStatus(ctx context.Context, key crclient.Obj
 // cause AA needs to act on differently than a generic one; pass "" when no
 // such classification applies.
 func (d *Dispatcher) writeFailedStatus(ctx context.Context, key crclient.ObjectKey, curatedMessage, reason string) {
-	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) {
+	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
-			return
+			return false
 		}
 		as.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		as.Status.Error = curatedMessage
 		as.Status.Reason = reason
 		now := metav1.Now()
 		as.Status.CompletedAt = &now
+		return true
 	})
+}
+
+// cancelReasonClassification maps a TerminalSnapshot's curated cancel cause
+// to the machine-readable Status.Reason marker (#2885): the TimesOutAt
+// deadline force-cancel gets AgentSessionReasonTimesOutExceeded so AA can
+// branch on the marker without string-coupling to the curated SI-11 text.
+// Same-package comparison against the shared #2814 constant -- not a
+// cross-service contract. Operator-initiated cancels (empty or unclassified
+// CancelReason) keep Reason empty.
+func cancelReasonClassification(cancelReason string) string {
+	if cancelReason == timeoutCancelReason {
+		return agentsessionv1.AgentSessionReasonTimesOutExceeded
+	}
+	return ""
 }
 
 // writeTerminalStatus records a session.TerminalSnapshot's outcome
@@ -151,24 +184,25 @@ func (d *Dispatcher) writeFailedStatus(ctx context.Context, key crclient.ObjectK
 func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) {
 	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
-		d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) {
+		d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 			if isTerminalPhase(as.Status.Phase) {
-				return
+				return false
 			}
 			if as.Status.SessionID != "" && as.Status.SessionID != sessionID {
-				return
+				return false
 			}
 			as.Status.Interactive = true
+			return true
 		})
 		return
 	}
 
-	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) {
+	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
-			return
+			return false
 		}
 		if as.Status.SessionID != "" && as.Status.SessionID != sessionID {
-			return
+			return false
 		}
 		now := metav1.Now()
 		as.Status.CompletedAt = &now
@@ -181,7 +215,8 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 			// reason, and postmortems must reconstruct the cause from the
 			// owning RR and agent logs (SOC2 CC7.2). Empty CancelReason
 			// (operator-initiated cancel) preserves the pre-#2814 sparse
-			// status.
+			// status, and #2885 adds the machine-readable Reason marker.
+			as.Status.Reason = cancelReasonClassification(snap.CancelReason)
 			if snap.CancelReason != "" {
 				as.Status.Error = snap.CancelReason
 			}
@@ -196,6 +231,7 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 		if status == session.StatusCancelled {
 			as.Status.EvidenceStatus = mapEvidenceStatus(snap.EvidenceStatus)
 		}
+		return true
 	})
 }
 
