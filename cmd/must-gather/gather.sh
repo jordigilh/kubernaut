@@ -364,7 +364,12 @@ if [ "${SANITIZE_ENABLED}" = "true" ]; then
     BETTERLEAKS_FINDINGS=""
     BETTERLEAKS_STATE=""
     if [ -s "${BETTERLEAKS_REPORT}" ]; then
-        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" then (.[0].scan.state // "") else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+        # The state comparison happens INSIDE jq, emitting the fixed
+        # marker "complete" only on an exact match: a state value like
+        # "complete\n" would otherwise survive command-substitution
+        # newline-stripping and pass as complete (CodeRabbit PR #2898
+        # round 4).
+        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" and ((.[0].scan.state // "") == "complete") then "complete" else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
             BETTERLEAKS_STATE="${BL_JQ_OUT}"
         fi
         if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" then (.[0].findings | length) else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
