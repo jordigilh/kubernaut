@@ -373,6 +373,9 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		for _, group := range allGroups {
 			Expect(group).To(ContainSubstring(`finding["rule_id"]`), "every group must pin the rule")
 			Expect(group).NotTo(ContainSubstring("||"), "every group must be an AND conjunction")
+			// Operator semantics, not just literals: every group is exactly
+			// rule && path && value -- two AND joins, no OR.
+			Expect(strings.Count(group, "&&")).To(Equal(2), "every group must join rule, path and value with AND")
 			paths, pathsErr := extractMatchesAnyLiterals(group, `matchesAny(attributes["path"]`)
 			Expect(pathsErr).NotTo(HaveOccurred())
 			Expect(paths).NotTo(BeEmpty())
@@ -419,6 +422,11 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		Expect(workflow).To(ContainSubstring("betterleaks git . -c .betterleaks.toml"))
 		Expect(workflow).To(ContainSubstring("fetch-depth: 1"))
 		Expect(workflow).To(ContainSubstring("--unshallow"))
+
+		// Report provenance: the workspace must be scrubbed of any
+		// committed report files right after checkout, so the converter,
+		// uploader and gate can only ever see this run's report.
+		Expect(workflow).To(ContainSubstring("rm -f results.json results.sarif"))
 
 		// Report-content branching: betterleaks exits 1 for findings AND for
 		// scanner errors, so the gate branches on the JSON report -- findings

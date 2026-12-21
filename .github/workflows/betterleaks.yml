@@ -67,6 +67,13 @@ jobs:
         run: |
           SCAN_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
           git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${SCAN_SHA}"
+          # Report provenance: any report files left in the workspace by the
+          # checkout (a committed results.json/results.sarif in the scanned
+          # ref) must never be treated as this run's output by the converter,
+          # uploader or gate below. Remove them before any later step can
+          # fail (install, config check), so a file present later provably
+          # came from this run's scan.
+          rm -f results.json results.sarif
 
       - name: Install betterleaks (pinned release, checksum-verified)
         # NOTE: betterleaks, like gitleaks before it, names its amd64 asset
@@ -117,7 +124,9 @@ jobs:
             | map({
                 ruleId: .rule_id,
                 level: "error",
-                message: {text: (.description // "potential secret detected")},
+                message: {text: ((.description // "potential secret detected") +
+                  " (source commit: " + (.attributes["git.sha"] // "unknown") + ")")},
+                properties: {commit: (.attributes["git.sha"] // "unknown")},
                 locations: [{
                   physicalLocation: {
                     artifactLocation: {uri: (.location.path // "")},
