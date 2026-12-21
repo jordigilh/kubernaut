@@ -1,9 +1,11 @@
 # Trivy vulnerability exceptions for the must-gather image
 #
-# BR-SECURITY-2493 / DD-PLATFORM-003: the two entries below are explicit
-# user-approved risk acceptance on 2026-12-16, expiring 2027-06-16 (six
-# calendar months). Owner: Kubernaut Platform Team. Tracked in Issue #1662.
-# This is risk acceptance, not vulnerability remediation.
+# BR-SECURITY-2493 / DD-PLATFORM-003: the entries below are explicit
+# user-approved risk acceptance (kubectl pair on 2026-12-16 expiring
+# 2027-06-16; betterleaks finding on 2026-12-20 expiring 2027-06-20 --
+# each its own six-calendar-month window). Owner: Kubernaut Platform Team.
+# kubectl exceptions tracked in Issue #1662; betterleaks exceptions in
+# Issue #2891. This is risk acceptance, not vulnerability remediation.
 #
 # 2026-12-16 remediation: the bundled kubectl was bumped v1.36.2 -> v1.38.0
 # (Go 1.27.5, golang.org/x/net v0.63.0, golang.org/x/text v0.44.0), verified
@@ -33,74 +35,32 @@
 # kubectl v1.38.0 embeds x/net v0.63.0; both CVEs are fixed in x/net v0.64.0
 # (and in Go stdlib 1.26.12/1.27.5, already satisfied by the embedded
 # go1.27.5 for the stdlib code path).
+# Issue #2891 note (2026-12-20): the betterleaks 2.0.3 scanner binary
+# (below) embeds its OWN golang.org/x/net v0.62.0 -- a different, older
+# copy than kubectl's v0.63.0 -- producing the SAME two CVE IDs. Both
+# copies predate v0.64.0, so the shared entries carry one acceptance
+# window; verified by an isolated `trivy rootfs` scan of the release
+# binary (trivy 0.72.0, 2026-12-20).
 CVE-2026-97044 exp:2027-06-16
 CVE-2026-97047 exp:2027-06-16
 
 # ---------------------------------------------------------------------------
-# 2026-12-19: gitleaks 8.30.1 (the post-sanitization verification gate added
-# for #2839/#2878). gitleaks is a pinned, checksum-unverified-release CLI
-# (single static binary) run INSIDE the must-gather container, scanning
+# 2026-12-20: betterleaks 2.0.3 (the post-sanitization verification gate
+# after the #2891 gitleaks -> betterleaks swap; this REPLACED the gitleaks
+# 8.30.1 binary whose 42-entry exception block is deleted with this change).
+# betterleaks is a pinned, checksum-verified release tarball (MIT, sigstore
+# bundle, built go1.27.5) run INSIDE the must-gather container, scanning
 # locally collected files; it accepts no network connections and parses no
-# untrusted network input, so the ssh/tls/net/url CVE classes below have no
-# in-image attack surface. 8.30.1 is the LATEST upstream release (published
-# 2026-03-21) and is built with go1.24.11, embedding
-# golang.org/x/crypto v0.35.0 and klauspost/compress v1.17.11 -- no fixed
-# release exists upstream (verified 2026-12-19; `go version -m` on the
-# release binary). All 42 findings below come from the gitleaks binary
-# alone; verified by an isolated `trivy rootfs` scan of the release binary:
-# the only additional findings were CVE-2026-97044/97047, already excepted
-# above for kubectl's x/net v0.63.0. kubectl v1.38.0 (go1.27.5) is clean
-# beyond its two excepted x/net CVEs. Remove this block as soon as a
-# gitleaks release built with Go >= 1.25.7 (or 1.24.13) and
-# x/crypto >= 0.43.0 / klauspost/compress >= 1.20.2 is adopted -- re-run
-# `go version -m` on the new release binary and a real Trivy scan to
-# confirm, then bump GITLEAKS_VERSION in the Dockerfile and delete these
-# entries. Same renewal discipline as the kubectl block: expiration must
-# resurface these findings, not silently renew them.
-# stdlib (go1.24.11; fixed in 1.24.13/1.25.7 per CVE)
-CVE-2025-68121 exp:2027-06-16
-CVE-2025-61726 exp:2027-06-16
-CVE-2026-78667 exp:2027-06-16
-CVE-2026-78669 exp:2027-06-16
-CVE-2026-97031 exp:2027-06-16
-CVE-2026-97048 exp:2027-06-16
-CVE-2026-97049 exp:2027-06-16
-CVE-2026-97053 exp:2027-06-16
-CVE-2026-111943 exp:2027-06-16
-# golang.org/x/crypto v0.35.0 (fixed in 0.43.0+)
-CVE-2025-47913 exp:2027-06-16
-CVE-2026-39820 exp:2027-06-16
-CVE-2026-39821 exp:2027-06-16
-CVE-2026-39822 exp:2027-06-16
-CVE-2026-39828 exp:2027-06-16
-CVE-2026-39829 exp:2027-06-16
-CVE-2026-39830 exp:2027-06-16
-CVE-2026-39831 exp:2027-06-16
-CVE-2026-39832 exp:2027-06-16
-CVE-2026-39835 exp:2027-06-16
-CVE-2026-39836 exp:2027-06-16
-CVE-2026-42508 exp:2027-06-16
-CVE-2026-46597 exp:2027-06-16
-# golang.org/x/net (gitleaks' copy; kubectl's already excepted above)
-CVE-2026-25679 exp:2027-06-16
-CVE-2026-27145 exp:2027-06-16
-CVE-2026-32280 exp:2027-06-16
-CVE-2026-32281 exp:2027-06-16
-CVE-2026-32283 exp:2027-06-16
-# klauspost/compress v1.17.11 (fixed in 1.18.7/1.20.2)
-CVE-2026-116591 exp:2027-06-16
-CVE-2026-63209 exp:2027-06-16
-# remaining gitleaks dep tree (all fixed only upstream of the pinned release)
-CVE-2026-33811 exp:2027-06-16
-CVE-2026-33814 exp:2027-06-16
-CVE-2026-33818 exp:2027-06-16
-CVE-2026-42499 exp:2027-06-16
-CVE-2026-42504 exp:2027-06-16
-CVE-2026-56851 exp:2027-06-16
-CVE-2026-56852 exp:2027-06-16
-CVE-2026-56853 exp:2027-06-16
-CVE-2026-56854 exp:2027-06-16
-CVE-2026-56858 exp:2027-06-16
-CVE-2026-56859 exp:2027-06-16
-CVE-2026-56860 exp:2027-06-16
-CVE-2026-56862 exp:2027-06-16
+# untrusted network input, so the openpgp finding below has no in-image
+# attack surface. This is risk acceptance, not vulnerability remediation.
+# Owner: Kubernaut Platform Team. Same renewal discipline as the kubectl
+# block: expiration must resurface the finding, not silently renew it;
+# renewal requires fresh explicit risk approval. Re-run `go version -m` and
+# a real `trivy rootfs` scan on any newer release binary before bumping
+# BETTERLEAKS_VERSION in the Dockerfile, and remove this entry if the new
+# binary clears it.
+# Note: the release also ships a sigstore bundle (checksums.txt.sigstore.json);
+# this image verifies only the sha256 digests embedded in the Dockerfile.
+# golang.org/x/crypto v0.58.0: the x/crypto/openpgp package is unmaintained
+# and unsafe by design; fixed advisory marker is 0.58.1-0.20261009181718.
+GO-2026-5932 exp:2027-06-20

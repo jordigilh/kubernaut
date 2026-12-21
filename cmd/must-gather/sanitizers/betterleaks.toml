@@ -1,0 +1,60 @@
+# Betterleaks configuration for the must-gather post-sanitization gate.
+#
+# The masking pre-pass (sanitize-all.sh + mg-redact) redacts what it can;
+# this scan VERIFIES nothing sensitive remains before the bundle ships --
+# any finding fails closed with no archive (Issue #2839 / #2878
+# scanner-as-gate, #2891 gitleaks -> betterleaks swap; BR-PLATFORM-001.9,
+# FedRAMP AU-9).
+#
+# Betterleaks v2 replaced gitleaks' [allowlist] tables with Expr
+# expressions: a `prefilter` (pre-regex, sees only `attributes`) and a
+# `filter` (post-match, sees `attributes` and candidate `finding` data).
+# A filter returning TRUE DISCARDS the match -- polarity is inverted
+# relative to gitleaks allowlists.
+#
+# The ported suppressions:
+#   - our own mask literals (********, [REDACTED*]) -- they are the
+#     OUTPUT of redaction, not secrets. NOTE: the private-key literal is
+#     matched as -PRIVATE-KEY (hyphenated), correcting the old gitleaks
+#     config's `-PRIVATE KEY` (space) regex, which never matched the
+#     redactor's actual MaskPrivateKey = "[REDACTED-PRIVATE-KEY]" literal
+#     (pkg/shared/sanitization/mustgather/doc.go)
+#   - the protected non-secret field names the sanitizer must preserve
+#     (automountServiceAccountToken, password_validation_failures,
+#     token_expiration_time)
+#   - the sanitization report, which documents the redaction rules
+#     textually (pattern names, not credentials)
+#
+# The path exclusion lives in the global `prefilter` (cheaper: it skips
+# regex matching entirely for that path). The value exclusions live in
+# ONE global `filter` matching `finding["match"]` -- the same target
+# gitleaks' allowlist regexes used (its default regexTarget "match", the
+# full rule match). Both are TOP-LEVEL TOML keys and MUST precede the
+# [extend] table below, or TOML scoping would attach them to [extend].
+#
+# Everything else uses the upstream default ruleset (extended below), so
+# rule coverage and improvements are maintained upstream: a masking gap
+# only ships a secret if betterleaks ALSO misses it, and that gap is an
+# upstream ruleset issue we can track rather than hand-rolled regex
+# whack-a-mole.
+#
+# NEVER invoke the scanner with -v / --validate / --analyze: those
+# subcommands make network calls to credential providers; the gate runs
+# fully offline (betterleaks fs makes zero connections).
+
+prefilter = '''
+matchesAny(attributes["path"], [`sanitization-report\.txt$`])
+'''
+
+filter = '''
+matchesAny(finding["match"], [
+  `\[REDACTED(-BASE64|-PRIVATE-KEY)?\]`,
+  `\*{8}`,
+  `automountServiceAccountToken`,
+  `password_validation_failures`,
+  `token_expiration_time`,
+])
+'''
+
+[extend]
+useDefault = true

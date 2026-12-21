@@ -224,3 +224,19 @@ condition = "AND"
 regexTarget = "secret"
 paths = ['''^cmd/must\-gather/test/test_gather_main\.bats$''']
 regexes = ['''^AKIAJ2XNE5FLM3Q4ZB7K$''']
+
+# Issue #2891 (PR #2898): the implementation plan's calibration-prose
+# quoted the same synthetic AWS key the bats fixture above assembles at
+# runtime, before commit 540907d6f split the literal. The contiguous form
+# exists only in historical blobs (e6c764fdd..9a5bf7788); CI scans git
+# history, so mirror the fixture allowance for the plan-doc path: same
+# synthetic value (never a live credential), rule + path + value (AND),
+# so any other value or rule in this file -- including a real credential
+# added later -- is still caught.
+[[allowlists]]
+description = "Verified must-gather gate fixture quoted in plan doc; synthetic AWS key (PR #2898, issue #2891)"
+targetRules = ["aws-access-token"]
+condition = "AND"
+regexTarget = "secret"
+paths = ['''^docs/tests/2891/IMPLEMENTATION_PLAN\.md$''']
+regexes = ['''^AKIAJ2XNE5FLM3Q4ZB7K$''']

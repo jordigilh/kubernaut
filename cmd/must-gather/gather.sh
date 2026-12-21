@@ -225,7 +225,7 @@ bash "${COLLECTORS_DIR}/metrics.sh" "${COLLECTION_DIR}" || echo "Warning: Metric
 
 # Generate collection metadata
 # CodeRabbit r4989011458: written BEFORE the sanitization phase so the
-# sanitizer and the gitleaks gate both cover it -- cluster_name (from the
+# sanitizer and the betterleaks gate both cover it -- cluster_name (from the
 # kubectl context) and collection_flags (--since value) are operator input
 # and must not reach the archive unscanned. Trade-off recorded:
 # collection_duration_seconds measures the COLLECTION phase only (it
@@ -298,46 +298,96 @@ if [ "${PRESANITIZE_COUNT}" -gt 0 ]; then
     echo "WARNING: removed ${PRESANITIZE_COUNT} unsanitized leftover file(s) (*.pre-sanitize/*.sanitizing) before checksum/archive"
 fi
 
-# Issue #2839 / #2878 (gitleaks-as-gate): scanner-backed verification.
-# The masking pre-pass is best-effort; the GUARANTEE is that an
-# upstream-maintained secret scanner finds nothing in the sanitized
-# tree. Any finding fails closed -- no archive ships
-# (BR-PLATFORM-001.9; FedRAMP AU-9). The report is redacted
-# (--redact) and written OUTSIDE the collection dir so it is never
-# archived; the --no-sanitize path skips this gate and remains
-# documented as internal-only.
-# CodeRabbit r4989011456: gitleaks re-creates the report file with the
-# process umask mode, discarding mktemp's 0600 -- so the report lives
-# in a private mktemp -d (0700) directory instead, which blocks other
-# local users whatever mode gitleaks assigns. Kept only on failure
-# (operator triage); removed on success.
-# CodeRabbit r4989011461: gitleaks exits 1 both for confirmed findings
-# and for scanner errors (bad config, unreadable source). The report
-# file distinguishes them: findings produce a JSON array with >= 1
-# entry, errors produce no report -- so operators get the correct
-# diagnosis while BOTH outcomes stay fail-closed.
+# Issue #2839 / #2878 / #2891 (betterleaks-as-gate): scanner-backed
+# verification. The masking pre-pass is best-effort; the GUARANTEE is
+# that an upstream-maintained secret scanner finds nothing in the
+# sanitized tree. Any finding fails closed -- no archive ships
+# (BR-PLATFORM-001.9; FedRAMP AU-9). The report is redacted (--redact)
+# and written OUTSIDE the collection dir so it is never archived; the
+# --no-sanitize path skips this gate and remains documented as
+# internal-only.
+# CodeRabbit r4989011456 (carried over from the gitleaks gate): the
+# scanner re-creates the report file with the process umask mode,
+# discarding mktemp's 0600 -- so the report lives in a private
+# mktemp -d (0700) directory instead, which blocks other local users
+# whatever mode the scanner assigns. Kept only on failure (operator
+# triage); removed on success.
+# CodeRabbit r4989011461 (updated for betterleaks): betterleaks exits 1
+# for confirmed findings, for scanner errors (bad config, unreadable
+# source), AND for scans that end incomplete (Issue #2891). The report
+# distinguishes them: findings produce a JSON envelope
+# {schema_version, findings[], scan{state,...}} with findings >= 1 and
+# scan.state "complete"; scanner errors produce no report or a report
+# whose scan.state is not "complete" -- so operators get the correct
+# diagnosis while ALL outcomes stay fail-closed. An incomplete scan is
+# diagnosed as a scanner error even when it emitted partial findings:
+# it proves nothing about the unscanned remainder. Success likewise
+# requires the report itself to say "complete" -- the exit code alone
+# is not trusted. Neither is a "complete" report that still carries
+# findings -- every signal must agree before the bundle may ship.
+# NEVER pass -v / --validate / --analyze: those flags make network
+# calls to credential providers; the gate runs fully offline
+# (betterleaks fs with none of them opens zero sockets).
 if [ "${SANITIZE_ENABLED}" = "true" ]; then
-    GITLEAKS_DIR=$(mktemp -d)
-    GITLEAKS_REPORT="${GITLEAKS_DIR}/report.json"
-    GITLEAKS_STATUS=0
-    gitleaks detect --no-git --source "${COLLECTION_DIR}" \
-        --config "${SANITIZERS_DIR}/gitleaks.toml" \
-        --report-format json --report-path "${GITLEAKS_REPORT}" \
-        --redact --no-banner > /dev/null 2>&1 || GITLEAKS_STATUS=$?
-    if [ "${GITLEAKS_STATUS}" -ne 0 ]; then
-        GITLEAKS_FINDINGS=0
-        if [ -s "${GITLEAKS_REPORT}" ]; then
-            GITLEAKS_FINDINGS=$(jq 'length' "${GITLEAKS_REPORT}" 2>/dev/null || echo 0)
+    BETTERLEAKS_DIR=$(mktemp -d)
+    BETTERLEAKS_REPORT="${BETTERLEAKS_DIR}/report.json"
+    BETTERLEAKS_STATUS=0
+    # env -u (mirroring the TAR_OPTIONS neutralization below): betterleaks
+    # binds --validate/--analyze to the BETTERLEAKS_VALIDATE /
+    # BETTERLEAKS_ANALYZE environment variables, so an inherited value
+    # enables provider mode (network calls) even though the flags are
+    # absent -- and with validation on, a finding can even exit 0
+    # (probe-verified with v2.0.3). Clear both for this invocation to
+    # enforce the offline requirement (CodeRabbit PR #2898).
+    env -u BETTERLEAKS_VALIDATE -u BETTERLEAKS_ANALYZE \
+        betterleaks fs "${COLLECTION_DIR}" \
+        -c "${SANITIZERS_DIR}/betterleaks.toml" \
+        -o "${BETTERLEAKS_REPORT}" \
+        --redact --silent > /dev/null 2>&1 || BETTERLEAKS_STATUS=$?
+    # Success requires ALL of: exit 0, a report that parses as EXACTLY
+    # ONE JSON document whose findings field is an array and whose
+    # scan.state is "complete", and a findings count of exactly 0 --
+    # a clean-looking exit code alone is not trusted (defense against
+    # future scanner-version drift). Each jq read is guarded by its
+    # exit status inside an `if` (set -e safe): jq exits 0 only when
+    # the WHOLE file parsed, and partial output printed before a parse
+    # failure is discarded (CodeRabbit PR #2898 round 2: `$(jq ... ||
+    # echo x)` preserved pre-failure output). The -s (slurp) mode
+    # additionally rejects multi-document streams: a trailing `{}`
+    # after an otherwise-clean report must not count as verified
+    # (CodeRabbit PR #2898 round 3). A report whose findings field is
+    # missing/null/non-array yields an empty state and count. The
+    # failure predicate uses STRING comparisons only -- a `[ x -gt 0 ]`
+    # integer test on a malformed value errors with exit 2, which an
+    # `if` treats as FALSE, silently routing to the success branch
+    # (probe-verified).
+    BETTERLEAKS_FINDINGS=""
+    BETTERLEAKS_STATE=""
+    if [ -s "${BETTERLEAKS_REPORT}" ]; then
+        # The state comparison happens INSIDE jq, emitting the fixed
+        # marker "complete" only on an exact match: a state value like
+        # "complete\n" would otherwise survive command-substitution
+        # newline-stripping and pass as complete (CodeRabbit PR #2898
+        # round 4).
+        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" and ((.[0].scan.state // "") == "complete") then "complete" else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+            BETTERLEAKS_STATE="${BL_JQ_OUT}"
         fi
-        if [ "${GITLEAKS_FINDINGS}" -gt 0 ] 2>/dev/null; then
-            echo "ERROR: secret scanner (gitleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${GITLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
+        if BL_JQ_OUT=$(jq -rs 'if length == 1 and ((.[0].findings // null) | type) == "array" then (.[0].findings | length) else "" end' "${BETTERLEAKS_REPORT}" 2>/dev/null); then
+            BETTERLEAKS_FINDINGS="${BL_JQ_OUT}"
+        fi
+    fi
+    # An empty (unparsed/invalid) findings count can never equal "0",
+    # so every unknown collapses into the fail-closed branch below.
+    if [ "${BETTERLEAKS_STATUS}" -ne 0 ] || [ "${BETTERLEAKS_STATE}" != "complete" ] || [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
+        if [ "${BETTERLEAKS_STATE}" = "complete" ] && [ -n "${BETTERLEAKS_FINDINGS}" ] && [ "${BETTERLEAKS_FINDINGS}" != "0" ]; then
+            echo "ERROR: secret scanner (betterleaks) found credentials in the sanitized collection. Refusing to ship. Report: ${BETTERLEAKS_REPORT} (locations only, secrets redacted -- handle securely)."
         else
-            echo "ERROR: secret scanner (gitleaks) failed to run (exit ${GITLEAKS_STATUS}; no findings report was produced). Refusing to ship without scanner verification."
+            echo "ERROR: secret scanner (betterleaks) verification did not complete (exit ${BETTERLEAKS_STATUS}; no complete findings report was produced). Refusing to ship without scanner verification."
         fi
         echo "WARNING: the collection directory ${COLLECTION_DIR} may contain UNSANITIZED data; securely delete or quarantine it -- do not share it."
         exit 1
     fi
-    rm -rf "${GITLEAKS_DIR}"
+    rm -rf "${BETTERLEAKS_DIR}"
 fi
 
 # Generate checksums

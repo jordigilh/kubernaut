@@ -12,9 +12,10 @@
 #
 # In-image build rationale (owner decision, DD-PLATFORM-013): the binary
 # is compiled with the CURRENT Go toolchain, keeping the trivy scan clean
-# -- unlike the frozen go1.24.11 gitleaks binary that needed 42 CVE
-# exceptions in .trivyignore. The builder image is pinned by digest;
-# cross-compilation mirrors the gitleaks pattern (GOARCH=$TARGETARCH).
+# -- unlike the frozen go1.24.11 gitleaks binary that used to run this
+# gate and needed 42 CVE exceptions in .trivyignore. The builder image is
+# pinned by digest; cross-compilation mirrors the gitleaks pattern
+# (GOARCH=$TARGETARCH).
 
 # ========================================
 # Stage 1: build the mg-redact sanitizer binary
@@ -91,24 +92,34 @@ RUN (dnf install -y jq || \
      chmod +x /usr/local/bin/jq)) && \
     dnf clean all
 
-# Install gitleaks for the post-sanitization verification gate
-# (Issue #2839 / #2878 gitleaks-as-gate): an upstream-maintained secret
-# scanner fail-closes the bundle when the masking heuristics miss a
-# credential. Pinned version; single static binary. NOTE: gitleaks
-# names its amd64 asset "x64" (unlike kubectl/jq).
+# Install betterleaks for the post-sanitization verification gate
+# (Issue #2839 / #2878 / #2891 gitleaks -> betterleaks swap): an
+# upstream-maintained secret scanner fail-closes the bundle when the
+# masking heuristics miss a credential. Pinned exact version, sha256
+# digests embedded below (verified against the release checksums.txt on
+# 2026-12-20), single static binary, MIT (tarball LICENSE verified).
+# NOTE: betterleaks, like gitleaks before it, names its amd64 asset
+# "x64" (unlike kubectl/jq). NEVER add -v/--validate/--analyze to any
+# in-image invocation: those make network calls.
 ARG TARGETARCH
-ENV GITLEAKS_VERSION=8.30.1
-RUN if [ "${TARGETARCH}" = "arm64" ]; then GL_ARCH="arm64"; else GL_ARCH="x64"; fi && \
-    curl -L "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${GL_ARCH}.tar.gz" \
-    | tar -xz -C /usr/local/bin gitleaks && \
-    chmod +x /usr/local/bin/gitleaks
+ENV BETTERLEAKS_VERSION=2.0.3
+RUN if [ "${TARGETARCH}" = "arm64" ]; then BL_ARCH="arm64"; else BL_ARCH="x64"; fi && \
+    curl -sSfL -o /tmp/betterleaks.tar.gz \
+        "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_${BL_ARCH}.tar.gz" && \
+    case "${BL_ARCH}" in \
+        x64) echo "08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac  /tmp/betterleaks.tar.gz" ;; \
+        arm64) echo "8790663ed57553f56aa8b750773c745fc900a5bf88055a224317fea37f096927  /tmp/betterleaks.tar.gz" ;; \
+    esac | sha256sum -c - && \
+    tar -xzf /tmp/betterleaks.tar.gz -C /usr/local/bin betterleaks && \
+    chmod +x /usr/local/bin/betterleaks && \
+    rm -f /tmp/betterleaks.tar.gz
 
 # Copy the sanitizer binary from the builder stage (DD-PLATFORM-013)
 COPY --from=redactor-builder /out/mg-redact /usr/local/bin/mg-redact
 
 # Verify tools are available (skip kubectl version check due to runtime issues in build context)
 RUN jq --version && \
-    gitleaks version && \
+    betterleaks version && \
     echo "token: probe" | /usr/local/bin/mg-redact text | grep -F '[REDACTED]' && \
     tar --version && \
     gzip --version && \
@@ -121,11 +132,14 @@ COPY cmd/must-gather/collectors/ /usr/share/must-gather/collectors/
 COPY cmd/must-gather/sanitizers/ /usr/share/must-gather/sanitizers/
 COPY cmd/must-gather/utils/ /usr/share/must-gather/utils/
 
-# Make scripts executable
+# Make scripts executable, and verify the shipped scanner config parses
+# under the pinned binary (Issue #2891): a config the pinned betterleaks
+# rejects would otherwise only surface at gate time inside a live run.
 RUN chmod +x /usr/bin/gather && \
     chmod +x /usr/share/must-gather/collectors/*.sh && \
     chmod +x /usr/share/must-gather/sanitizers/*.sh && \
-    chmod +x /usr/share/must-gather/utils/*.sh
+    chmod +x /usr/share/must-gather/utils/*.sh && \
+    betterleaks config check /usr/share/must-gather/sanitizers/betterleaks.toml
 
 # Create output directory
 RUN mkdir -p /must-gather

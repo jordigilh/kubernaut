@@ -335,14 +335,14 @@ EOF
     [ -z "${tarball}" ]
 }
 
-@test "IT-MG-2839-006 [BR-PLATFORM-001.9]: gitleaks gate aborts the run when masking misses a credential" {
-    # Business Outcome (Issue #2839 / #2878 gitleaks-as-gate): the masking
-    # pre-pass is best-effort; the GUARANTEE is the scanner gate. A bare
-    # high-entropy credential with no keyword prefix (nothing in the
-    # masking rule set matches it) must fail the run closed -- no archive
-    # ships (FedRAMP AU-9). NOTE: a realistic key is used, not
-    # AKIAIOSFODNN7EXAMPLE -- that is the AWS documentation key, which
-    # gitleaks deliberately allowlists upstream.
+@test "IT-MG-2839-006 [BR-PLATFORM-001.9]: betterleaks gate aborts the run when masking misses a credential" {
+    # Business Outcome (Issue #2839 / #2878 / #2891 betterleaks-as-gate):
+    # the masking pre-pass is best-effort; the GUARANTEE is the scanner
+    # gate. A bare high-entropy credential with no keyword prefix (nothing
+    # in the masking rule set matches it) must fail the run closed -- no
+    # archive ships (FedRAMP AU-9). NOTE: a realistic key is used, not
+    # AKIAIOSFODNN7EXAMPLE -- that is the AWS documentation key, which the
+    # scanner rulesets deliberately suppress upstream.
     create_mock_crd_response
     create_mock_crd_list
     create_mock_pod_names_list
@@ -350,7 +350,7 @@ EOF
     mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
 
     # The leaked key is assembled at runtime so the SOURCE of this test
-    # does not itself trip the repo's gitleaks code-scanning (the gate
+    # does not itself trip the repo's secret-scanning lane (the gate
     # still sees the full key in the generated log file).
     local leak_key="AKIA""J2XNE5FLM3Q4ZB7K"
     cat > "${TEST_TEMP_DIR}/mock-pod-log.txt" <<EOF
@@ -360,12 +360,120 @@ EOF
 
     run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
 
-    # Fail-closed: the scanner found what masking missed
+    # Precondition (post-implementation review finding): the test must
+    # actually exercise the scanner -- a missing binary also fails
+    # closed, which assert_failure alone cannot distinguish from a real
+    # detection.
+    command -v betterleaks >/dev/null
+
+    # Fail-closed: the scanner found what masking missed. Assert the
+    # FINDINGS branch specifically -- both gate messages contain
+    # "secret scanner", so that alone does not discriminate (review
+    # finding: a regression routing findings to the error branch would
+    # otherwise still pass).
     assert_failure
-    [[ "${output}" == *"secret scanner"* ]]
+    [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
     local tarball
     tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
     [ -z "${tarball}" ]
+}
+
+@test "IT-MG-2891-001 [BR-PLATFORM-001.9]: gate stays fail-closed when provider-mode env vars are inherited" {
+    # Business Outcome (CodeRabbit PR #2898): betterleaks binds
+    # --validate/--analyze to the BETTERLEAKS_VALIDATE / BETTERLEAKS_ANALYZE
+    # environment variables, so an inherited value enables provider mode
+    # (network calls to credential providers) even though the gate passes
+    # no such flag -- and with validation on, a finding can even exit 0
+    # (probe-verified with v2.0.3). The gate invocation must neutralize
+    # both variables: the planted leak still fails closed with the
+    # findings diagnosis, proving the scan ran offline regardless of the
+    # operator's environment.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    local leak_key="AKIA""J2XNE5FLM3Q4ZB7K"
+    cat > "${TEST_TEMP_DIR}/mock-pod-log.txt" <<EOF
+2026-01-04T12:00:00Z INFO service started
+2026-01-04T12:00:01Z WARN backup credentials configured ${leak_key}
+EOF
+
+    # A PATH shim records the environment the scanner process actually
+    # sees (CodeRabbit PR #2898 round 2): the run-level assertions
+    # alone cannot tell whether `env -u` neutralized the inherited
+    # variables, since a findings report reaches the findings diagnosis
+    # regardless of the scanner's exit status.
+    mkdir -p "${TEST_TEMP_DIR}/shim-bin"
+    cat > "${TEST_TEMP_DIR}/shim-bin/betterleaks" <<EOF
+#!/bin/bash
+echo "VALIDATE=\${BETTERLEAKS_VALIDATE:-UNSET}" >> "${TEST_TEMP_DIR}/shim-env.log"
+echo "ANALYZE=\${BETTERLEAKS_ANALYZE:-UNSET}" >> "${TEST_TEMP_DIR}/shim-env.log"
+exec /usr/local/bin/betterleaks "\$@"
+EOF
+    chmod +x "${TEST_TEMP_DIR}/shim-bin/betterleaks"
+    rm -f "${TEST_TEMP_DIR}/shim-env.log"
+    export PATH="${TEST_TEMP_DIR}/shim-bin:${PATH}"
+
+    export BETTERLEAKS_VALIDATE=true
+    export BETTERLEAKS_ANALYZE=true
+
+    run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+
+    command -v betterleaks >/dev/null
+    # The gate must invoke the scanner with BOTH provider-mode
+    # variables unset despite them being exported here.
+    grep -q "VALIDATE=UNSET" "${TEST_TEMP_DIR}/shim-env.log"
+    grep -q "ANALYZE=UNSET" "${TEST_TEMP_DIR}/shim-env.log"
+    assert_failure
+    [[ "${output}" == *"secret scanner (betterleaks) found credentials"* ]]
+    local tarball
+    tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+    [ -z "${tarball}" ]
+}
+
+@test "IT-MG-2891-002 [BR-PLATFORM-001.9]: gate rejects malformed scanner reports" {
+    # Business Outcome (CodeRabbit PR #2898 rounds 2-3): a scanner that
+    # exits 0 with a non-conforming report must fail the run closed --
+    # never pass as clean. A shim stands in for betterleaks and writes
+    # the chosen payload to the -o report path. Covers (a) the partial
+    # trailing-garbage payload whose first document looks clean, and
+    # (b) the multi-document stream '{...clean...} {}'.
+    create_mock_crd_response
+    create_mock_crd_list
+    create_mock_pod_names_list
+    create_mock_events
+    mock_kubectl "${TEST_TEMP_DIR}/crd-response.yaml"
+
+    mkdir -p "${TEST_TEMP_DIR}/malbin"
+    cat > "${TEST_TEMP_DIR}/malbin/betterleaks" <<EOF
+#!/bin/bash
+# Test shim: pretend to be betterleaks. Ignore the scan; write the
+# \${MALFORMED_REPORT} payload to the -o path and exit 0.
+out=""
+prev=""
+for arg in "\$@"; do
+    if [ "\${prev}" = "-o" ]; then out="\${arg}"; break; fi
+    prev="\${arg}"
+done
+printf '%s' "\${MALFORMED_REPORT}" > "\${out}"
+exit 0
+EOF
+    chmod +x "${TEST_TEMP_DIR}/malbin/betterleaks"
+    export PATH="${TEST_TEMP_DIR}/malbin:${PATH}"
+
+    local payload
+    for payload in '{"findings":[{}],"scan":{"state":"complete"}} {' '{"findings":[],"scan":{"state":"complete"}} {}'; do
+        export MALFORMED_REPORT="${payload}"
+        rm -f "${TEST_TEMP_DIR}"/kubernaut-must-gather-*.tar.gz
+        run timeout 60 bash "${GATHER_SCRIPT}" --dest-dir="${TEST_TEMP_DIR}"
+        assert_failure
+        [[ "${output}" == *"secret scanner (betterleaks) verification did not complete"* ]]
+        local tarball
+        tarball=$(find "${TEST_TEMP_DIR}" -maxdepth 1 -name "kubernaut-must-gather-*.tar.gz" | head -n 1)
+        [ -z "${tarball}" ]
+    done
 }
 
 # ========================================
