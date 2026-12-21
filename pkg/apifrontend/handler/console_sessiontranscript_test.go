@@ -238,5 +238,13 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		var envelope map[string]any
 		Expect(json.Unmarshal(recorder.Body.Bytes(), &envelope)).To(Succeed())
 		Expect(envelope).To(HaveKeyWithValue("state", "unavailable"))
+
+		// A3 fix pin: exactly one audit event, and it records the SERVED
+		// state (unavailable), never the projected success the client did
+		// not receive.
+		Expect(auditor.events).To(HaveLen(1), "exactly one read audit per HTTP read")
+		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
+		Expect(auditor.events[0].Detail["result_state"]).To(Equal("unavailable"),
+			"the over-budget downgrade audits the served wire state")
 	})
 })

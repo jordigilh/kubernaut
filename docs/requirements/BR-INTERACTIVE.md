@@ -385,6 +385,20 @@ support).
    straddling the boundary, and the mismatch direction is the a2a EventRef
    "names one event too many" harmless case (an unmatched key at the seam,
    never a dropped one).
+4. **Nil-part index divergence (round-2 finding)**: the projection skips
+   nil parts without consuming a sequence, while the live sequencer counts
+   them in the event's base advance. Requires a nil part inside a stored
+   multi-part event; same harmless-direction family as the tie-group split.
+5. **Duplicate long-running call IDs (round-2 finding)**: an event whose
+   every part is an already-added long-running call ID is converted zero
+   times by ADK's input-required dedup, so the live sequencer never sees it
+   while the projection numbers its stored parts. Requires a duplicate
+   long-running call ID in a same-nanosecond tie-group; same accepted family.
+6. **Artifact-path gap**: plain-text parts returned as ADK executor
+   TextParts (final model messages) carry no live message_id — the executor
+   owns that artifact event, not the bridge. The resynced message kind
+   therefore renders at the seam for those turns; live rendering keys them
+   by the console's client id.
 
 ### Contract Reference
 
