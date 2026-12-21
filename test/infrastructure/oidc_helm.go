@@ -24,6 +24,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -216,11 +217,11 @@ spec:
 // SetupDemoMonitoringInfrastructure deploys the local operator-managed
 // Prometheus and AlertManager pair used by Console investigation and
 // autonomous remediation.
-func SetupDemoMonitoringInfrastructure(ctx context.Context, kubeconfigPath string, writer io.Writer) error {
+func SetupDemoMonitoringInfrastructure(ctx context.Context, kubeconfigPath string, monitoringTLSValidity time.Duration, writer io.Writer) error {
 	if err := CreateTestNamespace(ctx, monitoringNamespace, kubeconfigPath, writer); err != nil {
 		return fmt.Errorf("failed to create %s namespace: %w", monitoringNamespace, err)
 	}
-	if err := EnsureMonitoringTLS(ctx, kubeconfigPath, kubernautSystem, monitoringNamespace, writer); err != nil {
+	if err := EnsureMonitoringTLS(ctx, kubeconfigPath, kubernautSystem, monitoringNamespace, monitoringTLSValidity, writer); err != nil {
 		return fmt.Errorf("failed to prepare monitoring TLS: %w", err)
 	}
 	// AlertManager mounts inter-service-ca from its own namespace. OIDC setup

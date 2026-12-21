@@ -656,7 +656,9 @@ func prepareFullPipelineOperatorResources(ctx context.Context, config OperatorDe
 		{"operator application TLS", func() error {
 			return EnsureOperatorApplicationTLS(ctx, kubeconfigPath, namespace, fleetEnabled, writer)
 		}},
-		{"monitoring TLS", func() error { return EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, monitoringNamespace, writer) }},
+		{"monitoring TLS", func() error {
+			return EnsureMonitoringTLS(ctx, kubeconfigPath, namespace, monitoringNamespace, DefaultMonitoringTLSValidity, writer)
+		}},
 		{"Prometheus Operator dependency", func() error { return InstallPrometheusOperator(ctx, kubeconfigPath, writer) }},
 	}
 	for _, step := range steps {
