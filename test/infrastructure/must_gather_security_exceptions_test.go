@@ -256,14 +256,17 @@ var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func(
 	})
 
 	It("UT-SEC-2493-010: narrows the exception to the rule, file and extracted checksum", func() {
-		Expect(allowanceGroup).To(ContainSubstring(`finding["rule_id"] == "generic-api-key"`))
-		Expect(allowanceGroup).NotTo(ContainSubstring("||"), "rule, path and value must be AND-ed: do not exempt an entire commit's or rule's contents")
-		paths, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(attributes["path"]`)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(paths).To(ConsistOf(`^docs/tests/2502/TEST_PLAN\.md$`))
-		secrets, err := extractMatchesAnyLiterals(allowanceGroup, `matchesAny(finding["secret"]`)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(secrets).To(ConsistOf("^" + archiveDigest + "$"))
+		// Exact normalized-expression comparison (CodeRabbit r5001334860's
+		// offered resolution): the group's complete text must equal this
+		// conjunction -- any operator-level tampering (negation, `== false`,
+		// an appended term) fails the equality.
+		expected := fmt.Sprintf(
+			`( finding["rule_id"] == "generic-api-key" && matchesAny(attributes["path"], [%s]) && matchesAny(finding["secret"], [%s]) )`,
+			"`^docs/tests/2502/TEST_PLAN\\.md$`",
+			"`^"+archiveDigest+"$`",
+		)
+		Expect(normalizeGroup(allowanceGroup)).To(Equal(normalizeGroup(expected)),
+			"the checksum allowance must be exactly rule && path && value")
 	})
 
 	DescribeTable("UT-SEC-2493-011: preserves detection outside the exact false positive",
@@ -286,28 +289,68 @@ var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func(
 	)
 })
 
+// normalizeGroup collapses all whitespace in an extracted filter group so
+// expressions compare deterministically regardless of line wrapping.
+func normalizeGroup(group string) string {
+	return strings.Join(strings.Fields(group), " ")
+}
+
+// requireRuleShape asserts a rule conjunct is EXACTLY one of the two
+// positive generated forms -- a rule-id equality or a matchesAny over
+// rule-id string literals -- with nothing prepended (no `!`), appended
+// (no `== false`) or added alongside.
+func requireRuleShape(rule string) {
+	normalized := normalizeGroup(rule)
+	if strings.HasPrefix(normalized, `finding["rule_id"] == `) {
+		Expect(normalized).To(MatchRegexp(`^finding\["rule_id"\] == "[a-z0-9-]+"$`),
+			"rule conjunct must be a positive rule-id equality, got: %s", normalized)
+		return
+	}
+	Expect(normalized).To(MatchRegexp(`^matchesAny\(finding\["rule_id"\], \["[a-z0-9-]+"(, "[a-z0-9-]+")*\]\)$`),
+		"rule conjunct must be a positive matchesAny over rule ids, got: %s", normalized)
+}
+
+// requireMatchesAnyShape asserts a predicate is EXACTLY a positive
+// matchesAny(<field>, [literals]) call -- nothing before, between or after
+// -- and returns its literals. A negation prefix, an appended comparison
+// (`== false`), or any extra expression breaks the exact equality.
+func requireMatchesAnyShape(conjunct, field string) []string {
+	normalized := normalizeGroup(conjunct)
+	matches := backtickLiteral.FindAllStringSubmatch(normalized, -1)
+	Expect(matches).NotTo(BeEmpty(), "predicate must carry literals: %s", normalized)
+	placeholders := make([]string, len(matches))
+	for i := range placeholders {
+		placeholders[i] = "``"
+	}
+	expected := fmt.Sprintf("matchesAny(%s, [%s])", field, strings.Join(placeholders, ", "))
+	Expect(backtickLiteral.ReplaceAllString(normalized, "``")).To(Equal(expected),
+		"predicate must be exactly a positive matchesAny call, got: %s", normalized)
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		out = append(out, m[1])
+	}
+	return out
+}
+
 // validateConjunction asserts that a filter group is exactly a positive rule
 // predicate, a positive path predicate and a positive secret predicate joined
-// by AND: three conjuncts, no OR, no negation (an allowance widened by a
-// leading `!` or an extra term must fail the contract test, not pass it).
-// Backtick literals are stripped before the negation check because triaged
-// values may legitimately contain `!`.
+// by AND: three conjuncts whose COMPLETE text matches the generated shapes --
+// a leading `!`, an appended `== false`, or any extra term widens the
+// allowance and must fail the contract test. NOTE: a triaged value whose text
+// contains " && " would mis-split and fail loudly here; that is the accepted
+// tripwire behavior (the generator escapes values as anchored regex literals,
+// and a failure demands conscious retriage).
 func validateConjunction(group string) {
 	Expect(group).NotTo(ContainSubstring("||"))
-	normalized := strings.Join(strings.Fields(group), " ")
-	noLiterals := backtickLiteral.ReplaceAllString(normalized, "``")
-	Expect(noLiterals).NotTo(ContainSubstring("!"), "negated predicates widen the allowance")
+	normalized := normalizeGroup(group)
 	conjuncts := strings.Split(normalized, " && ")
 	Expect(conjuncts).To(HaveLen(3), "exactly rule && path && value")
 	rule := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(conjuncts[0]), "("))
 	path := strings.TrimSpace(conjuncts[1])
 	secret := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(conjuncts[2]), ")"))
-	Expect(
-		strings.HasPrefix(rule, `finding["rule_id"]`) ||
-			strings.HasPrefix(rule, `matchesAny(finding["rule_id"]`),
-	).To(BeTrue(), "first conjunct must be a positive rule predicate, got: %s", rule)
-	Expect(strings.HasPrefix(path, `matchesAny(attributes["path"]`)).To(BeTrue(), "second conjunct must be a positive path predicate, got: %s", path)
-	Expect(strings.HasPrefix(secret, `matchesAny(finding["secret"]`)).To(BeTrue(), "third conjunct must be a positive value predicate, got: %s", secret)
+	requireRuleShape(rule)
+	Expect(requireMatchesAnyShape(path, `attributes["path"]`)).NotTo(BeEmpty())
+	Expect(requireMatchesAnyShape(secret, `finding["secret"]`)).NotTo(BeEmpty())
 }
 
 var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
