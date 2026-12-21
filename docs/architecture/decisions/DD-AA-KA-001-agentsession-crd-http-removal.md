@@ -403,7 +403,18 @@ deadline KA itself could enforce. Two concrete, still-open gaps followed from th
   on the marker: `AIAnalysis.Status.Reason = ReasonTimesOutExceeded` (new CRD enum value),
   timeout-specific `Status.Message`, audit error text, and RR `InvestigationComplete` condition
   message. Operator-initiated cancels keep `Reason` empty and preserve the pre-existing
-  `ReasonInteractiveCancelled` attribution.
+  `ReasonInteractiveCancelled` attribution. **Follow-up (CodeRabbit PR #2901 review)**: the
+  deadline audit errors classify as `ERR_UPSTREAM_TIMEOUT` in the structured
+  `error_details.code` — the curated "…its TimesOutAt deadline" wording contains no literal
+  lowercase "timeout", so `classifyAnalysisFailureError` (pkg/aianalysis/audit) gained an
+  explicit `"TimesOutAt deadline"` branch covering both AA cancellation paths (the
+  Cancelled-branch audit error, now derived from KA's curated `Status.Error`, and the
+  Failed-branch error wrapping it). The control-flow attribution remains enum-based; the
+  audit-code classification is wording-based, same pattern as the classifier's pre-existing
+  branches — the enum marker, not the wording, is the cross-service contract. `handleSessionFailed`
+  also branches on the marker so both KA terminal writers (hook Cancelled write and direct
+  Failed write) yield the same `Reason=TimesOutExceeded` regardless of which wins the race,
+  and AA's own `"timed out after"` self-enforcement message classifies as a timeout as well.
 - **What this deliberately does *not* do**: reinstate IS-deletion as a control signal. IS's role
   stays narrowed to AF-side write-only bookkeeping (per the "IS interactive detection" note
   above) — its existence or deletion has no causal effect on KA/AA control flow. The one

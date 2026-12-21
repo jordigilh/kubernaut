@@ -105,10 +105,11 @@ const (
 	// not because an operator cancelled it. Set alongside the curated
 	// Status.Error cause on both terminal writes cancelOnTimeout can
 	// produce (its direct Failed write and the force-cancel hook's
-	// Cancelled write). #2885: AA branches on this machine-readable
-	// marker to attribute the failure as a timeout instead of a generic
-	// interactive cancel (FedRAMP AU-3), without string-coupling to the
-	// curated SI-11 message. Empty for operator-initiated cancels.
+	// Cancelled write). #2885: AA's CONTROL-FLOW attribution branches on
+	// this machine-readable marker (not on the curated SI-11 text);
+	// AA's audit error_details.code classification additionally matches
+	// the wording, same as its other classifier branches (FedRAMP AU-3).
+	// Empty for operator-initiated cancels.
 	AgentSessionReasonTimesOutExceeded = "TimesOutExceeded"
 )
 

@@ -507,7 +507,18 @@ func (h *InvestigatingHandler) handleSessionFailed(ctx context.Context, analysis
 
 	now := metav1.Now()
 	analysis.Status.Phase = aianalysis.PhaseFailed
-	analysis.Status.Reason = aianalysisv1.ReasonAPIError
+	if as.Status.Reason == agentsessionv1.AgentSessionReasonTimesOutExceeded {
+		// #2885 (PR #2901 area review): the direct Failed write of the
+		// TimesOutAt deadline self-enforcement carries the same
+		// machine-readable marker as the force-cancel hook's Cancelled
+		// write. Without this branch, which KA writer wins the terminal
+		// race would decide the attribution (ReasonAPIError here vs
+		// ReasonTimesOutExceeded in handleSessionCancelled) -- the same
+		// business cause must yield the same Reason (FedRAMP AU-3).
+		analysis.Status.Reason = aianalysisv1.ReasonTimesOutExceeded
+	} else {
+		analysis.Status.Reason = aianalysisv1.ReasonAPIError
+	}
 	analysis.Status.SubReason = "InvestigationFailed"
 	analysis.Status.CompletedAt = &now
 	analysis.Status.ObservedGeneration = analysis.Generation
@@ -518,6 +529,13 @@ func (h *InvestigatingHandler) handleSessionFailed(ctx context.Context, analysis
 	if _, subReason, hasEvidenceFailure := evidenceFailureClassification(as.Status.EvidenceStatus); hasEvidenceFailure {
 		analysis.Status.SubReason = subReason
 	}
+
+	// #2885 (PR #2901 synthesis review): record the failure metric on the
+	// Failed path too -- without this, which KA terminal writer wins the
+	// race decided whether a FailuresTotal counter incremented
+	// (handleSessionCancelled records one; this path did not). Reason is
+	// already branch-resolved above (TimesOutExceeded vs APIError).
+	h.metrics.RecordFailure(string(analysis.Status.Reason), analysis.Status.SubReason)
 
 	// Record failure audit
 	failureErr := fmt.Errorf("KA session failed: %s", as.Status.Error)
@@ -612,10 +630,16 @@ func (h *InvestigatingHandler) handleSessionCancelled(ctx context.Context, analy
 		analysis.Status.Reason = aianalysisv1.ReasonTimesOutExceeded
 		analysis.Status.Message = "Investigation cancelled (TimesOutAt deadline exceeded)"
 
-		cancelErr := fmt.Errorf("KA session cancelled: investigation exceeded its TimesOutAt deadline")
+		// Derive the audit error from KA's curated Status.Error -- the
+		// single source of the deadline wording -- so the audit message
+		// and the classifier's "TimesOutAt deadline" branch cannot drift
+		// apart (#2885 CodeRabbit review, drift finding). The marker
+		// implies Error is set: both KA terminal writers set them together.
+		cancelErr := fmt.Errorf("KA session cancelled: %s", as.Status.Error)
 		if auditErr := h.auditClient.RecordAnalysisFailed(ctx, analysis, cancelErr); auditErr != nil {
 			h.log.V(1).Info("Failed to record timeout-cancel audit", "error", auditErr)
 		}
+		h.metrics.RecordFailure(string(aianalysisv1.ReasonTimesOutExceeded), "InvestigationFailed")
 
 		aianalysis.SetInvestigationComplete(analysis, false, "Investigation timed out (TimesOutAt deadline exceeded)")
 		return ctrl.Result{}, nil
@@ -628,6 +652,7 @@ func (h *InvestigatingHandler) handleSessionCancelled(ctx context.Context, analy
 	if auditErr := h.auditClient.RecordAnalysisFailed(ctx, analysis, cancelErr); auditErr != nil {
 		h.log.V(1).Info("Failed to record cancellation audit", "error", auditErr)
 	}
+	h.metrics.RecordFailure(string(aianalysisv1.ReasonInteractiveCancelled), "InvestigationFailed")
 
 	aianalysis.SetInvestigationComplete(analysis, false, "Investigation cancelled")
 	return ctrl.Result{}, nil

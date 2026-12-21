@@ -420,7 +420,7 @@ this extension adds no synchronous audit acknowledgment or retention-policy chan
   }
   ```
 - **Error Code Examples**:
-  - `ERR_UPSTREAM_TIMEOUT`: Holmes API timeout (retry=true)
+  - `ERR_UPSTREAM_TIMEOUT`: Holmes API timeout; AA TimesOutAt deadline force-cancel (#2885) (retry=true)
   - `ERR_UPSTREAM_INVALID_RESPONSE`: Invalid JSON/schema from Holmes (retry=false)
   - `ERR_UPSTREAM_FAILURE`: Generic Holmes API error (retry=true)
 - **Compliance**: DD-ERROR-001 (Error Details Standardization), SOC2 Type II RR reconstruction requirements
