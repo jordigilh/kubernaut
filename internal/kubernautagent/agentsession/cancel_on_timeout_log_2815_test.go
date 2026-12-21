@@ -125,8 +125,18 @@ var _ = ginkgo.Describe("UT-AA-2815-001 / BR-AA-KA-065.9 (issue #2815): cancelOn
 		entry, ok := sink.entry("AgentSession exceeded TimesOutAt, status already terminal")
 		Expect(ok).To(BeTrue(),
 			"#2815: a no-op terminal update must log the truth -- already terminal -- instead")
-		Expect(entry.kvs).To(ContainElement([]interface{}{"phase", interface{}(agentsessionv1.AgentSessionPhase("Cancelled"))}),
-			"the observed phase must be a structured phase=Cancelled kv PAIR so postmortems can correlate log and CR")
+		// The kvs arrive flattened ("phase", value, ...): assert the PAIR by
+		// position so a regression shuffling or renaming the key cannot pass.
+		phaseIdx := -1
+		for i, kv := range entry.kvs {
+			if kv == "phase" {
+				phaseIdx = i
+				break
+			}
+		}
+		Expect(phaseIdx).To(BeNumerically(">=", 0), "the observed phase must be a structured kv")
+		Expect(entry.kvs[phaseIdx+1]).To(Equal(agentsessionv1.AgentSessionPhase("Cancelled")),
+			"the phase kv must carry Cancelled so postmortems can correlate log and CR")
 	})
 
 	ginkgo.It("should log 'marked Failed' only when the Failed write actually applied", func() {
