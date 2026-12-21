@@ -49,8 +49,9 @@ review (finding #1, owner decision):
 
 | Class | Count | Handling |
 |---|---|---|
-| Fixture/doc/dev-config paths (same class as the existing 114 global paths) | 292 paths | extend the global `prefilter` matchesAny path list (exact `^path$`, never directory wildcards) |
+| Fixture/doc/dev-config paths (same class as the existing 114 global paths) | 290 paths | extend the global `prefilter` matchesAny path list (exact `^path$`, never directory wildcards) |
 | LIVE configuration / credential / script / workflow / source paths (env files, config yamls, db-secrets yamls, compose files, scripts, workflows, README, non-test .go/.py/.json) | 145 paths | VALUE-SCOPED filter groups (rule + path + value AND) generated from the retriage report, so any NEW value in them — including a real credential added later — is still caught |
+| `pkg/apifrontend/security/redact_test.go` and `pkg/apifrontend/tools/af_alerts_test.go` (#2801 lineage) | 2 paths | value-scoped in the #2801-lineage groups (removed from the prefilter in the review-fix commit), restoring PR #2801's rule+path+value discipline — deliberate exceptions to the mechanical fixture rule below |
 | `cmd/must-gather/test/test_gather_main.bats` — new generic-password finding (bundle JSON fixture value) | 1 | NEW scoped filter group (rule+path+value AND), preserving PR #2880's owner-dispositioned narrow scoping for the gate fixture |
 | `docs/tests/2493/KUBECTL_EXCEPTIONS_EXECUTION.md` — generic-api-key on a public kubectl tarball sha256 | 1 | NEW scoped filter group (rule+path+value AND), mirroring the UT-SEC-2493-010/011 checksum-allowance precedent |
 
@@ -58,8 +59,12 @@ Classification rule (mechanical): a retriaged path is path-excluded only if
 its basename is a test file (`*_test.go`, `*_test.py`, `.bats`), a `.md` doc
 (root `README.md` excepted — it is value-scoped), a backup-junk suffix
 (`.ogenbackup`, `.tmpbak`, `.backup`, `.tf`, `.NEEDS_UPDATE`), or it lives
-under a docs tree; everything else is value-scoped. Pre-existing
-owner-dispositioned global entries from the gitleaks era are kept verbatim.
+under a docs tree; everything else is value-scoped — with two deliberate
+exceptions, the #2801-lineage redaction fixtures above, which are value-scoped
+despite being `_test.go` files. Pre-existing owner-dispositioned global
+entries from the gitleaks era are kept verbatim. Arithmetic: 290 retriaged
+fixture paths + 114 gitleaks-era entries = 404 prefilter entries; 11 named +
+145 retriage = 156 filter groups.
 
 Existing six scoped groups (PR #2493, #2658, #2800, #2801, #2880, #2898) are
 ported verbatim (rule+path+value AND granularity preserved) and stay in force.
@@ -68,7 +73,7 @@ ported verbatim (rule+path+value AND granularity preserved) and stay in force.
 
 ### 3.1 `.betterleaks.toml` (new; `.gitleaks.toml` deleted)
 
-- `prefilter`: global path list = existing 114 + 292 retriaged fixture/doc paths (generated mechanically from the TOML port + retriage report; `config check` gates it).
+- `prefilter`: global path list = existing 114 + 290 retriaged fixture/doc paths (generated mechanically from the TOML port + retriage report; `config check` gates it).
 - `filter`: six ported scoped groups + three #2801-lineage groups + two new retriage groups + 145 value-scoped live-configuration groups (owner decision 2026-12-21, review finding #1), one `(...)` group each, `||`-joined, each marked with a `//` comment carrying its description (also the test's extraction anchor).
 - `[extend] useDefault = true`.
 - Header documents polarity inversion, top-level-key-before-[extend] TOML scoping, auto-exclusion of the config file (P5), and porting provenance.
