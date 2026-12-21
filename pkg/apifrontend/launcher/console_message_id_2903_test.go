@@ -86,4 +86,72 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 		Expect(statusEvent.Metadata).To(HaveKeyWithValue("message_id", "client-supplied-mid"),
 			"caller-supplied message_id must survive the metadata merge verbatim")
 	})
+
+	It("assigns tie-group sequences identically to the transcript projection for multi-part and same-timestamp events (R1 parity)", func() {
+		queue, ctx := partConverterBridgeCtx()
+
+		// Event 1: two parts (preamble text before a function call, then the
+		// function call itself). The runner appends the event before yielding
+		// it, so the converter consumes sequences in store append order.
+		first := &adksession.Event{
+			LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+				{Text: "checking the deployment"},
+				{FunctionCall: &genai.FunctionCall{Name: "kubernaut_watch", Args: map[string]any{"rr_id": "rr-1"}}},
+			}}},
+			Timestamp: turnTime, InvocationID: "inv-2903", Author: "model",
+		}
+		// Event 2: identical (invocation_id, timestamp) — a same-timestamp
+		// tie within one invocation; its part continues the tie-group.
+		second := &adksession.Event{
+			LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+				{FunctionResponse: &genai.FunctionResponse{Name: "kubernaut_watch", Response: map[string]any{"status": "running"}}},
+			}}},
+			Timestamp: turnTime, InvocationID: "inv-2903", Author: "model",
+		}
+
+		convert := launcher.BuildStreamingPartConverterForTest()
+		_, err := convert(ctx, first, first.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+		_, err = convert(ctx, first, first.Content.Parts[1])
+		Expect(err).NotTo(HaveOccurred())
+		_, err = convert(ctx, second, second.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+
+		// Part 0: preamble text routed to reasoning; parts 1-2: tool
+		// call/result status events. All three carry the tie-group ids.
+		Expect(queue.events).To(HaveLen(3))
+		expected := []string{
+			sessiontranscript.MessageID("inv-2903", turnTime, 0),
+			sessiontranscript.MessageID("inv-2903", turnTime, 1),
+			sessiontranscript.MessageID("inv-2903", turnTime, 2),
+		}
+		for i, event := range queue.events {
+			statusEvent, ok := event.(*a2a.TaskStatusUpdateEvent)
+			Expect(ok).To(BeTrue(), "event %d", i)
+			Expect(statusEvent.Metadata).To(HaveKeyWithValue("message_id", expected[i]),
+				"live emission %d must be bit-identical to the transcript projection's id", i)
+		}
+	})
+
+	It("never consumes a sequence for partial events (stream-only, never stored)", func() {
+		queue, ctx := partConverterBridgeCtx()
+
+		partial := &adksession.Event{
+			LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+				{Text: "partial chunk"},
+			}}, Partial: true},
+			Timestamp: turnTime, InvocationID: "inv-2903", Author: "model",
+		}
+		_, err := launcher.BuildStreamingPartConverterForTest()(ctx, partial, partial.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+
+		// The partial stream emitted (reasoning), but carried no message_id
+		// and consumed no tie-group sequence.
+		if len(queue.events) > 0 {
+			statusEvent, ok := queue.events[0].(*a2a.TaskStatusUpdateEvent)
+			Expect(ok).To(BeTrue())
+			Expect(statusEvent.Metadata).NotTo(HaveKey("message_id"),
+				"a partial event is stream-only ephemera and must not claim a stored identity")
+		}
+	})
 })

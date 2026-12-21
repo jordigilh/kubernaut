@@ -81,7 +81,12 @@ func newSessionTranscriptHandler(source sessiontranscript.Source, authorizer ses
 		Source: source, Authorizer: authorizer, Auditor: auditor, Logger: logr.Discard(),
 	})
 	ExpectWithOffset(1, err).NotTo(HaveOccurred())
-	return requestid.Middleware(handler.NewConsoleSessionTranscriptHandler(svc, logr.Discard()))
+	// Route through a pattern mux so {sessionID} path values are populated
+	// exactly as the production router does (family: erMux/clusterMux).
+	h := requestid.Middleware(handler.NewConsoleSessionTranscriptHandler(svc, logr.Discard()))
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/v1/console/sessions/{sessionID}/events", h)
+	return mux
 }
 
 func stGet(path string) *http.Request {
@@ -224,9 +229,9 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		ts := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		huge := strings.Repeat("x", 700*1024)
 		source.events = []adksession.Event{
-			stEvent("inv-1", ts, "model", huge),
-			stEvent("inv-1", ts.Add(time.Second), "model", huge),
-			stEvent("inv-1", ts.Add(2*time.Second), "model", huge),
+			stEvent("inv-huge", ts, "user", huge),
+			stEvent("inv-huge", ts.Add(time.Second), "model", huge),
+			stEvent("inv-huge", ts.Add(2*time.Second), "model", huge),
 		}
 		recorder := serve("/api/v1/console/sessions/sess-1/events")
 		Expect(recorder.Code).To(Equal(http.StatusServiceUnavailable))

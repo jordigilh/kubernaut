@@ -349,6 +349,34 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(second.Events[0].MessageID).To(Equal(first.Events[0].MessageID),
 				"the composite is stateless: cold start, mid-turn and post-restart are indistinguishable")
 		})
+
+		It("pins the R1 tie-group rule: running sequence across parts within (invocation_id, timestamp), in append order", func() {
+			// One multi-part event (preamble text + function call) and a
+			// second event sharing the identical (invocation_id, timestamp):
+			// sequences must run 0,1,2 across both events' parts.
+			multiPart := adksession.Event{
+				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+					{Text: "checking the deployment"},
+					{FunctionCall: &genai.FunctionCall{Name: "kubernaut_watch", Args: map[string]any{"rr_id": "rr-1"}}},
+				}}},
+				Timestamp: turnTime, InvocationID: "inv-1", Author: "model",
+			}
+			sameTieGroup := adksession.Event{
+				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+					{FunctionResponse: &genai.FunctionResponse{Name: "kubernaut_watch", Response: map[string]any{"status": "running"}}},
+				}}},
+				Timestamp: turnTime, InvocationID: "inv-1", Author: "model",
+			}
+			source.events = []adksession.Event{multiPart, sameTieGroup}
+
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(3))
+			Expect(page.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 0)))
+			Expect(page.Events[1].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)))
+			Expect(page.Events[2].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 2)),
+				"the tie-group counter continues across a second event with the identical (invocation_id, timestamp)")
+		})
 	})
 
 	Describe("UT-AF-2903-010: decision projection and approval_ref only (SC-5)", func() {
@@ -374,7 +402,7 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 
 	Describe("UT-AF-2903-011: read audit (AU-2/AU-3, CC7.2)", func() {
 		It("emits exactly one attributed event with as-of marker and fingerprinted session", func() {
-			source.events = []adksession.Event{textPartEvent("inv-1", turnTime, "model", "hello", false)}
+			source.events = []adksession.Event{textPartEvent("inv-audit", turnTime, "model", "hello", false)}
 			_, err := read(sessiontranscript.Query{SessionID: "sess-2903", After: turnTime.Add(-time.Minute)})
 			Expect(err).NotTo(HaveOccurred())
 			Expect(auditor.events).To(HaveLen(1))

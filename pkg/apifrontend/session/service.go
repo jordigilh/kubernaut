@@ -2,7 +2,6 @@ package session
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -94,6 +93,7 @@ type CRDSessionService struct {
 	mu             sync.RWMutex
 	crdIndex       map[string]string        // sessionID -> CRD name
 	pendingConfigs map[string]*CreateConfig // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
+	appNames       map[string]string        // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
 }
 
 // NewCRDSessionService creates a new CRDSessionService. The delegate should
@@ -108,6 +108,7 @@ func NewCRDSessionService(delegate adksession.Service, c client.Client, scheme *
 		logger:         logr.Discard(),
 		crdIndex:       make(map[string]string),
 		pendingConfigs: make(map[string]*CreateConfig),
+		appNames:       make(map[string]string),
 	}
 	for _, o := range opts {
 		o(svc)
@@ -192,6 +193,7 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	if cfg != nil {
 		s.pendingConfigs[resp.Session.ID()] = cfg
 	}
+	s.appNames[resp.Session.ID()] = req.AppName
 	s.mu.Unlock()
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
@@ -241,17 +243,77 @@ type TranscriptResult struct {
 }
 
 // ResolveOwner returns the owning username for a session (#2903,
-// BR-INTERACTIVE-013 SC-1): pendingConfigs first, then the CRD record via
-// crdIndex. A missing session returns an error wrapping
-// adksession.ErrNotFound.
+// BR-INTERACTIVE-013 SC-1): pendingConfigs first (the deferred CreateConfig
+// persists until Delete), then the CRD record via crdIndex. A missing
+// session returns an error wrapping adksession.ErrNotFound — fail closed,
+// never an empty owner that would widen the ownership check.
 func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) (string, error) {
-	return "", errors.New("session: ResolveOwner not implemented (RED)")
+	if sessionID == "" {
+		return "", fmt.Errorf("resolve owner: %w", adksession.ErrNotFound)
+	}
+	s.mu.RLock()
+	cfg, hasCfg := s.pendingConfigs[sessionID]
+	crdName, hasCRD := s.crdIndex[sessionID]
+	s.mu.RUnlock()
+	if hasCfg && cfg.UserIdentity.Username != "" {
+		return cfg.UserIdentity.Username, nil
+	}
+	reader := s.getReader()
+	if !hasCRD || reader == nil {
+		// No in-process record and no derivable CRD: the session is absent
+		// from this process-bound store (unknown, or lost to a restart).
+		return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
+	}
+	var existing v1alpha1.InvestigationSession
+	if err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &existing); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
+		}
+		return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, err)
+	}
+	if existing.Spec.UserIdentity.Username != "" {
+		return existing.Spec.UserIdentity.Username, nil
+	}
+	return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
 }
 
 // GetTranscript reads the owner's stored events with the ADK store's
-// tail-window-then-floor filters applied (#2903).
+// tail-window-then-floor filters applied (#2903). Truncation detection uses
+// the tail+1 probe: fetching one event beyond the window proves whether the
+// window cut events that satisfy the floor (the probe response is already
+// floor-filtered inside the window by the ADK store).
 func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptRequest) (TranscriptResult, error) {
-	return TranscriptResult{}, errors.New("session: GetTranscript not implemented (RED)")
+	s.mu.RLock()
+	appName, hasApp := s.appNames[req.SessionID]
+	s.mu.RUnlock()
+	if !hasApp || req.UserID == "" || req.SessionID == "" {
+		return TranscriptResult{}, fmt.Errorf("transcript read for session %q: %w", req.SessionID, adksession.ErrNotFound)
+	}
+
+	fetch := req.NumRecentEvents + 1
+	getResp, err := s.delegate.Get(ctx, &adksession.GetRequest{
+		AppName:         appName,
+		UserID:          req.UserID,
+		SessionID:       req.SessionID,
+		NumRecentEvents: fetch,
+		After:           req.After,
+	})
+	if err != nil {
+		return TranscriptResult{}, err
+	}
+
+	stored := getResp.Session.Events()
+	events := make([]adksession.Event, 0, stored.Len())
+	for evt := range stored.All() {
+		if evt != nil {
+			events = append(events, *evt)
+		}
+	}
+	truncated := len(events) > req.NumRecentEvents
+	if truncated {
+		events = events[len(events)-req.NumRecentEvents:]
+	}
+	return TranscriptResult{Events: events, Truncated: truncated}, nil
 }
 
 // List delegates to the in-memory service.
@@ -296,6 +358,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	s.mu.Lock()
 	delete(s.crdIndex, req.SessionID)
 	delete(s.pendingConfigs, req.SessionID)
+	delete(s.appNames, req.SessionID)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{

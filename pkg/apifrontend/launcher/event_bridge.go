@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +30,10 @@ import (
 	"github.com/a2aproject/a2a-go/a2a"
 	"github.com/a2aproject/a2a-go/a2asrv/eventqueue"
 	"github.com/go-logr/logr"
+	adksession "google.golang.org/adk/v2/session"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 )
 
@@ -128,6 +131,16 @@ type EventBridge struct {
 	decisionProvisional  bool
 	decisionSelection    katypes.LiveSelectionContext
 	decisionSelectionSet bool
+	// msgSeq carries the live-side #2903 message_id sequence counters,
+	// keyed by (invocation_id, timestamp) tie-group. The runner appends each
+	// event to the store BEFORE yielding it (ADK run_node.go), so the
+	// converter sees parts in exactly store append order; the counter
+	// mirrors the transcript projection's tie-group sequence rule
+	// (sessiontranscript.MessageID) so the live-streamed and resynced
+	// representations of one stored event share one key. Partial events
+	// (stream-only, never stored) never consume a sequence.
+	msgSeqMu sync.Mutex
+	msgSeq   map[string]int
 }
 
 const (
@@ -353,7 +366,19 @@ func EventBridgeFromContext(ctx context.Context) *EventBridge {
 // limit (vs. 512 for ephemeral status) since reasoning can be multi-paragraph.
 // #1435: raised from 512 to prevent mid-sentence truncation in the Console.
 func (b *EventBridge) EmitReasoning(ctx context.Context, text string) error {
-	return b.emitWithLimit(ctx, text, maxReasoningTextLen, map[string]any{"type": MetaTypeReasoning}, false)
+	return b.EmitReasoningWithMeta(ctx, text, nil)
+}
+
+// EmitReasoningWithMeta is EmitReasoning with caller-supplied extra
+// metadata. The streaming converter (#2903) uses it to carry the
+// deterministic message_id so a live-streamed reasoning part and its
+// resynced transcript projection share one key.
+func (b *EventBridge) EmitReasoningWithMeta(ctx context.Context, text string, extra map[string]any) error {
+	meta := map[string]any{"type": MetaTypeReasoning}
+	for key, value := range extra {
+		meta[key] = value
+	}
+	return b.emitWithLimit(ctx, text, maxReasoningTextLen, meta, false)
 }
 
 // EmitOutput writes a TaskStatusUpdateEvent with metadata.type="output" for
@@ -456,6 +481,40 @@ func (b *EventBridge) EmitStatusWithMeta(ctx context.Context, text string, meta 
 	err := b.emitStatusEventWithMeta(ctx, text, meta)
 	b.mu.Unlock()
 	return err
+}
+
+// nextMessageID consumes the tie-group sequence for one stored-eligible
+// part and derives the deterministic message_id (#2903,
+// BR-INTERACTIVE-013 SC-3). The rule matches the transcript projection
+// exactly: sequence = running index within the (invocation_id, timestamp)
+// tie-group, in append order — the runner appends each event to the store
+// before yielding it, so the converter sees parts in store append order.
+// Only call this for non-partial events: partial events are stream-only
+// and never stored, so they must not consume a stored sequence.
+func (b *EventBridge) nextMessageID(evt *adksession.Event) string {
+	key := evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
+	b.msgSeqMu.Lock()
+	defer b.msgSeqMu.Unlock()
+	if b.msgSeq == nil {
+		b.msgSeq = make(map[string]int)
+	}
+	seq := b.msgSeq[key]
+	b.msgSeq[key] = seq + 1
+	return sessiontranscript.MessageID(evt.InvocationID, evt.Timestamp, seq)
+}
+
+// mergeMessageID stamps the deterministic message_id into caller meta when
+// present (#2903). Callers without a message_id (ephemeral progress,
+// partial streams) pass the map through unchanged.
+func mergeMessageID(meta map[string]any, messageID string) map[string]any {
+	if messageID == "" {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]any, 1)
+	}
+	meta["message_id"] = messageID
+	return meta
 }
 
 func (b *EventBridge) emitStatusEventWithMeta(ctx context.Context, text string, meta map[string]any) error {

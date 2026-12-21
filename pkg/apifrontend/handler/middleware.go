@@ -62,6 +62,11 @@ func normalizePath(p string) string {
 		return consoleInventoryListPath + "/{resourceID}"
 	case strings.HasPrefix(p, consoleClusterListPath+"/"):
 		return consoleClusterListPath + "/{clusterID}"
+	case strings.HasPrefix(p, consoleSessionTranscriptBasePath+"/") && strings.HasSuffix(p, "/events"):
+		// #2903: the parameterized session-transcript read collapses to its
+		// template; every other path under the prefix falls through to the
+		// "unknown" default so an unauthenticated client cannot mint labels.
+		return consoleSessionTranscriptPathPattern
 	case strings.HasPrefix(p, consoleWorkflowListPath+"/"):
 		return consoleWorkflowDetailPattern
 	default:

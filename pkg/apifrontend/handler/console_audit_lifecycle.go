@@ -18,6 +18,10 @@ import (
 
 const consoleAuditLifecyclePath = "/api/v1/console/audit/lifecycle"
 
+// consoleSessionTranscriptBasePath is the fixed prefix of the #2903
+// parameterized session-transcript read route.
+const consoleSessionTranscriptBasePath = "/api/v1/console/sessions"
+
 // maxAuditLifecycleResponseBytes is the serialized-response safety guard for
 // the audit lifecycle page (bounded paging keeps pages well under this; the
 // guard prevents a malformed upstream page from becoming an oversized 200).

@@ -17,11 +17,20 @@ limitations under the License.
 package handler
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"strconv"
+	"time"
 
 	"github.com/go-logr/logr"
 
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
+	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
 // Console session-transcript as-of read route (#2903,
@@ -29,18 +38,23 @@ import (
 // rejects every other method with 405 before the handler runs.
 const consoleSessionTranscriptPathPattern = "/api/v1/console/sessions/{sessionID}/events"
 
+// maxSessionTranscriptResponseBytes is the serialized-response safety guard
+// for the transcript page, mirroring the audit lifecycle guard: model text
+// and user messages are stored untrimmed, so an over-budget projection
+// fails closed unavailable (retryable with a smaller tail) instead of
+// becoming an oversized 200.
+const maxSessionTranscriptResponseBytes int64 = 2 << 20
+
 // ConsoleSessionTranscriptHandler serves the authenticated, read-only
 // Console session-transcript as-of read (#2903, BR-INTERACTIVE-013).
-//
-// RED PHASE SKELETON: construction and route registration exist so the
-// router/middleware wiring compiles; request behavior lands in GREEN.
 type ConsoleSessionTranscriptHandler struct {
 	service *sessiontranscript.Service
 	logger  logr.Logger
 }
 
 // NewConsoleSessionTranscriptHandler constructs the Console
-// session-transcript read handler.
+// session-transcript read handler. A nil service is a valid construction —
+// every read fails closed state-only unavailable, never a local fallback.
 func NewConsoleSessionTranscriptHandler(service *sessiontranscript.Service, logger logr.Logger) http.Handler {
 	if logger.GetSink() == nil {
 		logger = logr.Discard()
@@ -49,8 +63,178 @@ func NewConsoleSessionTranscriptHandler(service *sessiontranscript.Service, logg
 }
 
 func (h *ConsoleSessionTranscriptHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// RED: the HTTP contract (auth, query validation, fail-closed state
-	// envelopes, budget guard) lands in GREEN. 501 keeps the route
-	// observable without implementing behavior.
-	writeConsoleProblem(w, r, http.StatusNotImplemented, "Not Implemented", "session transcript read not implemented (RED)")
+	if r.Method != http.MethodGet {
+		h.writeProblem(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", "the session transcript read is read-only")
+		return
+	}
+	user := auth.UserIdentityFromContext(r.Context())
+	if user == nil {
+		h.writeProblem(w, r, http.StatusUnauthorized, "Unauthorized", "authentication required")
+		return
+	}
+	// The narrow grant is human-only (AC-6): service accounts never read a
+	// user's transcript, fail closed forbidden before the store is queried.
+	if user.IsServiceAccount {
+		h.writeState(w, r, inventory.StateForbidden)
+		return
+	}
+	if h.service == nil {
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+
+	sessionID := r.PathValue("sessionID")
+	query, err := parseSessionTranscriptQuery(r, sessionID)
+	if err != nil {
+		// CC7.2: an authenticated read attempt rejected by query validation
+		// is still part of the read trail. Emitted here only, so requests
+		// that reach Service.Read produce exactly one audit event.
+		h.service.EmitInvalidRead(r.Context(), user.Username, sessionID)
+		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid session transcript query")
+		return
+	}
+
+	page, err := h.service.Read(r.Context(), user.Username, user.Groups, query)
+	if err != nil {
+		h.writeReadError(w, r, err)
+		return
+	}
+	h.writePage(w, r, page)
+}
+
+// parseSessionTranscriptQuery validates the bounded query surface (SI-10,
+// #2825 conventions): exactly after and tail are accepted, each at most
+// once, never silently. A supplied-but-empty value is a malformed request,
+// never an omitted filter; a malformed raw query encoding is a 400. The
+// session ID path segment shares the service validator so every caller
+// holds one contract.
+func parseSessionTranscriptQuery(r *http.Request, sessionID string) (sessiontranscript.Query, error) {
+	// URL.Query() silently drops undecodable pairs; parsing the raw query
+	// rejects malformed encodings (e.g. ?after=%ZZ) instead of accepting a
+	// request whose real content was discarded (#2825 D1).
+	values, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil {
+		parseErr = fmt.Errorf("%w: malformed query encoding", sessiontranscript.ErrInvalidQuery)
+	}
+	allowed := map[string]bool{"after": true, "tail": true}
+	query := sessiontranscript.Query{}
+	for key, items := range values {
+		if !allowed[key] || len(items) != 1 {
+			return query, fmt.Errorf("%w: unsupported or duplicated query parameter %q", sessiontranscript.ErrInvalidQuery, key)
+		}
+	}
+	// A SUPPLIED key with an empty value is a malformed request, not an
+	// "omitted" filter (#2825 D2); only genuinely absent keys keep defaults.
+	if raw, present := values["after"]; present {
+		if raw[0] == "" {
+			return query, fmt.Errorf("%w: after must not be empty when supplied", sessiontranscript.ErrInvalidQuery)
+		}
+		parsed, err := time.Parse(time.RFC3339, raw[0])
+		if err != nil {
+			return query, fmt.Errorf("%w: after must be an RFC3339 timestamp", sessiontranscript.ErrInvalidQuery)
+		}
+		query.After = parsed
+	}
+	if raw, present := values["tail"]; present {
+		if raw[0] == "" {
+			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+		}
+		tail, err := strconv.Atoi(raw[0])
+		if err != nil {
+			return query, fmt.Errorf("%w: tail must be an integer", sessiontranscript.ErrInvalidQuery)
+		}
+		if tail < 1 || tail > sessiontranscript.MaxTailLimit {
+			return query, fmt.Errorf("%w: tail must be between 1 and %d", sessiontranscript.ErrInvalidQuery, sessiontranscript.MaxTailLimit)
+		}
+		query.Tail = tail
+	}
+	if parseErr != nil {
+		return query, parseErr
+	}
+	// Full validation (session ID charset/bounds, effective tail) lives in
+	// the service so every caller shares one contract.
+	validated, err := sessiontranscript.ValidateQuery(sessiontranscript.Query{
+		SessionID: sessionID,
+		After:     query.After,
+		Tail:      query.Tail,
+	})
+	if err != nil {
+		return query, err
+	}
+	return validated, nil
+}
+
+func (h *ConsoleSessionTranscriptHandler) writeReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, sessiontranscript.ErrInvalidQuery) {
+		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid session transcript query")
+		return
+	}
+	switch sessiontranscript.StateOf(err) {
+	case inventory.StateForbidden:
+		// Fail-closed forbidden: capability denied, service account, or a
+		// caller that is not the session's owning user. Never another
+		// user's transcript and never a hint about who the owner is.
+		h.writeState(w, r, inventory.StateForbidden)
+	case inventory.StateNotFound:
+		// Fail-closed not-found: unknown session, never created, lost to a
+		// restart of the process-bound store, or deleted by terminal
+		// retention. Never an empty page.
+		h.writeState(w, r, inventory.StateNotFound)
+	default:
+		if h.logger.GetSink() != nil {
+			h.logger.Error(err, "Console session transcript read failed")
+		}
+		h.writeState(w, r, inventory.StateUnavailable)
+	}
+}
+
+func (h *ConsoleSessionTranscriptHandler) writePage(w http.ResponseWriter, r *http.Request, page sessiontranscript.Page) {
+	body, err := json.Marshal(page)
+	if err != nil {
+		h.logger.Error(err, "encode Console session transcript response")
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+	if int64(len(body)) > maxSessionTranscriptResponseBytes {
+		// Retryable with a smaller tail (documented in the pinned spec's
+		// 503 description); fail closed, never an oversized 200.
+		h.logger.Error(fmt.Errorf("serialized Console session transcript response exceeds provisional response budget"), "reject Console session transcript response", "bytes", len(body))
+		h.writeState(w, r, inventory.StateUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(body); err != nil {
+		h.logger.Error(err, "write Console session transcript response")
+	}
+}
+
+func (h *ConsoleSessionTranscriptHandler) writeState(w http.ResponseWriter, r *http.Request, state inventory.State) {
+	status := http.StatusServiceUnavailable
+	message := "Console session transcript read unavailable"
+	//nolint:exhaustive // the unhandled states share the fail-safe 503 default
+	switch state {
+	case inventory.StateForbidden:
+		status = http.StatusForbidden
+		message = "session transcript read denied"
+	case inventory.StateNotFound:
+		status = http.StatusNotFound
+		message = "no session transcript found for the session id"
+	}
+	body, err := json.Marshal(consoleStateEnvelope{
+		State: state, RequestID: requestid.FromContext(r.Context()), Message: message,
+	})
+	if err != nil {
+		h.logger.Error(err, "encode Console session transcript state response", "state", state)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(body); err != nil {
+		h.logger.Error(err, "write Console session transcript state response", "state", state)
+	}
+}
+
+func (h *ConsoleSessionTranscriptHandler) writeProblem(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
+	writeConsoleProblem(w, r, status, title, detail)
 }

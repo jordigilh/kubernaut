@@ -196,6 +196,7 @@ var typedPayloadEvents = map[EventType]bool{
 	EventConsoleExecutionVerificationRead:    true,
 	EventConsoleExecutionHistoryListRead:     true,
 	EventConsoleExecutionHistoryGetRead:      true,
+	EventConsoleSessionTranscriptRead:        true,
 	EventFollowupSessionStarted:              true,
 	EventFollowupQueryReceived:               true,
 	EventFollowupAnswerDelivered:             true,
@@ -263,7 +264,11 @@ func isConsoleReadFailure(e *Event) bool {
 	switch e.Type {
 	case EventConsolePolicyScopeRead, EventConsoleManagedResourceListRead, EventConsoleManagedResourceGetRead,
 		EventConsoleWorkflowListRead, EventConsoleWorkflowGetRead, EventConsolePolicyContextRead,
-		EventConsoleClusterListRead, EventConsoleClusterGetRead:
+		EventConsoleClusterListRead, EventConsoleClusterGetRead,
+		// #2903: the transcript read has no partial/stale semantics — only
+		// success and empty are non-failure outcomes (truncated completeness
+		// rides the payload, not the state).
+		EventConsoleSessionTranscriptRead:
 		return state != consoleReadSuccessState && state != consoleReadEmptyState
 	case EventConsoleAuditLifecycleRead:
 		// #2749 review finding 2: a partial page (has_more=true) is normal
@@ -347,6 +352,7 @@ var actionMap = map[EventType]string{
 	EventConsoleExecutionVerificationRead:    "read",
 	EventConsoleExecutionHistoryListRead:     "read",
 	EventConsoleExecutionHistoryGetRead:      "read",
+	EventConsoleSessionTranscriptRead:        "read",
 }
 
 func eventAction(t EventType) string {
@@ -413,6 +419,7 @@ var eventDataBuilders = map[EventType]eventDataBuilder{
 	EventConsoleExecutionVerificationRead:    buildConsoleExecutionVerificationReadPayload,
 	EventConsoleExecutionHistoryListRead:     buildConsoleExecutionHistoryListReadPayload,
 	EventConsoleExecutionHistoryGetRead:      buildConsoleExecutionHistoryGetReadPayload,
+	EventConsoleSessionTranscriptRead:        buildConsoleSessionTranscriptReadPayload,
 	EventFollowupSessionStarted:              buildFollowupSessionStartedPayload,
 	EventFollowupQueryReceived:               buildFollowupQueryReceivedPayload,
 	EventFollowupAnswerDelivered:             buildFollowupAnswerDeliveredPayload,
@@ -778,6 +785,28 @@ func buildConsoleAuditLifecycleReadPayload(e *Event) ogenclient.AuditEventReques
 		payload.CorrelationFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
 	}
 	return ogenclient.NewApifrontendConsoleAuditLifecycleReadPayloadAuditEventRequestEventData(payload)
+}
+
+func buildConsoleSessionTranscriptReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
+	// #2903 (BR-INTERACTIVE-013, AU-2/AU-3, AC-6): the transcript read's
+	// own audit trail. The session id is fingerprinted, never echoed raw;
+	// as_of carries the inclusive timestamp floor the resync requested.
+	payload := ogenclient.ApifrontendConsoleSessionTranscriptReadPayload{
+		EventType:   ogenclient.ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead,
+		ResultState: ogenclient.ApifrontendConsoleSessionTranscriptReadPayloadResultState(consoleResultState(e)),
+		Truncated:   ogenclient.NewOptBool(detailStr(e.Detail, "truncated") == "true"),
+		RequestID:   ogenclient.NewOptString(e.RequestID),
+	}
+	if fingerprint := detailStr(e.Detail, "session_fingerprint"); fingerprint != "" {
+		payload.SessionFingerprint = ogenclient.NewOptString(opaqueFingerprint(fingerprint))
+	}
+	if asOf := detailStr(e.Detail, "as_of"); asOf != "" {
+		payload.AsOf = ogenclient.NewOptString(asOf)
+	}
+	if count := detailInt(e.Detail, "event_count"); count > 0 {
+		payload.EventCount = ogenclient.NewOptInt64(int64(count))
+	}
+	return ogenclient.NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(payload)
 }
 
 func buildConsoleClusterListReadPayload(e *Event) ogenclient.AuditEventRequestEventData {
