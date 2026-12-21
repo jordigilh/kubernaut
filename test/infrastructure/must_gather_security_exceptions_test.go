@@ -286,6 +286,30 @@ var _ = Describe("Verified archive checksum exception [BR-SECURITY-2493]", func(
 	)
 })
 
+// validateConjunction asserts that a filter group is exactly a positive rule
+// predicate, a positive path predicate and a positive secret predicate joined
+// by AND: three conjuncts, no OR, no negation (an allowance widened by a
+// leading `!` or an extra term must fail the contract test, not pass it).
+// Backtick literals are stripped before the negation check because triaged
+// values may legitimately contain `!`.
+func validateConjunction(group string) {
+	Expect(group).NotTo(ContainSubstring("||"))
+	normalized := strings.Join(strings.Fields(group), " ")
+	noLiterals := backtickLiteral.ReplaceAllString(normalized, "``")
+	Expect(noLiterals).NotTo(ContainSubstring("!"), "negated predicates widen the allowance")
+	conjuncts := strings.Split(normalized, " && ")
+	Expect(conjuncts).To(HaveLen(3), "exactly rule && path && value")
+	rule := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(conjuncts[0]), "("))
+	path := strings.TrimSpace(conjuncts[1])
+	secret := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(conjuncts[2]), ")"))
+	Expect(
+		strings.HasPrefix(rule, `finding["rule_id"]`) ||
+			strings.HasPrefix(rule, `matchesAny(finding["rule_id"]`),
+	).To(BeTrue(), "first conjunct must be a positive rule predicate, got: %s", rule)
+	Expect(strings.HasPrefix(path, `matchesAny(attributes["path"]`)).To(BeTrue(), "second conjunct must be a positive path predicate, got: %s", path)
+	Expect(strings.HasPrefix(secret, `matchesAny(finding["secret"]`)).To(BeTrue(), "third conjunct must be a positive value predicate, got: %s", secret)
+}
+
 var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 	// Issue #2892 (PR C of #2890): the repo-history secret scan
 	// (.github/workflows/betterleaks.yml) runs pinned Betterleaks 2.0.3 with
@@ -371,11 +395,9 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		allGroups := splitFilterGroups(config.Filter)
 		Expect(allGroups).To(HaveLen(156), "scoped allowance group count changed; retriage consciously and update")
 		for _, group := range allGroups {
-			Expect(group).To(ContainSubstring(`finding["rule_id"]`), "every group must pin the rule")
-			Expect(group).NotTo(ContainSubstring("||"), "every group must be an AND conjunction")
-			// Operator semantics, not just literals: every group is exactly
-			// rule && path && value -- two AND joins, no OR.
-			Expect(strings.Count(group, "&&")).To(Equal(2), "every group must join rule, path and value with AND")
+			// Structural: every group must be a positive rule AND path AND
+			// value conjunction -- negation, OR, or extra terms fail.
+			validateConjunction(group)
 			paths, pathsErr := extractMatchesAnyLiterals(group, `matchesAny(attributes["path"]`)
 			Expect(pathsErr).NotTo(HaveOccurred())
 			Expect(paths).NotTo(BeEmpty())
@@ -441,6 +463,18 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		// the scanner produced a complete report.
 		Expect(workflow).To(ContainSubstring("upload-sarif"))
 		Expect(workflow).To(ContainSubstring("results.sarif"))
+
+		// CI wiring: the contract job that asserts this lane's config
+		// (UT-SEC-2493-010/011, UT-SEC-2892-001/002) must actually run for
+		// config-only and workflow-only PRs: the lane specs have their own
+		// ginkgo focus, and the root config file is in the code-change
+		// filter.
+		ciPipeline, err := os.ReadFile(filepath.Join(getProjectRoot(), ".github/workflows/ci-pipeline.yml")) //nolint:gosec // G304: known project path
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(ciPipeline)).To(ContainSubstring("Betterleaks repo-history CI lane|Verified archive checksum exception"),
+			"the contract job must invoke the lane specs' ginkgo focus")
+		Expect(string(ciPipeline)).To(ContainSubstring("- '.betterleaks.toml'"),
+			"a config-only PR must set code_changed and run the allowance contract tests")
 
 		// One lane: the gitleaks workflow is gone.
 		_, statErr := os.Stat(filepath.Join(getProjectRoot(), ".github/workflows/gitleaks.yml"))

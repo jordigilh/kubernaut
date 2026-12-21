@@ -129,6 +129,11 @@ jobs:
               - 'docker/**'
               - 'config/**'
               - 'hack/**'
+              # Root .betterleaks.toml sets the secret-scan allowances whose
+              # rule+path+value constraints the must-gather contract job
+              # asserts (UT-SEC-2493-010/011, UT-SEC-2892-001). A config-only
+              # PR must not skip those contract tests (CodeRabbit, PR #2904).
+              - '.betterleaks.toml'
               # The generated roles doc is parity-checked by lint-go
               # (UT-INFRA-RBAC-003); a hand-edit to it must not skip CI.
               - 'docs/user/ROLES_AND_CAPABILITIES.md'
