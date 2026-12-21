@@ -721,6 +721,8 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.3/.4 dispatch + Status lifecycle",
 			got := &agentsessionv1.AgentSession{}
 			Expect(cli.Get(ctx, key, got)).To(Succeed())
 			Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"))
+			Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded),
+				"#2885: cancelOnTimeout's direct Failed write carries the machine-readable timeout marker")
 		})
 	})
 
@@ -805,6 +807,8 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.3/.4 dispatch + Status lifecycle",
 				"the force-cancel hook's Cancelled write wins the terminal transition")
 			Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"),
 				"#2814: the terminal status must record WHY the session died, without needing the owning RR or agent logs (SOC2 CC7.2)")
+			Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded),
+				"#2885: the machine-readable timeout marker rides along on the hook's Cancelled write")
 		})
 	})
 

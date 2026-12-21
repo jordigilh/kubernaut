@@ -596,13 +596,32 @@ func (h *InvestigatingHandler) retryCapacityExceeded(ctx context.Context, analys
 // under the same AIAnalysis), Cancelled is terminal for this investigation --
 // there is no takeover-resubmit branch to check for here anymore.
 func (h *InvestigatingHandler) handleSessionCancelled(ctx context.Context, analysis *aianalysisv1.AIAnalysis, as *agentsessionv1.AgentSession) (ctrl.Result, error) {
-	h.log.Info("KA session cancelled", "agentSession", as.Name)
+	h.log.Info("KA session cancelled", "agentSession", as.Name, "cancelReason", as.Status.Reason)
 
 	now := metav1.Now()
 	analysis.Status.Phase = aianalysis.PhaseFailed
-	analysis.Status.Reason = aianalysisv1.ReasonInteractiveCancelled
 	analysis.Status.CompletedAt = &now
 	analysis.Status.ObservedGeneration = analysis.Generation
+
+	if as.Status.Reason == agentsessionv1.AgentSessionReasonTimesOutExceeded {
+		// #2885: the Cancelled phase was produced by the TimesOutAt
+		// deadline self-enforcement (#2814 force-cancel path), not an
+		// operator -- attribute the timeout accordingly (FedRAMP AU-3:
+		// the audit text names the real cause; SOC2 CC7.2 downstream
+		// reconstruction stays unambiguous).
+		analysis.Status.Reason = aianalysisv1.ReasonTimesOutExceeded
+		analysis.Status.Message = "Investigation cancelled (TimesOutAt deadline exceeded)"
+
+		cancelErr := fmt.Errorf("KA session cancelled: investigation exceeded its TimesOutAt deadline")
+		if auditErr := h.auditClient.RecordAnalysisFailed(ctx, analysis, cancelErr); auditErr != nil {
+			h.log.V(1).Info("Failed to record timeout-cancel audit", "error", auditErr)
+		}
+
+		aianalysis.SetInvestigationComplete(analysis, false, "Investigation timed out (TimesOutAt deadline exceeded)")
+		return ctrl.Result{}, nil
+	}
+
+	analysis.Status.Reason = aianalysisv1.ReasonInteractiveCancelled
 	analysis.Status.Message = "Investigation cancelled (interactive session ended)"
 
 	cancelErr := fmt.Errorf("KA session cancelled: interactive session ended")

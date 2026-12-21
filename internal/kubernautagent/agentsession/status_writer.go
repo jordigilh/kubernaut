@@ -130,6 +130,20 @@ func (d *Dispatcher) writeFailedStatus(ctx context.Context, key crclient.ObjectK
 	})
 }
 
+// cancelReasonClassification maps a TerminalSnapshot's curated cancel cause
+// to the machine-readable Status.Reason marker (#2885): the TimesOutAt
+// deadline force-cancel gets AgentSessionReasonTimesOutExceeded so AA can
+// branch on the marker without string-coupling to the curated SI-11 text.
+// Same-package comparison against the shared #2814 constant -- not a
+// cross-service contract. Operator-initiated cancels (empty or unclassified
+// CancelReason) keep Reason empty.
+func cancelReasonClassification(cancelReason string) string {
+	if cancelReason == timeoutCancelReason {
+		return agentsessionv1.AgentSessionReasonTimesOutExceeded
+	}
+	return ""
+}
+
 // writeTerminalStatus records a session.TerminalSnapshot's outcome
 // (DD-AA-KA-001 Amendment Gap 2): status is the already-resolved
 // session.Status the hook observed as actually committed --
@@ -181,7 +195,8 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 			// reason, and postmortems must reconstruct the cause from the
 			// owning RR and agent logs (SOC2 CC7.2). Empty CancelReason
 			// (operator-initiated cancel) preserves the pre-#2814 sparse
-			// status.
+			// status, and #2885 adds the machine-readable Reason marker.
+			as.Status.Reason = cancelReasonClassification(snap.CancelReason)
 			if snap.CancelReason != "" {
 				as.Status.Error = snap.CancelReason
 			}

@@ -391,6 +391,19 @@ deadline KA itself could enforce. Two concrete, still-open gaps followed from th
   MUST roll DataStorage to a version carrying this schema before kubernaut-agent's reason emission
   is relied on for audits (standard additive-field ordering: consumer before producer). The
   architectural hardening (preserving unknown payload fields at DS ingestion) is tracked separately.
+  **#2885 addendum (2026-12-20)**: the curated prose reason alone was not actionable downstream —
+  AA's `handleSessionCancelled` treated *every* `Cancelled` AgentSession as an operator-driven
+  interactive cancel (`ReasonInteractiveCancelled`), misattributing deadline force-cancels
+  (#2814's very interleaving above: the hook's `Cancelled` write). Resolution (design option 1,
+  approved on #2885): a machine-readable enum marker, `AgentSessionStatus.Reason =
+  AgentSessionReasonTimesOutExceeded`, set alongside `Status.Error` by BOTH terminal writers
+  (`cancelOnTimeout`'s direct `Failed` write; `writeTerminalStatus`'s `Cancelled` write via
+  `cancelReasonClassification`) — a same-service comparison against the shared `timeoutCancelReason`
+  constant, deliberately NOT a cross-service string contract on the SI-11 curated text. AA branches
+  on the marker: `AIAnalysis.Status.Reason = ReasonTimesOutExceeded` (new CRD enum value),
+  timeout-specific `Status.Message`, audit error text, and RR `InvestigationComplete` condition
+  message. Operator-initiated cancels keep `Reason` empty and preserve the pre-existing
+  `ReasonInteractiveCancelled` attribution.
 - **What this deliberately does *not* do**: reinstate IS-deletion as a control signal. IS's role
   stays narrowed to AF-side write-only bookkeeping (per the "IS interactive detection" note
   above) — its existence or deletion has no causal effect on KA/AA control flow. The one

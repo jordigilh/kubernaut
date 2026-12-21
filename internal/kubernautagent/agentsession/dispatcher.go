@@ -542,6 +542,10 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 		// classification must not land on B's record (CodeRabbit e14b0cf52
 		// review, TOCTOU guard).
 		fresh.Status.Error = timeoutCancelReason
+		// #2885: machine-readable marker so AA attributes this failure as
+		// a deadline timeout rather than a generic one (no cross-service
+		// string coupling on the curated message).
+		fresh.Status.Reason = agentsessionv1.AgentSessionReasonTimesOutExceeded
 		if evidence != nil && fresh.Status.SessionID == lookupSessionID {
 			fresh.Status.EvidenceStatus = mapEvidenceStatus(evidence)
 		}
