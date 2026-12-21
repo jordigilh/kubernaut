@@ -29,6 +29,7 @@ import (
 	"google.golang.org/genai"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
@@ -62,11 +63,11 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	if err != nil {
 		// Fail closed on authorizer errors: an authorization infrastructure
 		// failure must never degrade into an allowed or ambiguous read.
-		s.emitRead(ctx, user, query.SessionID, validated.After, inventory.StateUnavailable, 0, false)
+		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateUnavailable, 0, false)
 		return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("transcript read authorization check failed: %w", err))
 	}
 	if !allowed {
-		s.emitRead(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
+		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("transcript read capability %s denied", TranscriptReadCapability))
 	}
 
@@ -76,11 +77,11 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		if errors.Is(err, adksession.ErrNotFound) {
 			state = inventory.StateNotFound
 		}
-		s.emitRead(ctx, user, query.SessionID, validated.After, state, 0, false)
+		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, state, 0, false)
 		return Page{}, stateError(state, fmt.Errorf("resolve session owner: %w", err))
 	}
 	if owner != user {
-		s.emitRead(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
+		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("caller is not the session owner"))
 	}
 
@@ -90,12 +91,12 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		if errors.Is(err, adksession.ErrNotFound) {
 			state = inventory.StateNotFound
 		}
-		s.emitRead(ctx, user, query.SessionID, validated.After, state, 0, false)
+		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, state, 0, false)
 		return Page{}, stateError(state, fmt.Errorf("read session events: %w", err))
 	}
 
 	page := projectPage(query.SessionID, events, truncated)
-	s.emitRead(ctx, user, query.SessionID, validated.After, page.State, len(page.Events), truncated)
+	s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, page.State, len(page.Events), truncated)
 	return page, nil
 }
 
@@ -104,6 +105,25 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 // rejected attempt is part of the read trail.
 func (s *Service) EmitInvalidRead(ctx context.Context, user, sessionID string) {
 	s.emitRead(ctx, user, sessionID, time.Time{}, inventory.StateUnavailable, 0, false)
+}
+
+// EmitReadOutcome records the final HTTP outcome of a console transcript
+// read when the handler owns the audit boundary
+// (projection.WithAuditBoundary, #2825): the handler is the only emitter,
+// so the audited result_state always matches the served wire state —
+// including the over-budget 503 downgrade (#2903 adversarial finding A3).
+func (s *Service) EmitReadOutcome(ctx context.Context, user, sessionID string, after time.Time, state inventory.State, count int, truncated bool) {
+	s.emitRead(ctx, user, sessionID, after, state, count, truncated)
+}
+
+// emitReadIfUnowned emits the read audit unless the handler marked the
+// request as handler-audited (audit boundary): with the boundary set, the
+// handler emits exactly one event for the final HTTP outcome instead.
+func (s *Service) emitReadIfUnowned(ctx context.Context, user, sessionID string, after time.Time, state inventory.State, count int, truncated bool) {
+	if projection.AuditBoundaryRequested(ctx) {
+		return
+	}
+	s.emitRead(ctx, user, sessionID, after, state, count, truncated)
 }
 
 // emitRead records the console transcript read itself (AU-2/AU-3, CC7.2).
@@ -222,7 +242,17 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	case part.FunctionResponse != nil:
 		projected.Kind = KindToolResult
 		projected.Text = part.FunctionResponse.Name
-		projected.Payload = &Payload{ToolName: part.FunctionResponse.Name, ToolResult: part.FunctionResponse.Response}
+		// The pinned schema types tool_result as oneOf [string, object].
+		// The ADK shape is map[string]any (always a JSON object); a nil
+		// response would serialize as null and fail the console adapter's
+		// validation, so only a non-nil response rides the payload (the
+		// degraded text rendering still covers it).
+		if part.FunctionResponse.Response != nil {
+			projected.Payload = &Payload{
+				ToolName:   part.FunctionResponse.Name,
+				ToolResult: part.FunctionResponse.Response,
+			}
+		}
 	case part.Thought:
 		projected.Kind = KindReasoning
 	}

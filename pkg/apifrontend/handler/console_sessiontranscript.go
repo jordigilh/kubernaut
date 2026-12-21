@@ -28,6 +28,7 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
@@ -75,6 +76,7 @@ func (h *ConsoleSessionTranscriptHandler) ServeHTTP(w http.ResponseWriter, r *ht
 	// The narrow grant is human-only (AC-6): service accounts never read a
 	// user's transcript, fail closed forbidden before the store is queried.
 	if user.IsServiceAccount {
+		h.emitOutcome(r, user.Username, "", time.Time{}, inventory.StateForbidden, 0, false)
 		h.writeState(w, r, inventory.StateForbidden)
 		return
 	}
@@ -82,24 +84,46 @@ func (h *ConsoleSessionTranscriptHandler) ServeHTTP(w http.ResponseWriter, r *ht
 		h.writeState(w, r, inventory.StateUnavailable)
 		return
 	}
+	// Handler-owned audit boundary (#2825 projection.WithAuditBoundary,
+	// #2903 adversarial finding A3): Service.Read skips its internal
+	// emission and this handler emits exactly one event for the FINAL HTTP
+	// outcome, so the audited result_state always matches the served wire
+	// state — including the over-budget 503 downgrade.
+	ctx := projection.WithAuditBoundary(r.Context())
 
 	sessionID := r.PathValue("sessionID")
 	query, err := parseSessionTranscriptQuery(r, sessionID)
 	if err != nil {
 		// CC7.2: an authenticated read attempt rejected by query validation
-		// is still part of the read trail. Emitted here only, so requests
-		// that reach Service.Read produce exactly one audit event.
-		h.service.EmitInvalidRead(r.Context(), user.Username, sessionID)
+		// is still part of the read trail.
+		h.service.EmitInvalidRead(ctx, user.Username, sessionID)
 		h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid session transcript query")
 		return
 	}
 
-	page, err := h.service.Read(r.Context(), user.Username, user.Groups, query)
+	page, err := h.service.Read(ctx, user.Username, user.Groups, query)
 	if err != nil {
+		if errors.Is(err, sessiontranscript.ErrInvalidQuery) {
+			h.service.EmitInvalidRead(ctx, user.Username, sessionID)
+			h.writeProblem(w, r, http.StatusBadRequest, "Invalid request", "invalid session transcript query")
+			return
+		}
+		state := sessiontranscript.StateOf(err)
+		h.emitOutcome(r, user.Username, sessionID, query.After, state, 0, false)
 		h.writeReadError(w, r, err)
 		return
 	}
-	h.writePage(w, r, page)
+	h.writePage(w, r, user.Username, sessionID, query.After, page)
+}
+
+// emitOutcome records the final HTTP outcome of one transcript read
+// (handler-owned audit boundary; AU-2/AU-3): exactly one attributed event
+// per request, matching the served wire state.
+func (h *ConsoleSessionTranscriptHandler) emitOutcome(r *http.Request, user, sessionID string, after time.Time, state inventory.State, count int, truncated bool) {
+	if h.service == nil {
+		return
+	}
+	h.service.EmitReadOutcome(r.Context(), user, sessionID, after, state, count, truncated)
 }
 
 // parseSessionTranscriptQuery validates the bounded query surface (SI-10,
@@ -188,20 +212,26 @@ func (h *ConsoleSessionTranscriptHandler) writeReadError(w http.ResponseWriter, 
 	}
 }
 
-func (h *ConsoleSessionTranscriptHandler) writePage(w http.ResponseWriter, r *http.Request, page sessiontranscript.Page) {
+func (h *ConsoleSessionTranscriptHandler) writePage(w http.ResponseWriter, r *http.Request, user, sessionID string, after time.Time, page sessiontranscript.Page) {
+	truncated := page.Completeness == sessiontranscript.CompletenessTruncated
 	body, err := json.Marshal(page)
 	if err != nil {
 		h.logger.Error(err, "encode Console session transcript response")
+		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, 0, false)
 		h.writeState(w, r, inventory.StateUnavailable)
 		return
 	}
 	if int64(len(body)) > maxSessionTranscriptResponseBytes {
 		// Retryable with a smaller tail (documented in the pinned spec's
-		// 503 description); fail closed, never an oversized 200.
+		// 503 description); fail closed, never an oversized 200. The audit
+		// outcome is the SERVED state (unavailable), never the projected
+		// success the client did not receive (#2903 finding A3).
 		h.logger.Error(fmt.Errorf("serialized Console session transcript response exceeds provisional response budget"), "reject Console session transcript response", "bytes", len(body))
+		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, len(page.Events), truncated)
 		h.writeState(w, r, inventory.StateUnavailable)
 		return
 	}
+	h.emitOutcome(r, user, sessionID, after, page.State, len(page.Events), truncated)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(body); err != nil {

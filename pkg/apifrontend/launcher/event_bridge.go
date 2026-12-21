@@ -31,6 +31,7 @@ import (
 	"github.com/a2aproject/a2a-go/a2asrv/eventqueue"
 	"github.com/go-logr/logr"
 	adksession "google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
@@ -131,16 +132,37 @@ type EventBridge struct {
 	decisionProvisional  bool
 	decisionSelection    katypes.LiveSelectionContext
 	decisionSelectionSet bool
-	// msgSeq carries the live-side #2903 message_id sequence counters,
-	// keyed by (invocation_id, timestamp) tie-group. The runner appends each
-	// event to the store BEFORE yielding it (ADK run_node.go), so the
-	// converter sees parts in exactly store append order; the counter
-	// mirrors the transcript projection's tie-group sequence rule
+	// msgSeq carries the live-side #2903 message_id sequence state. The
+	// runner appends each event to the store BEFORE yielding it (ADK
+	// run_node.go), so events reach the converter in store append order;
+	// the sequencer mirrors the transcript projection's tie-group rule
 	// (sessiontranscript.MessageID) so the live-streamed and resynced
 	// representations of one stored event share one key. Partial events
 	// (stream-only, never stored) never consume a sequence.
-	msgSeqMu sync.Mutex
-	msgSeq   map[string]int
+	//
+	// Sequencing is event-granular and index-based (#2903 adversarial
+	// finding A1): ADK's inputRequiredProcessor converts a long-running
+	// part (e.g. kubernaut_present_decision) FIRST with the original
+	// event, then converts the remaining parts with a modified event
+	// sharing the same part pointers (input_required.go). Converter CALL
+	// order therefore does not follow Content.Parts order — so the
+	// sequence is derived from the part's index within the ORIGINAL
+	// event's part list (first sight of an event ID always carries the
+	// full original list, because the input-required batch is processed
+	// first with the unmodified event), plus a per-tie-group base advanced
+	// once per event by its full part count — exactly how the transcript
+	// projection numbers the same stored event.
+	msgSeqMu  sync.Mutex
+	groupBase map[string]int               // tie-group key -> next base for a new event
+	eventInfo map[string]*messageEventInfo // storage event ID -> sequencing info
+}
+
+// messageEventInfo pins one stored event's live sequencing context: the
+// original full part list (pointer-stable snapshot taken at first sight)
+// and the tie-group base the event's part indices are added to.
+type messageEventInfo struct {
+	base  int
+	parts []*genai.Part
 }
 
 const (
@@ -483,24 +505,62 @@ func (b *EventBridge) EmitStatusWithMeta(ctx context.Context, text string, meta 
 	return err
 }
 
-// nextMessageID consumes the tie-group sequence for one stored-eligible
-// part and derives the deterministic message_id (#2903,
-// BR-INTERACTIVE-013 SC-3). The rule matches the transcript projection
-// exactly: sequence = running index within the (invocation_id, timestamp)
-// tie-group, in append order — the runner appends each event to the store
-// before yielding it, so the converter sees parts in store append order.
+// nextMessageID derives the deterministic message_id for one
+// stored-eligible part (#2903, BR-INTERACTIVE-013 SC-3), sequence =
+// tie-group base + the part's index within the original event's part
+// list. The rule matches the transcript projection exactly and is robust
+// to ADK's inputRequiredProcessor part reordering (see the EventBridge
+// field docs): bases are consumed once per event in append order, part
+// indices come from the original (first-sight) part list matched by
+// pointer identity, which survives the processor's event splitting.
 // Only call this for non-partial events: partial events are stream-only
 // and never stored, so they must not consume a stored sequence.
-func (b *EventBridge) nextMessageID(evt *adksession.Event) string {
+func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) string {
 	key := evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
 	b.msgSeqMu.Lock()
 	defer b.msgSeqMu.Unlock()
-	if b.msgSeq == nil {
-		b.msgSeq = make(map[string]int)
+	if b.groupBase == nil {
+		b.groupBase = make(map[string]int)
+		b.eventInfo = make(map[string]*messageEventInfo)
 	}
-	seq := b.msgSeq[key]
-	b.msgSeq[key] = seq + 1
+
+	info, seen := b.eventInfo[evt.ID]
+	if !seen {
+		// First sight of this event always carries the original full part
+		// list (the input-required batch is converted before the modified
+		// event). Snapshot the slice so later mutation cannot shift the
+		// indices, and consume the tie-group base exactly as the transcript
+		// projection will when numbering this event's parts.
+		var parts []*genai.Part
+		if evt.Content != nil {
+			parts = append([]*genai.Part(nil), evt.Content.Parts...)
+		}
+		info = &messageEventInfo{base: b.groupBase[key], parts: parts}
+		b.eventInfo[evt.ID] = info
+		b.groupBase[key] += len(parts)
+	}
+
+	seq := info.base + partIndexOf(info.parts, part)
+	if seq < info.base {
+		// Defensive fallback (unreachable per ADK's pointer-preserving
+		// splitting): an unrecognized part gets a fresh sequence so the id
+		// stays unique — the mismatch direction the a2a EventRef convention
+		// calls harmless (an extra unmatched key, never a dropped one).
+		seq = b.groupBase[key]
+		b.groupBase[key] = seq + 1
+	}
 	return sessiontranscript.MessageID(evt.InvocationID, evt.Timestamp, seq)
+}
+
+// partIndexOf returns the part's index in the snapshot by pointer
+// identity, or -1 when absent.
+func partIndexOf(parts []*genai.Part, part *genai.Part) int {
+	for i, candidate := range parts {
+		if candidate == part {
+			return i
+		}
+	}
+	return -1
 }
 
 // mergeMessageID stamps the deterministic message_id into caller meta when

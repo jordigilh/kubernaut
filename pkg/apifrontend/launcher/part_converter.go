@@ -297,7 +297,7 @@ func buildStreamingPartConverter() adka2a.GenAIPartConverter {
 		bridge := EventBridgeFromContext(ctx)
 		var messageID string
 		if bridge != nil && event != nil && !event.Partial {
-			messageID = bridge.nextMessageID(event)
+			messageID = bridge.nextMessageID(event, part)
 		}
 
 		if part.FunctionResponse != nil && part.FunctionResponse.Name == "kubernaut_investigate" {

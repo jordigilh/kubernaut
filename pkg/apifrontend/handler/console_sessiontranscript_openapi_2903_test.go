@@ -50,13 +50,41 @@ var _ = Describe("IT-AF-2903-OPENAPI: Console session-transcript contract confor
 	}
 
 	transcriptEvents := func() []adksession.Event {
-		return []adksession.Event{
-			{
-				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "user", Parts: []*genai.Part{
-					{Text: "what is wrong with prod?"},
-				}}},
-				Timestamp: ts, InvocationID: "inv-1", Author: "user",
+		// C1 (#2903 adversarial): every documented kind must validate
+		// against the pinned schema — tool_call with args object,
+		// tool_result with a response object AND a nil response (the
+		// oneOf must never see null), and a decision payload.
+		watchCall := &genai.Part{FunctionCall: &genai.FunctionCall{
+			Name: "kubernaut_watch", Args: map[string]any{"rr_id": "rr-1"},
+		}}
+		watchResult := &genai.Part{FunctionResponse: &genai.FunctionResponse{
+			Name: "kubernaut_watch", Response: map[string]any{"status": "running"},
+		}}
+		watchNilResult := &genai.Part{FunctionResponse: &genai.FunctionResponse{
+			Name: "kubernaut_watch", Response: nil,
+		}}
+		decision := &genai.Part{FunctionCall: &genai.FunctionCall{
+			Name: "kubernaut_present_decision",
+			Args: map[string]any{
+				"session_id": "sess-1",
+				"summary":    "Restart deployment",
+				"rca":        map[string]any{"causal_chain": []any{"leak"}, "tool_calls_count": float64(2)},
+				"options":    []any{map[string]any{"name": "Restart", "description": "Rollout restart"}},
+				"rr_id":      "rr-alpha",
 			},
+		}}
+		event := func(ts time.Time, parts ...*genai.Part) adksession.Event {
+			return adksession.Event{
+				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: parts}},
+				Timestamp:   ts, InvocationID: "inv-1", Author: "model",
+			}
+		}
+		return []adksession.Event{
+			event(ts, &genai.Part{Text: "what is wrong with prod?"}),
+			event(ts.Add(time.Second), watchCall),
+			event(ts.Add(2*time.Second), watchResult),
+			event(ts.Add(3*time.Second), watchNilResult),
+			event(ts.Add(4*time.Second), decision),
 		}
 	}
 
@@ -72,7 +100,23 @@ var _ = Describe("IT-AF-2903-OPENAPI: Console session-transcript contract confor
 		body := decodeConsoleBody(recorder)
 		Expect(body).To(HaveKeyWithValue("state", "success"))
 		Expect(body).To(HaveKeyWithValue("kind", "SessionTranscriptList"))
-		Expect(schema.VisitJSON(body)).To(Succeed(), "the served page must match the documented schema")
+		events, ok := body["events"].([]any)
+		Expect(ok).To(BeTrue())
+		Expect(events).To(HaveLen(5), "message, tool_call, tool_result, nil-response tool_result, decision")
+		Expect(schema.VisitJSON(body)).To(Succeed(),
+			"every documented kind — including a nil tool_response degraded to a payload-less tool_result — must match the pinned schema")
+
+		// The nil-response tool_result (4th event) must omit the payload
+		// entirely — serving tool_result: null would fail the oneOf.
+		nilResult, ok := events[3].(map[string]any)
+		Expect(ok).To(BeTrue())
+		Expect(nilResult).To(HaveKeyWithValue("kind", "tool_result"))
+		Expect(nilResult).NotTo(HaveKey("payload"), "a nil stored response must omit the payload, never serve tool_result: null")
+		withResult, ok := events[2].(map[string]any)
+		Expect(ok).To(BeTrue())
+		withResultPayload, ok := withResult["payload"].(map[string]any)
+		Expect(ok).To(BeTrue())
+		Expect(withResultPayload).To(HaveKey("tool_result"))
 
 		body["undocumented_field"] = undocumentedFieldValue
 		Expect(schema.VisitJSON(body)).NotTo(Succeed())

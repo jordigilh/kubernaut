@@ -366,6 +366,26 @@ AC-6 (narrow SAR + ownership), AU-2/AU-3 (read audit with attribution),
 AU-9 (read-only path), SI-10 (query validation), CC7.2 (resync reconstruction
 support).
 
+### Known residuals (owner-reviewed, #2903 adversarial loop)
+
+1. **A2A live stream boundary (pre-existing, D1)**: `POST /a2a/invoke` sits
+   behind the same authenticated middleware tier but is not narrowed by
+   `kubernaut_get_session_transcript` nor per-session ownership. This read
+   closes the console-REACHABLE gap (the only console HTTP surface to the
+   session store is the gated `Service.Read`); the a2a stream boundary is a
+   separate, unchanged seam.
+2. **`ServiceDecorator.Get` pass-through (pre-existing, D2)**: reachable
+   only internally (ADK runner prompt assembly, follow-up execution via the
+   a2a executor); no console route reaches it. Named here so the ungated
+   internal pass-through is a visible accepted residual, not an omission.
+3. **Tail-window tie-group split (A2)**: two events sharing an identical
+   (invocation_id, nanosecond timestamp) can be split by the tail boundary,
+   shifting the split group's message_id numbering between live emission
+   and the resynced window. Accepted: requires a same-nanosecond pair
+   straddling the boundary, and the mismatch direction is the a2a EventRef
+   "names one event too many" harmless case (an unmatched key at the seam,
+   never a dropped one).
+
 ### Contract Reference
 
 Test plan: `docs/tests/2903/TEST_PLAN.md`; spec pin: issue #2903 comment

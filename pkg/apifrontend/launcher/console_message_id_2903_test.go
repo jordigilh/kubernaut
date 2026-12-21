@@ -142,6 +142,59 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 		}))
 	})
 
+	It("IT-AF-2903-BRIDGE-002 [adversarial A1]: input-required part reordering cannot desynchronize message_id from the projection", func() {
+		// ADK's inputRequiredProcessor (adka2a/v2/input_required.go) converts
+		// a long-running part (kubernaut_present_decision is IsLongRunning)
+		// FIRST with the ORIGINAL event, then hands the processor a MODIFIED
+		// event sharing the remaining part POINTERS for the second batch.
+		// Converter call order therefore diverges from Content.Parts order;
+		// the sequencer must derive ids from the original part indices so
+		// the live ids stay bit-identical to the transcript projection's
+		// store-order numbering: text part = index 0, decision call = 1.
+		queue, ctx := partConverterBridgeCtx()
+		decisionCall := &genai.Part{FunctionCall: &genai.FunctionCall{
+			Name: "kubernaut_present_decision",
+			Args: map[string]any{
+				"session_id": "sess-2903", "summary": "Restart deployment",
+				"rca":   map[string]any{"causal_chain": []any{"leak"}, "tool_calls_count": float64(1)},
+				"rr_id": "rr-alpha",
+			},
+		}}
+		original := streamEvent("inv-2903", turnTime, false,
+			&genai.Part{Text: "presenting the decision"},
+			decisionCall,
+		)
+
+		convert := launcher.BuildStreamingPartConverterForTest()
+
+		// Batch 1: the input-required (long-running) part, converted FIRST
+		// with the original event (input_required.go:80-84).
+		_, err := convert(ctx, original, decisionCall)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Batch 2: the processor's modified event — a shallow copy sharing
+		// the same ID and the remaining part pointer (input_required.go:94-101).
+		modified := *original
+		modifiedContent := *original.Content
+		modifiedContent.Parts = original.Content.Parts[:1]
+		modified.Content = &modifiedContent
+		textPart := modified.Content.Parts[0]
+		returned, err := convert(ctx, &modified, textPart)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Only the decision call emits through the bridge (an artifact);
+		// the preamble text is returned as a TextPart for the ADK executor's
+		// artifact path — it carries no bridge emission, so there is no live
+		// id to desynchronize (the resynced message kind renders at the
+		// seam, the accepted artifact-path gap).
+		Expect(returned).NotTo(BeNil(), "the plain-text part returns as the executor artifact")
+		Expect(queue.events).To(HaveLen(1))
+		artifact, ok := queue.events[0].(*a2a.TaskArtifactUpdateEvent)
+		Expect(ok).To(BeTrue())
+		Expect(artifact.Artifact.Metadata["message_id"]).To(Equal(sessiontranscript.MessageID("inv-2903", turnTime, 1)),
+			"the decision call (original part index 1) keeps its store-order id despite converting first")
+	})
+
 	It("never consumes a sequence for partial events (stream-only, never stored)", func() {
 		queue, ctx := partConverterBridgeCtx()
 
