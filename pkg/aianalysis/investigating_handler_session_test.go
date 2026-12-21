@@ -31,6 +31,7 @@ import (
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
 	"github.com/jordigilh/kubernaut/internal/controller/aianalysis"
+	aianalysispkg "github.com/jordigilh/kubernaut/pkg/aianalysis"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/handlers"
 	"github.com/jordigilh/kubernaut/pkg/aianalysis/metrics"
 	"github.com/jordigilh/kubernaut/test/shared/mocks"
@@ -297,6 +298,88 @@ var _ = Describe("InvestigatingHandler AgentSession Channel (BR-AA-KA-065)", fun
 				Expect(analysis.Status.Reason).To(Equal(aianalysisv1.ReasonInteractiveCancelled))
 				Expect(analysis.Status.Message).To(ContainSubstring("cancelled"))
 				Expect(analysis.Status.CompletedAt).NotTo(BeNil())
+			})
+		})
+
+		// UT-AA-2885-101 / BR-AA-KA-065 + BR-AUDIT-005 (issue #2885): a
+		// Cancelled AgentSession carrying the machine-readable timeout marker
+		// (Status.Reason=AgentSessionReasonTimesOutExceeded, set by KA's
+		// #2814 force-cancel path) must be attributed as a deadline-exceeded
+		// timeout -- NOT as an operator-driven interactive cancel (FedRAMP
+		// AU-3: the aiagent.session.cancelled reason payload and the
+		// RecordAnalysisFailed audit text must name the real cause).
+		Context("UT-AA-2885-101: Cancelled via TimesOutAt deadline force-cancel", func() {
+			It("should attribute the failure to the deadline, not an interactive cancel", func() {
+				analysis := createSessionTestAnalysis()
+				now := metav1.Now()
+				analysis.Status.KASession = &aianalysisv1.KASession{
+					ID:        "as-session-timeout-cancel-001",
+					CreatedAt: &now,
+					PollCount: 2,
+				}
+
+				mockClient.WithCancelledTimeoutExceeded(
+					"investigation exceeded its TimesOutAt deadline")
+
+				result, err := handler.Handle(ctx, analysis)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(BeZero())
+
+				Expect(analysis.Status.Phase).To(Equal(aianalysis.PhaseFailed))
+				Expect(analysis.Status.Reason).To(Equal(aianalysisv1.ReasonTimesOutExceeded),
+					"#2885: a deadline force-cancel must not be misattributed as ReasonInteractiveCancelled")
+				Expect(analysis.Status.Message).To(ContainSubstring("TimesOutAt"),
+					"the operator-facing message must name the deadline, not an interactive session end")
+				Expect(analysis.Status.CompletedAt).NotTo(BeNil())
+
+				Expect(auditSpy.failedEvents).To(HaveLen(1))
+				// The handler derives the audit error from KA's curated
+				// Status.Error (#2885 CodeRabbit drift finding) -- pin the
+				// join so it cannot silently drift from the classifier's
+				// "TimesOutAt deadline" branch.
+				Expect(auditSpy.failedEvents[0].err.Error()).To(Equal(
+					"KA session cancelled: investigation exceeded its TimesOutAt deadline"),
+					"AU-3: the analysis-failed audit must carry the timeout cause")
+
+				cond := aianalysispkg.GetCondition(analysis, aianalysispkg.ConditionInvestigationComplete)
+				Expect(cond).NotTo(BeNil())
+				Expect(cond.Message).To(ContainSubstring("deadline"),
+					"the RR-facing InvestigationComplete condition must attribute the timeout")
+			})
+		})
+
+		// UT-AA-2885-102 / BR-AA-KA-065 + BR-AUDIT-005 (#2885 area review):
+		// cancelOnTimeout's DIRECT Failed write carries the same
+		// machine-readable marker as the force-cancel hook's Cancelled
+		// write. handleSessionFailed must attribute it as a deadline
+		// timeout too -- which KA writer wins the terminal race must not
+		// decide the AIAnalysis Reason (FedRAMP AU-3).
+		Context("UT-AA-2885-102: Failed via TimesOutAt deadline direct write", func() {
+			It("should attribute the failure to the deadline, not a generic API error", func() {
+				analysis := createSessionTestAnalysis()
+				now := metav1.Now()
+				analysis.Status.KASession = &aianalysisv1.KASession{
+					ID:        "as-session-timeout-failed-001",
+					CreatedAt: &now,
+					PollCount: 2,
+				}
+
+				mockClient.WithFailedTimeoutExceeded(
+					"investigation exceeded its TimesOutAt deadline")
+
+				result, err := handler.Handle(ctx, analysis)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(result.RequeueAfter).To(BeZero())
+
+				Expect(analysis.Status.Phase).To(Equal(aianalysis.PhaseFailed))
+				Expect(analysis.Status.Reason).To(Equal(aianalysisv1.ReasonTimesOutExceeded),
+					"#2885: the direct Failed write must attribute identically to the hook's Cancelled write")
+				Expect(analysis.Status.Message).To(ContainSubstring("TimesOutAt"))
+				Expect(analysis.Status.CompletedAt).NotTo(BeNil())
+
+				Expect(auditSpy.failedEvents).To(HaveLen(1))
+				Expect(auditSpy.failedEvents[0].err.Error()).To(Equal(
+					"KA session failed: investigation exceeded its TimesOutAt deadline"))
 			})
 		})
 

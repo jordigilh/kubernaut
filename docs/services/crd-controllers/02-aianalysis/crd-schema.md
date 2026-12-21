@@ -3,6 +3,7 @@
 > **📋 Changelog**
 > | Version | Date | Changes | Reference |
 > |---------|------|---------|-----------|
+> | **v3.2** | 2026-12 | Added `TimesOutExceeded` to the `AIAnalysisReason` enum (#2885): AA attributes a TimesOutAt deadline force-cancel (AgentSession `Status.Reason=TimesOutExceeded`, both KA terminal writers) as a timeout instead of `APIError`/`InteractiveCancelled` | [#2885](https://github.com/jordigilh/kubernaut/issues/2885), DD-AA-KA-001 #2885 addendum |
 > | **v3.1** | 2026-08 | Replaced dead-schema `TimeoutConfig *AIAnalysisTimeoutConfig` (never populated by RO, never read by any handler) with `TimesOutAt *metav1.Time` — RO's creator now populates it from `Status.TimeoutConfig.Analyzing`, and `InvestigatingHandler.checkInvestigationTimeout` self-enforces it (taking precedence over the hardcoded `DefaultMaxInvestigationDuration` fallback) | [#2176](https://github.com/jordigilh/kubernaut/issues/2176), DD-TIMEOUT-002 |
 > | **v3.0** | 2026-08 | **REWRITE** ([#1806](https://github.com/jordigilh/kubernaut/issues/1806)): Regenerated against `api/aianalysis/v1alpha1/aianalysis_types.go` as of this date. Corrected: client/API references from HolmesGPT-API to Kubernaut Agent (KA); `AffectedResource`→`RemediationTarget` on `RootCauseAnalysis`; removed `IsRecoveryAttempt`/`RecoveryAttemptNumber`/`PreviousExecutions` (never re-added after Issue #180 deprecation — recovery now flows through Gateway re-fire, not a dedicated AIAnalysis field); added `TimeoutConfig`, `ClusterID` to spec; added `SignalName` (was documented as `SignalType`), `SignalMode`, `SignalAnnotations`, `Cluster` to `SignalContextInput`; added `APIVersion` to `TargetResource`/`RemediationTarget`/`OwnerChainEntry`; corrected `EnrichmentResults` to the current lean shape (`KubernetesContext` + `BusinessClassification` only — no top-level `DetectedLabels`/`OwnerChain`/`CustomLabels`); documented `KASession` (async submit/poll), `InteractiveSession`, `PostRCAContext`, `AlignmentVerdict`, `Actionability`, `ObservedGeneration`, `SubReason` on status; corrected `SelectedWorkflow` to its current `sharedtypes.WorkflowSnapshot`-embedding shape (`ExecutionBundle`/`ExecutionBundleDigest` replacing `ContainerImage`/`ContainerDigest`); noted `RemediationApprovalRequest` (ADR-040) is implemented and used by RemediationOrchestrator today — the "no CRD until V1.1" framing is stale. See [What Changed](#what-changed-in-this-rewrite) for the full list. | [#1806](https://github.com/jordigilh/kubernaut/issues/1806) |
 > | v2.7 | 2025-12-10 | Removed `TokensUsed` from status — LLM token tracking is KA's responsibility | DD-COST-001 |
@@ -394,7 +395,7 @@ type AIAnalysisStatus struct {
     Message string `json:"message,omitempty"`
 
     // Umbrella failure/completion reason
-    // +kubebuilder:validation:Enum=AnalysisCompleted;WorkflowResolutionFailed;WorkflowNotNeeded;NoWorkflowSelected;RegoEvaluationError;TransientError;APIError;InteractiveCancelled;ParentCancelled
+    // +kubebuilder:validation:Enum=AnalysisCompleted;WorkflowResolutionFailed;WorkflowNotNeeded;NoWorkflowSelected;RegoEvaluationError;TransientError;APIError;InteractiveCancelled;ParentCancelled;TimesOutExceeded
     // +optional
     Reason AIAnalysisReason `json:"reason,omitempty"`
 

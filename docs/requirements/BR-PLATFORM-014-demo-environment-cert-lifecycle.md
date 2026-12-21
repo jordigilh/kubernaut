@@ -73,7 +73,10 @@ ephemeral.
    DataStorage restarts to load the renewed startup-time signer without manual intervention.
 8. The short-lived FMC and Ginkgo "fleet"/"fullpipeline" E2E suites are unaffected: same
    ephemeral Keycloak, same ad hoc 24-hour chart-CA-signed certificate, zero added dependencies or
-   startup time.
+   startup time. The ad hoc monitoring TLS CA and leaf these suites generate now default to a
+   30-day validity (`DefaultMonitoringTLSValidity`) with a `-monitoring-tls-validity` override on
+   `setup-demo-infra`, so long-lived documentation-as-record demo lanes keep AlertManager TLS
+   triage working (kubernaut-console #310).
 
 ---
 

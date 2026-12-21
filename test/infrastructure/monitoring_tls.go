@@ -34,6 +34,12 @@ const (
 	monitoringCAIssuerName        = "monitoring-ca-issuer"
 	monitoringCAMinLifetime       = 364 * 24 * time.Hour
 	monitoringCAMinRemaining      = 180 * 24 * time.Hour
+
+	// DefaultMonitoringTLSValidity is the default validity of the local demo
+	// monitoring TLS CA and leaf. Deployed demo lanes live for days to weeks
+	// (documentation-as-record lanes, kubernaut-console #310); a 24-hour
+	// certificate expired underneath them and broke AlertManager TLS triage.
+	DefaultMonitoringTLSValidity = 30 * 24 * time.Hour
 )
 
 // MonitoringCAPath returns the host-side trust path for the monitoring CA.
@@ -501,61 +507,32 @@ func removeStaleDemoMonitoringTLSSecret(ctx context.Context, kubeconfigPath, mon
 // signs the isolated monitoring endpoint certificate with it. The operator's
 // monitoring clients consume the bundle through monitoring.tls.caCertSecretRef;
 // the ConfigMap copy remains for monitoring-server fixtures and host tooling.
-func EnsureMonitoringTLS(ctx context.Context, kubeconfigPath, applicationNamespace, monitoringNamespace string, writer io.Writer) error {
+// The CA and leaf are valid for the requested duration; the CA outlives the
+// leaf by one hour so it never expires first. Re-running setup refreshes an
+// expired certificate because the skip-if-exists guard only accepts a
+// certificate with at least an hour of remaining validity.
+func EnsureMonitoringTLS(ctx context.Context, kubeconfigPath, applicationNamespace, monitoringNamespace string, validity time.Duration, writer io.Writer) error {
+	if validity <= 0 {
+		return errors.New("monitoring TLS validity must be positive")
+	}
+	// The CA validity gains a one-hour margin so the CA outlives the leaf;
+	// reject values where that addition would overflow time.Duration.
+	if validity+time.Hour <= 0 {
+		return errors.New("monitoring TLS validity is too large")
+	}
 	if monitoringTLSReady(ctx, kubeconfigPath, applicationNamespace, monitoringNamespace, writer) {
 		return nil
 	}
 	// Issue #564: monitoring trust is a separate administrator-owned CA. Do
 	// not reuse the operator inter-service CA even when it is already present.
-	ca, err := generateMonitoringCA()
+	ca, err := generateMonitoringCAWithValidity(validity + time.Hour)
 	if err != nil {
 		return fmt.Errorf("prepare monitoring CA: %w", err)
 	}
-
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafCertPEM, leafKeyPEM, err := generateMonitoringLeafCertificate(ca, monitoringNamespace, validity)
 	if err != nil {
-		return fmt.Errorf("generate monitoring TLS key: %w", err)
+		return fmt.Errorf("prepare monitoring TLS leaf: %w", err)
 	}
-	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return fmt.Errorf("generate monitoring TLS serial: %w", err)
-	}
-	leafTemplate := &x509.Certificate{
-		SerialNumber: serial,
-		Subject:      pkix.Name{CommonName: "monitoring-services"},
-		NotBefore:    time.Now().Add(-time.Hour),
-		NotAfter:     time.Now().Add(24 * time.Hour),
-		DNSNames: []string{
-			"localhost",
-			"prometheus-svc",
-			"prometheus-svc." + monitoringNamespace,
-			"prometheus-svc." + monitoringNamespace + ".svc",
-			"prometheus-svc." + monitoringNamespace + ".svc.cluster.local",
-			"alertmanager-svc",
-			"alertmanager-svc." + monitoringNamespace,
-			"alertmanager-svc." + monitoringNamespace + ".svc",
-			"alertmanager-svc." + monitoringNamespace + ".svc.cluster.local",
-			"thanos-querier-svc",
-			"thanos-querier-svc." + monitoringNamespace,
-			"thanos-querier-svc." + monitoringNamespace + ".svc",
-			"thanos-querier-svc." + monitoringNamespace + ".svc.cluster.local",
-		},
-		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
-		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage: []x509.ExtKeyUsage{
-			x509.ExtKeyUsageServerAuth,
-		},
-	}
-	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, ca.certificate, &leafKey.PublicKey, ca.key)
-	if err != nil {
-		return fmt.Errorf("create monitoring TLS certificate: %w", err)
-	}
-	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
-	if err != nil {
-		return fmt.Errorf("marshal monitoring TLS key: %w", err)
-	}
-	leafCertPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
-	leafKeyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER})
 	webConfig := `tls_server_config:
   cert_file: /etc/monitoring-tls/tls.crt
   key_file: /etc/monitoring-tls/tls.key
@@ -721,8 +698,56 @@ type monitoringCA struct {
 	key            *ecdsa.PrivateKey
 }
 
-func generateMonitoringCA() (monitoringCA, error) {
-	return generateMonitoringCAWithValidity(24 * time.Hour)
+// generateMonitoringLeafCertificate signs the monitoring endpoint certificate
+// with the given CA, valid for the requested duration.
+func generateMonitoringLeafCertificate(ca monitoringCA, monitoringNamespace string, validity time.Duration) ([]byte, []byte, error) {
+	if validity <= 0 {
+		return nil, nil, errors.New("monitoring TLS leaf validity must be positive")
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate monitoring TLS key: %w", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil, nil, fmt.Errorf("generate monitoring TLS serial: %w", err)
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "monitoring-services"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(validity),
+		DNSNames: []string{
+			"localhost",
+			"prometheus-svc",
+			"prometheus-svc." + monitoringNamespace,
+			"prometheus-svc." + monitoringNamespace + ".svc",
+			"prometheus-svc." + monitoringNamespace + ".svc.cluster.local",
+			"alertmanager-svc",
+			"alertmanager-svc." + monitoringNamespace,
+			"alertmanager-svc." + monitoringNamespace + ".svc",
+			"alertmanager-svc." + monitoringNamespace + ".svc.cluster.local",
+			"thanos-querier-svc",
+			"thanos-querier-svc." + monitoringNamespace,
+			"thanos-querier-svc." + monitoringNamespace + ".svc",
+			"thanos-querier-svc." + monitoringNamespace + ".svc.cluster.local",
+		},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage: []x509.ExtKeyUsage{
+			x509.ExtKeyUsageServerAuth,
+		},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, ca.certificate, &leafKey.PublicKey, ca.key)
+	if err != nil {
+		return nil, nil, fmt.Errorf("create monitoring TLS certificate: %w", err)
+	}
+	leafKeyDER, err := x509.MarshalECPrivateKey(leafKey)
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal monitoring TLS key: %w", err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: leafKeyDER}), nil
 }
 
 func generateMonitoringCAWithValidity(validity time.Duration) (monitoringCA, error) {

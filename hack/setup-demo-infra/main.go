@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"github.com/jordigilh/kubernaut/pkg/fleet/registry"
 	"github.com/jordigilh/kubernaut/test/infrastructure"
@@ -28,6 +29,7 @@ type demoCLIConfig struct {
 	remoteMCPServerNamespace string
 	spokeWorkers             int
 	autonomous               bool
+	monitoringTLSValidity    time.Duration
 	demoOpts                 infrastructure.DemoHelmOptions
 }
 
@@ -66,6 +68,7 @@ type demoFlagValues struct {
 	vertexProject, vertexLocation                                *string
 	spokeWorkers                                                 *int
 	autonomous                                                   *bool
+	monitoringTLSValidity                                        *time.Duration
 }
 
 // registerDemoFlags registers the command-line options accepted by setup-demo-infra.
@@ -97,6 +100,8 @@ func registerDemoFlags(fs *flag.FlagSet) demoFlagValues {
 		operatorImageTag:         fs.String("operator-image-tag", "", "optional operator image tag override"),
 		vertexProject:            fs.String("vertex-project", "", "required with -llm-provider=vertex_ai"),
 		vertexLocation:           fs.String("vertex-location", "", "required with -llm-provider=vertex_ai"),
+		monitoringTLSValidity: fs.Duration("monitoring-tls-validity", infrastructure.DefaultMonitoringTLSValidity,
+			"validity of the local-mode monitoring TLS CA and leaf (e.g. 720h); re-run setup-demo-infra to refresh an expired certificate"),
 	}
 	if fs.Lookup("kubeconfig") == nil {
 		fs.String("kubeconfig", "", "path to write the cluster kubeconfig")
@@ -128,15 +133,11 @@ func parseDemoFlags() demoCLIConfig {
 	if mode != infrastructure.DemoModeLocal && mode != infrastructure.DemoModeFleet {
 		fail(fmt.Sprintf("invalid -mode %q; must be one of: local, fleet", *flags.mode))
 	}
-	clusterName := defaultClusterName(*flags.clusterName, mode == infrastructure.DemoModeFleet)
-	kubeconfigPath := flag.Lookup("kubeconfig").Value.String()
-	if kubeconfigPath == "" {
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			fail(fmt.Sprintf("failed to resolve home directory: %v", err))
-		}
-		kubeconfigPath = filepath.Join(homeDir, ".kube", clusterName+"-config")
+	if err := validateMonitoringTLSValidity(mode, *flags.monitoringTLSValidity); err != nil {
+		fail(err.Error())
 	}
+	clusterName := defaultClusterName(*flags.clusterName, mode == infrastructure.DemoModeFleet)
+	kubeconfigPath := defaultKubeconfigPath(clusterName)
 
 	gatewayType := registry.MCPGatewayType(*flags.gatewayType)
 	if !registry.SupportedGateways[gatewayType] {
@@ -184,6 +185,7 @@ func parseDemoFlags() demoCLIConfig {
 		remoteMCPServerNamespace: *flags.remoteMCPServerNamespace,
 		spokeWorkers:             *flags.spokeWorkers,
 		autonomous:               *flags.autonomous,
+		monitoringTLSValidity:    *flags.monitoringTLSValidity,
 		demoOpts:                 demoOpts,
 	}
 }
@@ -210,9 +212,24 @@ func setupDemoInfrastructure(ctx context.Context, config demoCLIConfig) (*infras
 			operatorExposure = fleetOpts.OperatorExposure
 		}
 	} else {
-		operatorExposure, err = setupLocalDemoInfrastructure(ctx, config.clusterName, config.kubeconfigPath, config.autonomous)
+		operatorExposure, err = setupLocalDemoInfrastructure(ctx, config.clusterName, config.kubeconfigPath, config.autonomous, config.monitoringTLSValidity)
 	}
 	return fleetOpts, remoteKubeconfigPath, operatorExposure, err
+}
+
+// validateMonitoringTLSValidity rejects a -monitoring-tls-validity value that
+// cannot take effect: a value below 24 hours leaves no meaningful reuse
+// window (the skip-if-exists guard requires at least an hour of remaining
+// validity, so a re-run would regenerate the CA and leaf every time), and the
+// fleet demo provisions its own long-lived monitoring CA and ignores the flag.
+func validateMonitoringTLSValidity(mode infrastructure.DemoMode, validity time.Duration) error {
+	if validity < 24*time.Hour {
+		return fmt.Errorf("invalid -monitoring-tls-validity %q; must be at least 24h so a re-run keeps the skip-if-exists reuse window", validity)
+	}
+	if mode == infrastructure.DemoModeFleet && validity != infrastructure.DefaultMonitoringTLSValidity {
+		return fmt.Errorf("-monitoring-tls-validity only applies to -mode=local; the fleet demo uses its own long-lived monitoring CA")
+	}
+	return nil
 }
 
 func parseReasoningEnabled(raw string) (bool, bool, error) {
@@ -236,7 +253,21 @@ func defaultClusterName(current string, fleet bool) string {
 	return "kubernaut-demo"
 }
 
-func setupLocalDemoInfrastructure(ctx context.Context, clusterName, kubeconfigPath string, autonomous bool) (*infrastructure.OperatorExposurePlan, error) {
+// defaultKubeconfigPath resolves the effective kubeconfig path, falling back to
+// a cluster-specific file under the user's home directory.
+func defaultKubeconfigPath(clusterName string) string {
+	kubeconfigPath := flag.Lookup("kubeconfig").Value.String()
+	if kubeconfigPath == "" {
+		homeDir, err := os.UserHomeDir()
+		if err != nil {
+			fail(fmt.Sprintf("failed to resolve home directory: %v", err))
+		}
+		kubeconfigPath = filepath.Join(homeDir, ".kube", clusterName+"-config")
+	}
+	return kubeconfigPath
+}
+
+func setupLocalDemoInfrastructure(ctx context.Context, clusterName, kubeconfigPath string, autonomous bool, monitoringTLSValidity time.Duration) (*infrastructure.OperatorExposurePlan, error) {
 	const operatorNamespace = "kubernaut-system"
 	exposure, err := infrastructure.OperatorExposurePlanForCluster(ctx, clusterName, operatorNamespace, "localhost", infrastructure.DemoExposureComponents(autonomous))
 	if err != nil {
@@ -254,7 +285,7 @@ func setupLocalDemoInfrastructure(ctx context.Context, clusterName, kubeconfigPa
 	if err := infrastructure.SetupOIDCInfrastructure(ctx, kubeconfigPath, os.Stdout); err != nil {
 		return nil, err
 	}
-	if err := infrastructure.SetupDemoMonitoringInfrastructure(ctx, kubeconfigPath, os.Stdout); err != nil {
+	if err := infrastructure.SetupDemoMonitoringInfrastructure(ctx, kubeconfigPath, monitoringTLSValidity, os.Stdout); err != nil {
 		return nil, err
 	}
 	return &exposure, nil

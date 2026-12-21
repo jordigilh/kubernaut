@@ -658,9 +658,12 @@ func (c *AuditClient) RecordAnalysisFailed(ctx context.Context, analysis *aianal
 
 // classifyAnalysisFailureError classifies err into a standardized
 // sharedaudit.ErrorDetails (Gap #7: SOC2-compliant error_details), covering
-// upstream timeouts, invalid responses, generic upstream failures, and the
-// no-error edge case. Extracted from RecordAnalysisFailed (Wave 6 6c GREEN:
-// funlen remediation) — pure code motion, no behavior change.
+// upstream timeouts (including the #2885 TimesOutAt deadline force-cancel
+// wording and AA's own "timed out after" self-enforcement message), invalid
+// responses, generic upstream failures, and the no-error edge case.
+// Originally extracted from RecordAnalysisFailed (Wave 6 6c GREEN: funlen
+// remediation, pure code motion); the #2885 deadline branch below is a
+// deliberate behavior change on top.
 func classifyAnalysisFailureError(err error) *sharedaudit.ErrorDetails {
 	if err == nil {
 		// No error provided (shouldn't happen, but handle gracefully)
@@ -677,7 +680,23 @@ func classifyAnalysisFailureError(err error) *sharedaudit.ErrorDetails {
 		return sharedaudit.NewErrorDetails("aianalysis", "ERR_CANCELLATION_RETRY_EXHAUSTED", errMsg, false)
 	}
 	switch {
-	case strings.Contains(errMsg, "timeout") || strings.Contains(errMsg, "context deadline exceeded"):
+	case strings.Contains(errMsg, "TimesOutAt deadline"):
+		// #2885 (CodeRabbit PR #2901 review): a TimesOutAt deadline
+		// force-cancel carries the curated "…its TimesOutAt deadline"
+		// wording (no literal lowercase "timeout"), so the generic case
+		// below would misclassify it as ERR_UPSTREAM_FAILURE. Both AA
+		// cancellation paths that carry it -- the Cancelled-branch audit
+		// error (handleSessionCancelled) and the Failed-branch audit error
+		// wrapping KA's curated Status.Error (handleSessionFailed) -- get
+		// the same upstream-timeout taxonomy. NOTE: this classifier is
+		// shared with RecordError; its production callers were swept --
+		// none carry this wording today.
+		return sharedaudit.NewErrorDetails("aianalysis", "ERR_UPSTREAM_TIMEOUT", errMsg, true)
+	case strings.Contains(errMsg, "timeout") || strings.Contains(errMsg, "timed out") || strings.Contains(errMsg, "context deadline exceeded"):
+		// "timed out" (#2885 area review): AA's own TimesOutAt
+		// self-enforcement message ("investigation timed out after %s")
+		// predated this PR and missed the literal "timeout" substring;
+		// same business cause, same timeout taxonomy.
 		return sharedaudit.NewErrorDetails("aianalysis", "ERR_UPSTREAM_TIMEOUT", errMsg, true) // Timeout is transient
 	case strings.Contains(errMsg, "invalid response"):
 		return sharedaudit.NewErrorDetails("aianalysis", "ERR_UPSTREAM_INVALID_RESPONSE", errMsg, false) // Invalid response may not be retryable
