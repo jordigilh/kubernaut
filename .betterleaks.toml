@@ -420,9 +420,7 @@ matchesAny(attributes["path"], [
   `^pkg/apifrontend/launcher/part_converter_test\.go$`,
   `^pkg/apifrontend/launcher/schema_validator_test\.go$`,
   `^pkg/apifrontend/launcher/streaming_it_test\.go$`,
-  `^pkg/apifrontend/security/redact_test\.go$`,
   `^pkg/apifrontend/severity/llm_test\.go$`,
-  `^pkg/apifrontend/tools/af_alerts_test\.go$`,
   `^pkg/apifrontend/tools/ka_investigate_rca_test\.go$`,
   `^pkg/apifrontend/tools/kubernaut_discover_workflows_test\.go$`,
   `^pkg/contextapi/config/testdata/valid-config\.yaml$`,
@@ -617,6 +615,34 @@ filter = '''
   finding["rule_id"] == "generic-api-key" &&
   matchesAny(attributes["path"], [`^pkg/apifrontend/security/redact_test\.go$`, `^pkg/apifrontend/tools/af_alerts_test\.go$`, `^pkg/apifrontend/handler/mcp_bridge_test\.go$`]) &&
   matchesAny(finding["secret"], [`^opaqueSecret2801$`, `^abc123def456ghi789$`, `^fe0187a2d4c9b6e3$`, `^quotedSecret2801$`, `^bareKeyVal2801$`])
+) ||
+// Redaction regression fixture, additional rules and values triaged under
+// betterleaks (Issue #2892 retriage; #2801 lineage): the same file also
+// carries a forged RS256 JWT (the publicly documented jwt.io example), a
+// credential-URI with a dummy password and placeholder password literals.
+// These files are deliberately NOT in the global path prefilter (unlike
+// the generic fixture class) so the #2801 rule+path+value discipline is
+// preserved: any other value or rule firing in them is still caught.
+(
+  matchesAny(finding["rule_id"], ["jwt", "generic-credential-uri", "generic-password"]) &&
+  matchesAny(attributes["path"], [`^pkg/apifrontend/security/redact_test\.go$`]) &&
+  matchesAny(finding["secret"], [`^eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9\.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0\.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c$`, `^secret$`, `^secret123$`])
+) ||
+// Redaction regression fixture, generic-api-key values triaged under
+// betterleaks (Issue #2892 retriage; #2801 lineage): dummy base64 and
+// token-shaped literals proving the redactor strips credential
+// assignments. Scoped rule+path+value, same rationale as above.
+(
+  finding["rule_id"] == "generic-api-key" &&
+  matchesAny(attributes["path"], [`^pkg/apifrontend/security/redact_test\.go$`]) &&
+  matchesAny(finding["secret"], [`^YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODk=$`, `^access_token=ghp_ae178B4a16C7e42$`, `^response=a1b2c3d4e5f6a7b8c9$`])
+) ||
+// Redaction regression fixture, generic-password placeholder (Issue
+// #2892 retriage; #2801 lineage); same rule+path+value discipline.
+(
+  finding["rule_id"] == "generic-password" &&
+  matchesAny(attributes["path"], [`^pkg/apifrontend/tools/af_alerts_test\.go$`]) &&
+  matchesAny(finding["secret"], [`^redacted\-val$`])
 ) ||
 // Verified gitleaks-gate fixture; synthetic AWS key proving the fail-closed gate (PR #2880, alerts #94/#95)
 (

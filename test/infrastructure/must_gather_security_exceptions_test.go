@@ -141,27 +141,37 @@ type betterleaksConfig struct {
 
 var backtickLiteral = regexp.MustCompile("`([^`]*)`")
 
-// extractFilterGroup returns the lines of the `filter` Expr program between
-// the `//` marker comment containing marker and the next `//` comment (or the
-// end of the program): one scoped allowance group.
+// extractFilterGroup returns the lines of the `filter` Expr program belonging
+// to the scoped allowance group whose `//` comment block (one or more
+// consecutive comment lines) contains marker: the group runs from the first
+// non-comment line after that block until the next comment line (or the end
+// of the program).
 func extractFilterGroup(filter, marker string) (string, error) {
 	lines := strings.Split(filter, "\n")
 	var group []string
-	inGroup := false
+	state := 0 // 0 = searching, 1 = in marker's comment block, 2 = in group body
 	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "//") {
-			if inGroup {
-				break
+		isComment := strings.HasPrefix(trimmed, "//")
+		switch state {
+		case 0:
+			if isComment && strings.Contains(line, marker) {
+				state = 1
 			}
-			inGroup = strings.Contains(line, marker)
-			continue
-		}
-		if inGroup {
-			group = append(group, line)
+		case 1:
+			if !isComment {
+				state = 2
+				group = append(group, line)
+			}
+		case 2:
+			if isComment {
+				state = 3
+			} else {
+				group = append(group, line)
+			}
 		}
 	}
-	if !inGroup {
+	if state < 2 {
 		return "", fmt.Errorf("no filter group marked %q", marker)
 	}
 	// Groups are `||`-joined; drop the join token so the returned group is
@@ -265,21 +275,36 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		Expect(config.Extend.UseDefault).To(BeTrue())
 		Expect(config.Extend.DisabledRules).NotTo(ContainElement("generic-api-key"))
 
-		// Every scoped allowance (six ported from .gitleaks.toml plus two new
-		// from the #2892 retriage) is its own marker-commented filter group.
+		// Every scoped allowance (six ported from .gitleaks.toml plus the
+		// #2892 retriage additions) is its own marker-commented filter group,
+		// and every group is a genuine rule+path+value conjunction.
 		markers := []string{
 			"Verified must-gather archive SHA-256",
 			"Verified resource-identity test fixture",
-			"Redaction regression fixture",
+			"Redaction regression fixture; known-fake credentials",
 			"Credential redaction regression fixtures",
 			"Verified gitleaks-gate fixture",
 			"Verified must-gather gate fixture quoted in plan doc",
 			"Verified must-gather bundle JSON fixture",
 			"Verified kubectl tarball checksum",
+			"Redaction regression fixture, additional rules and values",
+			"Redaction regression fixture, generic-api-key values",
+			"Redaction regression fixture, generic-password placeholder",
 		}
 		for _, marker := range markers {
-			_, err := extractFilterGroup(config.Filter, marker)
+			group, err := extractFilterGroup(config.Filter, marker)
 			Expect(err).NotTo(HaveOccurred(), "missing scoped allowance group: %s", marker)
+			// Structural: each group must be a rule AND path AND value
+			// conjunction -- a group without a rule conjunct, or with an
+			// OR inside it, would silently widen the allowance.
+			Expect(group).To(ContainSubstring(`finding["rule_id"]`), "group %s must pin the rule", marker)
+			Expect(group).NotTo(ContainSubstring("||"), "group %s must not OR its conditions", marker)
+			paths, pathsErr := extractMatchesAnyLiterals(group, `matchesAny(attributes["path"]`)
+			Expect(pathsErr).NotTo(HaveOccurred(), "group %s must pin its paths", marker)
+			Expect(paths).NotTo(BeEmpty(), "group %s must pin its paths", marker)
+			secrets, secretsErr := extractMatchesAnyLiterals(group, `matchesAny(finding["secret"]`)
+			Expect(secretsErr).NotTo(HaveOccurred(), "group %s must pin its values", marker)
+			Expect(secrets).NotTo(BeEmpty(), "group %s must pin its values", marker)
 		}
 
 		// The global path triage covers the individually inspected fixture and
@@ -322,6 +347,10 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		Expect(workflow).To(ContainSubstring("-u BETTERLEAKS_ANALYZE"))
 		Expect(workflow).NotTo(ContainSubstring("--validate"))
 		Expect(workflow).NotTo(ContainSubstring("--analyze"))
+		// Token-boundary check for the short provider-mode flag: a bare -v
+		// must never appear as its own flag token on any line.
+		verboseFlag := regexp.MustCompile(`(^|\s)-v(\s|$)`)
+		Expect(verboseFlag.MatchString(workflow)).To(BeFalse(), "the short provider-mode flag must never appear")
 
 		// Git-mode scan of the full checked-out ref history with the ported
 		// config; single-ref checkout plus deepen keeps the scan PR-local.

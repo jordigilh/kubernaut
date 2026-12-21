@@ -155,11 +155,11 @@ jobs:
         #   - anything else (report missing, unreadable, or scan not
         #     complete) -> fail as a scanner error (fail-closed)
         run: |
-          if jq -e -s 'length == 1 and .[0].scan.state == "complete" and (.[0].findings | length) > 0' results.json >/dev/null 2>&1; then
+          if jq -e -s 'length == 1 and .[0].scan.state == "complete" and .[0].findings != null and (.[0].findings | length) > 0' results.json >/dev/null 2>&1; then
             count=$(jq -r '.findings | length' results.json)
             echo "::error::betterleaks detected $count potential secret(s) not covered by .betterleaks.toml -- review the Security tab (code scanning alerts)"
             exit 1
-          elif jq -e -s 'length == 1 and .[0].scan.state == "complete"' results.json >/dev/null 2>&1; then
+          elif jq -e -s 'length == 1 and .[0].scan.state == "complete" and .[0].findings != null' results.json >/dev/null 2>&1; then
             echo "No uncategorized secrets detected."
           else
             echo "::error::betterleaks report missing, unreadable, or scan did not complete -- treating as scanner failure"
