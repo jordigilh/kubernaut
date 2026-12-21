@@ -65,15 +65,17 @@ jobs:
         # truncating at the shallow boundary. An unfetchable SHA fails
         # loudly here, which is preferable to a silent partial scan.
         run: |
-          SCAN_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
-          git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${SCAN_SHA}"
           # Report provenance: any report files left in the workspace by the
           # checkout (a committed results.json/results.sarif in the scanned
           # ref) must never be treated as this run's output by the converter,
-          # uploader or gate below. Remove them before any later step can
-          # fail (install, config check), so a file present later provably
-          # came from this run's scan.
+          # uploader or gate below. Scrub them BEFORE the deepen fetch: run
+          # steps are bash -e, so a fetch failure would otherwise abort this
+          # step before the scrub and leave a committed report for the
+          # always-running converter. After this, any report file present in
+          # a later step provably came from this run's scan.
           rm -f results.json results.sarif
+          SCAN_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          git fetch --unshallow --no-tags --progress --no-recurse-submodules origin "${SCAN_SHA}"
 
       - name: Install betterleaks (pinned release, checksum-verified)
         # NOTE: betterleaks, like gitleaks before it, names its amd64 asset
@@ -109,15 +111,17 @@ jobs:
         # betterleaks emits JSON/JSONL only (no SARIF), so convert the
         # report for the Security tab. Guarded jq discipline: the read is
         # guarded by exit status inside if; exactly one JSON document is
-        # required (jq -s, length == 1); all string comparisons happen
-        # inside jq with fixed markers. A missing/unreadable/incomplete
-        # report skips the upload (the gate step fails the job instead) --
-        # a crashed scanner must never upload a falsely-clean SARIF that
-        # would resolve existing alerts.
+        # required (jq -s, length == 1); the report must be complete AND its
+        # findings an ARRAY (a malformed findings value must not convert to
+        # an empty SARIF); all string comparisons happen inside jq with fixed
+        # markers. Anything else -- missing, unreadable, incomplete, or
+        # malformed -- skips the upload (the gate step fails the job instead):
+        # a crashed or malformed scanner must never upload a falsely-clean
+        # SARIF that would resolve existing alerts.
         if: always()
         run: |
-          if ! jq -e -s 'length == 1 and .[0].scan.state == "complete"' results.json >/dev/null 2>&1; then
-            echo "::warning::no complete betterleaks report (results.json missing, unreadable, or scan incomplete); skipping SARIF conversion"
+          if ! jq -e -s 'length == 1 and .[0].scan.state == "complete" and (.[0].findings | type) == "array"' results.json >/dev/null 2>&1; then
+            echo "::warning::no valid betterleaks report (results.json missing, unreadable, scan incomplete, or findings not an array); skipping SARIF conversion"
             exit 0
           fi
           jq -s -r '.[0].findings
@@ -159,18 +163,21 @@ jobs:
       - name: Fail if leaks found
         # Report-content branching (all comparisons inside jq, fixed
         # markers, no shell numeric predicates):
-        #   - findings > 0 and scan complete -> fail (secrets detected)
-        #   - scan complete and no findings   -> pass
-        #   - anything else (report missing, unreadable, or scan not
-        #     complete) -> fail as a scanner error (fail-closed)
+        #   - findings is a non-empty array and scan complete -> fail
+        #     (secrets detected)
+        #   - scan complete and findings an empty array   -> pass
+        #   - anything else (report missing, unreadable, scan not
+        #     complete, or findings not an array) -> fail as a scanner
+        #     error (fail-closed; a malformed findings value must never
+        #     gate as clean)
         run: |
-          if jq -e -s 'length == 1 and .[0].scan.state == "complete" and .[0].findings != null and (.[0].findings | length) > 0' results.json >/dev/null 2>&1; then
+          if jq -e -s 'length == 1 and .[0].scan.state == "complete" and (.[0].findings | type) == "array" and (.[0].findings | length) > 0' results.json >/dev/null 2>&1; then
             count=$(jq -r '.findings | length' results.json)
             echo "::error::betterleaks detected $count potential secret(s) not covered by .betterleaks.toml -- review the Security tab (code scanning alerts)"
             exit 1
-          elif jq -e -s 'length == 1 and .[0].scan.state == "complete" and .[0].findings != null' results.json >/dev/null 2>&1; then
+          elif jq -e -s 'length == 1 and .[0].scan.state == "complete" and (.[0].findings | type) == "array"' results.json >/dev/null 2>&1; then
             echo "No uncategorized secrets detected."
           else
-            echo "::error::betterleaks report missing, unreadable, or scan did not complete -- treating as scanner failure"
+            echo "::error::betterleaks report missing, unreadable, scan did not complete, or findings not an array -- treating as scanner failure"
             exit 1
           fi

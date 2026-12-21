@@ -86,9 +86,9 @@ Same triggers/permissions/concurrency/checkout+deepen steps. Changes:
 - Install step: tarball + `sha256sum -c -` + build-verify (`betterleaks version` prints 2.0.3) + `betterleaks config check .betterleaks.toml` (fail early on config errors).
 - Scan step: `env -u BETTERLEAKS_VALIDATE -u BETTERLEAKS_ANALYZE -u BETTERLEAKS_CONFIG -u BETTERLEAKS_CONFIG_TOML ./betterleaks git . -c .betterleaks.toml -o results.json --redact -s || true`. Never `-v`/`--validate`/`--analyze` (network); `env -u` neutralizes inherited provider-mode env (gather.sh precedent).
 - **No `--include`** (P7): default = `history, without merge patches` — exactly the old lane's `gitleaks detect --source .` semantics; reflogs/unreachable objects do not exist in the CI clone, and locally they produce pathless, unsuppressible findings. (Deviation from the spike's `--include` suggestion — evidence P7.)
-- JSON→SARIF conversion step (betterleaks emits no SARIF, P2): guarded jq builds `results.sarif` from `results.json` (ruleId/message/uri/startLine + de-duplicated `tool.driver.rules`), skipped with a warning when the report is absent/incomplete so a crashed scanner never uploads a falsely-clean SARIF.
+- JSON→SARIF conversion step (betterleaks emits no SARIF, P2): guarded jq builds `results.sarif` from `results.json` (ruleId/message/uri/startLine + de-duplicated `tool.driver.rules`), skipped with a warning when the report is absent/incomplete or its findings value is not an array, so a crashed or malformed scanner never uploads a falsely-clean SARIF.
 - `upload-sarif` step kept (`if: always() && hashFiles('results.sarif') != ''`) so the Security-tab alert workflow and alert-ID continuity are preserved.
-- Gate step (report-content branching, all comparisons inside jq, fixed markers, no shell numeric predicates): findings > 0 → fail with count; `scan.state == "complete"` and 0 findings → pass; anything else (missing/unreadable/incomplete) → fail as scanner error (fail-closed).
+- Gate step (report-content branching, all comparisons inside jq, fixed markers, no shell numeric predicates): findings a non-empty array → fail with count; `scan.state == "complete"` and findings an empty array → pass; anything else (missing/unreadable/incomplete/non-array findings) → fail as scanner error (fail-closed).
 - `timeout-minutes: 45` (local full-history scan ≈13 min; runner headroom).
 
 ### 3.3 `test/infrastructure/must_gather_security_exceptions_test.go`
@@ -109,7 +109,7 @@ Tool table row: gitleaks → Betterleaks (link, workflow path, same description)
 |---|---|---|---|
 | betterleaks 2.0.3 binary | CI workflow scan step (push/PR/schedule) | install step in `.github/workflows/betterleaks.yml` (pinned + sha256-verified + build-verified) | the lane's own run on this PR's branch (receipt: run URL) |
 | `.betterleaks.toml` | same scan step via `-c` | workflow scan step | full-history retriage replay (exit 0 expected) + UT-SEC-2493-010/011 + UT-SEC-2892-001 |
-| report-content gate | workflow fail step | jq on `results.json` (`scan.state` + findings count) | UT-SEC-2892-002 + the lane's own run |
+| report-content gate | workflow fail step | jq on `results.json` (`scan.state` + findings array-type + count) | UT-SEC-2892-002 + the lane's own run |
 | SARIF conversion | workflow upload step | jq → `results.sarif` → `upload-sarif` | the lane's own run (Security-tab alert continuity) |
 
 ## 5. TDD plan
@@ -132,3 +132,92 @@ pinned binary (P1–P8) rather than taken from the spike; the only unproven
 element is the workflow's behavior under the actual GitHub runner (jq/SARIF
 upload on-path), which the PR's own lane run proves. Residual risk: betterleaks
 rule drift on future commits is accepted upstream-version-pinned.
+
+## 8. CodeRabbit round 2 (head 967f73614) — resolution plan
+
+Findings triaged with both fields (issue text + prompt-for-agents) per the
+review-loop discipline. Round-1 findings (report provenance, source commit in
+SARIF, operator assertions) were fixed in `ae39eeedf`.
+
+### F1 (Major, functional correctness): require `findings` to be an array
+
+Issue: a complete report with `findings: {}` passes the conversion guard and
+the gate's clean-report branch (`!= null` accepts objects); the converter maps
+the empty object to an empty results array, so the job succeeds and uploads
+empty SARIF despite a malformed report — violating the fail-closed contract
+and able to clear existing alerts. Prompt: add `(.[0].findings | type) ==
+"array"` to the conversion guard and both gate predicates; empty arrays still
+pass, non-empty fail for findings, non-array values skip upload / fail as
+scanner error.
+
+- Sibling sweep: every consumer of `results.json` in the lane is the
+  conversion guard, gate branch 1 (findings), gate branch 2 (clean) — the
+  display-only `count=$(jq -r '.findings | length' ...)` runs inside
+  branch 1, behind its guard. No other workflow reads the report (the
+  must-gather gate has its own report path in gather.sh).
+- Probes: jq evaluation of both gate predicates and the conversion guard
+  against five report shapes: `findings: []` complete → clean pass;
+  `findings: [1]` complete → findings fail; `findings: {}` complete →
+  conversion skip + gate scanner-error; `findings: null` complete →
+  scanner-error; missing file → scanner-error.
+- Stale prose: gate step comment names `scan.state` + findings count; add
+  the array-type requirement. The converter step's comment and
+  `::warning` text must name the malformed-findings skip case. Plan
+  sections 3.2 and 4 must also under-state the gate contract no longer —
+  update both to name the array-type requirement. UT-SEC-2892-002 gains
+  the `type) == "array"` substring invariant.
+
+### F2 (Minor, data integrity): scrub committed reports before the deepen fetch
+
+Issue: `run:` steps are `bash -e`; if `git fetch --unshallow` fails, the step
+exits before `rm -f results.json results.sarif`, so a committed report
+survives for the always-run converter. Prompt: move the scrub before the
+fetch, keeping fetch failures fatal.
+
+- Sibling sweep: `results.sarif` is scrubbed by the same line; no other
+  workspace file is consumed as run output (the config file is deliberately
+  committed input).
+- Probe: bash -e simulation reproducing fetch-failure-before-scrub (committed
+  file survives) and post-fix ordering (scrubbed first). The provenance
+  comment must name the deepen fetch (the first failure the scrub protects
+  against), not only install/config check.
+- UT-SEC-2892-002's `rm -f results.json results.sarif` invariant is
+  position-agnostic and stays valid.
+
+### F3 (Minor, functional correctness): include the lane specs in CI test selection
+
+Issue: UT-SEC-2892-001/002 live in
+`Describe("Betterleaks repo-history CI lane ...")`, which matches neither the
+contract job's `Must-gather|must-gather` focus
+(`.github/workflows/ci-pipeline.yml:1805`) nor the `RBAC` focus (:1831); the
+`unit-tests` job matrix runs per-service `make test-unit-*` only, so
+`test/infrastructure` specs run in CI exclusively via those focus filters.
+Prompt: extend the focus or add a dedicated invocation.
+
+- Sibling sweep within the finding's pattern (this PR's test file): the
+  pre-existing `Describe("Verified archive checksum exception ...")`
+  (UT-SEC-2493-010/011) is ALSO outside both focuses — same gap, same file;
+  fixed together by one dedicated invocation. Receipted, not fixed:
+  `demo_console_rbac_test.go` containers without "RBAC" in their names
+  (UT-INFRA-2703-002/003/004) are likewise outside the focuses — pre-existing,
+  outside this PR's files, and UT-INFRA-2703-004 fails at baseline; left for
+  the owner.
+- Fix: add a second `go test ./test/infrastructure -ginkgo.focus='Betterleaks
+  repo-history CI lane|Verified archive checksum exception' -count=1`
+  invocation to the existing `must-gather-e2e-test` contract job
+  ("Must-Gather contract checks", ci-pipeline.yml:1796; its 10-minute
+  timeout is ample — the specs are file-read only). No new check name → no
+  branch-protection churn; the host job's must-gather name not reflecting
+  Betterleaks/2493 failures is an accepted trade-off, noted in the job
+  comment.
+- Probe: run the exact focus locally and record the selected spec count.
+
+### Pre-merge check (Linked Issues): `--include` requirement on #2892
+
+Not code. Option (a) is not achievable: probe P7 shows
+`--include=reflogs,unreachable-objects` yields 134 pathless findings that
+path-scoped filters cannot suppress (a fresh CI clone has neither reflogs nor
+unreachable objects; the default include set is exactly the old
+`gitleaks detect --source .` semantics). Option (b) requires the #2892 owner
+to record the ratified decision on the issue citing probe P7 — owner action,
+surfaced in the PR reply.

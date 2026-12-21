@@ -1801,9 +1801,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Run must-gather contract tests
+        # Second invocation (Issue #2892): the Betterleaks repo-history
+        # lane specs (UT-SEC-2892-001/002) and the verified-checksum
+        # specs (UT-SEC-2493-010/011) share this test file but match
+        # neither focus above -- the unit-tests matrix is per-service and
+        # never runs test/infrastructure, so without this invocation the
+        # lane's config/workflow contract specs execute nowhere in CI.
+        # Hosted here (same file, same file-read-only cost) rather than
+        # as a new job, to avoid branch-protection check-name churn; the
+        # must-gather job name not surfacing a Betterleaks failure by
+        # name is an accepted trade-off.
         run: |
           set -euo pipefail
           go test ./test/infrastructure -ginkgo.focus='Must-gather|must-gather' -count=1
+          go test ./test/infrastructure -ginkgo.focus='Betterleaks repo-history CI lane|Verified archive checksum exception' -count=1
           echo "No live application-chart deployment is performed by this contract job."
 
   # ========================================

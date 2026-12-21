@@ -430,8 +430,11 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 
 		// Report-content branching: betterleaks exits 1 for findings AND for
 		// scanner errors, so the gate branches on the JSON report -- findings
-		// count plus scan.state -- with every comparison inside jq.
+		// array-type and count plus scan.state -- with every comparison
+		// inside jq. The array-type check must guard EVERY consumer of the
+		// report: the conversion and both gate branches.
 		Expect(workflow).To(ContainSubstring(`.[0].scan.state == "complete"`))
+		Expect(strings.Count(workflow, `(.[0].findings | type) == "array"`)).To(BeNumerically(">=", 3), "the conversion guard and both gate branches must each require findings to be an array")
 		Expect(workflow).To(ContainSubstring("findings | length"))
 
 		// Findings surface in the Security tab via SARIF, uploaded only when
