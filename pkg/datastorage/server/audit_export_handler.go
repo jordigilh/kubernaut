@@ -462,7 +462,7 @@ Certificate-Fingerprint: %s
 //
 // Redacts:
 // - Emails: user@domain.com → u***@d***.com
-// - IP Addresses: 192.168.1.1 → 192.***.*.***
+// - IP Addresses: 192.168.1.1 → 192.***.***.***
 // - Phone Numbers: +1-555-1234 → +1-***-****
 //
 // Target Fields:

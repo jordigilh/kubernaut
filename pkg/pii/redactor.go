@@ -64,7 +64,7 @@ func (r *Redactor) RedactEmail(email string) string {
 }
 
 // RedactIPv4 redacts IPv4 addresses
-// Example: 192.168.1.1 → 192.***.*.***
+// Example: 192.168.1.1 → 192.***.***.***
 func (r *Redactor) RedactIPv4(ip string) string {
 	if ip == "" {
 		return ""

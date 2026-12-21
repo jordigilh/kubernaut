@@ -34,20 +34,28 @@ type ExportAuditEventsParams struct {
 	// Maximum records per export.
 	Limit OptInt `json:",omitempty,omitzero"`
 	// Enable PII (Personally Identifiable Information) redaction in audit export.
-	// **SOC2 Privacy Compliance**: Redacts sensitive data to comply with data minimization principles.
-	// **Redaction Rules**:
-	// - Emails: user@domain.com → u***@d***.com
-	// - IP Addresses: 192.168.1.1 → 192.***.*.***
-	// - Phone Numbers: +1-555-1234 → +1-***-****
-	// **Fields Redacted**:
-	// - event_data.user_email
-	// - event_data.source_ip
-	// - event_data.phone_number
-	// - exported_by (if email)
-	// **Use Cases**:
-	// - Sharing exports with external auditors
-	// - Compliance reports for legal teams
-	// - Anonymized analysis and research
+	//
+	// SOC2 Privacy Compliance: Redacts sensitive data to comply with data minimization principles.
+	//
+	// Redaction Rules:
+	//
+	//  - Emails: user@domain.com → u***@d***.com
+	//  - IP Addresses: 192.168.1.1 → `192.***.***.***`
+	//  - Phone Numbers: +1-555-1234 → `+1-***-****`
+	//
+	// Fields Redacted:
+	//
+	//  - event_data.user_email
+	//  - event_data.source_ip
+	//  - event_data.phone_number
+	//  - exported_by (if email)
+	//
+	// Use Cases:
+	//
+	//  - Sharing exports with external auditors
+	//  - Compliance reports for legal teams
+	//  - Anonymized analysis and research
+	//
 	// Note: Redaction occurs AFTER hash chain verification to maintain integrity.
 	RedactPii OptBool `json:",omitempty,omitzero"`
 }
@@ -603,15 +611,14 @@ func decodeExportAuditEventsParams(args [0]string, argsEscaped bool, r *http.Req
 
 // GetEffectivenessScoreParams is parameters of getEffectivenessScore operation.
 type GetEffectivenessScoreParams struct {
-	// The correlation ID (typically RemediationRequest name) that links all
-	// audit events in a remediation lifecycle.
+	// The correlation ID (typically RemediationRequest name) that links all audit events in a remediation
+	// lifecycle.
 	CorrelationID string
-	// Optional namespace scope for the correlation (#2766): RemediationRequest
-	// names are unique only within a namespace, and effectiveness audit events
-	// carry the originating EA's namespace. When supplied, only events recorded
-	// in that namespace aggregate into the score, so a same-name request in
-	// another namespace cannot pollute it. Absent keeps the unfiltered
-	// (cross-namespace) behavior for existing callers.
+	// Optional namespace scope for the correlation (#2766): RemediationRequest names are unique only
+	// within a namespace, and effectiveness audit events carry the originating EA's namespace. When
+	// supplied, only events recorded in that namespace aggregate into the score, so a same-name request in
+	// another namespace cannot pollute it. Absent keeps the unfiltered (cross-namespace) behavior for
+	// existing callers.
 	Namespace OptString `json:",omitempty,omitzero"`
 }
 
@@ -759,21 +766,16 @@ type GetRemediationHistoryContextParams struct {
 	TargetKind string
 	// Kubernetes resource name.
 	TargetName string
-	// Kubernetes resource namespace. May be empty for cluster-scoped
-	// resources (#762); an empty value is a legitimate cluster-scoped
-	// scope, not "unscoped".
+	// Kubernetes resource namespace. May be empty for cluster-scoped resources (#762); an empty value is a
+	// legitimate cluster-scoped scope, not "unscoped".
 	TargetNamespace string
-	// Canonical apiVersion of the target resource (#2658). REQUIRED: an
-	// absent parameter is a 400, and an empty value is rejected because it
-	// is indistinguishable from "unknown". Send "v1" for the core API
-	// group, "apps/v1" for a grouped resource, or the reserved sentinel
-	// "unresolved" when the caller could not establish the apiVersion.
-	// A grouped version follows the CRD rule (DNS1035 label), so a CRD
-	// served at "example.com/stable" is accepted, exactly as
-	// scope.ParseAPIVersion accepts it.
-	// The group and version are ordinary parts of the stored target
-	// identity (namespace/group/version/Kind/name), so history rows are
-	// matched by exact identity equality.
+	// Canonical apiVersion of the target resource (#2658). REQUIRED: an absent parameter is a 400, and an
+	// empty value is rejected because it is indistinguishable from "unknown". Send "v1" for the core API
+	// group, "apps/v1" for a grouped resource, or the reserved sentinel "unresolved" when the caller could
+	// not establish the apiVersion. A grouped version follows the CRD rule (DNS1035 label), so a CRD
+	// served at "example.com/stable" is accepted, exactly as scope.ParseAPIVersion accepts it. The group
+	// and version are ordinary parts of the stored target identity (namespace/group/version/Kind/name), so
+	// history rows are matched by exact identity equality.
 	TargetApiVersion string
 	// SHA-256 hash of the current target resource spec (canonical JSON).
 	CurrentSpecHash string
@@ -781,11 +783,10 @@ type GetRemediationHistoryContextParams struct {
 	Tier1Window OptString `json:",omitempty,omitzero"`
 	// Tier 2 lookback window (default 2160h / 90d). Accepts Go duration strings.
 	Tier2Window OptString `json:",omitempty,omitzero"`
-	// Optional fleet-scoping filter (Issue #1802). When present, restricts
-	// results to remediation history recorded on the named cluster, in
-	// addition to the existing target-resource scope. Omit for unscoped
-	// (all-clusters) matching, which is the only supported behavior on
-	// deployments without multi-cluster fleet tracking.
+	// Optional fleet-scoping filter (Issue #1802). When present, restricts results to remediation history
+	// recorded on the named cluster, in addition to the existing target-resource scope. Omit for unscoped
+	// (all-clusters) matching, which is the only supported behavior on deployments without multi-cluster
+	// fleet tracking.
 	ClusterId OptString `json:",omitempty,omitzero"`
 }
 
@@ -1255,50 +1256,38 @@ func decodeGetRemediationHistoryContextParams(args [0]string, argsEscaped bool, 
 
 // ListExecutionHistoryParams is parameters of listExecutionHistory operation.
 type ListExecutionHistoryParams struct {
-	// Exact-identity mode (required-for-reconstruction join key). When
-	// present, every execution row for this remediation lifecycle is
-	// reconstructed from its audit events and no window filter is
-	// applied. When absent, the route serves the windowed LIST mode.
-	// Accepts every RemediationRequest name the audit producer can
-	// record: a lowercase DNS-1123 subdomain (dot-separated labels,
-	// each starting and ending alphanumeric).
+	// Exact-identity mode (required-for-reconstruction join key). When present, every execution row for
+	// this remediation lifecycle is reconstructed from its audit events and no window filter is applied.
+	// When absent, the route serves the windowed LIST mode. Accepts every RemediationRequest name the
+	// audit producer can record: a lowercase DNS-1123 subdomain (dot-separated labels, each starting and
+	// ending alphanumeric).
 	CorrelationId OptString `json:",omitempty,omitzero"`
-	// Name-keyed mode (Issue #2842, DS-lane follow-up from #2837):
-	// restricts the response to execution rows whose reconstructed
-	// execution_name equals this value. Without correlationId the
-	// candidate correlations are narrowed server-side to those whose
-	// audit events record this execution name — plus, for honesty of
-	// the miss classification, correlations carrying WFE identity
-	// evidence that could not be named (an absent/undecodable or
-	// empty-string execution_name on one of the six name-bearing
-	// workflowexecution event types): their unread identity may be
-	// the requested execution, so such evidence surfaces via
-	// window.identity_loss instead of letting the read claim a
-	// confirmed absence. NO window filter is applied (a retained row
-	// older than the tier windows stays resolvable, matching the
-	// correlation-mode discipline); the whole correlation chain still
-	// feeds reconstruction so the named execution's verification
-	// dimensions are complete. Composable with correlationId (chain
-	// read stays correlation-exact; only the named execution's rows
-	// are served) and clusterId (fleet scope). Malformed values fail
-	// closed with 400 (SI-10). The value is the WorkflowExecution CRD
-	// metadata.name: a lowercase DNS-1123 subdomain, at most 253
-	// characters.
+	// Name-keyed mode (Issue #2842, DS-lane follow-up from #2837): restricts the response to execution
+	// rows whose reconstructed execution_name equals this value. Without correlationId the candidate
+	// correlations are narrowed server-side to those whose audit events record this execution name —
+	// plus, for honesty of the miss classification, correlations carrying WFE identity evidence that could
+	// not be named (an absent/undecodable or empty-string execution_name on one of the six name-bearing
+	// workflowexecution event types): their unread identity may be the requested execution, so such
+	// evidence surfaces via window.identity_loss instead of letting the read claim a confirmed absence. NO
+	// window filter is applied (a retained row older than the tier windows stays resolvable, matching the
+	// correlation-mode discipline); the whole correlation chain still feeds reconstruction so the named
+	// execution's verification dimensions are complete. Composable with correlationId (chain read stays
+	// correlation-exact; only the named execution's rows are served) and clusterId (fleet scope).
+	// Malformed values fail closed with 400 (SI-10). The value is the WorkflowExecution CRD metadata.name:
+	// a lowercase DNS-1123 subdomain, at most 253 characters.
 	ExecutionId OptString `json:",omitempty,omitzero"`
 	// Tier 1 lookback window (default 24h). Accepts Go duration strings.
 	Tier1Window OptString `json:",omitempty,omitzero"`
-	// Tier 2 lookback window (default 2160h / 90d) — the effective LIST
-	// window when no correlationId is given. Accepts Go duration strings.
+	// Tier 2 lookback window (default 2160h / 90d) — the effective LIST window when no correlationId is
+	// given. Accepts Go duration strings.
 	Tier2Window OptString `json:",omitempty,omitzero"`
-	// Optional fleet-scoping filter (Issue #1802). When present, only
-	// audit events recorded on the named cluster contribute to rows.
+	// Optional fleet-scoping filter (Issue #1802). When present, only audit events recorded on the named
+	// cluster contribute to rows.
 	ClusterId OptString `json:",omitempty,omitzero"`
 	// Maximum number of execution rows to return (default 50, max 200).
 	Limit OptInt32 `json:",omitempty,omitzero"`
-	// Opaque pagination cursor from a previous response's next_cursor;
-	// replay the received value unchanged (tokens are opaque and only
-	// the server mints them). Malformed cursors are rejected with 400
-	// (SI-10).
+	// Opaque pagination cursor from a previous response's next_cursor; replay the received value unchanged
+	// (tokens are opaque and only the server mints them). Malformed cursors are rejected with 400 (SI-10).
 	Cursor OptString `json:",omitempty,omitzero"`
 }
 
