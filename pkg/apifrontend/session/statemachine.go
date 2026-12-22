@@ -128,11 +128,13 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	s.decSessionGauge(string(from))
 	s.incSessionGauge(string(to))
 
-	if IsTerminal(to) {
-		s.mu.Lock()
-		delete(s.crdIndex, sessionID)
-		s.mu.Unlock()
-	}
+	// Terminal transitions deliberately KEEP the crdIndex entry (and the
+	// crdMaterialized marker): the entry is the deletion watcher that
+	// makes PruneTerminalEntries' not-found branch — the
+	// retention-deletion event — reachable for sessions that went
+	// terminal through this path (#2908 r5018750457 enforcement;
+	// DD-AF-024 ruling 2). Growth is bounded by the retention window:
+	// the sweep drops the entry when the TTL reconciler deletes the CRD.
 	return nil
 }
 

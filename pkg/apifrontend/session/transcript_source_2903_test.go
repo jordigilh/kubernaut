@@ -284,13 +284,13 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		appendEvent(sessionID, "alice@corp", "inv-1", base)
 		Expect(svc.MaterializeCRD(ctx, sessionID, v1alpha1.ObjectRef{Name: "rr-2908", Namespace: "test-ns"})).To(Succeed())
 
-		// Terminal but retained: the read keeps working (ruling 2).
-		var list v1alpha1.InvestigationSessionList
-		Expect(k8s.List(ctx, &list)).To(Succeed())
-		Expect(list.Items).To(HaveLen(1))
-		crd := list.Items[0]
-		crd.Status.Phase = v1alpha1.SessionPhaseCompleted
-		Expect(k8s.Status().Update(ctx, &crd)).To(Succeed())
+		// Terminal but retained, through the REAL statemachine path:
+		// UpdatePhase transitions Active→Failed and must keep the read
+		// working (ruling 2) AND keep the crdIndex entry — it is the
+		// deletion watcher the sweep needs (OCR round-4 fifth pass);
+		// otherwise the retention wipe below is unreachable for sessions
+		// that went terminal through the statemachine.
+		Expect(svc.UpdatePhase(ctx, sessionID, v1alpha1.SessionPhaseFailed, "test terminal", "alice@corp")).To(Succeed())
 		owner, err := svc.ResolveOwner(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred(), "a terminal-phase session stays readable while retained")
 		Expect(owner).To(Equal("alice@corp"))
@@ -300,6 +300,10 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 
 		// Retention deletion: CRD deleted first, then the sweep (the TTL
 		// reconciler's call order, ttl.go).
+		var list v1alpha1.InvestigationSessionList
+		Expect(k8s.List(ctx, &list)).To(Succeed())
+		Expect(list.Items).To(HaveLen(1))
+		crd := list.Items[0]
 		Expect(k8s.Delete(ctx, &crd)).To(Succeed())
 		Expect(svc.PruneTerminalEntries(ctx)).To(Equal(1))
 
