@@ -181,10 +181,16 @@ func cancelReasonClassification(cancelReason string) string {
 // eventual human decision (select_workflow/complete_no_action) actually
 // concludes the session. That final write arrives as a second OnTerminal
 // call once CompleteUserDriving/ForceCompleteByRemediationID commits.
-func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) {
+//
+// #2896 finding 2 (BR-AA-KA-065.11): the (applied, phase) result of the
+// underlying updateStatus call is returned so OnTerminal can keep the
+// publication pending until it is acknowledged (applied or
+// isTerminalPhase(phase)) or superseded, instead of unregistering the
+// dispatched entry on a write that never landed.
+func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
-		d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
+		return d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 			if isTerminalPhase(as.Status.Phase) {
 				return false
 			}
@@ -194,10 +200,9 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 			as.Status.Interactive = true
 			return true
 		})
-		return
 	}
 
-	d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
+	return d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
 			return false
 		}

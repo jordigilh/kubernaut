@@ -129,15 +129,44 @@ type Dispatcher struct {
 	// key/session identity map that lets OnTerminal/OnInteractiveUpgrade (registered
 	// on session.Manager as hooks, DD-AA-KA-001 Amendment Gap 2) resolve
 	// which CRD to write without threading an ObjectKey through
-	// session.Manager itself, which has no CRD awareness.
+	// session.Manager itself, which has no CRD awareness. It also guards
+	// pending (#2896 finding 2), the remediationID -> pendingPublication
+	// map of terminal snapshots whose AgentSession status write has not
+	// been acknowledged yet; see OnTerminal's doc comment. Neither map is
+	// ever read or written while a network call is in flight under the
+	// lock -- snapshot under the lock, I/O outside it.
 	dispatchedMu sync.RWMutex
 	dispatched   map[string]dispatchedEntry
+	pending      map[string]pendingPublication
 }
 
 type dispatchedEntry struct {
 	key       crclient.ObjectKey
 	sessionID string
 }
+
+// pendingPublication is a terminal snapshot whose AgentSession status
+// write was not acknowledged (transient failure, identity-guard skip, or
+// unresolvable dispatch-Lease ownership check) and is kept pending until
+// acknowledged or superseded (#2896 finding 2, BR-AA-KA-065.11). It is
+// the same logical write re-delivered -- never a new writer -- so the
+// unchanged terminal-phase and SessionID-identity guards inside
+// writeTerminalStatus make the replay idempotent.
+type pendingPublication struct {
+	key           crclient.ObjectKey
+	remediationID string
+	sessionID     string
+	snap          session.TerminalSnapshot
+	attempts      int
+}
+
+// maxPendingPublicationAttempts bounds the retry budget of a pending
+// terminal publication. Retries ride Reconcile's resyncInterval requeue
+// (30s in production), so the budget spans ~5 minutes -- well inside the
+// 15-minute dispatchLeaseDuration, after which another replica may
+// reclaim the Lease and start a new attempt this stale snapshot must not
+// terminalize out from under.
+const maxPendingPublicationAttempts = 10
 
 // DispatcherOption configures optional Dispatcher behavior beyond
 // NewDispatcher's required parameters (AGENTS.md Options-pattern
@@ -171,6 +200,7 @@ func NewDispatcher(client crclient.WithWatch, namespace, holderIdentity string, 
 		logger:         logger.WithName("agentsession-dispatcher"),
 		resyncInterval: defaultResyncInterval,
 		dispatched:     make(map[string]dispatchedEntry),
+		pending:        make(map[string]pendingPublication),
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -312,6 +342,10 @@ func (d *Dispatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	as := &agentsessionv1.AgentSession{}
 	if err := d.client.Get(ctx, req.NamespacedName, as); err != nil {
 		if apierrors.IsNotFound(err) {
+			// #2896: a pending terminal publication targeting a fully
+			// deleted CR is moot -- release it (and its dispatched entry)
+			// rather than retrying forever.
+			d.abandonPendingPublications(req.NamespacedName)
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("get agentsession %s: %w", req.NamespacedName, err)
@@ -327,6 +361,13 @@ func (d *Dispatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("add %s finalizer: %w", dispatchCleanupFinalizer, err)
 		}
 	}
+
+	// #2896: re-deliver any pending terminal publication for this CR
+	// before the terminal early-return below -- a publication superseded
+	// by another writer's terminal status must still be visited to clear.
+	// Goroutine-launched like considerAgentSession's own work: Reconcile
+	// must return quickly (see its doc comment).
+	go d.retryPendingPublications(ctx, req.NamespacedName)
 
 	d.considerAgentSession(ctx, as)
 	if isTerminalPhase(as.Status.Phase) {
@@ -362,6 +403,12 @@ func (d *Dispatcher) reconcileDelete(ctx context.Context, as *agentsessionv1.Age
 	}
 
 	d.cancelOnDelete(as) //nolint:contextcheck // cancelOnDelete's own ForceCancelByRemediationID call is a pure in-memory map operation (see cancelOnDelete's doc comment) with no I/O to cancel; ctx is otherwise unused on this path
+
+	// #2896: cancelOnDelete's force-cancel hook can itself synchronously
+	// park a terminal publication against this deleting CR (its write
+	// fails or no-ops amid finalizer churn); publication is moot once the
+	// object is going away, so release it here.
+	d.abandonPendingPublications(crclient.ObjectKeyFromObject(as))
 
 	if err := d.removeDispatchCleanupFinalizer(ctx, crclient.ObjectKeyFromObject(as)); err != nil {
 		return ctrl.Result{}, err
@@ -559,11 +606,15 @@ func (d *Dispatcher) cancelOnTimeout(ctx context.Context, as *agentsessionv1.Age
 	// Failed write that never happened; when nothing landed (NotFound,
 	// update failure, retries exhausted), updateStatus already logged the
 	// error and no summary is emitted -- silence is truthful there.
+	// Classification is isTerminalPhase, not phase != "" (#2896 review
+	// finding 1): a SessionID-identity guard skip returns a non-empty
+	// NON-terminal phase, and logging "already terminal" for it would
+	// mislead a postmortem exactly the way #2815 originally fixed.
 	switch {
 	case applied:
 		d.logger.Info("AgentSession exceeded TimesOutAt, marked Failed",
 			"agentSession", as.Name, "namespace", as.Namespace, "timesOutAt", as.Spec.TimesOutAt)
-	case phase != "":
+	case isTerminalPhase(phase):
 		d.logger.Info("AgentSession exceeded TimesOutAt, status already terminal",
 			"agentSession", as.Name, "namespace", as.Namespace, "phase", phase, "timesOutAt", as.Spec.TimesOutAt)
 	}
@@ -877,6 +928,21 @@ func (d *Dispatcher) unregisterDispatched(remediationID, sessionID string) {
 // MCP completion (CompleteUserDriving/ForceCompleteByRemediationID) can
 // never be overwritten by a stale return value from the original dispatch
 // goroutine.
+//
+// #2896 finding 2 (BR-AA-KA-065.11): the hook fires exactly once per
+// winning transition, so this is the ONLY delivery of the terminal
+// snapshot. Publication therefore stays PENDING until acknowledged or
+// superseded: the dispatched entry is unregistered only when the write is
+// acknowledged (applied) or the CR is observed already terminal (someone
+// else's write superseded ours -- both writers carry the same Reason
+// marker per the #2885 addendum, so either winner is equivalent
+// downstream). A write that did not land -- transient failure, the CR's
+// SessionID-identity guard skipping a stale attempt, or a dispatch-Lease
+// ownership check that could not be resolved -- parks the snapshot in the
+// pending map and leaves the entry registered; the reconcile-driven retry
+// (retryPendingPublications) re-delivers it with every qualification
+// re-established at consumption time. StatusUserDriving is an interactive
+// hold, not terminal publication: it neither unregisters nor parks.
 func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 	entry, ok := d.lookupDispatched(snap.RemediationID)
 	if !ok {
@@ -890,18 +956,48 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 			"current_session_id", entry.sessionID)
 		return
 	}
-	if !d.isCurrentDispatchLeaseOwner(context.Background(), entry.key) {
+	owner, known := d.checkDispatchLeaseOwnership(context.Background(), entry.key)
+	if known && !owner {
 		d.logger.Info("terminal hook: dispatch Lease ownership changed, skipping status write",
 			"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
 		return
 	}
-	d.writeTerminalStatus(context.Background(), entry.key, snap)
+	if !known {
+		d.logger.Info("terminal hook: dispatch Lease ownership could not be resolved, keeping terminal publication pending",
+			"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
+		if snap.Status != session.StatusUserDriving {
+			d.parkPendingPublication(entry.key, snap)
+		}
+		return
+	}
+	applied, phase := d.writeTerminalStatus(context.Background(), entry.key, snap)
+	if applied || isTerminalPhase(phase) {
+		if snap.Status != session.StatusUserDriving {
+			d.unregisterDispatched(snap.RemediationID, snap.SessionID)
+		}
+		d.clearPendingPublication(snap.RemediationID, snap.SessionID)
+		return
+	}
+	// Not acknowledged (nothing landed, or a non-terminal guard skip):
+	// keep the entry registered and park the snapshot so the reconcile
+	// retry can re-deliver it. Without this, an unregister here silently
+	// drops the terminal outcome -- BR-AA-KA-065.11's exact prohibition.
 	if snap.Status != session.StatusUserDriving {
-		d.unregisterDispatched(snap.RemediationID, snap.SessionID)
+		d.logger.Info("terminal status write not acknowledged, keeping publication pending until acknowledged or superseded",
+			"remediation_id", snap.RemediationID, "session_id", snap.SessionID,
+			"applied", applied, "observed_phase", phase)
+		d.parkPendingPublication(entry.key, snap)
 	}
 }
 
-func (d *Dispatcher) isCurrentDispatchLeaseOwner(ctx context.Context, key crclient.ObjectKey) bool {
+// checkDispatchLeaseOwnership is the tri-state form of the pre-#2896
+// isCurrentDispatchLeaseOwner gate: owner is meaningful only when known is
+// true. A confirmed different holder (or a missing Lease) is a known
+// not-owner outcome -- a supersede, not a failure. A Lease Get that errors
+// after its bounded retries leaves ownership UNKNOWN: callers must keep
+// the publication pending rather than treat the outcome as authoritative
+// (the bool form conflated the two and silently dropped the snapshot).
+func (d *Dispatcher) checkDispatchLeaseOwnership(ctx context.Context, key crclient.ObjectKey) (owner bool, known bool) {
 	const attempts = 3
 	backoff := 100 * time.Millisecond
 	for attempt := 1; attempt <= attempts; attempt++ {
@@ -913,10 +1009,12 @@ func (d *Dispatcher) isCurrentDispatchLeaseOwner(ctx context.Context, key crclie
 		}, lease)
 		cancel()
 		if err == nil {
-			return lease.Spec.HolderIdentity != nil && *lease.Spec.HolderIdentity == d.holderIdentity
+			return lease.Spec.HolderIdentity != nil && *lease.Spec.HolderIdentity == d.holderIdentity, true
 		}
 		if apierrors.IsNotFound(err) {
-			return false
+			// No Lease exists: this holder's identity cannot be set on an
+			// absent object, so not-ownership is confirmed, not unknown.
+			return false, true
 		}
 		d.logger.Error(err, "failed to check dispatch Lease before terminal status write",
 			"agentSession", key.Name, "namespace", key.Namespace, "attempt", attempt)
@@ -925,13 +1023,198 @@ func (d *Dispatcher) isCurrentDispatchLeaseOwner(ctx context.Context, key crclie
 			select {
 			case <-ctx.Done():
 				timer.Stop()
-				return false
+				return false, false
 			case <-timer.C:
 			}
 			backoff *= 2
 		}
 	}
-	return false
+	return false, false
+}
+
+// parkPendingPublication records snap as pending publication for its
+// remediationID (#2896 finding 2). Storing (or overwriting) under the
+// dispatchedMu lock is safe: the map holds only the snapshot; all I/O
+// happens outside the lock in retryPendingPublications.
+func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session.TerminalSnapshot) {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	d.pending[snap.RemediationID] = pendingPublication{
+		key:           key,
+		remediationID: snap.RemediationID,
+		sessionID:     snap.SessionID,
+		snap:          snap,
+	}
+}
+
+// clearPendingPublication drops the pending publication for remediationID
+// when it still carries the given attempt identity (same discipline as
+// unregisterDispatched).
+func (d *Dispatcher) clearPendingPublication(remediationID, sessionID string) {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	d.clearPendingPublicationLocked(remediationID, sessionID)
+}
+
+func (d *Dispatcher) clearPendingPublicationLocked(remediationID, sessionID string) {
+	if p, ok := d.pending[remediationID]; ok && p.sessionID == sessionID {
+		delete(d.pending, remediationID)
+	}
+}
+
+// unregisterDispatchedLocked is unregisterDispatched without lock
+// acquisition, for callers already holding dispatchedMu.
+func (d *Dispatcher) unregisterDispatchedLocked(remediationID, sessionID string) {
+	if entry, ok := d.dispatched[remediationID]; ok && entry.sessionID == sessionID {
+		delete(d.dispatched, remediationID)
+	}
+}
+
+// abandonPendingPublications releases every pending publication targeting
+// key (the CR is deleted or being deleted -- publication is moot),
+// unregistering its dispatched entry under the same attempt-identity
+// guard. Called synchronously from Reconcile's NotFound branch and from
+// reconcileDelete after cancelOnDelete, whose force-cancel hook can itself
+// synchronously park a snapshot against a deleting CR.
+func (d *Dispatcher) abandonPendingPublications(key crclient.ObjectKey) {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	for rem, p := range d.pending {
+		if p.key != key {
+			continue
+		}
+		delete(d.pending, rem)
+		d.unregisterDispatchedLocked(rem, p.sessionID)
+		d.logger.Info("terminal publication abandoned: agentsession no longer exists",
+			"remediation_id", rem, "session_id", p.sessionID,
+			"agentSession", key.Name, "namespace", key.Namespace)
+	}
+}
+
+// retryPendingPublications re-delivers every pending publication targeting
+// key. It is launched per Reconcile (which requeues every non-terminal
+// AgentSession at resyncInterval) -- the self-healing cadence #2896 rides
+// rather than a new ticker goroutine. Entries are copied out under the
+// lock and all I/O happens outside it, so a flaky CR never stalls other
+// terminal hooks on this replica.
+func (d *Dispatcher) retryPendingPublications(ctx context.Context, key crclient.ObjectKey) {
+	d.dispatchedMu.Lock()
+	var todo []pendingPublication
+	for _, p := range d.pending {
+		if p.key == key {
+			todo = append(todo, p)
+		}
+	}
+	d.dispatchedMu.Unlock()
+	for _, p := range todo {
+		d.deliverPendingPublication(ctx, p)
+	}
+}
+
+// deliverPendingPublication re-establishes every qualification at
+// consumption time (#2896 adversarial-review findings 2, 5, 8), then
+// re-delivers the snapshot through the same guarded writer. Any
+// non-finalizing outcome consumes one attempt from the bounded budget;
+// exhaustion releases both maps with an observable error log -- the
+// fail-open endpoint (no silent infinite retry).
+func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPublication) {
+	// Consume-time identity re-verification: a newer attempt for the same
+	// remediationID (dispatch-Lease recovery) supersedes this snapshot.
+	// The empty-sessionID window right after registerDispatched counts as
+	// superseded too -- a fresh attempt is in flight whose ID is not yet
+	// known, and it can never match a parked older ID.
+	d.dispatchedMu.Lock()
+	entry, ok := d.dispatched[p.remediationID]
+	if !ok || entry.sessionID == "" || entry.sessionID != p.sessionID {
+		delete(d.pending, p.remediationID)
+		current := entry.sessionID
+		d.dispatchedMu.Unlock()
+		d.logger.Info("pending terminal publication superseded by a newer attempt, discarding",
+			"remediation_id", p.remediationID, "pending_session_id", p.sessionID,
+			"current_session_id", current)
+		return
+	}
+	d.dispatchedMu.Unlock()
+
+	as := &agentsessionv1.AgentSession{}
+	if err := d.client.Get(ctx, p.key, as); err != nil {
+		if apierrors.IsNotFound(err) {
+			d.abandonPendingPublications(p.key)
+			return
+		}
+		d.logger.Error(err, "failed to get agentsession for pending terminal publication retry",
+			"agentSession", p.key.Name, "namespace", p.key.Namespace)
+		d.bumpPendingPublicationAttempt(p)
+		return
+	}
+	if isTerminalPhase(as.Status.Phase) {
+		// Another writer (e.g. cancelOnTimeout's direct write) terminalized
+		// the CR while this publication was pending: acknowledged by
+		// successor, and by the #2885 same-Reason invariant either writer's
+		// outcome is equivalent downstream.
+		d.finalizePendingPublication(p, "pending terminal publication superseded by an existing terminal status",
+			"phase", as.Status.Phase)
+		return
+	}
+	owner, known := d.checkDispatchLeaseOwnership(ctx, p.key)
+	if known && !owner {
+		d.dispatchedMu.Lock()
+		d.clearPendingPublicationLocked(p.remediationID, p.sessionID)
+		d.dispatchedMu.Unlock()
+		d.logger.Info("pending terminal publication superseded: dispatch Lease ownership changed",
+			"remediation_id", p.remediationID, "session_id", p.sessionID,
+			"agentSession", p.key.Name, "namespace", p.key.Namespace)
+		return
+	}
+	if !known {
+		d.bumpPendingPublicationAttempt(p)
+		return
+	}
+	applied, phase := d.writeTerminalStatus(ctx, p.key, p.snap)
+	if applied || isTerminalPhase(phase) {
+		d.finalizePendingPublication(p, "pending terminal publication acknowledged",
+			"applied", applied, "phase", phase)
+		return
+	}
+	d.bumpPendingPublicationAttempt(p)
+}
+
+// finalizePendingPublication completes the pending-until-acknowledged
+// handshake for p: clears the pending entry and unregisters the dispatched
+// entry under one lock acquisition (identity-guarded), then logs the
+// outcome with the caller's message and extra key-value pairs.
+func (d *Dispatcher) finalizePendingPublication(p pendingPublication, msg string, kvs ...interface{}) {
+	d.dispatchedMu.Lock()
+	d.clearPendingPublicationLocked(p.remediationID, p.sessionID)
+	d.unregisterDispatchedLocked(p.remediationID, p.sessionID)
+	d.dispatchedMu.Unlock()
+	d.logger.Info(msg,
+		append([]interface{}{
+			"remediation_id", p.remediationID, "session_id", p.sessionID,
+			"agentSession", p.key.Name, "namespace", p.key.Namespace,
+		}, kvs...)...)
+}
+
+// bumpPendingPublicationAttempt consumes one retry attempt for p and, at
+// the budget's end, releases both maps with an observable error log.
+func (d *Dispatcher) bumpPendingPublicationAttempt(p pendingPublication) {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	cur, ok := d.pending[p.remediationID]
+	if !ok || cur.sessionID != p.sessionID {
+		return
+	}
+	cur.attempts++
+	if cur.attempts < maxPendingPublicationAttempts {
+		d.pending[p.remediationID] = cur
+		return
+	}
+	delete(d.pending, p.remediationID)
+	d.unregisterDispatchedLocked(p.remediationID, p.sessionID)
+	d.logger.Error(nil, "terminal publication retries exhausted, abandoning pending terminal status write",
+		"remediation_id", p.remediationID, "session_id", p.sessionID,
+		"agentSession", p.key.Name, "namespace", p.key.Namespace,
+		"attempts", cur.attempts)
 }
 
 // OnInteractiveUpgrade implements session.InteractiveUpgradeHookFunc,

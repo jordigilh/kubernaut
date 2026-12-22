@@ -1,0 +1,515 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Issue #2896 finding 2 (BR-AA-KA-065.11): terminal publication stays
+// pending until acknowledged or superseded. White-box cells
+// (package agentsession, mirroring cancel_reason_2885_test.go) because the
+// interleavings under test -- pending-map parking, supersede-by-identity,
+// tri-state lease ownership, bounded exhaustion -- are only reachable
+// through the package-internal writer and map state.
+package agentsession
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/go-logr/logr"
+	"github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	crclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+
+	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
+	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
+	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
+)
+
+// faultKnobs2896 arms the failure modes a cell needs. failTerminalStatus
+// faults Status().Update for AgentSession writes carrying a terminal phase
+// (the terminal publication write -- dispatch-time writes carry Pending/
+// Investigating and pass). failLeaseGet faults the dispatch-Lease Get so
+// ownership cannot be resolved (tri-state "unknown" branch).
+type faultKnobs2896 struct {
+	failTerminalStatus atomic.Bool
+	failLeaseGet       atomic.Bool
+}
+
+func newPendingClient2896(knobs *faultKnobs2896) crclient.WithWatch {
+	scheme := runtime.NewScheme()
+	Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
+	Expect(agentsessionv1.AddToScheme(scheme)).To(Succeed())
+	return fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&agentsessionv1.AgentSession{}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			SubResourceUpdate: func(ctx context.Context, c crclient.Client, subResourceName string, obj crclient.Object, opts ...crclient.SubResourceUpdateOption) error {
+				if knobs.failTerminalStatus.Load() {
+					if as, ok := obj.(*agentsessionv1.AgentSession); ok && isTerminalPhase(as.Status.Phase) {
+						return fmt.Errorf("simulated transient terminal status write failure (#2896)")
+					}
+				}
+				return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+			},
+			Get: func(ctx context.Context, c crclient.WithWatch, key crclient.ObjectKey, obj crclient.Object, opts ...crclient.GetOption) error {
+				if knobs.failLeaseGet.Load() {
+					if _, ok := obj.(*coordinationv1.Lease); ok {
+						return apierrors.NewServerTimeout(coordinationv1.Resource("lease"), "get", 1)
+					}
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+}
+
+// seed2896 creates an AgentSession whose attempt sessionID is dispatched by
+// this replica (Status.SessionID set, fresh dispatch Lease held by
+// holder "replica-a", dispatched-map entry registered), then returns the
+// dispatcher, client, and object key.
+func seed2896(knobs *faultKnobs2896, name, remediationID, sessionID string, sink logr.LogSink) (*Dispatcher, crclient.WithWatch, crclient.ObjectKey) {
+	cli := newPendingClient2896(knobs)
+	store := session.NewStore(5 * time.Minute)
+	mgr := session.NewManager(store, logr.Discard(), nil, nil)
+	var logger logr.Logger
+	if sink == nil {
+		logger = logr.Discard()
+	} else {
+		logger = logr.New(sink)
+	}
+	d := NewDispatcher(cli, "test-ns", "replica-a", mgr, &stubRunner2896{}, logger, WithResyncInterval(10*time.Millisecond))
+
+	as := &agentsessionv1.AgentSession{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns"},
+		Spec: agentsessionv1.AgentSessionSpec{
+			RemediationRequestRef: agentsessionv1.ObjectRef{Name: remediationID, Namespace: "test-ns"},
+			IncidentID:            "incident-" + name,
+			RemediationID:         remediationID,
+			SignalName:            "OOMKilled",
+			Severity:              "critical",
+		},
+	}
+	Expect(cli.Create(context.Background(), as)).To(Succeed())
+	as.Status.Phase = agentsessionv1.AgentSessionPhaseInvestigating
+	as.Status.SessionID = sessionID
+	Expect(cli.Status().Update(context.Background(), as)).To(Succeed())
+
+	duration := int32(dispatchLeaseDuration.Seconds())
+	now := metav1.NowMicro()
+	holder := "replica-a"
+	lease := &coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Name: dispatchLeaseName(name), Namespace: "test-ns"},
+		Spec: coordinationv1.LeaseSpec{
+			HolderIdentity:       &holder,
+			LeaseDurationSeconds: &duration,
+			AcquireTime:          &now,
+			RenewTime:            &now,
+		},
+	}
+	Expect(cli.Create(context.Background(), lease)).To(Succeed())
+
+	key := crclient.ObjectKeyFromObject(as)
+	d.registerDispatched(remediationID, key, sessionID)
+	return d, cli, key
+}
+
+// stubRunner2896 satisfies InvestigationRunner; it must never actually run
+// in these cells (no dispatch is launched).
+type stubRunner2896 struct{}
+
+func (stubRunner2896) Investigate(_ context.Context, _ katypes.SignalContext) (*katypes.InvestigationResult, error) {
+	return nil, fmt.Errorf("stub runner must not be invoked (#2896 cells drive OnTerminal directly)")
+}
+
+func completedSnap2896(remediationID, sessionID string) session.TerminalSnapshot {
+	return session.TerminalSnapshot{
+		SessionID:     sessionID,
+		RemediationID: remediationID,
+		Status:        session.StatusCompleted,
+		Result:        &katypes.InvestigationResult{RCASummary: "oom root cause found", Confidence: 0.9},
+	}
+}
+
+func timeoutCancelledSnap2896(remediationID, sessionID string) session.TerminalSnapshot {
+	return session.TerminalSnapshot{
+		SessionID:      sessionID,
+		RemediationID:  remediationID,
+		Status:         session.StatusCancelled,
+		CancelReason:   timeoutCancelReason,
+		EvidenceStatus: katypes.NewEvidenceStatus(katypes.EvidenceFailureTransportUnavailable, katypes.EvidenceSourceMCP, katypes.EvidenceOutcomeTransportUnavailable),
+	}
+}
+
+// pendingState reads the pending map under its lock.
+func pendingState2896(d *Dispatcher) map[string]pendingPublication {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	cp := make(map[string]pendingPublication, len(d.pending))
+	for k, v := range d.pending {
+		cp[k] = v
+	}
+	return cp
+}
+
+// dispatchedState reads the dispatched map under its lock.
+func dispatchedState2896(d *Dispatcher) map[string]dispatchedEntry {
+	d.dispatchedMu.Lock()
+	defer d.dispatchedMu.Unlock()
+	cp := make(map[string]dispatchedEntry, len(d.dispatched))
+	for k, v := range d.dispatched {
+		cp[k] = v
+	}
+	return cp
+}
+
+func getAgentSession2896(ctx context.Context, cli crclient.WithWatch, key crclient.ObjectKey) *agentsessionv1.AgentSession {
+	as := &agentsessionv1.AgentSession{}
+	ExpectWithOffset(1, cli.Get(ctx, key, as)).To(Succeed())
+	return as
+}
+
+var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publication (#2896)", func() {
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+		knobs  *faultKnobs2896
+	)
+
+	ginkgo.BeforeEach(func() {
+		ctx, cancel = context.WithCancel(context.Background())
+		knobs = &faultKnobs2896{}
+	})
+
+	ginkgo.AfterEach(func() {
+		cancel()
+	})
+
+	ginkgo.It("UT-KA-2896-001: a faulted terminal write parks the snapshot and keeps the dispatched entry registered", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-001", "rr-1", "sess-1", nil)
+
+		d.OnTerminal(completedSnap2896("rr-1", "sess-1"))
+
+		Expect(pendingState2896(d)).To(HaveKey("rr-1"),
+			"the unacknowledged snapshot must stay pending (BR-AA-KA-065.11: no silent drop)")
+		p := pendingState2896(d)["rr-1"]
+		Expect(p.sessionID).To(Equal("sess-1"))
+		Expect(p.snap.Status).To(Equal(session.StatusCompleted))
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-1"),
+			"the entry must not be unregistered before the write is acknowledged")
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+	})
+
+	ginkgo.It("UT-KA-2896-002: the parked snapshot is republished by the next reconcile with its content verbatim", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-002", "rr-2", "sess-2", nil)
+
+		d.OnTerminal(completedSnap2896("rr-2", "sess-2"))
+		knobs.failTerminalStatus.Store(false)
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"the acknowledged write clears the pending publication")
+		Eventually(func() map[string]dispatchedEntry { return dispatchedState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"the acknowledged write completes the unregister handshake")
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseCompleted))
+		Expect(got.Status.Result).NotTo(BeNil())
+		Expect(got.Status.Result.Analysis).To(ContainSubstring("oom root cause found"))
+	})
+
+	ginkgo.It("UT-KA-2896-002b: a parked Cancelled+reason snapshot republishes with Reason, Error and EvidenceStatus verbatim (#2814/#2885 guard)", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-002b", "rr-2b", "sess-2b", nil)
+
+		d.OnTerminal(timeoutCancelledSnap2896("rr-2b", "sess-2b"))
+		knobs.failTerminalStatus.Store(false)
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty())
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseCancelled))
+		Expect(got.Status.Error).To(ContainSubstring("TimesOutAt"),
+			"#2814: the curated reason must ride the retried write, not a reason-less fallback")
+		Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded),
+			"#2885: the machine-readable marker rides the retried write")
+		Expect(got.Status.EvidenceStatus).NotTo(BeNil(),
+			"the commit-time captured evidence rides the retried write")
+		Expect(dispatchedState2896(d)).To(BeEmpty())
+	})
+
+	ginkgo.It("UT-KA-2896-003: a pending publication superseded by another terminal writer clears without touching the terminal status", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-003", "rr-3", "sess-3", nil)
+
+		d.OnTerminal(completedSnap2896("rr-3", "sess-3"))
+		knobs.failTerminalStatus.Store(false)
+
+		// cancelOnTimeout's direct write wins while the publication was
+		// pending (same-reason invariant per the #2885 addendum).
+		as := getAgentSession2896(ctx, cli, key)
+		as.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
+		as.Status.Error = timeoutCancelReason
+		as.Status.Reason = agentsessionv1.AgentSessionReasonTimesOutExceeded
+		Expect(cli.Status().Update(ctx, as)).To(Succeed())
+
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"an already-terminal CR acknowledges-by-successor: the pending entry clears")
+		Eventually(func() map[string]dispatchedEntry { return dispatchedState2896(d) }, "2s", "10ms").Should(BeEmpty())
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseFailed),
+			"the stale Completed snapshot must not overwrite the winning terminal write")
+		Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded))
+	})
+
+	ginkgo.It("UT-KA-2896-004: a pending publication superseded by a newer attempt identity is discarded, including the empty-sessionID window", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-004", "rr-4", "sess-4", nil)
+		d.OnTerminal(completedSnap2896("rr-4", "sess-4"))
+		knobs.failTerminalStatus.Store(false)
+
+		// Recovered dispatch re-registers the remediation under a new
+		// attempt before filling the session ID (registerDispatched with
+		// ""), then with the new attempt's session ID.
+		d.registerDispatched("rr-4", key, "")
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"a re-registration with an unfilled session ID counts as superseded (newer attempt in flight)")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-4"),
+			"the supersede must not unregister the newer attempt's entry")
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
+			"the stale snapshot must not land on the CR")
+
+		// Same discipline for the filled new identity.
+		d.setDispatchedSessionID("rr-4", "sess-4-new")
+		as := getAgentSession2896(ctx, cli, key)
+		as.Status.SessionID = "sess-4-new"
+		Expect(cli.Status().Update(ctx, as)).To(Succeed())
+		d.OnTerminal(completedSnap2896("rr-4", "sess-4-new"))
+		p := pendingState2896(d)
+		Expect(p).NotTo(HaveKey("rr-4"), "an acknowledged new-attempt write does not resurrect the old pending entry")
+	})
+
+	ginkgo.It("UT-KA-2896-005: a deleted CR abandons its pending publication and releases the dispatched entry", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-005", "rr-5", "sess-5", nil)
+		d.OnTerminal(completedSnap2896("rr-5", "sess-5"))
+		knobs.failTerminalStatus.Store(false)
+
+		Expect(cli.Delete(ctx, getAgentSession2896(ctx, cli, key))).To(Succeed())
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"publication is moot once the CR is gone")
+		Expect(dispatchedState2896(d)).To(BeEmpty(),
+			"the dispatched entry is released with the abandoned publication")
+	})
+
+	ginkgo.It("UT-KA-2896-005b: the reconcileDelete sweep abandons a pending publication against a deleting CR, including one its own hook just parked", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-005b", "rr-5b", "sess-5b", nil)
+		d.OnTerminal(completedSnap2896("rr-5b", "sess-5b"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-5b"))
+
+		// Deleting CR: add dispatchCleanupFinalizer first, then Delete() --
+		// the fake client marks the object deleting instead of removing it
+		// (deletionTimestamp is immutable to plain Update). Reconcile routes
+		// through reconcileDelete; cancelOnDelete fires the force-cancel
+		// hook synchronously (ErrSessionNotFound here -- no Manager session
+		// was ever started), then the #2896 sweep must release the parked
+		// publication before the finalizer is removed.
+		as := getAgentSession2896(ctx, cli, key)
+		controllerutil.AddFinalizer(as, dispatchCleanupFinalizer)
+		Expect(cli.Update(ctx, as)).To(Succeed())
+		Expect(cli.Delete(ctx, as)).To(Succeed())
+		Expect(getAgentSession2896(ctx, cli, key).GetDeletionTimestamp()).NotTo(BeNil())
+
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"reconcileDelete's post-cancelOnDelete sweep releases a pending publication against a deleting CR")
+		Expect(dispatchedState2896(d)).To(BeEmpty())
+	})
+
+	ginkgo.It("UT-KA-2896-009b: the deliver path's known not-owner branch clears pending but keeps the dispatched entry", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-009b", "rr-9b", "sess-9b", nil)
+		d.OnTerminal(completedSnap2896("rr-9b", "sess-9b"))
+		knobs.failTerminalStatus.Store(false)
+
+		// Lease ownership moves to another replica between the park and the
+		// retry: a known not-owner outcome on the deliver path supersedes
+		// the pending publication but preserves the pre-#2896 keep-entry
+		// behavior for the dispatched map.
+		lease := &coordinationv1.Lease{}
+		Expect(cli.Get(ctx, crclient.ObjectKey{Name: dispatchLeaseName("as-2896-009b"), Namespace: "test-ns"}, lease)).To(Succeed())
+		other := "replica-b"
+		lease.Spec.HolderIdentity = &other
+		Expect(cli.Update(ctx, lease)).To(Succeed())
+
+		_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		Expect(err).NotTo(HaveOccurred())
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"a confirmed not-owner retry supersedes the pending publication")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-9b"),
+			"pre-existing behavior preserved: not-owner clears pending but keeps the dispatched entry")
+	})
+
+	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, _, _ := seed2896(knobs, "as-2896-006", "rr-6", "sess-6", nil)
+
+		d.OnTerminal(session.TerminalSnapshot{
+			SessionID:     "sess-6",
+			RemediationID: "rr-6",
+			Status:        session.StatusUserDriving,
+		})
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"an interactive hold is not terminal publication; it must not enter the pending machinery")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-6"),
+			"pre-existing behavior: UserDriving never unregisters")
+	})
+
+	ginkgo.It("UT-KA-2896-007: a permanently failing write exhausts bounded retries with an observable error and releases both maps", func() {
+		sink := &capturingLogSink2896{}
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-007", "rr-7", "sess-7", sink)
+
+		d.OnTerminal(completedSnap2896("rr-7", "sess-7"))
+
+		for i := 0; i < maxPendingPublicationAttempts+3; i++ {
+			_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"a doomed publication must terminate at the bounded retry budget")
+		Eventually(func() map[string]dispatchedEntry { return dispatchedState2896(d) }, "2s", "10ms").Should(BeEmpty())
+		Expect(sink.hasErrorContaining("terminal publication retries exhausted")).To(BeTrue(),
+			"the abandonment endpoint must be observable (fail-open safety)")
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+	})
+
+	ginkgo.It("UT-KA-2896-008: a stale snapshot whose CR carries a fresh SessionID is rejected by the identity guard and exhausts without landing", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-008", "rr-8", "sess-8", nil)
+		d.OnTerminal(completedSnap2896("rr-8", "sess-8"))
+		knobs.failTerminalStatus.Store(false)
+
+		// A dispatch-Lease recovery replaced the attempt on the CR, but this
+		// replica's dispatched map still holds the old identity: the CR-side
+		// identity guard must reject the stale snapshot at write time.
+		as := getAgentSession2896(ctx, cli, key)
+		as.Status.SessionID = "sess-8-new"
+		Expect(cli.Status().Update(ctx, as)).To(Succeed())
+
+		for i := 0; i < maxPendingPublicationAttempts+3; i++ {
+			_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+			Expect(err).NotTo(HaveOccurred())
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+			"an unlandable stale snapshot must exhaust and release, not retry forever")
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
+			"the stale snapshot must never terminalize the new attempt's CR")
+		Expect(got.Status.Result).To(BeNil())
+	})
+
+	ginkgo.It("UT-KA-2896-009: tri-state lease ownership -- unresolvable parks, confirmed not-owner does not", func() {
+		// Confirmed not-owner: the dispatch Lease does not exist at all, so
+		// ownership is known-false and the snapshot is superseded, not parked.
+		knobs.failTerminalStatus.Store(true)
+		d, cli, _ := seed2896(knobs, "as-2896-009", "rr-9", "sess-9", nil)
+		Expect(cli.Delete(ctx, &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{Name: dispatchLeaseName("as-2896-009"), Namespace: "test-ns"}})).To(Succeed())
+
+		d.OnTerminal(completedSnap2896("rr-9", "sess-9"))
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"a confirmed not-owner outcome is a supersede, not a pending publication")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-9"),
+			"pre-existing behavior: not-owner skips the write and keeps the entry")
+
+		// Unresolvable: the Lease Get fails, so ownership is unknown and the
+		// snapshot must be parked rather than silently dropped.
+		knobs.failLeaseGet.Store(true)
+		d.OnTerminal(completedSnap2896("rr-9", "sess-9"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-9"),
+			"an unresolvable lease check parks the snapshot (tri-state unknown)")
+	})
+})
+
+// capturingLogSink2896 follows the house pattern
+// (cancel_on_timeout_log_2815_test.go's capturingLogSink2815), extended with
+// Error-level capture for the abandonment endpoint. Mutex-guarded: the
+// retry goroutine and considerAgentSession's dispatch goroutines log
+// concurrently (-race clean).
+type capturingLogSink2896 struct {
+	mu      sync.Mutex
+	entries []string
+}
+
+func (c *capturingLogSink2896) Init(_ logr.RuntimeInfo) {}
+
+func (c *capturingLogSink2896) Enabled(_ int) bool { return true }
+
+func (c *capturingLogSink2896) Info(_ int, msg string, _ ...interface{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = append(c.entries, msg)
+}
+
+func (c *capturingLogSink2896) Error(_ error, msg string, _ ...interface{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.entries = append(c.entries, msg)
+}
+
+func (c *capturingLogSink2896) WithValues(_ ...interface{}) logr.LogSink { return c }
+
+func (c *capturingLogSink2896) WithName(_ string) logr.LogSink { return c }
+
+func (c *capturingLogSink2896) hasErrorContaining(substr string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, e := range c.entries {
+		if strings.Contains(e, substr) {
+			return true
+		}
+	}
+	return false
+}
