@@ -97,9 +97,7 @@ anti-pattern pass, guarantee line-trace, adversarial review loop, OCR pass at 0,
 
 ## 7. Risks / accepted residuals
 
-- Version skew (owner decision 4, PR #2887): DS and AF must deploy together — an older DS rejects
-  the new payload property; restated in docs.
-- Pre-upgrade rows are id-less by design; absence is legacy, never corruption (console falls back
-  to text+chronology pairing).
-- Answer text is operator-facing sanitized content (already bounded by SanitizeForLog at capture);
-  the read adds a defensive 64 KiB rune-boundary bound so a hostile row cannot blow up a page.
+- Version skew (owner decision 4, PR #2887): DS and AF deploy together. Verified on the merge-base decoder: older Go correlation readers recognize the followup event types and skip unknown payload properties — they silently drop the `followup_exchange_id` column (degrading to legacy id-less rows), not reject the row. The paired-upgrade policy still applies; unknown-event-type rejection applies only to readers predating the followup family itself.
+- Pre-upgrade rows are id-less by design; absence is legacy, never corruption (console falls back to text+chronology pairing). A `query_received` with no matching outcome is **unconfirmed** (unanswered, or the outcome emission failed after the caller already received an answer) — never a guaranteed "pending".
+- Answer text is operator-facing content sanitized (redaction rules only, no length bound) by `SanitizeForLog` at capture; the 64 KiB rune-boundary bound is applied later, at projection, so a hostile or oversized row cannot blow up a Console page.
+- The #2761 RAR approval-evidence tool reuses the shared projection; the nine follow-up columns are stripped before serving (`rarEvidenceRedactFollowup`) so the frozen contract's field allowlist, the remediation-approver grant, and the 16 KB tool-output budget are preserved.
