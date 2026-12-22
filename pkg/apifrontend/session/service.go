@@ -531,12 +531,13 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	}
 }
 
-// PruneTerminalEntries removes crdIndex entries for sessions whose CRD is in
-// a terminal phase, and — when the CRD is deleted (the retention-deletion
-// event, reached via the TTL reconciler's delete-then-sweep call order) — the
-// full process-local read-eligibility state (crdIndex, pendingConfigs,
-// appNames) so the transcript read fails closed not_found. Call periodically
-// (e.g. from the TTL reconciler) to bound map growth.
+// PruneTerminalEntries wipes the process-local state (crdIndex,
+// crdOwners, crdMaterialized, pendingConfigs, appNames, sessionPhases)
+// of sessions whose CRD has been deleted — the retention-deletion event,
+// reached via the TTL reconciler's delete-then-sweep call order — so the
+// transcript read fails closed not_found. Terminal-phase entries are
+// deliberately kept as deletion watchers (see sweepSessionPhase). Call
+// periodically (e.g. from the TTL reconciler).
 func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RLock()
 	snapshot := make(map[string]string, len(s.crdIndex))
@@ -546,6 +547,31 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RUnlock()
 
 	var pruned int
+	for sessionID, crdName := range snapshot {
+		if s.sweepSessionEntry(ctx, sessionID, crdName) {
+			pruned++
+		}
+	}
+	if pruned > 0 {
+		s.logger.Info("pruned retention-deleted session entries", "count", pruned)
+	}
+	return pruned
+}
+
+// sweepSessionEntry handles one crdIndex entry in the prune sweep and// reports whether the entry was wiped (retention deletion). Terminal-phase
+// entries are deliberately KEPT: the crdIndex entry is the deletion
+// watcher that keeps the wipe reachable until the TTL reconciler deletes
+// the CRD; growth is bounded by the retention window.
+func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, crdName string) bool {
+	// Capture the materialized flag BEFORE the uncached read: a
+	// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
+	// mid-sweep must not flip an unmaterialized session into the
+	// destructive wipe path (TOCTOU, OCR round-4). The decision uses
+	// the snapshot-time state only.
+	s.mu.RLock()
+	materialized := s.crdMaterialized[sessionID]
+	s.mu.RUnlock()
+
 	// The destructive retention wipe structurally requires the uncached
 	// apiReader: with only the cached client, a NotFound could be a stale
 	// informer-cache miss for a just-created CRD, so the wipe must not
@@ -553,77 +579,53 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	// entry survives until an explicit Delete or a reader-equipped
 	// process). Production wires WithAPIReader (session_infra.go).
 	reader := s.getReader()
-	destructiveOK := s.apiReader != nil
-	for sessionID, crdName := range snapshot {
-		// Capture the materialized flag BEFORE the uncached read: a
-		// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
-		// mid-sweep must not flip an unmaterialized session into the
-		// destructive wipe path (TOCTOU, OCR round-4). The decision uses
-		// the snapshot-time state only.
-		s.mu.RLock()
-		materialized := s.crdMaterialized[sessionID]
-		s.mu.RUnlock()
+	if s.apiReader == nil {
+		if materialized {
+			s.logger.V(1).Info("retention wipe skipped: no uncached API reader wired",
+				"session_id", sessionID)
+		}
+		return false
+	}
 
-		var crd v1alpha1.InvestigationSession
-		// Use the cache-bypassing reader: the sweep's destructive wipe on
-		// NotFound must never fire on a stale informer-cache miss for a
-		// just-created CRD (OCR round-4) — an uncached read guarantees
-		// not-found means the CRD is really gone (destructiveOK above).
-		err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd)
-		if err != nil && !apierrors.IsNotFound(err) {
-			continue
+	var crd v1alpha1.InvestigationSession
+	if err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd); err != nil {
+		if !apierrors.IsNotFound(err) || !materialized {
+			// A transient error, or the deferred-CRD state of a live
+			// unmaterialized session (Create populates crdIndex while CRD
+			// creation waits for an RR): not-found here cannot be safely
+			// read as a deletion. Keep the whole process-local entry.
+			return false
 		}
-		if err != nil {
-			if !materialized || !destructiveOK {
-				// Deferred-CRD state (Create populates crdIndex while CRD
-				// creation waits for an RR), or no uncached reader is
-				// wired: not-found here cannot be safely read as a
-				// deletion. Keep the whole process-local entry.
-				if materialized && !destructiveOK {
-					s.logger.V(1).Info("retention wipe skipped: no uncached API reader wired",
-						"session_id", sessionID)
-				}
-				continue
-			}
-			// Retention-deletion enforcement (#2908 CodeRabbit
-			// r5018750457, owner-ruled): the TTL reconciler deletes the
-			// CRD and then calls this sweep (ttl.go), so the not-found
-			// branch IS the retention-deletion event for a materialized
-			// session. Drop the process-local read-eligibility state so
-			// ResolveOwner and the transcript read fail closed
-			// not_found, matching the pinned spec's "deleted by terminal
-			// retention ⇒ not_found". Terminal-but-retained sessions
-			// never reach this branch (their CRD still exists) —
-			// DD-AF-024 ruling 2's readable-while-retained is preserved.
-			// Single critical section (take-once gauge semantics, OCR
-			// round-4): take the gauge phase AND drop every map entry
-			// atomically; a concurrent Delete cannot interleave.
-			s.mu.Lock()
-			gaugePhase, gaugeWon := s.sessionPhases[crdName]
-			if gaugeWon {
-				delete(s.sessionPhases, crdName)
-			}
-			delete(s.crdIndex, sessionID)
-			delete(s.crdOwners, crdName)
-			delete(s.crdMaterialized, sessionID)
-			delete(s.pendingConfigs, sessionID)
-			delete(s.appNames, sessionID)
-			s.mu.Unlock()
-			if gaugeWon {
-				s.decSessionGauge(string(gaugePhase))
-			}
-			pruned++
-			continue
+		// Retention-deletion enforcement (#2908 CodeRabbit r5018750457,
+		// owner-ruled): the TTL reconciler deletes the CRD and then calls
+		// this sweep (ttl.go), so the not-found branch IS the
+		// retention-deletion event for a materialized session. Drop the
+		// process-local read-eligibility state so ResolveOwner and the
+		// transcript read fail closed not_found, matching the pinned
+		// spec's "deleted by terminal retention ⇒ not_found".
+		// Terminal-but-retained sessions never reach this branch (their
+		// CRD still exists) — DD-AF-024 ruling 2's
+		// readable-while-retained is preserved.
+		// Single critical section (take-once gauge semantics, OCR
+		// round-4): take the gauge phase AND drop every map entry
+		// atomically; a concurrent Delete cannot interleave.
+		s.mu.Lock()
+		gaugePhase, gaugeWon := s.sessionPhases[crdName]
+		if gaugeWon {
+			delete(s.sessionPhases, crdName)
 		}
-		// Terminal-phase entries are deliberately KEPT: the crdIndex
-		// entry is the deletion watcher that keeps the not-found branch
-		// above reachable until the TTL reconciler deletes the CRD;
-		// growth is bounded by the retention window.
+		delete(s.crdIndex, sessionID)
+		delete(s.crdOwners, crdName)
+		delete(s.crdMaterialized, sessionID)
+		delete(s.pendingConfigs, sessionID)
+		delete(s.appNames, sessionID)
+		s.mu.Unlock()
+		if gaugeWon {
+			s.decSessionGauge(string(gaugePhase))
+		}
+		return true
 	}
-	if pruned > 0 {
-		s.logger.Info("pruned retention-deleted session entries", "count", pruned)
-	}
-	return pruned
+	return false
 }
 
 // markCRDMaterialized records that the session's CRD actually exists, so
