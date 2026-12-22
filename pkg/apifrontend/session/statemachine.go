@@ -88,6 +88,7 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	reader := s.getReader()
 
 	var from v1alpha1.SessionPhase
+	committed := false
 	err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
 		var crd v1alpha1.InvestigationSession
 		if err := reader.Get(ctx, nn, &crd); err != nil {
@@ -103,10 +104,24 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		if err := s.client.Status().Update(ctx, &crd); err != nil {
 			return err
 		}
+		committed = true
 
 		return s.updatePhaseLabel(ctx, reader, nn, to)
 	})
 	if err != nil {
+		// The status write can commit while the label update fails (or a
+		// re-run trips ValidateTransition(to, to)): the phase change is
+		// live in the API server, so the gauge move must still run or the
+		// count leaks (OCR round-4). Best-effort: verify the committed
+		// phase, then move the gauge for the observed transition.
+		if !committed || from == to {
+			return err
+		}
+		var crd v1alpha1.InvestigationSession
+		if getErr := reader.Get(ctx, nn, &crd); getErr != nil || crd.Status.Phase != to {
+			return err
+		}
+		s.moveSessionGauge(crdName, from, to)
 		return err
 	}
 
@@ -125,20 +140,10 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
 	}
 
-	// Gauge move + phase tracking run atomically under the registry lock,
-	// re-checked against crdOwners (not the earlier stale crdIndex read):
-	// a concurrent Delete or retention wipe that already took the
-	// sessionPhases entry and dropped crdOwners makes this a no-op, so the
-	// take-once gauge design cannot double-count or leak an untracked
-	// increment. Untracked sessions (orphaned CRDs with no registry
-	// entry) skip the gauge entirely — this process never counted them.
-	s.mu.Lock()
-	if _, tracked := s.crdOwners[crdName]; tracked {
-		s.sessionPhases[crdName] = to
-		s.decSessionGauge(string(from))
-		s.incSessionGauge(string(to))
-	}
-	s.mu.Unlock()
+	// Gauge move + phase tracking via the take-once helper: only a
+	// session this process counted (the sessionPhases entry exists)
+	// participates — see moveSessionGauge.
+	s.moveSessionGauge(crdName, from, to)
 
 	// Terminal transitions deliberately KEEP the crdIndex entry (and the
 	// crdMaterialized marker): the entry is the deletion watcher that

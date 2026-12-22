@@ -203,6 +203,12 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	}
 	s.appNames[resp.Session.ID()] = req.AppName
 	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
+	// The gauge increment runs INSIDE the critical section: a concurrent
+	// Delete or retention wipe that takes the sessionPhases entry cannot
+	// interleave between the entry write and the increment, so the
+	// take-once design can never dec an uncounted session or leak an
+	// increment (OCR round-4).
+	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	s.mu.Unlock()
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
@@ -221,7 +227,6 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		auditDetail["user_identity"] = cfg.UserIdentity.Username
 	}
 	s.emitAudit(ctx, audit.EventSessionCreated, req.UserID, auditDetail)
-	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	return resp, nil
 }
 
@@ -531,6 +536,27 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	}
 }
 
+// moveSessionGauge performs the take-once gauge move for a phase
+// transition, atomically under the registry lock. The guard is the
+// sessionPhases ENTRY itself (not crdOwners): only a session this
+// process counted (Create/takeover set the entry inside their critical
+// sections) participates, so a CreateInvestigationSession session —
+// registered in crdOwners but never gauge-counted here — can never
+// receive an unmatched dec, and orphaned CRDs are excluded. A concurrent
+// Delete or retention wipe that already took the entry makes this a
+// no-op. The entry write is last-lock-writer-wins; concurrent
+// transitions on one session are serialized by the K8s resourceVersion
+// at commit time, and the aggregate dec/inc nets out.
+func (s *CRDSessionService) moveSessionGauge(crdName string, from, to v1alpha1.SessionPhase) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, counted := s.sessionPhases[crdName]; counted {
+		s.sessionPhases[crdName] = to
+		s.decSessionGauge(string(from))
+		s.incSessionGauge(string(to))
+	}
+}
+
 // PruneTerminalEntries wipes the process-local state (crdIndex,
 // crdOwners, crdMaterialized, pendingConfigs, appNames, sessionPhases)
 // of sessions whose CRD has been deleted — the retention-deletion event,
@@ -558,7 +584,8 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	return pruned
 }
 
-// sweepSessionEntry handles one crdIndex entry in the prune sweep and// reports whether the entry was wiped (retention deletion). Terminal-phase
+// sweepSessionEntry handles one crdIndex entry in the prune sweep and
+// reports whether the entry was wiped (retention deletion). Terminal-phase
 // entries are deliberately KEPT: the crdIndex entry is the deletion
 // watcher that keeps the wipe reachable until the TTL reconciler deletes
 // the CRD; growth is bounded by the retention window.
@@ -883,18 +910,11 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 			"to_phase":   string(phase),
 			"forced":     "true",
 		})
-		// Gauge move + phase tracking run atomically under the registry
-		// lock, re-checked against crdOwners: a concurrent Delete or
-		// retention wipe that already took the sessionPhases entry makes
-		// this a no-op (take-once semantics; OCR round-4). Untracked
-		// sessions (orphans) skip the gauge entirely.
-		s.mu.Lock()
-		if _, tracked := s.crdOwners[name]; tracked {
-			s.sessionPhases[name] = phase
-			s.decSessionGauge(string(from))
-			s.incSessionGauge(string(phase))
-		}
-		s.mu.Unlock()
+		// Gauge move + phase tracking via the take-once helper (guarded by
+		// the sessionPhases entry; see moveSessionGauge) — a concurrent
+		// Delete or retention wipe that already took the entry makes this
+		// a no-op, and never-counted sessions skip the gauge entirely.
+		s.moveSessionGauge(name, from, phase)
 	}
 
 	// Label repair on every call (idempotent), conflict-retried on its
@@ -960,10 +980,12 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.crdIndex[kaSessionID] = crdName
 	s.crdOwners[crdName] = kaSessionID
 	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
+	// Gauge increment inside the critical section (take-once design; see
+	// Create's comment).
+	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	s.mu.Unlock()
 	s.markCRDMaterialized(kaSessionID)
 
-	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	s.emitSessionCreatedAudit(ctx, username, map[string]string{
 		"session_id":    kaSessionID,
 		"join_mode":     string(v1alpha1.SessionJoinModeTakeover),

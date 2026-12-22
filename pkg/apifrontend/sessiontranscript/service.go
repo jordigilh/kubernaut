@@ -17,6 +17,7 @@ limitations under the License.
 package sessiontranscript
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -432,7 +433,7 @@ func redactViaJSONRoundTrip(raw any, rv reflect.Value) any {
 	if err != nil {
 		return raw
 	}
-	dec := json.NewDecoder(strings.NewReader(string(encoded)))
+	dec := json.NewDecoder(bytes.NewReader(encoded))
 	dec.UseNumber()
 	var decoded any
 	if err := dec.Decode(&decoded); err != nil {
