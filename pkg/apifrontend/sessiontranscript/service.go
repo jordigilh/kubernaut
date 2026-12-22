@@ -19,6 +19,7 @@ package sessiontranscript
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
@@ -350,6 +352,11 @@ func redactPayloadStrings(raw any) any {
 	}
 
 	rv := reflect.ValueOf(raw)
+	// Named string types (type Text string) are text payloads exactly like
+	// plain strings — redacted as such, never passed through verbatim.
+	if rv.Kind() == reflect.String {
+		return security.RedactText(stripControlChars(rv.String()))
+	}
 	if out, handled := redactByteShapedValue(rv); handled {
 		return out
 	}
@@ -390,8 +397,16 @@ func redactByteShapedValue(rv reflect.Value) (any, bool) {
 // redactViaJSONRoundTrip normalizes a composite the fast paths do not
 // cover (native maps/slices, structs, pointers, named types) through a
 // JSON round-trip — preserving json tags and null for typed nils — then
-// walks the decoded containers. Marshal/decode failures pass the
-// original through: the wire serializer would face the same value.
+// walks the decoded containers. Numbers decode with UseNumber and are
+// normalized back to int64/float64 so large integers never lose precision
+// (OCR round-4). Strings inside the decoded structure additionally get a
+// base64 check: json.Marshal base64-encodes any byte-shaped value nested
+// inside a composite (a struct field, a typed map value), and RedactText
+// cannot pattern-match the encoded form — a base64 string whose DECODED
+// text contains a redactable pattern is replaced by the redacted decoded
+// text (degrading to text beats leaking a decodable secret). Marshal or
+// decode failures pass the original through: the wire serializer would
+// face the same value.
 func redactViaJSONRoundTrip(raw any, rv reflect.Value) any {
 	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map || rv.Kind() == reflect.Ptr {
 		if rv.IsNil() {
@@ -402,14 +417,79 @@ func redactViaJSONRoundTrip(raw any, rv reflect.Value) any {
 	if err != nil {
 		return raw
 	}
+	dec := json.NewDecoder(strings.NewReader(string(encoded)))
+	dec.UseNumber()
 	var decoded any
-	if err := json.Unmarshal(encoded, &decoded); err != nil {
+	if err := dec.Decode(&decoded); err != nil {
 		return raw
 	}
 	if decoded == nil {
 		return nil
 	}
-	return redactPayloadStrings(decoded)
+	return redactPayloadStrings(normalizeJSONNumbers(decoded))
+}
+
+// normalizeJSONNumbers walks a UseNumber-decoded value and converts every
+// json.Number back to its natural Go type: int64 when it parses exactly,
+// float64 otherwise. This preserves large-integer payloads (snowflake IDs)
+// that a plain json.Unmarshal into any would corrupt via float64.
+func normalizeJSONNumbers(raw any) any {
+	switch v := raw.(type) {
+	case json.Number:
+		if i, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
+			return i
+		}
+		f, err := v.Float64()
+		if err != nil {
+			return v.String()
+		}
+		return f
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, val := range v {
+			out[k] = normalizeJSONNumbers(val)
+		}
+		return out
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, val := range v {
+			out = append(out, normalizeJSONNumbers(val))
+		}
+		return out
+	case string:
+		// json.Marshal base64-encodes byte-shaped values nested inside
+		// composites; a decodable secret inside such a string is replaced
+		// by its redacted decoded text.
+		if redacted, ok := redactBase64EncodedText(v); ok {
+			return redacted
+		}
+		return v
+	default:
+		return raw
+	}
+}
+
+// redactBase64EncodedText checks whether a round-trip-produced string is
+// base64 whose decoded text carries a redactable pattern; if so it returns
+// the redacted decoded text (and true). Non-base64 or secret-free values
+// return false so the caller keeps the original.
+func redactBase64EncodedText(s string) (string, bool) {
+	decoded, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(s)
+		if err != nil {
+			return "", false
+		}
+	}
+	if !utf8.Valid(decoded) {
+		return "", false
+	}
+	text := string(decoded)
+	redacted := security.RedactText(stripControlChars(text))
+	if redacted != text {
+		return redacted, true
+	}
+	return "", false
 }
 
 // projectDecision maps the stored present_decision function-call args onto

@@ -522,9 +522,14 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RUnlock()
 
 	var pruned int
+	reader := s.getReader()
 	for sessionID, crdName := range snapshot {
 		var crd v1alpha1.InvestigationSession
-		err := s.client.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd)
+		// Use the cache-bypassing reader: the sweep's destructive wipe on
+		// NotFound must never fire on a stale informer-cache miss for a
+		// just-created CRD (OCR round-4) — an uncached read guarantees
+		// not-found means the CRD is really gone.
+		err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd)
 		if err != nil && !apierrors.IsNotFound(err) {
 			continue
 		}
@@ -560,6 +565,10 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 		if IsTerminal(crd.Status.Phase) {
 			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
+			// The marker is meaningless once crdIndex drops the entry
+			// (the sweep never revisits it); clear it to preserve the
+			// "marker set implies session registered" invariant.
+			delete(s.crdMaterialized, sessionID)
 			s.mu.Unlock()
 			pruned++
 		}

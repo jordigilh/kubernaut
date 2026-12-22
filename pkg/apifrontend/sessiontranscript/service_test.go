@@ -702,6 +702,8 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			// secret, and typed nil containers must keep marshaling as null
 			// (not {} or []).
 			type secretStruct struct{ Token string }
+			type nestedBytes struct{ Token []byte }
+			type namedText string
 			type fixedHash [16]byte
 			fixed := fixedHash{}
 			copy(fixed[:], "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig8")
@@ -709,6 +711,9 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"ptr":       &secretStruct{Token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig6"},
 				"raw":       json.RawMessage(`{"token":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig7"}`),
 				"fixed":     fixed,
+				"nested":    &nestedBytes{Token: []byte("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig9")},
+				"text_like": namedText("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig10"),
+				"big_int":   int64(1234567890123456789),
 				"nil_bytes": []byte(nil),
 				"nil_raw":   json.RawMessage(nil),
 				"nil_map":   map[string]string(nil),
@@ -722,7 +727,10 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			encoded, err := json.Marshal(page.Events)
 			Expect(err).NotTo(HaveOccurred())
 			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
-				"struct, pointer and named byte-slice shapes must not bypass the redaction walk")
+				"struct, pointer, named string/byte and nested-bytes shapes must not bypass the redaction walk")
+			Expect(string(encoded)).To(ContainSubstring("1234567890123456789"),
+				"large integers inside composites keep exact precision (no float64 round-trip loss)")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["big_int"]).To(Equal(int64(1234567890123456789)))
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_map"]).To(BeNil(),
 				"a typed nil container keeps marshaling as null, never {} or []")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_bytes"]).To(BeNil(),
