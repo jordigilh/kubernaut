@@ -59,7 +59,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 	BeforeEach(func() {
 		scheme := newScheme()
 		k8s = newFakeClient(scheme)
-		svc = session.NewCRDSessionService(adksession.InMemoryService(), k8s, scheme, "test-ns")
+		svc = session.NewCRDSessionService(adksession.InMemoryService(), k8s, scheme, "test-ns",
+			session.WithAPIReader(k8s))
 		dec = session.NewServiceDecorator(svc)
 		ctx = context.Background()
 	})

@@ -93,8 +93,9 @@ type CRDSessionService struct {
 
 	mu              sync.RWMutex
 	crdIndex        map[string]string                // sessionID -> CRD name
+	crdOwners       map[string]string                // CRD name -> sessionID (reverse of crdIndex; lets CRD-name-keyed flows resolve tracked sessions)
 	crdMaterialized map[string]bool                  // sessionID -> the CRD was actually created (MaterializeCRD / early-CRD paths); distinguishes retention deletion from a never-materialized active session in the prune sweep
-	sessionPhases   map[string]v1alpha1.SessionPhase // sessionID -> last gauge phase (mirrors incSessionGauge so the retention wipe can decrement)
+	sessionPhases   map[string]v1alpha1.SessionPhase // CRD name -> last gauge phase (mirrors incSessionGauge so the retention wipe can decrement; keyed by CRD name because both the wipe and the forced-transition paths see the CRD name)
 	pendingConfigs  map[string]*CreateConfig         // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
 	appNames        map[string]string                // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
 }
@@ -110,6 +111,7 @@ func NewCRDSessionService(delegate adksession.Service, c client.Client, scheme *
 		namespace:       ns,
 		logger:          logr.Discard(),
 		crdIndex:        make(map[string]string),
+		crdOwners:       make(map[string]string),
 		crdMaterialized: make(map[string]bool),
 		sessionPhases:   make(map[string]v1alpha1.SessionPhase),
 		pendingConfigs:  make(map[string]*CreateConfig),
@@ -195,11 +197,12 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 
 	s.mu.Lock()
 	s.crdIndex[resp.Session.ID()] = crdName
+	s.crdOwners[crdName] = resp.Session.ID()
 	if cfg != nil {
 		s.pendingConfigs[resp.Session.ID()] = cfg
 	}
 	s.appNames[resp.Session.ID()] = req.AppName
-	s.sessionPhases[resp.Session.ID()] = v1alpha1.SessionPhaseActive
+	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
 	s.mu.Unlock()
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
@@ -425,19 +428,33 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		)
 	}
 
+	// Take-once gauge semantics (#2908 OCR round-4): only the caller that
+	// wins the sessionPhases entry under the lock decrements the gauge —
+	// a concurrent retention wipe (or a second Delete) must not
+	// double-decrement.
+	gaugePhase, gaugeWon := s.takeSessionPhase(crdName)
+
 	s.mu.Lock()
 	delete(s.crdIndex, req.SessionID)
+	delete(s.crdOwners, crdName)
 	delete(s.pendingConfigs, req.SessionID)
 	delete(s.appNames, req.SessionID)
 	delete(s.crdMaterialized, req.SessionID)
-	delete(s.sessionPhases, req.SessionID)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 		"session_id": req.SessionID,
 		"crd_name":   crdName,
 	})
-	s.decSessionGauge(phase)
+	if gaugeWon {
+		s.decSessionGauge(string(gaugePhase))
+	} else {
+		// No tracked gauge phase: either another caller already
+		// decremented it, or the session never incremented the gauge.
+		// The CRD-read phase is logged for observability only.
+		s.logger.V(1).Info("session delete found no tracked gauge phase",
+			"session_id", req.SessionID, "crd_read_phase", phase)
+	}
 	return s.delegate.Delete(ctx, req)
 }
 
@@ -526,7 +543,14 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RUnlock()
 
 	var pruned int
+	// The destructive retention wipe structurally requires the uncached
+	// apiReader: with only the cached client, a NotFound could be a stale
+	// informer-cache miss for a just-created CRD, so the wipe must not
+	// fire (graceful degradation: enforcement is skipped, logged; the
+	// entry survives until an explicit Delete or a reader-equipped
+	// process). Production wires WithAPIReader (session_infra.go).
 	reader := s.getReader()
+	destructiveOK := s.apiReader != nil
 	for sessionID, crdName := range snapshot {
 		// Capture the materialized flag BEFORE the uncached read: a
 		// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
@@ -541,18 +565,21 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 		// Use the cache-bypassing reader: the sweep's destructive wipe on
 		// NotFound must never fire on a stale informer-cache miss for a
 		// just-created CRD (OCR round-4) — an uncached read guarantees
-		// not-found means the CRD is really gone.
+		// not-found means the CRD is really gone (destructiveOK above).
 		err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd)
 		if err != nil && !apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			if !materialized {
-				// Deferred-CRD state: Create populates crdIndex while CRD
-				// creation waits for an RR (MaterializeCRD), so not-found
-				// here is the expected state of a live unmaterialized
-				// session — never a deletion. Keep the whole
-				// process-local entry (crdIndex names the future CRD).
+			if !materialized || !destructiveOK {
+				// Deferred-CRD state (Create populates crdIndex while CRD
+				// creation waits for an RR), or no uncached reader is
+				// wired: not-found here cannot be safely read as a
+				// deletion. Keep the whole process-local entry.
+				if materialized && !destructiveOK {
+					s.logger.V(1).Info("retention wipe skipped: no uncached API reader wired",
+						"session_id", sessionID)
+				}
 				continue
 			}
 			// Retention-deletion enforcement (#2908 CodeRabbit
@@ -565,19 +592,19 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			// retention ⇒ not_found". Terminal-but-retained sessions
 			// never reach this branch (their CRD still exists) —
 			// DD-AF-024 ruling 2's readable-while-retained is preserved.
+			// Take-once gauge semantics (#2908 OCR round-4): only the
+			// caller that wins the sessionPhases entry decrements — a
+			// concurrent Delete must not double-decrement.
+			gaugePhase, gaugeWon := s.takeSessionPhase(crdName)
 			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
+			delete(s.crdOwners, crdName)
 			delete(s.crdMaterialized, sessionID)
 			delete(s.pendingConfigs, sessionID)
 			delete(s.appNames, sessionID)
-			phase := s.sessionPhases[sessionID]
-			delete(s.sessionPhases, sessionID)
 			s.mu.Unlock()
-			if phase != "" {
-				// Mirror Delete()'s gauge bookkeeping: the retention wipe
-				// removes the session, so its gauge contribution ends with
-				// it (OCR round-4).
-				s.decSessionGauge(string(phase))
+			if gaugeWon {
+				s.decSessionGauge(string(gaugePhase))
 			}
 			pruned++
 			continue
@@ -588,7 +615,7 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 		// growth is bounded by the retention window.
 	}
 	if pruned > 0 {
-		s.logger.Info("pruned terminal crdIndex entries", "count", pruned)
+		s.logger.Info("pruned retention-deleted session entries", "count", pruned)
 	}
 	return pruned
 }
@@ -605,6 +632,21 @@ func (s *CRDSessionService) markCRDMaterialized(sessionID string) {
 		s.crdMaterialized[sessionID] = true
 	}
 	s.mu.Unlock()
+}
+
+// takeSessionPhase removes and returns the session's tracked gauge phase
+// (keyed by CRD name). The second return is false when the entry was
+// absent — another caller already took it (concurrent Delete or retention
+// wipe), or the session never incremented the gauge. Callers use it for
+// take-once gauge decrements so the count can never double-decrement.
+func (s *CRDSessionService) takeSessionPhase(crdName string) (v1alpha1.SessionPhase, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	phase, ok := s.sessionPhases[crdName]
+	if ok {
+		delete(s.sessionPhases, crdName)
+	}
+	return phase, ok
 }
 
 // Deprecated: MaterializeCRD is the legacy IS CRD creation path. Since #1332,
@@ -851,7 +893,12 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 		s.decSessionGauge(string(from))
 		s.incSessionGauge(string(phase))
 		s.mu.Lock()
-		s.sessionPhases[name] = phase
+		// Track the gauge phase only for sessions this process owns
+		// (orphans with no crdIndex entry would leak map growth and are
+		// never swept) — OCR round-4.
+		if _, tracked := s.crdOwners[name]; tracked {
+			s.sessionPhases[name] = phase
+		}
 		s.mu.Unlock()
 	}
 
@@ -916,7 +963,8 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 
 	s.mu.Lock()
 	s.crdIndex[kaSessionID] = crdName
-	s.sessionPhases[kaSessionID] = v1alpha1.SessionPhaseActive
+	s.crdOwners[crdName] = kaSessionID
+	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
 	s.mu.Unlock()
 	s.markCRDMaterialized(kaSessionID)
 
@@ -1066,6 +1114,7 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 
 	s.mu.Lock()
 	s.crdIndex[cfg.TaskID] = crdName
+	s.crdOwners[crdName] = cfg.TaskID
 	s.mu.Unlock()
 	s.markCRDMaterialized(cfg.TaskID)
 

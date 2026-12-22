@@ -506,8 +506,12 @@ func redactBase64EncodedText(s string) (string, bool) {
 		return "", false
 	}
 	text := string(decoded)
-	redacted := security.RedactText(stripControlChars(text))
-	if redacted != text {
+	stripped := stripControlChars(text)
+	redacted := security.RedactText(stripped)
+	// Compare against the STRIPPED text: control characters alone must
+	// not trigger a replacement (only a genuine redaction does), and the
+	// returned value is the fully normalized redacted text.
+	if redacted != stripped {
 		return redacted, true
 	}
 	return "", false

@@ -48,6 +48,10 @@ func newTestService(k8s client.Client, scheme *runtime.Scheme) *session.CRDSessi
 		k8s,
 		scheme,
 		"test-ns",
+		// The fake client doubles as the uncached reader so the prune
+		// sweep's destructive retention wipe is exercisable in tests
+		// (production wires mgr.GetAPIReader, session_infra.go).
+		session.WithAPIReader(k8s),
 	)
 }
 
@@ -740,6 +744,7 @@ var _ = Describe("CRDSessionService", func() {
 			svc = session.NewCRDSessionService(
 				adksession.InMemoryService(), k8s, scheme, "test-ns",
 				session.WithSessionsActive(gauge),
+				session.WithAPIReader(k8s),
 			)
 
 			_, err := svc.Create(ctx, &adksession.CreateRequest{

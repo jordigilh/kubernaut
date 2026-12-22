@@ -128,7 +128,14 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	s.decSessionGauge(string(from))
 	s.incSessionGauge(string(to))
 	s.mu.Lock()
-	s.sessionPhases[sessionID] = to
+	// Track the gauge phase only for sessions this process owns (the
+	// crdIndex lookup above succeeded); orphaned CRDs reached without a
+	// registry entry would leak map growth and are never swept — OCR
+	// round-4. Keyed by CRD name: both the retention wipe and the forced
+	// transitions see the CRD name.
+	if ok {
+		s.sessionPhases[crdName] = to
+	}
 	s.mu.Unlock()
 
 	// Terminal transitions deliberately KEEP the crdIndex entry (and the
