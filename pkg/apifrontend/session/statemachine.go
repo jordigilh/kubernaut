@@ -36,51 +36,47 @@ type degradedTransition struct {
 }
 
 // recordUnresolvedTransition handles a transient verification failure in
-// the ambiguous-commit recovery. For a TERMINAL target there is no next
-// transition to defer to (terminal phases have no outgoing edges), so the
-// gauge move and audit must run NOW — the entry-holds-committed-from
-// check makes the gauge move safe (a never-landed write leaves the entry
-// at the pre-write phase; a concurrent lifecycle event already moved it).
-// For a NON-TERMINAL target, the gauge and confirmed audits are deferred
-// to the next transition's own move (CodeRabbit OCR gate).
+// the ambiguous-commit recovery. The gauge move and audit are recorded
+// IMMEDIATELY (both terminal and non-terminal targets): the value-checked
+// moveSessionGauge makes a caller's retry a no-op when the entry already
+// holds the target (the write landed), and the entry-holds-committed-from
+// check makes the move safe when it doesn't (a concurrent lifecycle event
+// or Delete already moved the entry). Deferring was tried and rejected:
+// the value-check prevents the deferred reconciliation from ever firing
+// (the entry holds committedFrom while the CRD holds the target —
+// mismatch), leaving the gauge permanently wrong (CodeRabbit OCR gate).
+// The label is repaired from d.to for terminal targets (no next
+// transition exists) and skipped for non-terminal targets (the next
+// transition repairs it).
 func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d degradedTransition, verifyErr error) {
-	degraded := "unresolved"
-	if IsTerminal(d.to) {
-		degraded = "unresolved-terminal"
-	}
-	s.logger.Error(d.causeErr, "ambiguous phase-update failure could not be verified",
+	s.logger.Error(d.causeErr, "ambiguous phase-update failure could not be verified; gauge and audit recorded with unresolved marker",
 		"session_id", d.sessionID,
 		"to", d.to,
 		"verify_error", verifyErr.Error(),
 		"terminal", IsTerminal(d.to),
 	)
+	s.mu.Lock()
+	if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
+		s.sessionPhases[d.crdName] = d.to
+		s.decSessionGauge(string(d.committedFrom))
+		s.incSessionGauge(string(d.to))
+	}
+	s.mu.Unlock()
+	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
+		"session_id": d.sessionID,
+		"from_phase": string(d.committedFrom),
+		"to_phase":   string(d.to),
+		"degraded":   "unresolved",
+	})
 	if IsTerminal(d.to) {
-		s.mu.Lock()
-		if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
-			s.sessionPhases[d.crdName] = d.to
-			s.decSessionGauge(string(d.committedFrom))
-			s.incSessionGauge(string(d.to))
-		}
-		s.mu.Unlock()
-		// Terminal targets have no next transition to repair the label —
-		// repair it now from the target phase (the write may have landed;
-		// the status remains authoritative either way) (CodeRabbit OCR
-		// gate).
+		s.emitSessionCompletedAudit(ctx, d.nn, d.sessionID, d.userID, d.to)
+		// Terminal targets have no next transition to repair the label.
 		if err := s.updatePhaseLabel(ctx, d.reader, d.nn, d.to); err != nil {
 			s.logger.Error(err, "unresolved-terminal phase-label repair failed (status write remains authoritative)",
 				"session_id", d.sessionID,
 				"to", d.to,
 			)
 		}
-	}
-	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
-		"session_id": d.sessionID,
-		"from_phase": string(d.committedFrom),
-		"to_phase":   string(d.to),
-		"degraded":   degraded,
-	})
-	if IsTerminal(d.to) {
-		s.emitSessionCompletedAudit(ctx, d.nn, d.sessionID, d.userID, d.to)
 	}
 }
 
