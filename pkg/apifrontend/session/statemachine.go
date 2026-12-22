@@ -118,8 +118,11 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		// The status write can commit while the label update fails (or a
 		// re-run trips ValidateTransition(to, to) on the committed phase):
 		// the phase change is live in the API server, so the gauge move
-		// must still run or the count leaks (OCR round-4). Best-effort:
-		// verify the committed phase, then move the gauge for the
+		// AND the audit trail must still run or the count leaks and the
+		// committed transition leaves no AU-12 record (OCR round-4) — a
+		// caller retry cannot recover the audit (ValidateTransition(to,
+		// to) rejects the re-run). Best-effort: verify the committed
+		// phase, then move the gauge and emit the audit events for the
 		// committed transition using the commit-time from-phase.
 		if !committed {
 			return err
@@ -129,6 +132,20 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 			return err
 		}
 		s.moveSessionGauge(crdName, committedFrom, to)
+		s.logger.Error(err, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
+			"session_id", sessionID,
+			"from", committedFrom,
+			"to", to,
+		)
+		s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
+			"session_id": sessionID,
+			"from_phase": string(committedFrom),
+			"to_phase":   string(to),
+			"degraded":   "true",
+		})
+		if IsTerminal(to) {
+			s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
+		}
 		return err
 	}
 
