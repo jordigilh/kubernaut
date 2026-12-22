@@ -205,7 +205,10 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	// Take-once on any stale entry for this crdName (a deleted session's
 	// CRD name reused by a new session): the old label is decremented
 	// before the new Active count lands, so the gauge can never double-
-	// count one CRD name (OCR round-4).
+	// count one CRD name (OCR round-4). The materialized flag resets too:
+	// the new session starts unmaterialized regardless of the prior
+	// session's lifecycle state.
+	delete(s.crdMaterialized, resp.Session.ID())
 	if stale, existed := s.sessionPhases[crdName]; existed {
 		s.decSessionGauge(string(stale))
 	}

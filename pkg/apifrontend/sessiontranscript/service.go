@@ -438,7 +438,7 @@ func redactByteShapedValue(rv reflect.Value) (any, bool) {
 		if !utf8.Valid(rv.Bytes()) {
 			return nil, false
 		}
-		return security.RedactText(stripControlChars(string(rv.Bytes()))), true
+		return redactPayloadText(string(rv.Bytes())), true
 	}
 	b := make([]byte, rv.Len())
 	for i := range b {
@@ -447,7 +447,7 @@ func redactByteShapedValue(rv reflect.Value) (any, bool) {
 	if !utf8.Valid(b) {
 		return nil, false
 	}
-	return security.RedactText(stripControlChars(string(b))), true
+	return redactPayloadText(string(b)), true
 }
 
 // redactViaJSONRoundTrip normalizes a composite the fast paths do not

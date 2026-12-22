@@ -30,39 +30,47 @@ type degradedTransition struct {
 
 // recordDegradedTransition handles a phase transition whose status write
 // committed but whose label update or retry failed. The phase change is
-// live in the API server, so the gauge move and the audit trail must
-// still run or the count leaks and the transition leaves no AU-12 record
-// (OCR round-4) — a caller retry cannot recover (ValidateTransition(to,
-// to) rejects the re-run).
+// live in the API server, so the gauge move, the audit trail, and a
+// best-effort label repair must still run or the count leaks and the
+// transition leaves no AU-12 record (OCR round-4) — a caller retry cannot
+// recover (ValidateTransition(to, to) rejects the re-run).
 //
 // The failure may itself be ctx cancellation/deadline expiry, so this
-// best-effort recovery runs on a cancellation-stripped context
-// (WithoutCancel): the verification read and the audit emissions must not
-// be killed by the same expired ctx that triggered the branch.
+// best-effort recovery runs on a cancellation-stripped, deadline-BOUNDED
+// context (WithoutCancel + WithTimeout): the recovery and audit emissions
+// survive the expired ctx, while a bounded timeout keeps an unreachable
+// API server from blocking the caller's error return indefinitely.
 //
-// Gating: the AUDIT records the committed transition unconditionally (it
-// was live in the API server, and a superseding transition's own audit
-// names its own from-phase — the intermediate record is genuine either
-// way). The GAUGE move is gated on the verified phase: if a concurrent
-// follow-on transition already committed, IT performed its own take-once
-// gauge move and ours must not double-count; when verification is not
-// possible (ctx-exhausted read), the dec fires only when the entry still
-// holds the commit-time from-phase, so a superseding mover's entry is
-// never double-decremented.
+// The gauge move is guarded by the registry lock and the entry-holds-
+// commit-from check (no verification API read: a verification Get cannot
+// gate a subsequent locked move without a TOCTOU window, and the entry
+// check alone is race-safe). A concurrent Delete or a superseding
+// transition that already moved the entry makes the move a no-op; the
+// AUDIT records unconditionally (the transition was live in the API
+// server).
 func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degradedTransition) {
-	bestEffortCtx := context.WithoutCancel(ctx)
-	var crd v1alpha1.InvestigationSession
-	if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr == nil && crd.Status.Phase == d.to {
-		s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
-	} else {
-		s.mu.Lock()
-		if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
-			s.sessionPhases[d.crdName] = d.to
-			s.decSessionGauge(string(d.committedFrom))
-			s.incSessionGauge(string(d.to))
-		}
-		s.mu.Unlock()
+	bestEffortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), degradedTransitionTimeout)
+	defer cancel()
+
+	// Best-effort label repair: updatePhaseLabel is idempotent (it
+	// re-applies the target phase label), and a caller retry cannot
+	// recover it (ValidateTransition(to, to) rejects the re-run). A
+	// failure only logs — the status write (the authoritative record)
+	// already committed.
+	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn, d.to); err != nil {
+		s.logger.Error(err, "degraded phase-label repair failed (status write remains authoritative)",
+			"session_id", d.sessionID,
+			"to", d.to,
+		)
 	}
+
+	s.mu.Lock()
+	if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
+		s.sessionPhases[d.crdName] = d.to
+		s.decSessionGauge(string(d.committedFrom))
+		s.incSessionGauge(string(d.to))
+	}
+	s.mu.Unlock()
 	s.logger.Error(d.causeErr, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
 		"session_id", d.sessionID,
 		"from", d.committedFrom,
@@ -78,6 +86,12 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 		s.emitSessionCompletedAudit(bestEffortCtx, d.nn, d.sessionID, d.userID, d.to)
 	}
 }
+
+// degradedTransitionTimeout bounds the best-effort recovery work in
+// recordDegradedTransition: long enough for one label write and the audit
+// emissions, short enough that an unreachable API server cannot park the
+// caller's error return.
+const degradedTransitionTimeout = 10 * time.Second
 
 // validTransitions defines the allowed phase transitions for an InvestigationSession.
 // Terminal phases (Completed, Cancelled, Failed) have no outgoing edges.
