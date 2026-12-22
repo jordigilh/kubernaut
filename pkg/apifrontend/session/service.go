@@ -428,13 +428,16 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		)
 	}
 
-	// Take-once gauge semantics (#2908 OCR round-4): only the caller that
-	// wins the sessionPhases entry under the lock decrements the gauge —
-	// a concurrent retention wipe (or a second Delete) must not
-	// double-decrement.
-	gaugePhase, gaugeWon := s.takeSessionPhase(crdName)
-
+	// Single critical section: take the gauge phase AND drop every map
+	// entry atomically, so a concurrent UpdatePhase (which re-checks
+	// crdOwners under the same lock before writing sessionPhases) can
+	// never interleave between the take and the registry delete and
+	// recreate an orphaned entry (OCR round-4 take-once design).
 	s.mu.Lock()
+	gaugePhase, gaugeWon := s.sessionPhases[crdName]
+	if gaugeWon {
+		delete(s.sessionPhases, crdName)
+	}
 	delete(s.crdIndex, req.SessionID)
 	delete(s.crdOwners, crdName)
 	delete(s.pendingConfigs, req.SessionID)
@@ -592,11 +595,14 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			// retention ⇒ not_found". Terminal-but-retained sessions
 			// never reach this branch (their CRD still exists) —
 			// DD-AF-024 ruling 2's readable-while-retained is preserved.
-			// Take-once gauge semantics (#2908 OCR round-4): only the
-			// caller that wins the sessionPhases entry decrements — a
-			// concurrent Delete must not double-decrement.
-			gaugePhase, gaugeWon := s.takeSessionPhase(crdName)
+			// Single critical section (take-once gauge semantics, OCR
+			// round-4): take the gauge phase AND drop every map entry
+			// atomically; a concurrent Delete cannot interleave.
 			s.mu.Lock()
+			gaugePhase, gaugeWon := s.sessionPhases[crdName]
+			if gaugeWon {
+				delete(s.sessionPhases, crdName)
+			}
 			delete(s.crdIndex, sessionID)
 			delete(s.crdOwners, crdName)
 			delete(s.crdMaterialized, sessionID)
@@ -632,21 +638,6 @@ func (s *CRDSessionService) markCRDMaterialized(sessionID string) {
 		s.crdMaterialized[sessionID] = true
 	}
 	s.mu.Unlock()
-}
-
-// takeSessionPhase removes and returns the session's tracked gauge phase
-// (keyed by CRD name). The second return is false when the entry was
-// absent — another caller already took it (concurrent Delete or retention
-// wipe), or the session never incremented the gauge. Callers use it for
-// take-once gauge decrements so the count can never double-decrement.
-func (s *CRDSessionService) takeSessionPhase(crdName string) (v1alpha1.SessionPhase, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	phase, ok := s.sessionPhases[crdName]
-	if ok {
-		delete(s.sessionPhases, crdName)
-	}
-	return phase, ok
 }
 
 // Deprecated: MaterializeCRD is the legacy IS CRD creation path. Since #1332,
@@ -890,14 +881,16 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 			"to_phase":   string(phase),
 			"forced":     "true",
 		})
-		s.decSessionGauge(string(from))
-		s.incSessionGauge(string(phase))
+		// Gauge move + phase tracking run atomically under the registry
+		// lock, re-checked against crdOwners: a concurrent Delete or
+		// retention wipe that already took the sessionPhases entry makes
+		// this a no-op (take-once semantics; OCR round-4). Untracked
+		// sessions (orphans) skip the gauge entirely.
 		s.mu.Lock()
-		// Track the gauge phase only for sessions this process owns
-		// (orphans with no crdIndex entry would leak map growth and are
-		// never swept) — OCR round-4.
 		if _, tracked := s.crdOwners[name]; tracked {
 			s.sessionPhases[name] = phase
+			s.decSessionGauge(string(from))
+			s.incSessionGauge(string(phase))
 		}
 		s.mu.Unlock()
 	}

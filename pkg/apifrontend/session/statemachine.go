@@ -125,16 +125,18 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
 	}
 
-	s.decSessionGauge(string(from))
-	s.incSessionGauge(string(to))
+	// Gauge move + phase tracking run atomically under the registry lock,
+	// re-checked against crdOwners (not the earlier stale crdIndex read):
+	// a concurrent Delete or retention wipe that already took the
+	// sessionPhases entry and dropped crdOwners makes this a no-op, so the
+	// take-once gauge design cannot double-count or leak an untracked
+	// increment. Untracked sessions (orphaned CRDs with no registry
+	// entry) skip the gauge entirely — this process never counted them.
 	s.mu.Lock()
-	// Track the gauge phase only for sessions this process owns (the
-	// crdIndex lookup above succeeded); orphaned CRDs reached without a
-	// registry entry would leak map growth and are never swept — OCR
-	// round-4. Keyed by CRD name: both the retention wipe and the forced
-	// transitions see the CRD name.
-	if ok {
+	if _, tracked := s.crdOwners[crdName]; tracked {
 		s.sessionPhases[crdName] = to
+		s.decSessionGauge(string(from))
+		s.incSessionGauge(string(to))
 	}
 	s.mu.Unlock()
 
