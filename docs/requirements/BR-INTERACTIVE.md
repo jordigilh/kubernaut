@@ -400,7 +400,8 @@ support).
    sequence 0 while the replay numbers it 1 (decision stored first), a
    wrong-key match on exact-key stitching. Requires a duplicate
    long-running call ID; accepted family (upstream ADK pre-filter;
-   exposing pre-filter parts upstream is an optional follow-up).
+   upstream ask filed as google/adk-go#3095 — expose pre-filter parts or
+   original part indices to the converter).
 6. **Artifact-path gap**: plain-text parts returned as ADK executor
    TextParts (final model messages) carry no live message_id — the executor
    owns that artifact event, not the bridge. The resynced message kind
