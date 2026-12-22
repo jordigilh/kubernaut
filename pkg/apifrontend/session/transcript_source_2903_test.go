@@ -119,7 +119,7 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(result.Truncated).To(BeTrue())
 	})
 
-	It("IT-AF-2903-OWNER-003 [SI-10]: GetTranscript applies tail-then-floor and reports truncation", func() {
+	It("IT-AF-2903-OWNER-003 [SI-10]: GetTranscript applies the inclusive floor first, then the tail window, and reports truncation", func() {
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		for i := 0; i < 5; i++ {
@@ -152,5 +152,63 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Events).To(HaveLen(1))
 		Expect(result.Truncated).To(BeFalse(), "cut events below the floor do not mark the page truncated")
+	})
+
+	It("IT-AF-2903-OWNER-005 [CodeRabbit round-3]: an out-of-order append cannot silently drop a floor-qualifying tie-group sibling", func() {
+		// The pinned ADK store applies its tail window BEFORE the after
+		// floor and assumes sorted appends; with the counterexample
+		// E0(T), X(T-1), E1(T) (E0/E1 one tie group) the delegated
+		// tail+1 probe returned E1 alone with truncated=false and E1's
+		// projected sequence restarted at 0 — E0's live message_id
+		// (#2908 CodeRabbit round-3). GetTranscript must therefore fetch
+		// the full store and apply floor-then-tail client-side: the
+		// floor-qualifying E0 is visible to the cut, so the page is
+		// marked truncated and E1's numbering carries E0's group-base.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                    // E0(T)
+		appendEvent(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute)) // X(T-1), out-of-order append
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                    // E1(T), same tie group as E0
+
+		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp",
+			NumRecentEvents: 1, After: base,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(1), "tail=1 keeps exactly the most recent floor-passing event")
+		Expect(result.Truncated).To(BeTrue(),
+			"E0 qualifies for the inclusive after=T floor; cutting it from the tail window must be visible, never silent")
+	})
+
+	It("IT-AF-2903-OWNER-006 [CodeRabbit round-3]: a cut tie group keeps live numbering (dropped-head group-base offset)", func() {
+		// Parity requirement (#2908 CodeRabbit round-3): a stored event
+		// must carry one message_id in every read. The live bridge
+		// numbers tie-group parts from the group's full base
+		// (groupBase, event_bridge.go); the replay must number E1 from
+		// the base E0 consumed (offset 1), not restart at 0, so tail=1
+		// and tail=3 derive the same composite.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E0: live seq 0
+		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E1: live seq 1
+		appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Minute)) // E2: separate group
+
+		narrow, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 1,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(narrow.Truncated).To(BeTrue())
+
+		wide, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 3,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(wide.Truncated).To(BeFalse())
+
+		// The cut E0 must contribute its part count to the surviving
+		// sibling's sequence base: E1's offset is 1 in the narrow read.
+		key := "inv-1\x1f" + strconv.FormatInt(base.UTC().UnixNano(), 10)
+		Expect(narrow.SeqOffsets).To(HaveKeyWithValue(key, 1),
+			"the dropped head event advances the surviving tie-group sibling's sequence base, matching the live bridge")
 	})
 })

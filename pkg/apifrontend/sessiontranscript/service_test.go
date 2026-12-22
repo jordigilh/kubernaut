@@ -442,6 +442,102 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 		})
 	})
 
+	Describe("UT-AF-2903-012: replay redaction hardening (round-3 security findings)", func() {
+		It("masks a bearer credential split by a control character on replay", func() {
+			// The live stream strips control characters before
+			// security.RedactText (sanitizeStructuredText,
+			// event_bridge.go), so "Bearer\x00 <token>" is masked live;
+			// the replay must apply the same normalization or the
+			// authorized owner receives the raw credential (#2908
+			// CodeRabbit security MAJOR).
+			source.events = []adksession.Event{
+				textPartEvent("inv-ctrl", turnTime, "model",
+					"token is Bearer\x00 eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature", false),
+			}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			Expect(page.Events[0].Text).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"a credential split by a control character must not survive replay redaction")
+			Expect(page.Events[0].Text).NotTo(ContainSubstring("\x00"),
+				"control characters are stripped before redaction, as on the live stream")
+			Expect(page.Events[0].Text).To(ContainSubstring("token is"),
+				"non-secret text survives the normalization pass")
+		})
+
+		It("preserves newlines and tabs through the replay control-character pass", func() {
+			source.events = []adksession.Event{
+				textPartEvent("inv-nl", turnTime, "model", "line one\nline two\ttabbed", false),
+			}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events[0].Text).To(Equal("line one\nline two\ttabbed"),
+				"\\n and \\t are the two control runes the live pass keeps")
+		})
+
+		It("strips text consisting only of control characters to empty", func() {
+			source.events = []adksession.Event{
+				textPartEvent("inv-only-ctrl", turnTime, "model", "\x00\x01\x02", false),
+			}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events[0].Text).To(BeEmpty())
+		})
+
+		It("redacts causal_chain entries on replay", func() {
+			decision := toolCallEvent("inv-chain", turnTime, "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "Memory pressure; restart recommended",
+				"rca": map[string]any{
+					"causal_chain": []any{
+						"leak in worker",
+						"cred Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature leaked into chain",
+					},
+					"tool_calls_count": float64(3),
+				},
+				"rr_id": "rr-chain",
+			})
+			source.events = []adksession.Event{decision}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			for _, entry := range page.Events[0].Payload.CausalChain {
+				Expect(entry).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+					"causal_chain is replayed payload text and must take the same redaction pass")
+			}
+			Expect(page.Events[0].Payload.CausalChain[0]).To(Equal("leak in worker"))
+		})
+
+		It("redacts workflow option descriptions on replay", func() {
+			decision := toolCallEvent("inv-opt", turnTime, "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "Memory pressure; restart recommended",
+				"options": []any{map[string]any{
+					"workflow_id": "wf-1", "name": "Restart deployment",
+					"description": "restart with token Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature",
+				}},
+				"rr_id": "rr-opt",
+			})
+			source.events = []adksession.Event{decision}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			Expect(page.Events[0].Payload.WorkflowOptions).To(HaveLen(1))
+			Expect(page.Events[0].Payload.WorkflowOptions[0].Description).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"option descriptions are replayed payload text and must take the same redaction pass")
+			Expect(page.Events[0].Payload.WorkflowOptions[0].Name).To(Equal("Restart deployment"),
+				"the option name is an identifier the console matches; it is never redacted")
+		})
+
+		It("never redacts approval_ref", func() {
+			source.events = []adksession.Event{decisionEvent("inv-ref", turnTime)}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-alpha"),
+				"approval_ref is the durable console-matching identifier; redactValue could replace the whole value")
+		})
+	})
+
 	Describe("UT-AF-2903-011: read audit (AU-2/AU-3, CC7.2)", func() {
 		It("emits exactly one attributed event with as-of marker and fingerprinted session", func() {
 			source.events = []adksession.Event{textPartEvent("inv-audit", turnTime, "model", "hello", false)}
