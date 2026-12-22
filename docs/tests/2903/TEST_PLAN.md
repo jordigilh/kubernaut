@@ -214,6 +214,7 @@ source queried on authorizer error.
 | `IT-AF-2903-OWNER-003` | `GetTranscript` applies the inclusive floor first, then the tail window, over the real ADK delegate and reports truncation |
 | `IT-AF-2903-OWNER-005` | Out-of-order appends: a floor-qualifying tie-group sibling cut by the tail window is never silently dropped (truncated=true) |
 | `IT-AF-2903-OWNER-006` | A cut tie group keeps live numbering: dropped-head group-base offsets make message_id stable across tail sizes |
+| `UT-AF-2903-009b` | Nil part slots consume a sequence (live-bridge index parity); a cut nil-bearing tie group keeps one message_id across tail sizes |
 | `IT-AF-2903-WIRING-001` | Full production router wiring: authenticated GET reaches the handler and fails closed `not_found` for unknown sessions |
 | `IT-AF-2903-BRIDGE-001` | Live part-conversion emits `message_id` equal to the transcript projection's id for the same stored event |
 

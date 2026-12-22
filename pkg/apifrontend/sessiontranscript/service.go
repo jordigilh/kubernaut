@@ -174,10 +174,11 @@ func stateError(state inventory.State, err error) error {
 
 // projectPage builds the console-typed projection with the pinned
 // message_id sequence rule: the running index across parts within each
-// (invocation_id, timestamp) tie-group, in append order. Internal ADK
-// event IDs, state deltas, branch and isolation-scope never cross the
-// wire; events with no content contribute no parts and consume no
-// sequence.
+// (invocation_id, timestamp) tie-group, in append order, with nil part
+// slots consuming a sequence (matching the live bridge's index-based
+// numbering). Internal ADK event IDs, state deltas, branch and
+// isolation-scope never cross the wire; events with no content contribute
+// no parts and consume no sequence.
 func projectPage(sessionID string, events []adksession.Event, seqOffsets map[string]int, truncated bool) Page {
 	projected := make([]Event, 0, len(events))
 	sequences := make(map[string]int)
@@ -188,6 +189,13 @@ func projectPage(sessionID string, events []adksession.Event, seqOffsets map[str
 		key := evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
 		for _, part := range evt.Content.Parts {
 			if part == nil {
+				// A nil slot consumes a sequence, matching the live
+				// bridge's index-based numbering (partIndexOf over the
+				// full part slice) and GetTranscript's eventPartCount
+				// offset basis (len(Parts), nils included), so a
+				// nil-bearing tie group keeps one message_id across
+				// tail sizes (#2908 CodeRabbit nil-part fix).
+				sequences[key]++
 				continue
 			}
 			// seqOffsets carries the live bridge's group-base for tie

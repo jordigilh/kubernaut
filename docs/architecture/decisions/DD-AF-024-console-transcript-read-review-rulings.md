@@ -71,8 +71,11 @@ Replay numbering now counts cut tie-group parts from the group's full base
 (dropped-head offsets matching the live bridge's `groupBase`), so a stored
 event carries one `message_id` at every tail size and matches the live
 bridge. The round-2 residual "tail-window tie-group split" (BR-INTERACTIVE
-residual #3) is fixed; the spec's "stable across reads" sentence is now
-backed by IT-AF-2903-OWNER-004/006 and UT-AF-2903-009. The console's
+residual #3) and the nil-part index divergence (residual #4) are both
+fixed — the numbering now matches the live bridge for cut tie groups and
+nil part slots alike; the spec's "stable across reads" sentence is now
+backed by IT-AF-2903-OWNER-004/006/007 and UT-AF-2903-009 (including the
+nil-slot and cross-tail parity probes). The console's
 conservative truncated-page unkeyed-append rule (#402) stays in force for
 this PR; relaxing it (truncated pages stitch by exact key) is a console
 follow-up once the amended spec pins.

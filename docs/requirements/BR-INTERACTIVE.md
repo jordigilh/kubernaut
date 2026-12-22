@@ -386,10 +386,14 @@ support).
    across reads at every tail size (IT-AF-2903-OWNER-004/006,
    UT-AF-2903-009). The truncated flag still marks the page's exact-keys
    invalid for the console's unkeyed-append rule.
-4. **Nil-part index divergence (round-2 finding)**: the projection skips
-   nil parts without consuming a sequence, while the live sequencer counts
-   them in the event's base advance. Requires a nil part inside a stored
-   multi-part event; same harmless-direction family as the tie-group split.
+4. **Nil-part index divergence (round-2 finding — FIXED in round 3)**: the
+   projection previously skipped nil parts without consuming a sequence
+   while the live sequencer counted them. Fix (#2908 CodeRabbit nil-part
+   finding, owner-ruled): `projectPage` consumes a sequence slot for nil
+   parts, matching the live bridge's index-based numbering and
+   `eventPartCount`'s `len(Parts)` offset basis — a nil-bearing tie group
+   keeps one `message_id` across tail sizes (UT-AF-2903-009 nil-slot and
+   cross-tail parity probes).
 5. **Duplicate long-running call IDs (round-2 finding; wording extended in
    round 3)**: an event whose every part is an already-added long-running
    call ID is converted zero times by ADK's input-required dedup, so the
