@@ -3,8 +3,8 @@ package session
 import (
 	"context"
 	"fmt"
-	"strconv"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -91,10 +91,11 @@ type CRDSessionService struct {
 	auditor        audit.Emitter
 	sessionsActive *prometheus.GaugeVec
 
-	mu             sync.RWMutex
-	crdIndex       map[string]string        // sessionID -> CRD name
-	pendingConfigs map[string]*CreateConfig // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
-	appNames       map[string]string        // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
+	mu              sync.RWMutex
+	crdIndex        map[string]string        // sessionID -> CRD name
+	crdMaterialized map[string]bool          // sessionID -> the CRD was actually created (MaterializeCRD / early-CRD paths); distinguishes retention deletion from a never-materialized active session in the prune sweep
+	pendingConfigs  map[string]*CreateConfig // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
+	appNames        map[string]string        // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
 }
 
 // NewCRDSessionService creates a new CRDSessionService. The delegate should
@@ -102,14 +103,15 @@ type CRDSessionService struct {
 // audit emission (e.g. in tests).
 func NewCRDSessionService(delegate adksession.Service, c client.Client, scheme *runtime.Scheme, ns string, opts ...Option) *CRDSessionService {
 	svc := &CRDSessionService{
-		delegate:       delegate,
-		client:         c,
-		scheme:         scheme,
-		namespace:      ns,
-		logger:         logr.Discard(),
-		crdIndex:       make(map[string]string),
-		pendingConfigs: make(map[string]*CreateConfig),
-		appNames:       make(map[string]string),
+		delegate:        delegate,
+		client:          c,
+		scheme:          scheme,
+		namespace:       ns,
+		logger:          logr.Discard(),
+		crdIndex:        make(map[string]string),
+		crdMaterialized: make(map[string]bool),
+		pendingConfigs:  make(map[string]*CreateConfig),
+		appNames:        make(map[string]string),
 	}
 	for _, o := range opts {
 		o(svc)
@@ -424,6 +426,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	delete(s.crdIndex, req.SessionID)
 	delete(s.pendingConfigs, req.SessionID)
 	delete(s.appNames, req.SessionID)
+	delete(s.crdMaterialized, req.SessionID)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
@@ -529,17 +532,25 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			// Retention-deletion enforcement (#2908 CodeRabbit
 			// r5018750457, owner-ruled): the TTL reconciler deletes the
 			// CRD and then calls this sweep (ttl.go), so the not-found
-			// branch IS the retention-deletion event. Drop the
-			// process-local read-eligibility state so ResolveOwner and
-			// the transcript read fail closed not_found, matching the
-			// pinned spec's "deleted by terminal retention ⇒ not_found".
-			// Terminal-but-retained sessions never reach this branch
-			// (their CRD still exists) — DD-AF-024 ruling 2's
-			// readable-while-retained behavior is preserved.
+			// branch IS the retention-deletion event — but only for a
+			// MATERIALIZED session. A session whose CRD was never created
+			// (Create populates crdIndex; MaterializeCRD is deferred
+			// until an RR exists) also lands here: that is the
+			// deferred-CRD state of a live session, never a deletion, so
+			// its read-eligibility state must survive (OWNER-009).
+			// When materialized, drop the process-local read state so
+			// ResolveOwner and the transcript read fail closed
+			// not_found, matching the pinned spec's "deleted by terminal
+			// retention ⇒ not_found". Terminal-but-retained sessions
+			// never reach this branch (their CRD still exists) —
+			// DD-AF-024 ruling 2's readable-while-retained is preserved.
 			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
-			delete(s.pendingConfigs, sessionID)
-			delete(s.appNames, sessionID)
+			if s.crdMaterialized[sessionID] {
+				delete(s.crdMaterialized, sessionID)
+				delete(s.pendingConfigs, sessionID)
+				delete(s.appNames, sessionID)
+			}
 			s.mu.Unlock()
 			pruned++
 			continue
@@ -555,6 +566,15 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 		s.logger.Info("pruned terminal crdIndex entries", "count", pruned)
 	}
 	return pruned
+}
+
+// markCRDMaterialized records that the session's CRD actually exists, so
+// the prune sweep can distinguish a retention deletion from the
+// deferred-CRD state of a live session that never produced an RR.
+func (s *CRDSessionService) markCRDMaterialized(sessionID string) {
+	s.mu.Lock()
+	s.crdMaterialized[sessionID] = true
+	s.mu.Unlock()
 }
 
 // Deprecated: MaterializeCRD is the legacy IS CRD creation path. Since #1332,
@@ -634,6 +654,10 @@ func (s *CRDSessionService) MaterializeCRD(ctx context.Context, sessionID string
 		s.mu.Unlock()
 		return fmt.Errorf("create InvestigationSession CRD: %w", err)
 	}
+	// The CRD now exists: mark the session materialized so the prune
+	// sweep's not-found branch reads as a retention deletion (not the
+	// deferred-CRD state of a live session that never produced an RR).
+	s.markCRDMaterialized(sessionID)
 
 	crd.Status.Phase = v1alpha1.SessionPhaseActive
 	crd.Status.Message = "session materialized"
@@ -860,6 +884,7 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.mu.Lock()
 	s.crdIndex[kaSessionID] = crdName
 	s.mu.Unlock()
+	s.markCRDMaterialized(kaSessionID)
 
 	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	s.emitSessionCreatedAudit(ctx, username, map[string]string{
@@ -1008,6 +1033,7 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 	s.mu.Lock()
 	s.crdIndex[cfg.TaskID] = crdName
 	s.mu.Unlock()
+	s.markCRDMaterialized(cfg.TaskID)
 
 	s.emitSessionCreatedAudit(ctx, cfg.Username, map[string]string{
 		"crd_name":  crdName,

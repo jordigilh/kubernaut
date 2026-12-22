@@ -702,7 +702,7 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			// secret, and typed nil containers must keep marshaling as null
 			// (not {} or []).
 			type secretStruct struct{ Token string }
-			result := toolResultEvent("inv-shapes", turnTime, "kubernaut_watch", map[string]any{
+			result := toolResultEvent("inv-shapes", turnTime, "kubernaut_investigate", map[string]any{
 				"ptr":     &secretStruct{Token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig6"},
 				"raw":     json.RawMessage(`{"token":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig7"}`),
 				"nil_map": map[string]string(nil),

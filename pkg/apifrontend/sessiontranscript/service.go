@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -315,17 +316,17 @@ func redactArgsMap(m map[string]any) map[string]any {
 // redactPayloadStrings applies the same control-character normalization
 // and secret-redaction pass as the text path to every string value inside
 // a replayed tool payload. JSON-shaped containers (map[string]any, []any)
-// walk the fast paths; native Go containers written by tool code without
-// a JSON round-trip ([]string, []map[string]any, map[string]string,
-// nested slices/maps) are walked via reflection so no container shape
-// passes through unchanged, and []byte payloads are treated as text
-// (redacting the decoded string) rather than left for json.Marshal to
-// base64-encode (#2908 CodeRabbit round-4). The live stream never ships
-// raw function call/response content (part_converter summarizes or
-// suppresses it), so the replay must not hand the owner stored tool I/O
-// text the live stream would have redacted (#2908 OCR gate). Identifiers
-// that do not match a credential shape survive verbatim, so console
-// matching keys are safe.
+// walk the fast paths; named byte-slice types (json.RawMessage and kin)
+// are treated as text payloads; every other composite written by tool
+// code without a JSON round-trip — native maps/slices, structs, pointers,
+// named types — is normalized through a JSON round-trip and walked, so no
+// composite shape passes through unredacted (OCR round-4). Typed nil
+// containers keep marshaling as null (the round-trip preserves them).
+// The live stream never ships raw function call/response content
+// (part_converter summarizes or suppresses it), so the replay must not
+// hand the owner stored tool I/O text the live stream would have
+// redacted (#2908 OCR gate). Identifiers that do not match a credential
+// shape survive verbatim, so console matching keys are safe.
 func redactPayloadStrings(raw any) any {
 	switch v := raw.(type) {
 	case string:
@@ -345,25 +346,32 @@ func redactPayloadStrings(raw any) any {
 		return out
 	}
 
-	// Native containers: walk via reflection so every string inside any
-	// slice/array/map shape is reached (string values redacted; scalar
-	// and other leaf types pass through unchanged).
 	rv := reflect.ValueOf(raw)
+	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
+		// Named byte-slice types (e.g. json.RawMessage): text payloads,
+		// redacted as such — never left for json.Marshal to base64-encode.
+		return security.RedactText(stripControlChars(string(rv.Bytes())))
+	}
 	switch rv.Kind() {
-	case reflect.Slice, reflect.Array:
-		out := make([]any, rv.Len())
-		for i := 0; i < rv.Len(); i++ {
-			out[i] = redactPayloadStrings(rv.Index(i).Interface())
+	case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct, reflect.Ptr:
+		// Normalize the composite through a JSON round-trip (preserving
+		// json tags and null for typed nils), then walk the decoded
+		// containers. Marshal/decode failures pass the original through:
+		// the wire serializer would face the same value.
+		encoded, err := json.Marshal(raw)
+		if err != nil {
+			return raw
 		}
-		return out
-	case reflect.Map:
-		out := make(map[string]any, rv.Len())
-		iter := rv.MapRange()
-		for iter.Next() {
-			out[fmt.Sprintf("%v", iter.Key().Interface())] = redactPayloadStrings(iter.Value().Interface())
+		var decoded any
+		if err := json.Unmarshal(encoded, &decoded); err != nil {
+			return raw
 		}
-		return out
+		if decoded == nil {
+			return nil
+		}
+		return redactPayloadStrings(decoded)
 	default:
+		// Scalars and nil pass through unchanged.
 		return raw
 	}
 }
