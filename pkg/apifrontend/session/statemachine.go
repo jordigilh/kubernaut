@@ -51,12 +51,8 @@ type degradedTransition struct {
 // check alone is race-safe). A concurrent Delete or a superseding
 // transition that already moved the entry makes the move a no-op; the
 // AUDIT records unconditionally (the transition was live in the API
-// server).
-// committedCandidate marks an ambiguous status-write failure (transport
-// error after the request possibly reached the server): the recovery must
-// VERIFY the committed phase before acting, because a never-landed write
-// must not move the gauge. A certain commit (the label-update failure
-// path) needs no verification — the write's success was observed.
+// server). An ambiguous commit (d.verifyCommit) verifies the phase first
+// and skips recovery entirely when the write is confirmed not-landed.
 func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degradedTransition) {
 	bestEffortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), degradedTransitionTimeout)
 	defer cancel()
@@ -64,10 +60,12 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 	if d.verifyCommit {
 		var crd v1alpha1.InvestigationSession
 		if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr == nil && crd.Status.Phase != d.to {
-			// CONFIRMED not committed: the write never landed (or was
-			// superseded beyond recognition) — no recovery needed. The
-			// registry entry still holds the pre-write phase, so leaving
-			// it untouched is correct.
+			// The write never landed (or a concurrent actor already
+			// moved the phase onward from ours — its own lifecycle
+			// handled its own gauge/audit): there is no live transition
+			// OF OURS to recover. The registry entry was either never
+			// moved by us (correct to leave) or already moved by the
+			// concurrent actor (correct to leave).
 			s.logger.Error(d.causeErr, "ambiguous phase-update failure verified as NOT committed; no recovery needed",
 				"session_id", d.sessionID,
 				"to", d.to,
@@ -193,6 +191,7 @@ type transitionAttempt struct {
 	from           v1alpha1.SessionPhase
 	committedFrom  v1alpha1.SessionPhase
 	lastLabelErr   error
+	lastWriteErr   error
 	committed      bool
 	committedAmbig bool
 }
@@ -296,18 +295,22 @@ func (s *CRDSessionService) attemptPhaseTransition(
 	}
 
 	att.from = crd.Status.Phase
-	if att.from == to && att.committed {
-		// A retry after a COMMITTED write re-reads the committed phase
-		// (e.g. updatePhaseLabel returned a conflict): the transition is
-		// already live — stop retrying with the real cause instead of a
-		// misleading ValidateTransition(to, to) error (OCR round-4). The
-		// degraded recovery handles the gauge/audit. The error is
-		// att.lastLabelErr is intentionally NOT wrapped with %w: a
-		// conflict-typed label error must lose its conflict identity so
-		// RetryOnConflict stops instead of cycling through every
-		// remaining retry on an already-committed transition.
+	if att.from == to && (att.committed || att.committedAmbig) {
+		// A retry after a COMMITTED (or possibly-committed) write
+		// re-reads the committed phase: the transition is already live —
+		// stop retrying with the real cause instead of a misleading
+		// ValidateTransition(to, to) error (OCR round-4). The degraded
+		// recovery handles the gauge/audit. The terminal error is
+		// intentionally NOT wrapped with %w: a conflict-typed error
+		// must lose its conflict identity so RetryOnConflict stops
+		// instead of cycling through every remaining retry on an
+		// already-committed transition.
+		terminalErr := att.lastLabelErr
+		if terminalErr == nil {
+			terminalErr = att.lastWriteErr
+		}
 		//nolint:errorlint // see above
-		return fmt.Errorf("phase label update failed after committed transition: %v", att.lastLabelErr)
+		return fmt.Errorf("phase update failed after committed transition: %v", terminalErr)
 	}
 	if err := ValidateTransition(att.from, to); err != nil {
 		return fmt.Errorf("phase transition: %w", err)
@@ -318,11 +321,18 @@ func (s *CRDSessionService) attemptPhaseTransition(
 		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
 			return err // retryable: re-read + revalidate
 		}
+		// Definitive server-side rejections (NotFound, BadRequest,
+		// Invalid) are NOT ambiguous: the write categorically did not
+		// commit (OCR round-4).
+		if apierrors.IsNotFound(err) || apierrors.IsBadRequest(err) || apierrors.IsInvalid(err) {
+			return err
+		}
 		// Ambiguous transport failure (e.g. timeout after the request
 		// reached the server): the write may have committed (OCR
 		// round-4).
 		att.committedAmbig = true
 		att.committedFrom = att.from
+		att.lastWriteErr = err
 		return err
 	}
 	att.committed = true

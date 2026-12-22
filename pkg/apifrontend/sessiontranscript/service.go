@@ -373,14 +373,13 @@ func redactFastPath(raw any) (any, bool) {
 		if v == nil {
 			return nil, true
 		}
-		// Same UTF-8 guard as redactByteShapedValue: binary payloads
-		// (hashes, signature bytes) marshal as base64 exactly as stored
-		// — redacting them would corrupt the bytes into U+FFFD runes,
-		// and binary content carries no credential patterns to match.
-		if !utf8.Valid(v) {
-			return raw, true
-		}
-		return redactPayloadText(string(v)), true
+		// Same handling as redactByteShapedValue (named byte-slice
+		// types): JSON content keeps its inlined raw-JSON shape,
+		// UTF-8 text degrades to a redacted string, binary content is
+		// reported unhandled for the round-trip to preserve (OCR
+		// round-4 parity).
+		out, handled := redactByteText(v)
+		return out, handled
 	case map[string]any:
 		if v == nil {
 			return v, true
@@ -452,15 +451,18 @@ func redactByteShapedValue(rv reflect.Value) (any, bool) {
 }
 
 // redactByteText redacts one byte-shaped payload's text form. JSON-shaped
-// content keeps its raw-JSON wire shape (returned as json.RawMessage);
-// other UTF-8 text degrades to a redacted plain string; non-UTF-8 binary
-// is reported unhandled so the caller's round-trip preserves it.
+// content keeps its raw-JSON wire shape (returned as json.RawMessage) when
+// the redacted output is still valid JSON — a redaction that breaks JSON
+// validity degrades to a redacted plain string rather than emitting
+// malformed raw JSON; other UTF-8 text degrades to a redacted plain
+// string; non-UTF-8 binary is reported unhandled so the caller's
+// round-trip preserves it.
 func redactByteText(b []byte) (any, bool) {
 	if !utf8.Valid(b) {
 		return nil, false
 	}
 	redacted := redactPayloadText(string(b))
-	if json.Valid(b) {
+	if json.Valid(b) && json.Valid([]byte(redacted)) {
 		// Raw JSON: keep the inlined shape (a redacted raw object stays
 		// raw, never an escaped string).
 		return json.RawMessage(redacted), true

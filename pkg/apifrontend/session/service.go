@@ -448,8 +448,16 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	// (whose gauge move is guarded by the sessionPhases entry itself,
 	// under the same lock — see moveSessionGauge) can never interleave
 	// between the take and the registry delete and recreate an orphaned
-	// entry (OCR round-4 take-once design).
+	// entry (OCR round-4 take-once design). The crdOwners re-check
+	// guards against CRD-name reuse between the RLock resolution and
+	// this critical section (same guard as sweepSessionEntry).
 	s.mu.Lock()
+	if owner, mapped := s.crdOwners[crdName]; mapped && owner != req.SessionID {
+		// The entry was re-registered for a different session: not ours
+		// to wipe. Fall through to the delegate delete only.
+		s.mu.Unlock()
+		return s.delegate.Delete(ctx, req)
+	}
 	gaugePhase, gaugeWon := s.sessionPhases[crdName]
 	if gaugeWon {
 		delete(s.sessionPhases, crdName)
