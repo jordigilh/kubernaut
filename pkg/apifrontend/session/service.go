@@ -664,8 +664,18 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		// readable-while-retained is preserved.
 		// Single critical section (take-once gauge semantics, OCR
 		// round-4): take the gauge phase AND drop every map entry
-		// atomically; a concurrent Delete cannot interleave.
+		// atomically; a concurrent Delete cannot interleave. The
+		// crdOwners re-check guards against CRD-name reuse mid-sweep:
+		// if a concurrent Create/InitializeSessionByRR already
+		// re-registered this crdName for a NEW session, the entry
+		// belongs to that session and must not be wiped (OCR round-4).
 		s.mu.Lock()
+		if owner, mapped := s.crdOwners[crdName]; !mapped || owner != sessionID {
+			// The entry was re-registered (or already removed) between
+			// the snapshot and this critical section: not ours to wipe.
+			s.mu.Unlock()
+			return false
+		}
 		gaugePhase, gaugeWon := s.sessionPhases[crdName]
 		if gaugeWon {
 			delete(s.sessionPhases, crdName)

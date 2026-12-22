@@ -63,17 +63,23 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 
 	if d.verifyCommit {
 		var crd v1alpha1.InvestigationSession
-		if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr != nil || crd.Status.Phase != d.to {
-			// The write never landed (or was superseded beyond
-			// recognition): there is no live transition to recover — no
-			// gauge move, no audit. The registry entry still holds the
-			// pre-write phase, so leaving it untouched is correct.
+		if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr == nil && crd.Status.Phase != d.to {
+			// CONFIRMED not committed: the write never landed (or was
+			// superseded beyond recognition) — no recovery needed. The
+			// registry entry still holds the pre-write phase, so leaving
+			// it untouched is correct.
 			s.logger.Error(d.causeErr, "ambiguous phase-update failure verified as NOT committed; no recovery needed",
 				"session_id", d.sessionID,
 				"to", d.to,
 			)
 			return
 		}
+		// A transient verification failure (getErr != nil) PROCEEDS with
+		// the recovery: an ambiguous write is still possibly-live, and
+		// the never-skip-AU-12 invariant outweighs the risk of a
+		// spurious entry-guarded gauge move (the entry check makes a
+		// wrong move a no-op when the write truly never landed and a
+		// concurrent lifecycle event already moved the entry).
 	}
 
 	// Best-effort label repair: updatePhaseLabel is idempotent (it
@@ -295,8 +301,13 @@ func (s *CRDSessionService) attemptPhaseTransition(
 		// (e.g. updatePhaseLabel returned a conflict): the transition is
 		// already live — stop retrying with the real cause instead of a
 		// misleading ValidateTransition(to, to) error (OCR round-4). The
-		// degraded recovery handles the gauge/audit.
-		return att.lastLabelErr
+		// degraded recovery handles the gauge/audit. The error is
+		// att.lastLabelErr is intentionally NOT wrapped with %w: a
+		// conflict-typed label error must lose its conflict identity so
+		// RetryOnConflict stops instead of cycling through every
+		// remaining retry on an already-committed transition.
+		//nolint:errorlint // see above
+		return fmt.Errorf("phase label update failed after committed transition: %v", att.lastLabelErr)
 	}
 	if err := ValidateTransition(att.from, to); err != nil {
 		return fmt.Errorf("phase transition: %w", err)
