@@ -62,6 +62,16 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 			s.incSessionGauge(string(d.to))
 		}
 		s.mu.Unlock()
+		// Terminal targets have no next transition to repair the label —
+		// repair it now from the target phase (the write may have landed;
+		// the status remains authoritative either way) (CodeRabbit OCR
+		// gate).
+		if err := s.updatePhaseLabel(ctx, d.reader, d.nn, d.to); err != nil {
+			s.logger.Error(err, "unresolved-terminal phase-label repair failed (status write remains authoritative)",
+				"session_id", d.sessionID,
+				"to", d.to,
+			)
+		}
 	}
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
 		"session_id": d.sessionID,

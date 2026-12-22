@@ -654,7 +654,12 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 func (s *CRDSessionService) moveSessionGauge(crdName string, from, to v1alpha1.SessionPhase) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, counted := s.sessionPhases[crdName]; counted {
+	if phase, counted := s.sessionPhases[crdName]; counted && phase == from {
+		// The entry holds the EXPECTED from-phase: the move is a genuine
+		// transition this process counted. Checking the VALUE (not just
+		// existence) prevents double-counting when a prior unresolved
+		// recovery or a concurrent transition already moved the entry to
+		// a different phase (CodeRabbit OCR gate).
 		s.sessionPhases[crdName] = to
 		s.decSessionGauge(string(from))
 		s.incSessionGauge(string(to))
