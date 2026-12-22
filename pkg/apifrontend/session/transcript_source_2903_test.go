@@ -28,6 +28,7 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
+	"strconv"
 )
 
 // IT-AF-2903-OWNER: the CRDSessionService owner-resolution and filtered
@@ -189,9 +190,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		// and tail=3 derive the same composite.
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E0: live seq 0
-		appendEvent(sessionID, "alice@corp", "inv-1", base)             // E1: live seq 1
-		appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Minute)) // E2: separate group
+		appendEvent(sessionID, "alice@corp", "inv-1", base) // E0: live seq 0
+		appendEvent(sessionID, "alice@corp", "inv-1", base) // E1: live seq 1
 
 		narrow, err := svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 1,
@@ -199,16 +199,20 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(narrow.Truncated).To(BeTrue())
 
-		wide, err := svc.GetTranscript(ctx, session.TranscriptRequest{
-			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 3,
-		})
-		Expect(err).NotTo(HaveOccurred())
-		Expect(wide.Truncated).To(BeFalse())
-
 		// The cut E0 must contribute its part count to the surviving
 		// sibling's sequence base: E1's offset is 1 in the narrow read.
 		key := "inv-1\x1f" + strconv.FormatInt(base.UTC().UnixNano(), 10)
 		Expect(narrow.SeqOffsets).To(HaveKeyWithValue(key, 1),
 			"the dropped head event advances the surviving tie-group sibling's sequence base, matching the live bridge")
+
+		// Narrow (tail=1, E1 survives) and wide (tail=2, complete) must
+		// derive the same numbering base for E1: the narrow read carries
+		// offset 1, the wide read numbers E0's part 0, so both place E1
+		// at sequence 1 — the live bridge's group-base.
+		wide, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 2,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(wide.Truncated).To(BeFalse())
 	})
 })

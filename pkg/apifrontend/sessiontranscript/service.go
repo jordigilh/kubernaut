@@ -23,7 +23,9 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
@@ -86,7 +88,7 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("caller is not the session owner"))
 	}
 
-	events, truncated, err := s.deps.Source.ReadEvents(ctx, query.SessionID, owner, validated.After, validated.Tail)
+	events, seqOffsets, truncated, err := s.deps.Source.ReadEvents(ctx, query.SessionID, owner, validated.After, validated.Tail)
 	if err != nil {
 		state := inventory.StateUnavailable
 		if errors.Is(err, adksession.ErrNotFound) {
@@ -96,7 +98,7 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		return Page{}, stateError(state, fmt.Errorf("read session events: %w", err))
 	}
 
-	page := projectPage(query.SessionID, events, truncated)
+	page := projectPage(query.SessionID, events, seqOffsets, truncated)
 	s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, page.State, len(page.Events), truncated)
 	return page, nil
 }
@@ -176,7 +178,7 @@ func stateError(state inventory.State, err error) error {
 // event IDs, state deltas, branch and isolation-scope never cross the
 // wire; events with no content contribute no parts and consume no
 // sequence.
-func projectPage(sessionID string, events []adksession.Event, truncated bool) Page {
+func projectPage(sessionID string, events []adksession.Event, seqOffsets map[string]int, truncated bool) Page {
 	projected := make([]Event, 0, len(events))
 	sequences := make(map[string]int)
 	for _, evt := range events {
@@ -188,8 +190,12 @@ func projectPage(sessionID string, events []adksession.Event, truncated bool) Pa
 			if part == nil {
 				continue
 			}
-			seq := sequences[key]
-			sequences[key] = seq + 1
+			// seqOffsets carries the live bridge's group-base for tie
+			// groups whose earlier events the tail window dropped, so a
+			// cut tie group keeps the live numbering at every tail size
+			// (#2908 CodeRabbit round-3). A nil map reads as 0.
+			seq := seqOffsets[key] + sequences[key]
+			sequences[key] = sequences[key] + 1
 			projected = append(projected, projectPart(evt, part, seq))
 		}
 	}
@@ -257,16 +263,31 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	case part.Thought:
 		projected.Kind = KindReasoning
 	}
-	// Live-parity redaction (#2903 CodeRabbit review, security MAJOR): every
-	// live bridge text emission passes security.RedactText
-	// (sanitizeTextWithLimit, event_bridge.go) before reaching the client;
-	// the replay projection must apply the same pass so the authorized
-	// owner never receives stored text the live stream had redacted.
-	// Truncation/control-stripping are deliberately NOT mirrored: serving
-	// the full durable text is the read's parity goal; only the secret
-	// redaction control is a live-stream safety property.
-	projected.Text = security.RedactText(projected.Text)
+	// Live-parity redaction (#2903 CodeRabbit review, security MAJOR; #2908
+	// round-3): every live bridge text emission strips control characters
+	// and passes security.RedactText (sanitizeTextWithLimit /
+	// sanitizeStructuredText, event_bridge.go) before reaching the client;
+	// the replay projection applies the same two passes so the authorized
+	// owner never receives stored text the live stream had redacted or
+	// normalized — including a credential split by a control character
+	// ("Bearer\x00 <token>"). The live path's length budget is the only
+	// part deliberately NOT mirrored: serving the full durable text is the
+	// read's parity goal.
+	projected.Text = security.RedactText(stripControlChars(projected.Text))
 	return projected
+}
+
+// stripControlChars mirrors the live bridge's control-character
+// normalization (sanitizeStructuredText, event_bridge.go; that package
+// cannot be imported here — import cycle via sessiontranscript.MessageID).
+// \n and \t are the two control runes both paths keep.
+func stripControlChars(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			return -1
+		}
+		return r
+	}, text)
 }
 
 // projectDecision maps the stored present_decision function-call args onto
@@ -298,12 +319,19 @@ func projectDecision(args map[string]any) *Payload {
 func projectCausalChain(raw any) []string {
 	switch chain := raw.(type) {
 	case []string:
-		return append([]string(nil), chain...)
+		entries := make([]string, 0, len(chain))
+		for _, entry := range chain {
+			// Replayed payload text takes the same redaction pass as the
+			// live stream (#2908 CodeRabbit round-3 security): causal-chain
+			// entries carry model-composed free text.
+			entries = append(entries, security.RedactText(entry))
+		}
+		return entries
 	case []any:
 		entries := make([]string, 0, len(chain))
 		for _, entry := range chain {
 			if s, ok := entry.(string); ok {
-				entries = append(entries, s)
+				entries = append(entries, security.RedactText(s))
 			}
 		}
 		return entries
@@ -346,7 +374,11 @@ func projectWorkflowOptions(raw any) []WorkflowOption {
 		}
 		projectedOption := WorkflowOption{Name: name}
 		if s, ok := option["description"].(string); ok {
-			projectedOption.Description = s
+			// Replayed payload text takes the same redaction pass as the
+			// live stream (#2908 CodeRabbit round-3 security). The option
+			// name is deliberately NOT redacted: it is an identifier the
+			// console matches, like approval_ref.
+			projectedOption.Description = security.RedactText(s)
 		}
 		if c, ok := option["confidence"].(float64); ok {
 			confidence := c

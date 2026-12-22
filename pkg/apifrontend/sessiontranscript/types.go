@@ -2,7 +2,8 @@
 // session-transcript as-of read (#2903, BR-INTERACTIVE-013): a SAR-gated,
 // ownership-checked, console-typed projection of one interactive session's
 // stored ADK transcript events with an inclusive timestamp floor and a
-// most-recent-N tail window (composed tail-window-first-then-floor), honest
+// most-recent-N tail window (composed floor-first-then-tail, so a cut
+// floor-qualifying event is always visible), honest
 // completeness/limits signals and deterministic message_id identity. It
 // follows the DD-AF-018/#2749 auditlifecycle fail-closed lineage.
 package sessiontranscript
@@ -74,10 +75,15 @@ type Source interface {
 	// ResolveOwner returns the owning username for the session; a missing
 	// session must return an error wrapping adksession.ErrNotFound.
 	ResolveOwner(ctx context.Context, sessionID string) (string, error)
-	// ReadEvents returns the stored events for the owner's session with the
-	// tail-window-then-floor filters applied by the store, and whether the
-	// tail window cut events satisfying the floor.
-	ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, bool, error)
+	// ReadEvents returns the stored events for the owner's session within
+	// the inclusive after floor and the most-recent-N tail window — floor
+	// first, then tail, composed client-side by the store so a cut
+	// floor-qualifying event is always visible — plus per-tie-group
+	// sequence offsets for the events the tail window dropped (key:
+	// invocation_id + "\x1f" + UTC-nanoseconds, the live bridge's
+	// group-base key; value: the parts its dropped events consumed) and
+	// whether the window cut floor-passing events.
+	ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, map[string]int, bool, error)
 }
 
 // Authorizer performs the named-capability SAR check.
@@ -99,8 +105,8 @@ type Query struct {
 	// After is the inclusive RFC3339 timestamp floor (Timestamp >= After);
 	// zero means no floor.
 	After time.Time
-	// Tail is the most-recent-N window applied before the floor; 0 means
-	// the default (DefaultTailLimit).
+	// Tail is the most-recent-N window applied AFTER the inclusive floor;
+	// 0 means the default (DefaultTailLimit).
 	Tail int
 }
 

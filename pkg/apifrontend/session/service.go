@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"regexp"
 	"strings"
 	"sync"
@@ -227,7 +228,8 @@ func (s *CRDSessionService) Get(ctx context.Context, req *adksession.GetRequest)
 // TranscriptRequest is the filtered transcript read for the Console
 // session-transcript as-of read (#2903, BR-INTERACTIVE-013). After is the
 // inclusive timestamp floor; NumRecentEvents is the most-recent-N window
-// applied by the ADK store BEFORE the floor (execution-verified ordering).
+// applied AFTER the floor (floor-then-tail, composed client-side in
+// GetTranscript so a cut floor-qualifying event is always visible).
 type TranscriptRequest struct {
 	SessionID       string
 	UserID          string
@@ -236,10 +238,17 @@ type TranscriptRequest struct {
 }
 
 // TranscriptResult is the outcome of a filtered transcript read: the stored
-// events plus whether the tail window cut events.
+// events within the inclusive after floor and the tail window, whether the
+// window cut floor-passing events, and per-tie-group sequence offsets.
 type TranscriptResult struct {
-	Events    []adksession.Event
-	Truncated bool
+	Events []adksession.Event
+	// SeqOffsets maps each tie-group key cut by the tail window
+	// (invocation_id + "\x1f" + UTC-nanoseconds, the same key the live
+	// bridge and the projection use) to the number of parts its dropped
+	// events consumed — the live bridge's group-base for that key at the
+	// window start. Nil when nothing was cut.
+	SeqOffsets map[string]int
+	Truncated  bool
 }
 
 // ResolveOwner returns the owning username for a session (#2903,
@@ -277,11 +286,13 @@ func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) 
 	return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
 }
 
-// GetTranscript reads the owner's stored events with the ADK store's
-// tail-window-then-floor filters applied (#2903). Truncation detection uses
-// the tail+1 probe: fetching one event beyond the window proves whether the
-// window cut events that satisfy the floor (the probe response is already
-// floor-filtered inside the window by the ADK store).
+// GetTranscript reads the owner's stored events and composes the window
+// client-side (#2903, #2908 CodeRabbit round-3): the inclusive after floor
+// applies FIRST (events with Timestamp >= after), then the most-recent-N
+// tail window. A cut of floor-passing events is always visible via
+// Truncated, and SeqOffsets carries the live bridge's group-base advance
+// for the tie groups the cut dropped, so replayed message_id values are
+// stable across tail sizes.
 func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptRequest) (TranscriptResult, error) {
 	s.mu.RLock()
 	appName, hasApp := s.appNames[req.SessionID]
@@ -290,30 +301,65 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		return TranscriptResult{}, fmt.Errorf("transcript read for session %q: %w", req.SessionID, adksession.ErrNotFound)
 	}
 
-	fetch := req.NumRecentEvents + 1
 	getResp, err := s.delegate.Get(ctx, &adksession.GetRequest{
-		AppName:         appName,
-		UserID:          req.UserID,
-		SessionID:       req.SessionID,
-		NumRecentEvents: fetch,
-		After:           req.After,
+		AppName:   appName,
+		UserID:    req.UserID,
+		SessionID: req.SessionID,
 	})
 	if err != nil {
 		return TranscriptResult{}, err
 	}
 
 	stored := getResp.Session.Events()
-	events := make([]adksession.Event, 0, stored.Len())
+	all := make([]adksession.Event, 0, stored.Len())
 	for evt := range stored.All() {
 		if evt != nil {
-			events = append(events, *evt)
+			all = append(all, *evt)
 		}
 	}
-	truncated := len(events) > req.NumRecentEvents
-	if truncated {
-		events = events[len(events)-req.NumRecentEvents:]
+
+	// Inclusive floor first (events with Timestamp >= after), matching the
+	// ADK store's !Before boundary.
+	passed := make([]adksession.Event, 0, len(all))
+	for _, evt := range all {
+		if req.After.IsZero() || !evt.Timestamp.Before(req.After) {
+			passed = append(passed, evt)
+		}
 	}
-	return TranscriptResult{Events: events, Truncated: truncated}, nil
+
+	// Tail window over the floor-passing events. A cut is always visible
+	// (truncated), never silent. Dropped head events advance the sequence
+	// base of their tie group so replayed message_id values match the live
+	// bridge's group-base numbering at every tail size.
+	truncated := len(passed) > req.NumRecentEvents
+	window := passed
+	var offsets map[string]int
+	if truncated {
+		cut := len(passed) - req.NumRecentEvents
+		window = passed[cut:]
+		offsets = make(map[string]int)
+		for _, evt := range passed[:cut] {
+			offsets[tieGroupKey(evt)] += eventPartCount(evt)
+		}
+	}
+	return TranscriptResult{Events: window, SeqOffsets: offsets, Truncated: truncated}, nil
+}
+
+// tieGroupKey is the (invocation_id, nanosecond timestamp) tie-group key
+// shared by the live bridge (event_bridge.go nextMessageID) and the
+// transcript projection (sessiontranscript projectPage).
+func tieGroupKey(evt adksession.Event) string {
+	return evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
+}
+
+// eventPartCount returns the number of parts the live bridge's groupBase
+// counter advances for an event: len(Content.Parts) including nil parts
+// (nil-Content events advance nothing).
+func eventPartCount(evt adksession.Event) int {
+	if evt.Content == nil {
+		return 0
+	}
+	return len(evt.Content.Parts)
 }
 
 // List delegates to the in-memory service.

@@ -56,9 +56,9 @@ func (s *stSourceStub) ResolveOwner(context.Context, string) (string, error) {
 	return s.owner, s.ownerErr
 }
 
-func (s *stSourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, bool, error) {
+func (s *stSourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, map[string]int, bool, error) {
 	s.readCalls++
-	return s.events, s.truncated, s.readErr
+	return s.events, nil, s.truncated, s.readErr
 }
 
 type stAuthorizerStub struct {

@@ -34,6 +34,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
+	"strconv"
 )
 
 // --- narrow-seam stubs (external deps only; all business logic real) ---
@@ -42,6 +43,7 @@ type sourceStub struct {
 	owner        string
 	ownerErr     error
 	events       []adksession.Event
+	seqOffsets   map[string]int
 	truncated    bool
 	readErr      error
 	resolveCalls int
@@ -54,10 +56,10 @@ func (s *sourceStub) ResolveOwner(context.Context, string) (string, error) {
 	return s.owner, s.ownerErr
 }
 
-func (s *sourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, bool, error) {
+func (s *sourceStub) ReadEvents(_ context.Context, _, owner string, _ time.Time, _ int) ([]adksession.Event, map[string]int, bool, error) {
 	s.readCalls++
 	s.lastOwner = owner
-	return s.events, s.truncated, s.readErr
+	return s.events, s.seqOffsets, s.truncated, s.readErr
 }
 
 type authorizerStub struct {
@@ -376,6 +378,36 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[1].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)))
 			Expect(page.Events[2].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 2)),
 				"the tie-group counter continues across a second event with the identical (invocation_id, timestamp)")
+		})
+
+		It("numbers a cut tie group from the group's full base: E1 carries one message_id at every tail size (round-3 parity)", func() {
+			// Narrow read: the tail window dropped E0; SeqOffsets carries
+			// its group-base advance so E1 keeps the live numbering.
+			key := "inv-1\x1f" + strconv.FormatInt(turnTime.UTC().UnixNano(), 10)
+			source.events = []adksession.Event{textPartEvent("inv-1", turnTime, "model", "second", false)}
+			source.seqOffsets = map[string]int{key: 1}
+			source.truncated = true
+			narrow, err := read(sessiontranscript.Query{SessionID: "sess-2903", Tail: 1})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(narrow.Events).To(HaveLen(1))
+
+			// Wide read: the full tie group is in the window; E0 takes
+			// sequence 0, E1 takes sequence 1.
+			source.events = []adksession.Event{
+				textPartEvent("inv-1", turnTime, "model", "first", false),
+				textPartEvent("inv-1", turnTime, "model", "second", false),
+			}
+			source.seqOffsets = nil
+			source.truncated = false
+			wide, err := read(sessiontranscript.Query{SessionID: "sess-2903", Tail: 2})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(wide.Events).To(HaveLen(2))
+
+			Expect(narrow.Events[0].MessageID).To(Equal(wide.Events[1].MessageID),
+				"E1 has one message_id in every read and matches the live bridge's group-base numbering")
+			Expect(wide.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 0)))
+			Expect(narrow.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)),
+				"the cut head's base is consumed, not re-issued to the surviving sibling")
 		})
 	})
 

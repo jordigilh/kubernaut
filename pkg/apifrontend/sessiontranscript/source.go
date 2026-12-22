@@ -57,9 +57,9 @@ func (s *crdSessionSource) ResolveOwner(ctx context.Context, sessionID string) (
 	return s.store.ResolveOwner(ctx, sessionID)
 }
 
-func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, bool, error) {
+func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner string, after time.Time, tail int) ([]adksession.Event, map[string]int, bool, error) {
 	if s.store == nil {
-		return nil, false, errStoreUnwired
+		return nil, nil, false, errStoreUnwired
 	}
 	result, err := s.store.GetTranscript(ctx, session.TranscriptRequest{
 		SessionID:       sessionID,
@@ -67,5 +67,5 @@ func (s *crdSessionSource) ReadEvents(ctx context.Context, sessionID, owner stri
 		After:           after,
 		NumRecentEvents: tail,
 	})
-	return result.Events, result.Truncated, err
+	return result.Events, result.SeqOffsets, result.Truncated, err
 }
