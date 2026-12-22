@@ -409,6 +409,61 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(narrow.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)),
 				"the cut head's base is consumed, not re-issued to the surviving sibling")
 		})
+
+		It("consumes a sequence slot for nil parts, matching the live bridge's index-based numbering (nil-part fix)", func() {
+			// A stored event with [nil, A] must number A at sequence 1:
+			// the live bridge derives seq = base + partIndexOf(full
+			// slice) — nil slots shift indices — and GetTranscript's
+			// offset basis is len(Content.Parts), nils included. The
+			// projection must consume the slot too, or a tail cut of a
+			// nil-bearing head event desynchronizes replay from live
+			// (#2908 CodeRabbit round-3 nil-part finding).
+			nilLead := adksession.Event{
+				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+					nil,
+					{Text: "after a nil slot"},
+				}}},
+				Timestamp: turnTime, InvocationID: "inv-1", Author: "model",
+			}
+			source.events = []adksession.Event{nilLead}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1), "the nil part itself projects to nothing")
+			Expect(page.Events[0].Text).To(Equal("after a nil slot"))
+			Expect(page.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)),
+				"the nil slot consumes sequence 0; the surviving part takes index 1, as the live bridge does")
+		})
+
+		It("keeps one message_id for the surviving part of a cut nil-bearing tie group (cross-tail nil parity)", func() {
+			// The bot's counterexample shape: E0 = [nil, A] and E1 = [B]
+			// share (invocation_id, timestamp). Full window: nil=0, A=1,
+			// B=2. Narrow window (E0 cut, tail=1): the offset counts
+			// E0's two slots, so B must still be 2 — one message_id at
+			// every tail size.
+			key := "inv-1\x1f" + strconv.FormatInt(turnTime.UTC().UnixNano(), 10)
+			nilLead := adksession.Event{
+				LLMResponse: model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{
+					nil,
+					{Text: "A"},
+				}}},
+				Timestamp: turnTime, InvocationID: "inv-1", Author: "model",
+			}
+			source.events = []adksession.Event{nilLead, textPartEvent("inv-1", turnTime, "model", "B", false)}
+			wide, err := read(sessiontranscript.Query{SessionID: "sess-2903", Tail: 2})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(wide.Events).To(HaveLen(2))
+			Expect(wide.Events[0].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 1)))
+			Expect(wide.Events[1].MessageID).To(Equal(sessiontranscript.MessageID("inv-1", turnTime, 2)))
+
+			source.events = []adksession.Event{textPartEvent("inv-1", turnTime, "model", "B", false)}
+			source.seqOffsets = map[string]int{key: 2}
+			source.truncated = true
+			narrow, err := read(sessiontranscript.Query{SessionID: "sess-2903", Tail: 1})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(narrow.Events).To(HaveLen(1))
+			Expect(narrow.Events[0].MessageID).To(Equal(wide.Events[1].MessageID),
+				"B carries one message_id at tail=1 and tail=2 despite the nil slot in the cut head")
+		})
 	})
 
 	Describe("UT-AF-2903-010: decision projection and approval_ref only (SC-5)", func() {
