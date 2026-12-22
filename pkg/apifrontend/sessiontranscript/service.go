@@ -387,9 +387,12 @@ func redactPayloadStrings(raw any) any {
 
 // redactByteShapedValue treats byte-shaped values (named byte-slice types
 // like json.RawMessage, and fixed-size byte arrays) as text payloads
-// redacted as such — never left for json.Marshal to base64-encode. The
-// second return is false for non-byte shapes. Typed nils keep marshaling
-// as null.
+// redacted as such — never left for json.Marshal to base64-encode.
+// Non-UTF-8 binary payloads (hashes, signature bytes) are returned
+// UNCHANGED (handled=false): redacting them would corrupt the bytes into
+// U+FFFD replacement runes, and binary payloads carry no credential
+// patterns to match. The second return is false for non-byte shapes and
+// for binary content. Typed nils keep marshaling as null.
 func redactByteShapedValue(rv reflect.Value) (any, bool) {
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		return nil, false
@@ -401,11 +404,17 @@ func redactByteShapedValue(rv reflect.Value) (any, bool) {
 		if rv.IsNil() {
 			return nil, true
 		}
+		if !utf8.Valid(rv.Bytes()) {
+			return nil, false
+		}
 		return security.RedactText(stripControlChars(string(rv.Bytes()))), true
 	}
 	b := make([]byte, rv.Len())
 	for i := range b {
 		b[i] = byte(rv.Index(i).Uint())
+	}
+	if !utf8.Valid(b) {
+		return nil, false
 	}
 	return security.RedactText(stripControlChars(string(b))), true
 }
@@ -496,12 +505,22 @@ func normalizeJSONNumbers(raw any) any {
 // the redacted decoded text (and true). Non-base64 or secret-free values
 // return false so the caller keeps the original.
 func redactBase64EncodedText(s string) (string, bool) {
-	decoded, err := base64.StdEncoding.DecodeString(s)
-	if err != nil {
-		decoded, err = base64.RawStdEncoding.DecodeString(s)
-		if err != nil {
-			return "", false
+	// Try the standard alphabet (padded and raw) then the URL-safe
+	// alphabet (padded and raw) — URL-safe encoding is common for JWT
+	// segments and token payloads (OCR round-4).
+	var decoded []byte
+	var err error
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		decoded, err = enc.DecodeString(s)
+		if err == nil {
+			break
 		}
+	}
+	if err != nil {
+		return "", false
 	}
 	if !utf8.Valid(decoded) {
 		return "", false

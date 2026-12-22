@@ -88,6 +88,11 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	reader := s.getReader()
 
 	var from v1alpha1.SessionPhase
+	// committedFrom captures the pre-commit phase AT COMMIT TIME: a retry
+	// attempt re-reads and overwrites `from` with the already-committed
+	// phase, so the error-path gauge move below must not trust the final
+	// `from` value (OCR round-4).
+	var committedFrom v1alpha1.SessionPhase
 	committed := false
 	err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
 		var crd v1alpha1.InvestigationSession
@@ -105,23 +110,25 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 			return err
 		}
 		committed = true
+		committedFrom = from
 
 		return s.updatePhaseLabel(ctx, reader, nn, to)
 	})
 	if err != nil {
 		// The status write can commit while the label update fails (or a
-		// re-run trips ValidateTransition(to, to)): the phase change is
-		// live in the API server, so the gauge move must still run or the
-		// count leaks (OCR round-4). Best-effort: verify the committed
-		// phase, then move the gauge for the observed transition.
-		if !committed || from == to {
+		// re-run trips ValidateTransition(to, to) on the committed phase):
+		// the phase change is live in the API server, so the gauge move
+		// must still run or the count leaks (OCR round-4). Best-effort:
+		// verify the committed phase, then move the gauge for the
+		// committed transition using the commit-time from-phase.
+		if !committed {
 			return err
 		}
 		var crd v1alpha1.InvestigationSession
 		if getErr := reader.Get(ctx, nn, &crd); getErr != nil || crd.Status.Phase != to {
 			return err
 		}
-		s.moveSessionGauge(crdName, from, to)
+		s.moveSessionGauge(crdName, committedFrom, to)
 		return err
 	}
 

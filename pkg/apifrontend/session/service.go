@@ -434,10 +434,11 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	}
 
 	// Single critical section: take the gauge phase AND drop every map
-	// entry atomically, so a concurrent UpdatePhase (which re-checks
-	// crdOwners under the same lock before writing sessionPhases) can
-	// never interleave between the take and the registry delete and
-	// recreate an orphaned entry (OCR round-4 take-once design).
+	// entry atomically, so a concurrent UpdatePhase or forceSessionPhase
+	// (whose gauge move is guarded by the sessionPhases entry itself,
+	// under the same lock — see moveSessionGauge) can never interleave
+	// between the take and the registry delete and recreate an orphaned
+	// entry (OCR round-4 take-once design).
 	s.mu.Lock()
 	gaugePhase, gaugeWon := s.sessionPhases[crdName]
 	if gaugeWon {
@@ -562,7 +563,7 @@ func (s *CRDSessionService) moveSessionGauge(crdName string, from, to v1alpha1.S
 // of sessions whose CRD has been deleted — the retention-deletion event,
 // reached via the TTL reconciler's delete-then-sweep call order — so the
 // transcript read fails closed not_found. Terminal-phase entries are
-// deliberately kept as deletion watchers (see sweepSessionPhase). Call
+// deliberately kept as deletion watchers (see sweepSessionEntry). Call
 // periodically (e.g. from the TTL reconciler).
 func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RLock()
