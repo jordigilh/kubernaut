@@ -803,8 +803,12 @@ func buildConsoleSessionTranscriptReadPayload(e *Event) ogenclient.AuditEventReq
 	if asOf := detailStr(e.Detail, "as_of"); asOf != "" {
 		payload.AsOf = ogenclient.NewOptString(asOf)
 	}
-	if count := detailInt(e.Detail, "event_count"); count > 0 {
-		payload.EventCount = ogenclient.NewOptInt64(int64(count))
+	// An explicit event_count=0 is a recorded fact (an over-budget or empty
+	// read), not an absent one: set the optional field whenever the emitter
+	// recorded a count, so a stored zero stays distinguishable from an
+	// unrecorded count (#2903 CodeRabbit review).
+	if _, ok := e.Detail["event_count"]; ok {
+		payload.EventCount = ogenclient.NewOptInt64(int64(detailInt(e.Detail, "event_count")))
 	}
 	return ogenclient.NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(payload)
 }

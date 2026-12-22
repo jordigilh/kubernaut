@@ -79,6 +79,46 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err.Error()).To(ContainSubstring("not found"), "the owner seam must fail closed with the store's not-found")
 	})
 
+	It("IT-AF-2903-OWNER-004 [CodeRabbit C]: a tail cut that splits a same-timestamp tie group marks the page truncated (exact-keys invalidity signal)", func() {
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		// E0 and E1 share (invocation_id, timestamp): one tie group; E2 is newer.
+		appendEvent(sessionID, "alice@corp", "inv-1", base)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)
+		appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Minute))
+
+		// Complete window (tail=3, fetch=4): nothing cut, truncated=false —
+		// every tie group in the page is complete, so exact-key stitching is
+		// valid and the numbering matches the full-stream (live) numbering.
+		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 3,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Truncated).To(BeFalse(), "a window containing every stored event is complete")
+
+		// Split (tail=2, fetch=3): the probe fetches one event beyond the
+		// window, so the cut is detected — the page CONTAINS E1 renumbered
+		// from group-base 0 (which would equal E0's live key), and the
+		// truncated flag marks the page's exact-keys as invalid for the
+		// console's unkeyed-append rule.
+		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 2,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(2))
+		Expect(result.Truncated).To(BeTrue(),
+			"a tail cut of a floor-satisfying event is always detected by the tail+1 probe (timestamps are non-decreasing in append order, so a cut tie-group sibling implies a full window)")
+
+		// Smaller-tail retry (tail=1, fetch=2): the documented over-budget
+		// retry shape — still flagged.
+		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 1,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(1))
+		Expect(result.Truncated).To(BeTrue())
+	})
+
 	It("IT-AF-2903-OWNER-003 [SI-10]: GetTranscript applies tail-then-floor and reports truncation", func() {
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)

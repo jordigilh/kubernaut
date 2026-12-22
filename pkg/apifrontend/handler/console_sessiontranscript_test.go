@@ -169,6 +169,22 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		}
 		Expect(event.Detail["as_of"]).To(Equal("2026-12-21T12:00:00Z"),
 			"the lenient after marker is attributed even though the query was never parsed")
+
+		// CodeRabbit strengthening: the denial's fingerprint must match a
+		// normal read's fingerprint for the SAME session (proving the
+		// requested id was attributed, not an empty string), and a
+		// different requested session must produce a different fingerprint.
+		denialFingerprint := event.Detail["session_fingerprint"]
+		normalRecorder := serve("/api/v1/console/sessions/sess-sa/events")
+		Expect(normalRecorder.Code).To(Equal(http.StatusOK))
+		Expect(auditor.events).To(HaveLen(2))
+		Expect(auditor.events[1].Detail["session_fingerprint"]).To(Equal(denialFingerprint),
+			"the SA denial and a normal read of the same session fingerprint identically")
+		otherRecorder := serve("/api/v1/console/sessions/sess-other/events")
+		Expect(otherRecorder.Code).To(Equal(http.StatusOK))
+		Expect(auditor.events).To(HaveLen(3))
+		Expect(auditor.events[2].Detail["session_fingerprint"]).NotTo(Equal(denialFingerprint),
+			"a different requested session produces a different fingerprint")
 	})
 
 	It("IT-AF-2903-003 [SI-10]: invalid, duplicated, unsupported or supplied-but-empty parameters get a 400 problem envelope", func() {
@@ -248,7 +264,11 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 
 	It("IT-AF-2903-008 [honest limits]: an over-budget projection fails closed 503 (retryable with a smaller tail)", func() {
 		ts := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		huge := strings.Repeat("x", 700*1024)
+		// Prose filler: the replay now applies the live redaction pass
+		// (security.RedactText), and pure base64-shaped filler would be
+		// wholly redacted (shrinking the body below the budget). Spaces
+		// keep the text secret-free so the budget is exercised as intended.
+		huge := strings.Repeat("filler prose for the response budget guard ", 18000)
 		source.events = []adksession.Event{
 			stEvent("inv-huge", ts, "user", huge),
 			stEvent("inv-huge", ts.Add(time.Second), "model", huge),

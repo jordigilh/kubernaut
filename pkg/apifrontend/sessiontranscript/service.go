@@ -31,6 +31,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/fleet/inventory"
 )
 
@@ -256,6 +257,15 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	case part.Thought:
 		projected.Kind = KindReasoning
 	}
+	// Live-parity redaction (#2903 CodeRabbit review, security MAJOR): every
+	// live bridge text emission passes security.RedactText
+	// (sanitizeTextWithLimit, event_bridge.go) before reaching the client;
+	// the replay projection must apply the same pass so the authorized
+	// owner never receives stored text the live stream had redacted.
+	// Truncation/control-stripping are deliberately NOT mirrored: serving
+	// the full durable text is the read's parity goal; only the secret
+	// redaction control is a live-stream safety property.
+	projected.Text = security.RedactText(projected.Text)
 	return projected
 }
 

@@ -403,6 +403,25 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-native"))
 		})
 
+		It("applies the live stream's secret-redaction pass to every text field (replay/live parity)", func() {
+			// The live bridge redacts credential shapes before every text
+			// emission (sanitizeTextWithLimit -> security.RedactText,
+			// event_bridge.go); the replay must not hand the authorized
+			// owner stored text the live stream had redacted (#2903
+			// CodeRabbit security finding).
+			source.events = []adksession.Event{
+				textPartEvent("inv-redact", turnTime, "model",
+					"token is Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature", false),
+			}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+			Expect(page.Events[0].Text).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"the bearer token redacted live must not surface on replay")
+			Expect(page.Events[0].Text).To(ContainSubstring("token is"),
+				"non-secret text survives the redaction pass")
+		})
+
 		It("projects typed decision payloads with the durable reference marker, never the approval card", func() {
 			source.events = []adksession.Event{decisionEvent("inv-1", turnTime)}
 			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
