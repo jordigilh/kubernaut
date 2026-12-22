@@ -83,6 +83,11 @@ updates:
       # repo toolchain again.
       - dependency-name: "golang"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      # Dependabot tracks the must-gather builder as "library/golang" (the
+      # docker.io/library namespaced form, as seen in PR #2905's update body);
+      # the short "golang" rule alone does not match it.
+      - dependency-name: "library/golang"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       all-docker:
         patterns:
