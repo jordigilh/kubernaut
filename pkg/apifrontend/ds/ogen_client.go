@@ -440,17 +440,24 @@ func extractAttribution(raw []byte) (AuditAttribution, error) {
 // hashes are deliberately dropped (AU-9/ASVS 7.x redaction) — only the
 // attribution and follow-up allowlists survive (#2899).
 func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEvent, error) {
-	raw, err := json.Marshal(e.EventData)
-	if err != nil {
-		// A payload that cannot round-trip can still project its shared
-		// columns; the degradation is returned for observability.
-		raw = nil
+	// One round-trip feeds both allowlists. A payload that cannot
+	// round-trip still projects its shared columns: extraction is skipped
+	// (both allowlists stay empty, never fabricated) and the marshal
+	// cause is returned verbatim for observability — feeding nil to the
+	// extractors would only mask it with an "unexpected end of JSON
+	// input" decode error (OCR #2899 round 1).
+	var (
+		raw            []byte
+		attribution    AuditAttribution
+		followup       FollowupDetail
+		attributionErr error
+		followupErr    error
+	)
+	raw, marshalErr := json.Marshal(e.EventData)
+	if marshalErr == nil {
+		attribution, attributionErr = extractAttribution(raw)
+		followup, followupErr = extractFollowupDetail(raw, e.EventType)
 	}
-	attribution, attributionErr := extractAttribution(raw)
-	if attributionErr == nil {
-		attributionErr = err
-	}
-	followup, followupErr := extractFollowupDetail(raw, e.EventType)
 	projected := CorrelationAuditEvent{
 		Version:       e.Version,
 		Timestamp:     e.EventTimestamp.UTC(),
@@ -490,15 +497,10 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEve
 		projected.LegalHold = true
 	}
 	// Surface every decode failure: a simultaneous attribution AND followup
-	// extraction failure must both be observable (errors.Join keeps both
-	// causes; fail-open safety still projects the shared columns).
-	if attributionErr != nil && followupErr != nil {
-		return projected, errors.Join(attributionErr, followupErr)
-	}
-	if attributionErr != nil {
-		return projected, attributionErr
-	}
-	return projected, followupErr
+	// extraction failure must both be observable (errors.Join keeps every
+	// non-nil cause, including a marshal failure; fail-open safety still
+	// projects the shared columns).
+	return projected, errors.Join(marshalErr, attributionErr, followupErr)
 }
 
 func optStringValue(v ogenclient.OptString) string {
