@@ -308,6 +308,26 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		_, err = svc.GetTranscript(ctx, session.TranscriptRequest{SessionID: sessionID, UserID: "alice@corp"})
 		Expect(err).To(HaveOccurred(), "retention deletion must end replay (fail closed not_found)")
 	})
+
+	It("IT-AF-2903-OWNER-009 [OCR round-4]: an unmaterialized active session survives the prune sweep", func() {
+		// CRD creation is deferred until MaterializeCRD; an active session
+		// that never produced an RR has a crdIndex entry but no CRD, so the
+		// sweep's not-found branch fires for it. That must NOT be read as a
+		// retention deletion: owner resolution and the transcript read keep
+		// working for the live session.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)
+
+		Expect(svc.PruneTerminalEntries(ctx)).To(Equal(1), "the dangling crdIndex entry is still swept")
+
+		owner, err := svc.ResolveOwner(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred(), "an unmaterialized active session must not lose its owner resolution")
+		Expect(owner).To(Equal("alice@corp"))
+		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{SessionID: sessionID, UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(), "an unmaterialized active session must not lose its transcript read")
+		Expect(result.Events).To(HaveLen(1))
+	})
 })
 
 type allowAllAuthorizer struct{}

@@ -694,6 +694,33 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-native"),
 				"non-secret identifiers inside native containers survive verbatim")
 		})
+
+		It("redacts through structs, pointers, named byte slices and preserves typed nils (walk completeness)", func() {
+			// OCR round-4: no composite shape may pass through unredacted —
+			// native structs/pointers serialize their fields verbatim, named
+			// byte-slice types (json.RawMessage-like) would base64-encode a
+			// secret, and typed nil containers must keep marshaling as null
+			// (not {} or []).
+			type secretStruct struct{ Token string }
+			result := toolResultEvent("inv-shapes", turnTime, "kubernaut_watch", map[string]any{
+				"ptr":     &secretStruct{Token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig6"},
+				"raw":     json.RawMessage(`{"token":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig7"}`),
+				"nil_map": map[string]string(nil),
+				"ok_id":   "rr-shapes",
+			})
+			source.events = []adksession.Event{result}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+
+			encoded, err := json.Marshal(page.Events)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"struct, pointer and named byte-slice shapes must not bypass the redaction walk")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_map"]).To(BeNil(),
+				"a typed nil container keeps marshaling as null, never {} or []")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-shapes"))
+		})
 		It("pins the default tail limit the session-side seam mirror relies on", func() { // session.transcriptDefaultTail mirrors this constant for the
 			// exported GetTranscript clamp (unimportable there — import
 			// cycle). Changing the default here requires updating the
