@@ -126,9 +126,10 @@ reachable log behavior.
 | UT-KA-2896-008 | Pending retry preserves SessionID-identity guard: CR re-dispatched with a fresh SessionID rejects the stale snapshot write | Unit | Consume-time re-verification of identity |
 | UT-KA-2896-009 | Lease check unresolvable at OnTerminal → snapshot parked, not dropped; confirmed not-owner → superseded, not parked | Unit | Tri-state lease ownership (review finding 2) |
 | UT-KA-2896-009b | Deliver path's known not-owner branch clears pending but keeps the dispatched entry | Unit | Pre-#2896 keep-entry behavior on the retry path |
+| UT-KA-2896-010 | OnTerminal against an already-deleted CR abandons instead of parking | Unit | No both-map leak for a gone CR (OCR round 1) |
 | IT-KA-2896-001 | Full production path: dispatch → terminal hook fires with SubResourceUpdate faulted → fault clears → reconcile/retry publishes terminal status with reason | Integration | Wiring: pending machinery reachable through production entry points |
 
-Coverage matrix numerator/denominator: 13 of 13 in-scope scenarios (12
+Coverage matrix numerator/denominator: 14 of 14 in-scope scenarios (13
 UT + 1 wiring IT); all critical (001, 002, 002b, 003, 008, 009) at 100%.
 Cells are white-box
 (`package agentsession`, mirroring `cancel_reason_2885_test.go`) so

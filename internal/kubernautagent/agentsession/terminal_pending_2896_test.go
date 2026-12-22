@@ -288,6 +288,22 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseFailed),
 			"the stale Completed snapshot must not overwrite the winning terminal write")
 		Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded))
+
+		// OCR round 1 (cadence gap): while the publication was still
+		// pending against the terminal CR, Reconcile must have kept the
+		// resync cadence alive instead of returning no requeue.
+		d2, cli2, key2 := seed2896(knobs, "as-2896-003b", "rr-3b", "sess-3b", nil)
+		knobs.failTerminalStatus.Store(true)
+		d2.OnTerminal(completedSnap2896("rr-3b", "sess-3b"))
+		knobs.failTerminalStatus.Store(false)
+		as2 := getAgentSession2896(ctx, cli2, key2)
+		as2.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
+		Expect(cli2.Status().Update(ctx, as2)).To(Succeed())
+		res, err := d2.Reconcile(ctx, ctrl.Request{NamespacedName: key2})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0),
+			"a terminal CR with a pending publication keeps the resync cadence (OCR round 1)")
+		Expect(d2.hasPendingPublications(key2)).To(BeTrue())
 	})
 
 	ginkgo.It("UT-KA-2896-004: a pending publication superseded by a newer attempt identity is discarded, including the empty-sessionID window", func() {
@@ -385,6 +401,23 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 			"a confirmed not-owner retry supersedes the pending publication")
 		Expect(dispatchedState2896(d)).To(HaveKey("rr-9b"),
 			"pre-existing behavior preserved: not-owner clears pending but keeps the dispatched entry")
+	})
+
+	ginkgo.It("UT-KA-2896-010: OnTerminal against an already-deleted CR abandons instead of parking (no both-map leak)", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-010", "rr-10", "sess-10", nil)
+
+		Expect(cli.Delete(ctx, getAgentSession2896(ctx, cli, key))).To(Succeed())
+
+		// The write fails with NotFound inside updateStatus, and the park
+		// decision must not leave a pending entry the reconcile cadence can
+		// never revisit (OCR round 1: park-for-deleted-CR permanent leak).
+		d.OnTerminal(completedSnap2896("rr-10", "sess-10"))
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"a snapshot for a gone CR is abandoned, not parked")
+		Expect(dispatchedState2896(d)).To(BeEmpty(),
+			"the dispatched entry is released with the abandoned publication")
 	})
 
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {

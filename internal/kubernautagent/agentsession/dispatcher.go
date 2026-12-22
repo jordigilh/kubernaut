@@ -366,11 +366,24 @@ func (d *Dispatcher) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// before the terminal early-return below -- a publication superseded
 	// by another writer's terminal status must still be visited to clear.
 	// Goroutine-launched like considerAgentSession's own work: Reconcile
-	// must return quickly (see its doc comment).
-	go d.retryPendingPublications(ctx, req.NamespacedName)
+	// must return quickly (see its doc comment). WithoutCancel: this
+	// retry must survive the reconcile context (controller-runtime only
+	// preserves it past Reconcile's return while ReconciliationTimeout is
+	// unset; the retry's own calls carry bounded timeouts internally, same
+	// idiom as dispatcher.go's releaseCtx and the investigator's audit
+	// contexts).
+	go d.retryPendingPublications(context.WithoutCancel(ctx), req.NamespacedName)
 
 	d.considerAgentSession(ctx, as)
 	if isTerminalPhase(as.Status.Phase) {
+		// #2896 (OCR round 1): a pending publication can target a CR that
+		// another writer just terminalized; the terminalizing write's own
+		// watch event re-enters Reconcile, but do not rely on event
+		// delivery alone -- keep the resync cadence alive while a
+		// publication for this key is still pending.
+		if d.hasPendingPublications(req.NamespacedName) {
+			return ctrl.Result{RequeueAfter: d.resyncInterval}, nil
+		}
 		return ctrl.Result{}, nil
 	}
 	// Re-visit this non-terminal AgentSession even with no new watch event
@@ -1035,8 +1048,27 @@ func (d *Dispatcher) checkDispatchLeaseOwnership(ctx context.Context, key crclie
 // parkPendingPublication records snap as pending publication for its
 // remediationID (#2896 finding 2). Storing (or overwriting) under the
 // dispatchedMu lock is safe: the map holds only the snapshot; all I/O
-// happens outside the lock in retryPendingPublications.
+// happens outside the lock in retryPendingPublications. A CR that is
+// already gone cannot be re-published and would never be revisited by
+// the reconcile-driven retry (its key produces no further events), so a
+// NotFound here abandons the publication instead of parking it (OCR
+// round 1: park-for-deleted-CR was a permanent leak of both maps).
 func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session.TerminalSnapshot) {
+	checkCtx, cancel := context.WithTimeout(context.Background(), listTimeout)
+	defer cancel()
+	if err := d.client.Get(checkCtx, key, &agentsessionv1.AgentSession{}); err != nil && apierrors.IsNotFound(err) {
+		// Release both maps for this snapshot's identity directly: the
+		// entry was never parked, so abandonPendingPublications (which
+		// walks the pending map) cannot see it.
+		d.dispatchedMu.Lock()
+		d.clearPendingPublicationLocked(snap.RemediationID, snap.SessionID)
+		d.unregisterDispatchedLocked(snap.RemediationID, snap.SessionID)
+		d.dispatchedMu.Unlock()
+		d.logger.Info("terminal publication abandoned: agentsession no longer exists",
+			"remediation_id", snap.RemediationID, "session_id", snap.SessionID,
+			"agentSession", key.Name, "namespace", key.Namespace)
+		return
+	}
 	d.dispatchedMu.Lock()
 	defer d.dispatchedMu.Unlock()
 	d.pending[snap.RemediationID] = pendingPublication{
@@ -1045,6 +1077,20 @@ func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session
 		sessionID:     snap.SessionID,
 		snap:          snap,
 	}
+}
+
+// hasPendingPublications reports whether any pending terminal publication
+// targets key (cheap RLock probe; Reconcile uses it to keep the resync
+// cadence alive for terminal CRs that still owe a pending publication).
+func (d *Dispatcher) hasPendingPublications(key crclient.ObjectKey) bool {
+	d.dispatchedMu.RLock()
+	defer d.dispatchedMu.RUnlock()
+	for _, p := range d.pending {
+		if p.key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // clearPendingPublication drops the pending publication for remediationID
