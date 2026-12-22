@@ -75,13 +75,45 @@ as failure outcomes (AU-12).
 | Event Type | Constant | NIST Control | Trigger | Detail Fields |
 |-----------|----------|-------------|---------|---------------|
 | `followup.session_started` | `EventFollowupSessionStarted` | AU-2, AU-3 | A follow-up session successfully initialized for a terminal rr_id (emitted only after a confirmed successful initialize — a typed failure that still assigned a session id emits nothing) | `rr_id`, `mcp_session_id`, `terminal_phase` |
-| `followup.query_received` | `EventFollowupQueryReceived` | AU-2, AU-3 | A follow-up question received on a bound session | `rr_id`, `question` (sanitized), `mcp_session_id` |
-| `followup.answer_delivered` | `EventFollowupAnswerDelivered` | AU-2, AU-3 | An answer delivered from the as-of-terminal recorded context | `rr_id`, `question`, `answer` (sanitized), `context_as_of`, `mcp_session_id` |
-| `followup.out_of_scope_refused` | `EventFollowupOutOfScopeRefused` | AU-12, AC-6, AU-3 | Any follow-up refusal: out-of-scope question (`out_of_scope`), initialize-gate rejection (`not_terminal`, `sar_denied`, `followup_unavailable`, `unauthenticated`, `missing_rr_id`), per-call SAR denial (`sar_denied`), expired lifetime cap (`lifetime_cap_expired`), session-ownership mismatch (`principal_mismatch`, for BOTH session classes — interactive rows carry an empty `rr_id`), rr_id binding mismatch (`rr_id_mismatch`), oversized question (`question_too_large`), claim conflict (`session_initializing`, `session_exists`) | `rr_id`, `reason`, `question` (when supplied), `mcp_session_id` + `bound_principal` (ownership refusals), `context_as_of` (model refusals after context assembly, round-4 AB2), `requested_rr_id` + `refusal_correlation` (round-4 AB1: gate refusals correlate under the namespaced request-scoped id `followup_init:<id>` — the unverified caller-supplied rr_id never receives denial rows; `rr_id_mismatch` rows correlate under the session's verified rr_id) |
+| `followup.query_received` | `EventFollowupQueryReceived` | AU-2, AU-3 | A follow-up question received on a bound session | `rr_id`, `question` (sanitized), `mcp_session_id`, `followup_exchange_id` (#2899 amendment: per-exchange correlation id generated at question-acceptance time, pairs one query with at most one outcome) |
+| `followup.answer_delivered` | `EventFollowupAnswerDelivered` | AU-2, AU-3 | An answer delivered from the as-of-terminal recorded context | `rr_id`, `question`, `answer` (sanitized), `context_as_of`, `mcp_session_id`, `followup_exchange_id` (#2899 amendment: copied verbatim from the paired `query_received`) |
+| `followup.out_of_scope_refused` | `EventFollowupOutOfScopeRefused` | AU-12, AC-6, AU-3 | Any follow-up refusal: out-of-scope question (`out_of_scope`), initialize-gate rejection (`not_terminal`, `sar_denied`, `followup_unavailable`, `unauthenticated`, `missing_rr_id`), per-call SAR denial (`sar_denied`), expired lifetime cap (`lifetime_cap_expired`), session-ownership mismatch (`principal_mismatch`, for BOTH session classes — interactive rows carry an empty `rr_id`), rr_id binding mismatch (`rr_id_mismatch`), oversized question (`question_too_large`), claim conflict (`session_initializing`, `session_exists`) | `rr_id`, `reason`, `question` (when supplied), `mcp_session_id` + `bound_principal` (ownership refusals), `context_as_of` (model refusals after context assembly, round-4 AB2), `requested_rr_id` + `refusal_correlation` (round-4 AB1: gate refusals correlate under the namespaced request-scoped id `followup_init:<id>` — the unverified caller-supplied rr_id never receives denial rows; `rr_id_mismatch` rows correlate under the session's verified rr_id), `followup_exchange_id` (#2899 amendment: only when the refusal is the outcome of an accepted exchange; pre-acceptance refusals carry none — absence is legacy shape, never corruption) |
 | `followup.session_disposed` | `EventFollowupSessionDisposed` | AU-2, BR-OPS-013 | Follow-up session torn down (client DELETE → `client_delete`, lifetime-cap reaper → `lifetime_cap`, un-hinted teardown → `unknown` — the honest default; single emission, first-writer-wins hints) | `rr_id`, `mcp_session_id`, `reason` |
 
 **Emitted from:** `pkg/apifrontend/handler/mcp_followup.go` (dispatcher, EventStore wrapper), `pkg/apifrontend/tools/af_followup.go` (Q&A capture)
 **Persistence:** typed payloads `ApifrontendFollowup*Payload` in `api/openapi/data-storage-v1.yaml`; builders in `pkg/apifrontend/audit/store_adapter.go`
+
+### Console projection parity (#2899, AU-2/AU-3, CC7.2)
+
+The `apifrontend.followup.*` typed payload columns survive the #2749 Console
+correlation-scoped lifecycle read (`GET /api/v1/console/audit/lifecycle`) as
+flat optional wire columns on each event — `question`, `answer`,
+`context_as_of`, `mcp_session_id`, `terminal_phase`, `bound_principal`,
+`requested_rr_id`, `refusal_correlation`, `followup_exchange_id` (the
+refusal/disposal `reason` rides the existing `reason` column). The wire
+contract still carries no raw `event_data` (AU-9/ASVS 7.x); extraction is
+gated on the `apifrontend.followup.*` discriminator so payload keys never
+leak across families, and every value is bounded (question/answer at 64 KiB
+with an explicit truncation marker; metadata at 2 KiB).
+
+`followup_exchange_id` semantics (#2899 amendment, kubernaut-console#407
+round-13): generated by AF at question-acceptance time (`fuex-<uuid>`),
+copied verbatim onto the exchange's outcome event; uniqueness per
+(mcp_session_id, exchange); one `query_received` maps to at most one
+outcome (`answer_delivered` XOR `out_of_scope_refused`). A `query_received`
+with no outcome carrying its id is a genuinely unanswered/pending exchange.
+It is deliberately NOT `correlation_id` (ambiguous with the lifecycle
+correlation id) and NOT `refusal_correlation` (different purpose). Rows
+written before this column shipped (pre-upgrade history) carry no id — the
+console falls back to its legacy (question text, session, chronology)
+pairing; absence on any row is legacy shape, never corruption. The id is
+non-redactable opaque server-generated metadata and passes the wire
+projection verbatim like `mcp_session_id`.
+
+**Version skew:** DataStorage and API Frontend must upgrade together — older
+correlation readers reject the new discriminator property (owner decision 4
+on PR #2887; pre-GA, kubernaut-operator#682 no-backwards-compatibility
+convention).
 
 ---
 

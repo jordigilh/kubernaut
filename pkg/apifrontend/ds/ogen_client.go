@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -267,10 +268,10 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 		projected, attributionErr := projectCorrelationAuditEvent(&resp.Data[i])
 		if attributionErr != nil {
 			attributionFailures++
-			// Fail-open safety (#2749 review finding 7): attribution decode
-			// failures must be observable, never silent -- the event is
-			// still projected with empty attribution.
-			c.logger.Error(attributionErr, "audit event attribution extraction failed",
+			// Fail-open safety (#2749 review finding 7): attribution and
+			// followup (#2899) decode failures must be observable, never
+			// silent -- the event is still projected with empty allowlists.
+			c.logger.Error(attributionErr, "audit event payload extraction failed",
 				"event_type", resp.Data[i].EventType)
 		}
 		page.Events = append(page.Events, projected)
@@ -318,15 +319,77 @@ func boundedAttributionValue(value string) string {
 	return cut
 }
 
+// maxFollowupTextBytes bounds the projected follow-up question/answer text
+// so a hostile or malformed persisted row cannot blow up a Console page
+// (#2899). Questions are already bounded at capture (8 KiB fallback); the
+// bound is generous defense-in-depth, not the primary control.
+const maxFollowupTextBytes = 64 << 10
+
+// boundedFollowupText truncates on a UTF-8 rune boundary with an explicit
+// marker so the Console never renders a truncated answer as complete
+// (mirrors boundedAttributionValue's boundary discipline).
+func boundedFollowupText(value string) string {
+	if len(value) <= maxFollowupTextBytes {
+		return value
+	}
+	cut := value[:maxFollowupTextBytes]
+	for len(cut) > 0 && !utf8.ValidString(cut) {
+		cut = cut[:len(cut)-1]
+	}
+	return cut + "…[truncated]"
+}
+
+// followupPayloadFields is the allowlist extracted from the typed
+// apifrontend.followup.* event_data payloads (#2899). Only these keys leave
+// the ds layer; the refusal/disposal reason rides AuditAttribution.Reason.
+type followupPayloadFields struct {
+	Question           string `json:"question"`
+	Answer             string `json:"answer"`
+	ContextAsOf        string `json:"context_as_of"`
+	McpSessionID       string `json:"mcp_session_id"`
+	TerminalPhase      string `json:"terminal_phase"`
+	BoundPrincipal     string `json:"bound_principal"`
+	RequestedRRID      string `json:"requested_rr_id"`
+	RefusalCorrelation string `json:"refusal_correlation"`
+	FollowupExchangeID string `json:"followup_exchange_id"`
+}
+
+// followupFamilyPrefix gates extraction: only the five
+// apifrontend.followup.* discriminator types may populate FollowupDetail, so
+// payload keys that collide with other families' payloads (e.g. an
+// aiagent "question") never leak.
+const followupFamilyPrefix = "apifrontend.followup."
+
+// extractFollowupDetail decodes the follow-up allowlist from one typed
+// payload. Non-followup events return the zero value without a round-trip.
+// A decode failure is returned so the caller can make the degradation
+// observable; the event is still projected (never fabricated).
+func extractFollowupDetail(raw []byte, eventType string) (FollowupDetail, error) {
+	if !strings.HasPrefix(eventType, followupFamilyPrefix) {
+		return FollowupDetail{}, nil
+	}
+	var fields followupPayloadFields
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return FollowupDetail{}, fmt.Errorf("decode followup allowlist: %w", err)
+	}
+	return FollowupDetail{
+		Question:           boundedFollowupText(fields.Question),
+		Answer:             boundedFollowupText(fields.Answer),
+		ContextAsOf:        boundedAttributionValue(fields.ContextAsOf),
+		McpSessionID:       boundedAttributionValue(fields.McpSessionID),
+		TerminalPhase:      boundedAttributionValue(fields.TerminalPhase),
+		BoundPrincipal:     boundedAttributionValue(fields.BoundPrincipal),
+		RequestedRRID:      boundedAttributionValue(fields.RequestedRRID),
+		RefusalCorrelation: boundedAttributionValue(fields.RefusalCorrelation),
+		FollowupExchangeID: boundedAttributionValue(fields.FollowupExchangeID),
+	}, nil
+}
+
 // extractAttribution decodes the allowlisted attribution keys from one typed
 // event_data payload. A decode failure is returned so the caller can make
 // the degradation observable; the event is still projected with empty
 // attribution (never fabricated).
-func extractAttribution(data ogenclient.AuditEventEventData) (AuditAttribution, error) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		return AuditAttribution{}, fmt.Errorf("marshal typed event payload: %w", err)
-	}
+func extractAttribution(raw []byte) (AuditAttribution, error) {
 	var fields attributionFields
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return AuditAttribution{}, fmt.Errorf("decode attribution allowlist: %w", err)
@@ -367,9 +430,20 @@ func extractAttribution(data ogenclient.AuditEventEventData) (AuditAttribution, 
 
 // projectCorrelationAuditEvent maps one DS wire event onto the typed,
 // redacted projection source. event_data, actor_ip, error_message and chain
-// hashes are deliberately dropped (AU-9/ASVS 7.x redaction).
+// hashes are deliberately dropped (AU-9/ASVS 7.x redaction) — only the
+// attribution and follow-up allowlists survive (#2899).
 func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEvent, error) {
-	attribution, attributionErr := extractAttribution(e.EventData)
+	raw, err := json.Marshal(e.EventData)
+	if err != nil {
+		// A payload that cannot round-trip can still project its shared
+		// columns; the degradation is returned for observability.
+		raw = nil
+	}
+	attribution, attributionErr := extractAttribution(raw)
+	if attributionErr == nil {
+		attributionErr = err
+	}
+	followup, followupErr := extractFollowupDetail(raw, e.EventType)
 	projected := CorrelationAuditEvent{
 		Version:       e.Version,
 		Timestamp:     e.EventTimestamp.UTC(),
@@ -384,6 +458,7 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEve
 		ClusterID:     optNilStringValue(e.ClusterID),
 		Severity:      optNilStringValue(e.Severity),
 		Attribution:   attribution,
+		Followup:      followup,
 	}
 	if id, ok := e.EventID.Get(); ok {
 		projected.EventID = id.String()
@@ -406,6 +481,11 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEve
 	}
 	if e.LegalHold.Set && !e.LegalHold.Null && e.LegalHold.Value {
 		projected.LegalHold = true
+	}
+	// Surface the first decode failure (attribution precedence); followup
+	// extraction degradation is folded into the same observable error.
+	if attributionErr == nil {
+		return projected, followupErr
 	}
 	return projected, attributionErr
 }
