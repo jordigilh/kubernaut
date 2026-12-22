@@ -195,7 +195,7 @@ func projectPage(sessionID string, events []adksession.Event, seqOffsets map[str
 			// cut tie group keeps the live numbering at every tail size
 			// (#2908 CodeRabbit round-3). A nil map reads as 0.
 			seq := seqOffsets[key] + sequences[key]
-			sequences[key] = sequences[key] + 1
+			sequences[key]++
 			projected = append(projected, projectPart(evt, part, seq))
 		}
 	}

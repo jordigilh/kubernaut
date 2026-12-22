@@ -27,18 +27,27 @@ a window would leave no durable audit record — an AU-2/AU-3 attribution gap.
 compatibility is not supported.** Monorepo atomic versioning is an enforced
 deployment policy, not an assumption:
 
-1. A version-skewed deployment (new AF serving audit emission while a
-   receiving DS still runs the older schema, or a DS-alone rollback) is
-   **outside the supported deployment model**. The quarantine-loss window
-   cannot occur in a supported deployment; it is out of scope by policy, not
-   merely by convention.
+1. Backwards compatibility is not supported, and version skew is outside
+   the supported deployment model — **as an ordered-procedure obligation,
+   not an automatic property of a single Helm release**. A single
+   `helm upgrade` that changes both the AF and DS images applies all
+   non-hook resources together (DD-PLATFORM-003: Helm has no sync-wave
+   readiness gate), so during that concurrent rollout a new AF pod CAN
+   serve transcript reads while older-schema DS pods still run — the
+   quarantine-loss window exists in that window of time. The supported
+   procedure is ordered: (1) roll out DataStorage first, (2) confirm the
+   rollout with `kubectl rollout status` on the DataStorage Deployment,
+   (3) then roll out AF. A concurrent `helm upgrade` of both images is
+   outside the supported procedure; deployments that use it accept the
+   transient audit-loss window.
 2. The optional DS-side persistence/replay of schema-rejected records
    (durable recovery for unsupported windows) is **not warranted** under this
    policy and will not be pursued.
-3. Operator obligation: deploy AF and DS from the same release together, as
-   with every prior audit-event addition. For a DS rollback, stop the newer
-   producer and drain its pending audit work while compatible receivers are
-   still in place.
+3. Operator obligation: deploy AF and DS from the same release together,
+   as with every prior audit-event addition, using the ordered procedure
+   above (DS first, confirm its rollout, then AF). For a DS rollback, stop
+   the newer producer and drain its pending audit work while compatible
+   receivers are still in place.
 
 The policy generalizes to same-repo service pairs that share a wire contract
 via the monorepo (AF↔DS is the prompted case); it is recorded here rather
@@ -50,7 +59,9 @@ than per-future-event-type.
   with no additional compatibility machinery.
 - Review tooling findings premised on version-skewed deployments of
   same-repo producer/consumer pairs can cite this DD as out-of-scope by
-  policy.
+  policy — provided the deployment followed (or the finding assumes) the
+  ordered upgrade procedure; a concurrent both-image `helm upgrade` is not
+  covered by the policy exclusion.
 - Should the deployment model ever change (e.g. independently versioned
   services), this DD must be revisited and the rejected-record recovery
   question re-opened.

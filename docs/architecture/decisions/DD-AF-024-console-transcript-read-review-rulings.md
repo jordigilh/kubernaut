@@ -48,7 +48,34 @@ The issue-text wording ("terminal retention deletion ⇒ missing") was over-read
 
 ### Ruling 4 — see DD-AF-025
 
-The DS version-skew audit-acceptance finding (a new AF emitting an audit event type an older DS rejects) is ruled out of scope by the same-version deployment policy — captured as DD-AF-025.
+The DS version-skew audit-acceptance finding (a new AF emitting an audit event type an older DS rejects) is ruled out of scope by the same-version deployment policy's ordered upgrade procedure — captured as DD-AF-025.
+
+### Ruling 5 — round-3: filter composition amended to floor-then-tail (owner, 2026-12-22)
+
+CodeRabbit round-3 counterexample (verified against the pinned ADK store,
+`session/inmemory.go`): the store applies its tail window BEFORE the after
+floor and assumes sorted appends, so with out-of-order appends
+`E0(T), X(T-1), E1(T)` a delegated `after=T, tail=1` fetch silently drops
+the floor-qualifying E0 and returns E1 with `truncated=false`. Owner
+ruling: AF composes the window client-side — inclusive floor first, then
+tail — so a cut of floor-passing events is always visible, and the pinned
+spec's filter-composition prose (apifrontend-v1.yaml) is amended to match
+(schema unchanged; console repin coordinated on kubernaut-console#402).
+Observable results are identical to the old composition for sorted
+(monotonic) appends; out-of-order floor cases flip `truncated` false→true
+— intended, and reflected in the read audit trail.
+
+### Ruling 6 — round-3: message_id stability is implemented, not residual
+
+Replay numbering now counts cut tie-group parts from the group's full base
+(dropped-head offsets matching the live bridge's `groupBase`), so a stored
+event carries one `message_id` at every tail size and matches the live
+bridge. The round-2 residual "tail-window tie-group split" (BR-INTERACTIVE
+residual #3) is fixed; the spec's "stable across reads" sentence is now
+backed by IT-AF-2903-OWNER-004/006 and UT-AF-2903-009. The console's
+conservative truncated-page unkeyed-append rule (#402) stays in force for
+this PR; relaxing it (truncated pages stitch by exact key) is a console
+follow-up once the amended spec pins.
 
 ## Consequences
 

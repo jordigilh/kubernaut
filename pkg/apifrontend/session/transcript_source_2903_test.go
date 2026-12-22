@@ -88,8 +88,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		appendEvent(sessionID, "alice@corp", "inv-1", base)
 		appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Minute))
 
-		// Complete window (tail=3, fetch=4): nothing cut, truncated=false —
-		// every tie group in the page is complete, so exact-key stitching is
+		// Complete window (tail=3): nothing cut, truncated=false — every
+		// tie group in the page is complete, so exact-key stitching is
 		// valid and the numbering matches the full-stream (live) numbering.
 		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 3,
@@ -97,21 +97,24 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Truncated).To(BeFalse(), "a window containing every stored event is complete")
 
-		// Split (tail=2, fetch=3): the probe fetches one event beyond the
-		// window, so the cut is detected — the page CONTAINS E1 renumbered
-		// from group-base 0 (which would equal E0's live key), and the
-		// truncated flag marks the page's exact-keys as invalid for the
-		// console's unkeyed-append rule.
+		// Split (tail=2): the cut drops E0, and SeqOffsets carries E0's
+		// group-base advance so E1 keeps its live numbering (sequence 1,
+		// not a restart at 0); the truncated flag marks the page's
+		// exact-keys as invalid for the console's unkeyed-append rule.
+		cutKey := "inv-1\x1f" + strconv.FormatInt(base.UTC().UnixNano(), 10)
 		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 2,
 		})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Events).To(HaveLen(2))
+		Expect(result.SeqOffsets).To(HaveKeyWithValue(cutKey, 1),
+			"the split tie group keeps live numbering: the dropped E0 advances E1's sequence base")
 		Expect(result.Truncated).To(BeTrue(),
-			"a tail cut of a floor-satisfying event is always detected by the tail+1 probe (timestamps are non-decreasing in append order, so a cut tie-group sibling implies a full window)")
+			"a tail cut of floor-passing events is always visible — the window is composed floor-then-tail over the full store")
 
-		// Smaller-tail retry (tail=1, fetch=2): the documented over-budget
-		// retry shape — still flagged.
+		// Smaller-tail retry (tail=1): the documented over-budget retry
+		// shape — still flagged, and E2 survives with its own group
+		// unaffected by the cut tie group.
 		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 1,
 		})
@@ -127,7 +130,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 			appendEvent(sessionID, "alice@corp", "inv-1", base.Add(time.Duration(i)*time.Minute))
 		}
 
-		// Tail window first: the 3 most recent events are minutes 2,3,4.
+		// Tail window over the full store: the 3 most recent events are
+		// minutes 2,3,4.
 		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: 3,
 		})
@@ -135,15 +139,14 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(result.Events).To(HaveLen(3))
 		Expect(result.Truncated).To(BeTrue(), "the tail window cut 2 older events")
 
-		// Floor composes INSIDE the window: tail=3, floor=minute 3 keeps
-		// only minutes 3,4 (minute-2 event is inside the window but below
-		// the floor).
+		// Floor first, then tail: floor=minute 3 keeps minutes 3,4; the
+		// tail=3 bound admits both, so nothing was cut.
 		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp",
 			NumRecentEvents: 3, After: base.Add(3 * time.Minute),
 		})
 		Expect(err).NotTo(HaveOccurred())
-		Expect(result.Events).To(HaveLen(2), "tail-window-then-floor composition (execution-verified ordering)")
+		Expect(result.Events).To(HaveLen(2), "floor-then-tail composition over the full store")
 
 		// A window that cuts only floor-older events is not truncated.
 		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{

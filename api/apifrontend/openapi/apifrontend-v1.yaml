@@ -817,11 +817,12 @@ paths:
         source is queried (an authorizer infrastructure failure is
         `unavailable`, never an allowed or ambiguous read).
 
-        Filter composition (execution-verified against the ADK store):
-        `tail` selects the most recent N stored events FIRST; `after`
-        (RFC3339, inclusive: events with Timestamp >= after) applies INSIDE
-        that window. Events older than the tail window are unreachable by
-        design.
+        Filter composition (floor-then-tail, composed server-side over the
+        full store): `after` (RFC3339, inclusive: events with
+        Timestamp >= after) applies FIRST; `tail` then selects the most
+        recent N floor-passing events. A floor-qualifying event is never
+        silently dropped by the tail window: any cut of floor-passing
+        events is reported via `completeness: truncated`.
 
         No backward paging is deliberate: remediation turns are bounded by
         the 60m default session timeout and RCA is bounded (5-10 minutes,

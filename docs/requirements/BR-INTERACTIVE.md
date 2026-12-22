@@ -378,22 +378,29 @@ support).
    only internally (ADK runner prompt assembly, follow-up execution via the
    a2a executor); no console route reaches it. Named here so the ungated
    internal pass-through is a visible accepted residual, not an omission.
-3. **Tail-window tie-group split (A2)**: two events sharing an identical
-   (invocation_id, nanosecond timestamp) can be split by the tail boundary,
-   shifting the split group's message_id numbering between live emission
-   and the resynced window. Accepted: requires a same-nanosecond pair
-   straddling the boundary, and the mismatch direction is the a2a EventRef
-   "names one event too many" harmless case (an unmatched key at the seam,
-   never a dropped one).
+3. **Tail-window tie-group split (A2 — FIXED in round 3)**: two events
+   sharing an identical (invocation_id, nanosecond timestamp) can be split
+   by the tail boundary. Round-3 fix (DD-AF-024 ruling 6): the replay
+   numbers cut tie groups from the group's full base via dropped-head
+   offsets matching the live bridge's groupBase, so message_id is stable
+   across reads at every tail size (IT-AF-2903-OWNER-004/006,
+   UT-AF-2903-009). The truncated flag still marks the page's exact-keys
+   invalid for the console's unkeyed-append rule.
 4. **Nil-part index divergence (round-2 finding)**: the projection skips
    nil parts without consuming a sequence, while the live sequencer counts
    them in the event's base advance. Requires a nil part inside a stored
    multi-part event; same harmless-direction family as the tie-group split.
-5. **Duplicate long-running call IDs (round-2 finding)**: an event whose
-   every part is an already-added long-running call ID is converted zero
-   times by ADK's input-required dedup, so the live sequencer never sees it
-   while the projection numbers its stored parts. Requires a duplicate
-   long-running call ID in a same-nanosecond tie-group; same accepted family.
+5. **Duplicate long-running call IDs (round-2 finding; wording extended in
+   round 3)**: an event whose every part is an already-added long-running
+   call ID is converted zero times by ADK's input-required dedup, so the
+   live sequencer never sees it while the projection numbers its stored
+   parts. Round-3 extension: the mismatch does NOT require a
+   same-nanosecond sibling — a fresh tie group containing a duplicate
+   decision call followed by a surviving thought assigns the thought live
+   sequence 0 while the replay numbers it 1 (decision stored first), a
+   wrong-key match on exact-key stitching. Requires a duplicate
+   long-running call ID; accepted family (upstream ADK pre-filter;
+   exposing pre-filter parts upstream is an optional follow-up).
 6. **Artifact-path gap**: plain-text parts returned as ADK executor
    TextParts (final model messages) carry no live message_id — the executor
    owns that artifact event, not the bridge. The resynced message kind
@@ -418,8 +425,15 @@ support).
    guard as the follow-up. Console verification is permanent (forward-only
    hint for pre-change sessions; defense-in-depth after).
 4. **Version-skew audit loss is out of scope by policy**: AF and DS deploy
-   together in the same version; backwards compatibility is not supported
-   (DD-AF-025).
+   together in the same version via the ordered upgrade procedure (DS
+   first, confirm its rollout, then AF); backwards compatibility is not
+   supported, and a concurrent both-image `helm upgrade` is outside the
+   supported procedure (DD-AF-025, amended in CodeRabbit round 3).
+5. **Filter composition amended to floor-then-tail (round 3)**: the
+   inclusive after floor applies before the tail window; a cut of
+   floor-passing events is always visible via truncated. Spec prose
+   amended (schema unchanged); console repin coordinated on
+   kubernaut-console#402 (DD-AF-024 rulings 5-6).
 
 ### Contract Reference
 

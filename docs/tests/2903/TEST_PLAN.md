@@ -69,7 +69,7 @@ limits and audit attribution before implementation (TDD RED).
 | ID | Risk | Impact | Prob. | Affected Tests | Mitigation |
 |----|------|--------|-------|----------------|------------|
 | R1 | Live-vs-resync `message_id` divergence (sequence not computable at stream time) | Exact-key stitching breaks for the in-flight turn | Medium | UT-AF-2903-009, IT-AF-2903-BRIDGE-001 | Composite is a pure shared function; RED pins cross-seam equality on single-part fixtures; GREEN spike must extend the numbering rule to multi-part/multi-event turns before merge |
-| R2 | Tail-then-floor composition mis-documented or mis-implemented | Silent event loss on resync | Low | UT-AF-2903-008, IT-AF-2903-OWNER-003 | Ordering execution-verified in spike; projected `truncated` mirrors the store's cut |
+| R2 | Floor-then-tail composition mis-documented or mis-implemented | Silent event loss on resync | Low | UT-AF-2903-008, IT-AF-2903-OWNER-003/005 | Window composed client-side over the full store; projected `truncated` mirrors the cut |
 | R3 | Over-budget response (untrimmed model text x 200-event default) | 503 on legitimate resync | Medium | IT-AF-2903-008 | Response-bytes guard mirrors `maxAuditLifecycleResponseBytes`; retry-with-smaller-tail documented in spec |
 | R4 | Ownership bypass via decorator's ungated `Get` | Cross-user transcript leak | Low | UT-AF-2903-003/004, IT-AF-2903-WIRING-001 | SAR + ownership both precede any source query; proven by Source-never-queried stubs |
 
@@ -192,6 +192,7 @@ source queried on authorizer error.
 | `UT-AF-2903-009` | `MessageID` determinism: same inputs → same id; distinct inputs → distinct ids; re-projection stable (post-restart parity) |
 | `UT-AF-2903-010` | Decision projection: causal_chain/tool_calls_count/workflow_options typed; `approval_ref` from stored rr_id; no approval card content |
 | `UT-AF-2903-011` | Read audit: `console.session_transcript_read` with actor, session fingerprint, as-of marker, state, count |
+| `UT-AF-2903-012` | Replay redaction parity (round 3): control-char normalization before redaction (bearer split by control char masked; \n/\t kept), causal_chain and option descriptions redacted, approval_ref never redacted |
 
 ### Tier 2: Integration
 
@@ -210,7 +211,9 @@ source queried on authorizer error.
 | `UT-AF-2903-024b` | `normalizePath` maps the parameterized route to its template (bounded labels) |
 | `IT-AF-2903-OWNER-001` | `ResolveOwner` returns the creator identity over the real store |
 | `IT-AF-2903-OWNER-002` | Unknown session wraps `adksession.ErrNotFound` |
-| `IT-AF-2903-OWNER-003` | `GetTranscript` applies tail/floor through the real ADK delegate and reports truncation |
+| `IT-AF-2903-OWNER-003` | `GetTranscript` applies the inclusive floor first, then the tail window, over the real ADK delegate and reports truncation |
+| `IT-AF-2903-OWNER-005` | Out-of-order appends: a floor-qualifying tie-group sibling cut by the tail window is never silently dropped (truncated=true) |
+| `IT-AF-2903-OWNER-006` | A cut tie group keeps live numbering: dropped-head group-base offsets make message_id stable across tail sizes |
 | `IT-AF-2903-WIRING-001` | Full production router wiring: authenticated GET reaches the handler and fails closed `not_found` for unknown sessions |
 | `IT-AF-2903-BRIDGE-001` | Live part-conversion emits `message_id` equal to the transcript projection's id for the same stored event |
 
