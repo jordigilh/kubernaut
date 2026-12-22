@@ -71,6 +71,18 @@ updates:
       - docker
     commit-message:
       prefix: "docker"
+    ignore:
+      # The must-gather builder (cmd/must-gather/Dockerfile) compiles mg-redact
+      # in-image, so its golang base-image version defines the stdlib the Trivy
+      # CVE gate sees. Dependabot bumped it across Go lines to 1.27.4 in PR
+      # #2905, which regressed the gate with 4 HIGH stdlib CVEs. The builder
+      # must stay on the same Go line as the go.mod toolchain directive
+      # (go1.26.x); semver-patch updates within that line remain allowed.
+      # Minor/major Go line moves are done manually, together with the
+      # toolchain directive, so the builder stdlib never diverges from the
+      # repo toolchain again.
+      - dependency-name: "golang"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       all-docker:
         patterns:
