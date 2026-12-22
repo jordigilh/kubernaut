@@ -400,6 +400,27 @@ support).
    therefore renders at the seam for those turns; live rendering keys them
    by the console's client id.
 
+### Owner rulings (review loop, 2026-12-22 — authoritative record: DD-AF-024/DD-AF-025)
+
+1. **Existence signal accepted as spec'd**: the 403 (non-owner) / 404 (missing)
+   split is the AC-6 denial signal; FedRAMP AC-4/AC-6 and SOC2 CC6.1 satisfied,
+   ASVS anti-enumeration mitigated (rare operator-composed grant, high-entropy
+   session IDs, zero content disclosure). Changing it would amend the pinned
+   spec and require a console repin.
+2. **Terminal-phase sessions stay readable**: the 404 trigger is the retention
+   *deletion event*, never the terminal phase — the ≥30-day retention mandate
+   (NIST AU-11, ttl.go) exists precisely for late consumption. Honest
+   observation: after retention deletion the in-memory copy may serve until
+   the next process boundary (process-bound-store family).
+3. **approval_ref is a candidate key**: the stored `rr_id` hint ships now with
+   console-side verification against the authoritative approvals read
+   (kubernaut-console#406); #2909 grounds `rr_id` server-side via the phase
+   guard as the follow-up. Console verification is permanent (forward-only
+   hint for pre-change sessions; defense-in-depth after).
+4. **Version-skew audit loss is out of scope by policy**: AF and DS deploy
+   together in the same version; backwards compatibility is not supported
+   (DD-AF-025).
+
 ### Contract Reference
 
 Test plan: `docs/tests/2903/TEST_PLAN.md`; spec pin: issue #2903 comment

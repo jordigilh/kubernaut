@@ -1,0 +1,57 @@
+# DD-AF-024: Console Session-Transcript Read — Review-Loop Rulings
+
+- **Status**: Accepted (owner rulings on implemented behavior; no code change beyond PR #2908)
+- **Date**: 2026-12-22
+- **Issue**: [#2903](https://github.com/jordigilh/kubernaut/issues/2903) (implementation: PR [#2908](https://github.com/jordigilh/kubernaut/pull/2908))
+- **Related**: DD-AF-018/DD-AF-020/DD-AF-021 (console read contract pattern — this read follows the family rather than re-deciding it), DD-AF-025 (same-version deployment policy, ruled in the same review loop), BR-INTERACTIVE-013 (`docs/requirements/BR-INTERACTIVE.md`), kubernaut-console#402 (adapter), #2909 (approval_ref server-side grounding follow-up), DD-AA-KA-001 (session ownership)
+
+## Context
+
+The Console session-transcript as-of read (`GET /api/v1/console/sessions/{sessionID}/events`, BR-INTERACTIVE-013) went through a two-round adversarial loop and a CodeRabbit review on PR #2908. Four threads required owner rulings. The rulings were recorded on the PR threads; this DD is their authoritative in-repo capture, per the methodology's requirement that architectural decisions live in decision documents, not review comments.
+
+## Decision
+
+### Ruling 1 — Ownership-mismatch existence signal is accepted as spec'd
+
+The read returns `403 forbidden` for an existing session owned by another user and `404 not_found` for a missing session. A caller holding the narrow, operator-composed `kubernaut_get_session_transcript` grant can therefore distinguish existence — but never content or owner identity.
+
+Accepted because:
+
+1. The split is what the pinned spec defines (`c84b591c7`) and what the console adapter consumes; the 403 is the AC-6 denial signal itself.
+2. FedRAMP AC-4 (information flow) and AC-6 (least privilege) are satisfied: authentication + SAR both precede any store query, and the disclosure is existence metadata within an already-privileged population.
+3. SOC2 CC6.1 is satisfied: the authorization boundary is enforced at the read; the state distinction is denial feedback, not content leak. Every console read family already reveals existence to capability holders (404 vs 200); this route is strictly narrower because it additionally requires ownership.
+4. OWASP ASVS anti-enumeration guidance is mitigated: the grant is rare and operator-composed, session IDs are high-entropy ADK-generated values (mass enumeration impractical), and no content or owner identity crosses. Family precedent: the #2370 investigation-cancel route applies the same shape.
+
+Changing this would require amending the pinned contract and a console repin; the owner accepted it as-is.
+
+### Ruling 2 — Terminal-phase sessions stay readable; 404 is the retention-deletion event
+
+The read serves the transcript of a terminal-phase session for as long as the process-bound store retains it. The pinned spec's `not_found` trigger is "deleted by terminal retention" — the deletion event, not the terminal phase.
+
+Corpus backing:
+
+- `SessionCleanupReconciler` keeps terminal sessions for `RetentionTTL` with a `MinRetentionTTL` of 30 days, explicitly enforcing NIST AU-11 (`internal/controller/apifrontend/ttl.go:22-30`). A terminal⇒404 rule would make that retention mandate pointless.
+- Terminal transitions (`FinalizeSessionByRR`, the AgentSession-terminal-close reconciler) only update the CRD phase; the in-memory transcript, `pendingConfigs` and `appNames` survive — readable-while-retained is the designed steady state, not an oversight.
+- The retention path prunes only `crdIndex` bookkeeping (`PruneTerminalEntries`), leaving the read functional through the `pendingConfigs`/`appNames` paths.
+
+Honest observation recorded with the ruling: after a retention deletion, the in-memory copy may continue serving until the process restarts or an explicit `Delete()` — the documented "retention deletion ⇒ not_found" limit is conservative; the read fails closed no later than the next process boundary (the same process-bound-store family as the restart limit).
+
+The issue-text wording ("terminal retention deletion ⇒ missing") was over-read by tooling as "check `Status.Phase` and 404 on terminal"; the ruling confirms the deletion-event reading.
+
+### Ruling 3 — approval_ref is a candidate key; server-side grounding is the follow-up
+
+`payload.approval_ref` is projected from the stored `kubernaut_present_decision` `rr_id` argument, which the decision tool documents as an ambient cross-phase hint it ignores. Accepted for this read:
+
+- The marker is a *candidate* key. Console #406 verifies it against the authoritative approvals service read before rendering a link; a hallucinated hint fails to pair (no link rendered — harmless direction, never grants authority), and a missing hint means no marker.
+- The long-term fix is filed as #2909: ground `rr_id` server-side in the existing phase guard (`enforceGroundingGuard` / `canonicalGroundedRCA` pattern — overwrite the model hint with the session's verified RR identity at `present_decision` time). No wire-contract change; no console repin when it lands.
+- Console-side verification is **permanent**, not transitional: pre-change sessions' stored `rr_id` remains a hint forever (forward-only, same as `message_id`), and verification stays as defense-in-depth for post-change sessions.
+
+### Ruling 4 — see DD-AF-025
+
+The DS version-skew audit-acceptance finding (a new AF emitting an audit event type an older DS rejects) is ruled out of scope by the same-version deployment policy — captured as DD-AF-025.
+
+## Consequences
+
+- Review threads on PR #2908 carry the discussion record; this DD and BR-INTERACTIVE-013's rulings section carry the authoritative decisions.
+- Any future change to the 403/404 split, terminal-phase readability, or approval_ref semantics must amend this DD and the pinned spec together, and coordinate a console repin.
+- #2909 tracks the approval_ref grounding work with its own TDD cycle.
