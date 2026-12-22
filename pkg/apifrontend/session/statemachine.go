@@ -127,6 +127,9 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 
 	s.decSessionGauge(string(from))
 	s.incSessionGauge(string(to))
+	s.mu.Lock()
+	s.sessionPhases[sessionID] = to
+	s.mu.Unlock()
 
 	// Terminal transitions deliberately KEEP the crdIndex entry (and the
 	// crdMaterialized marker): the entry is the deletion watcher that

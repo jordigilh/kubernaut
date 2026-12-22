@@ -233,7 +233,7 @@ var _ = Describe("CRDSessionService", func() {
 	})
 
 	Describe("PruneTerminalEntries", func() {
-		It("removes index entries for CRDs in terminal phase", func() {
+		It("keeps index entries for terminal CRDs (deletion watcher) and wipes state on CRD deletion", func() {
 			rrRef := v1alpha1.ObjectRef{Name: "rr-prune", Namespace: "test-ns"}
 
 			req1 := createRequestWithDefaults("prune-active", "jane.doe", createConfigState())
@@ -256,7 +256,15 @@ var _ = Describe("CRDSessionService", func() {
 			err = k8s.Status().Update(ctx, &crd)
 			Expect(err).NotTo(HaveOccurred())
 
+			// Terminal entries are KEPT: the crdIndex entry is the deletion
+			// watcher that keeps the sweep's not-found branch (the
+			// retention-deletion event) reachable (#2908 r5018750457).
 			pruned := svc.PruneTerminalEntries(ctx)
+			Expect(pruned).To(Equal(0))
+
+			// Retention deletion: the CRD disappears, then the sweep wipes.
+			Expect(k8s.Delete(ctx, &crd)).To(Succeed())
+			pruned = svc.PruneTerminalEntries(ctx)
 			Expect(pruned).To(Equal(1))
 
 			phase, err := svc.GetSessionPhase(ctx, "prune-active")
@@ -278,11 +286,13 @@ var _ = Describe("CRDSessionService", func() {
 			err = k8s.Status().Update(ctx, &crd)
 			Expect(err).NotTo(HaveOccurred())
 
-			first := svc.PruneTerminalEntries(ctx)
-			Expect(first).To(Equal(1))
+			// Terminal entries are kept (deletion watcher); nothing prunes yet.
+			Expect(svc.PruneTerminalEntries(ctx)).To(Equal(0))
 
-			second := svc.PruneTerminalEntries(ctx)
-			Expect(second).To(Equal(0))
+			// Delete the CRD: the first sweep wipes, the second is a no-op.
+			Expect(k8s.Delete(ctx, &crd)).To(Succeed())
+			Expect(svc.PruneTerminalEntries(ctx)).To(Equal(1))
+			Expect(svc.PruneTerminalEntries(ctx)).To(Equal(0))
 		})
 	})
 
@@ -766,7 +776,7 @@ var _ = Describe("CRDSessionService", func() {
 	})
 
 	Describe("PruneTerminalEntries", func() {
-		It("UT-AF-205-001: prunes all entries when every indexed CRD is terminal", func() {
+		It("UT-AF-205-001: wipes all terminal entries once every indexed CRD is deleted", func() {
 			k8s = newFakeClient(scheme)
 			svc = newTestService(k8s, scheme)
 			rrRef := v1alpha1.ObjectRef{Name: "rr-terminal", Namespace: "test-ns"}
@@ -788,7 +798,18 @@ var _ = Describe("CRDSessionService", func() {
 				Expect(err).NotTo(HaveOccurred())
 			}
 
+			// Terminal entries are kept (deletion watchers): nothing prunes.
 			pruned := svc.PruneTerminalEntries(ctx)
+			Expect(pruned).To(Equal(0))
+
+			// Retention deletion of every CRD: the sweep wipes all three.
+			for i := 0; i < 3; i++ {
+				var crd v1alpha1.InvestigationSession
+				err := k8s.Get(ctx, types.NamespacedName{Name: fmt.Sprintf("sess-all-terminal-%d", i), Namespace: "test-ns"}, &crd)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(k8s.Delete(ctx, &crd)).To(Succeed())
+			}
+			pruned = svc.PruneTerminalEntries(ctx)
 			Expect(pruned).To(Equal(3))
 
 			pruned = svc.PruneTerminalEntries(ctx)

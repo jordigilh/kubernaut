@@ -92,10 +92,11 @@ type CRDSessionService struct {
 	sessionsActive *prometheus.GaugeVec
 
 	mu              sync.RWMutex
-	crdIndex        map[string]string        // sessionID -> CRD name
-	crdMaterialized map[string]bool          // sessionID -> the CRD was actually created (MaterializeCRD / early-CRD paths); distinguishes retention deletion from a never-materialized active session in the prune sweep
-	pendingConfigs  map[string]*CreateConfig // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
-	appNames        map[string]string        // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
+	crdIndex        map[string]string                // sessionID -> CRD name
+	crdMaterialized map[string]bool                  // sessionID -> the CRD was actually created (MaterializeCRD / early-CRD paths); distinguishes retention deletion from a never-materialized active session in the prune sweep
+	sessionPhases   map[string]v1alpha1.SessionPhase // sessionID -> last gauge phase (mirrors incSessionGauge so the retention wipe can decrement)
+	pendingConfigs  map[string]*CreateConfig         // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
+	appNames        map[string]string                // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
 }
 
 // NewCRDSessionService creates a new CRDSessionService. The delegate should
@@ -110,6 +111,7 @@ func NewCRDSessionService(delegate adksession.Service, c client.Client, scheme *
 		logger:          logr.Discard(),
 		crdIndex:        make(map[string]string),
 		crdMaterialized: make(map[string]bool),
+		sessionPhases:   make(map[string]v1alpha1.SessionPhase),
 		pendingConfigs:  make(map[string]*CreateConfig),
 		appNames:        make(map[string]string),
 	}
@@ -197,6 +199,7 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		s.pendingConfigs[resp.Session.ID()] = cfg
 	}
 	s.appNames[resp.Session.ID()] = req.AppName
+	s.sessionPhases[resp.Session.ID()] = v1alpha1.SessionPhaseActive
 	s.mu.Unlock()
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
@@ -427,6 +430,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	delete(s.pendingConfigs, req.SessionID)
 	delete(s.appNames, req.SessionID)
 	delete(s.crdMaterialized, req.SessionID)
+	delete(s.sessionPhases, req.SessionID)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
@@ -524,6 +528,15 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	var pruned int
 	reader := s.getReader()
 	for sessionID, crdName := range snapshot {
+		// Capture the materialized flag BEFORE the uncached read: a
+		// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
+		// mid-sweep must not flip an unmaterialized session into the
+		// destructive wipe path (TOCTOU, OCR round-4). The decision uses
+		// the snapshot-time state only.
+		s.mu.RLock()
+		materialized := s.crdMaterialized[sessionID]
+		s.mu.RUnlock()
+
 		var crd v1alpha1.InvestigationSession
 		// Use the cache-bypassing reader: the sweep's destructive wipe on
 		// NotFound must never fire on a stale informer-cache miss for a
@@ -534,14 +547,12 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			continue
 		}
 		if err != nil {
-			s.mu.Lock()
-			if !s.crdMaterialized[sessionID] {
+			if !materialized {
 				// Deferred-CRD state: Create populates crdIndex while CRD
 				// creation waits for an RR (MaterializeCRD), so not-found
 				// here is the expected state of a live unmaterialized
 				// session — never a deletion. Keep the whole
 				// process-local entry (crdIndex names the future CRD).
-				s.mu.Unlock()
 				continue
 			}
 			// Retention-deletion enforcement (#2908 CodeRabbit
@@ -554,24 +565,27 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			// retention ⇒ not_found". Terminal-but-retained sessions
 			// never reach this branch (their CRD still exists) —
 			// DD-AF-024 ruling 2's readable-while-retained is preserved.
+			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
 			delete(s.crdMaterialized, sessionID)
 			delete(s.pendingConfigs, sessionID)
 			delete(s.appNames, sessionID)
+			phase := s.sessionPhases[sessionID]
+			delete(s.sessionPhases, sessionID)
 			s.mu.Unlock()
+			if phase != "" {
+				// Mirror Delete()'s gauge bookkeeping: the retention wipe
+				// removes the session, so its gauge contribution ends with
+				// it (OCR round-4).
+				s.decSessionGauge(string(phase))
+			}
 			pruned++
 			continue
 		}
-		if IsTerminal(crd.Status.Phase) {
-			s.mu.Lock()
-			delete(s.crdIndex, sessionID)
-			// The marker is meaningless once crdIndex drops the entry
-			// (the sweep never revisits it); clear it to preserve the
-			// "marker set implies session registered" invariant.
-			delete(s.crdMaterialized, sessionID)
-			s.mu.Unlock()
-			pruned++
-		}
+		// Terminal-phase entries are deliberately KEPT: the crdIndex
+		// entry is the deletion watcher that keeps the not-found branch
+		// above reachable until the TTL reconciler deletes the CRD;
+		// growth is bounded by the retention window.
 	}
 	if pruned > 0 {
 		s.logger.Info("pruned terminal crdIndex entries", "count", pruned)
@@ -836,6 +850,9 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 		})
 		s.decSessionGauge(string(from))
 		s.incSessionGauge(string(phase))
+		s.mu.Lock()
+		s.sessionPhases[name] = phase
+		s.mu.Unlock()
 	}
 
 	// Label repair on every call (idempotent), conflict-retried on its
@@ -899,6 +916,7 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 
 	s.mu.Lock()
 	s.crdIndex[kaSessionID] = crdName
+	s.sessionPhases[kaSessionID] = v1alpha1.SessionPhaseActive
 	s.mu.Unlock()
 	s.markCRDMaterialized(kaSessionID)
 

@@ -343,6 +343,10 @@ func redactPayloadStrings(raw any) any {
 			return v
 		}
 		return redactArgsMap(v)
+	case json.Number:
+		// A number literal is not credential text; keep it exactly (the
+		// normalizeJSONNumbers out-of-range fallback relies on this).
+		return v
 	case []any:
 		if v == nil {
 			return nil
