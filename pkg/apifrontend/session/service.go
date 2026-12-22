@@ -309,6 +309,37 @@ func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) 
 	return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
 }
 
+// verifyRetentionState is the enforcement backstop for the transcript
+// read (CodeRabbit round-5): if the session's CRD was materialized, verify
+// it still exists via the cached reader. A transient sweep failure (the
+// TTL reconciler's delete-then-sweep call) can leave the process-local
+// entries intact after the CRD is gone; this cached check closes that gap
+// without adding an uncached API read per request. The informer cache
+// sees the deletion within its watch-propagation window; the residual
+// (sub-second window between API-server deletion and cache propagation)
+// is the same process-bound-store family as the restart limit.
+func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID string) error {
+	s.mu.RLock()
+	_, isMaterialized := s.crdMaterialized[sessionID]
+	crdName, hasCRDName := s.crdIndex[sessionID]
+	s.mu.RUnlock()
+	if !isMaterialized || !hasCRDName || s.client == nil {
+		return nil
+	}
+	var crd v1alpha1.InvestigationSession
+	if err := s.client.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The CRD is gone: retention deletion (or manual deletion)
+			// — fail closed not_found, matching the pinned spec.
+			return fmt.Errorf("transcript read for session %q: %w", sessionID, adksession.ErrNotFound)
+		}
+		// Transient read error: fail closed unavailable (the transcript
+		// must not serve when its retention state cannot be verified).
+		return fmt.Errorf("transcript read for session %q: verify retention state: %w", sessionID, err)
+	}
+	return nil
+}
+
 // transcriptDefaultTail mirrors sessiontranscript.DefaultTailLimit for the
 // exported GetTranscript seam (the sessiontranscript package cannot be
 // imported here — import cycle via crdSessionSource).
@@ -336,6 +367,13 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	// entry is never orphaned (OCR gate).
 	if !hasApp || req.UserID == "" || req.SessionID == "" {
 		return TranscriptResult{}, fmt.Errorf("transcript read for session %q: %w", req.SessionID, adksession.ErrNotFound)
+	}
+
+	// Retention-deletion enforcement backstop (CodeRabbit round-5): if the
+	// session's CRD was materialized, verify it still exists before
+	// serving.
+	if err := s.verifyRetentionState(ctx, req.SessionID); err != nil {
+		return TranscriptResult{}, err
 	}
 
 	getResp, err := s.delegate.Get(ctx, &adksession.GetRequest{

@@ -59,7 +59,8 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 
 	if d.verifyCommit {
 		var crd v1alpha1.InvestigationSession
-		if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr == nil && crd.Status.Phase != d.to {
+		getErr := d.reader.Get(bestEffortCtx, d.nn, &crd)
+		if getErr == nil && crd.Status.Phase != d.to {
 			// The write never landed (or a concurrent actor already
 			// moved the phase onward from ours — its own lifecycle
 			// handled its own gauge/audit): there is no live transition
@@ -72,23 +73,48 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 			)
 			return
 		}
-		// A transient verification failure (getErr != nil) PROCEEDS with
-		// the recovery: an ambiguous write is still possibly-live, and
-		// the never-skip-AU-12 invariant outweighs the risk of a
-		// spurious entry-guarded gauge move (the entry check makes a
-		// wrong move a no-op when the write truly never landed and a
-		// concurrent lifecycle event already moved the entry).
+		if getErr != nil {
+			// Transient verification failure: the commit status is
+			// UNRESOLVED. Skip the gauge move (a never-landed write would
+			// corrupt the count — a later successful retry performs its
+			// own move), skip the confirmed audits, and record the
+			// ambiguous failure for reconciliation on the next
+			// transition's audit trail (CodeRabbit round-5).
+			s.logger.Error(d.causeErr, "ambiguous phase-update failure could not be verified; gauge and audit deferred to the next transition",
+				"session_id", d.sessionID,
+				"to", d.to,
+				"verify_error", getErr.Error(),
+			)
+			s.emitAudit(bestEffortCtx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
+				"session_id": d.sessionID,
+				"from_phase": string(d.committedFrom),
+				"to_phase":   string(d.to),
+				"degraded":   "unresolved",
+			})
+			return
+		}
+		// Verification CONFIRMED the commit: proceed with the full
+		// recovery (gauge move + label repair + audits).
 	}
 
-	// Best-effort label repair: updatePhaseLabel is idempotent (it
-	// re-applies the target phase label), and a caller retry cannot
-	// recover it (ValidateTransition(to, to) rejects the re-run). A
-	// failure only logs — the status write (the authoritative record)
-	// already committed.
-	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn, d.to); err != nil {
+	// Best-effort label repair: derive the label from the CURRENT status
+	// phase (a concurrent transition may have moved it past our target),
+	// not the earlier `to` — the label must match the authoritative
+	// status (CodeRabbit round-5). A failure only logs; the status write
+	// (the authoritative record) already committed.
+	phaseForLabel := d.to
+	if d.verifyCommit {
+		// The verification Get succeeded (we're past the early-return
+		// above); re-read the phase from that same object.
+		var current v1alpha1.InvestigationSession
+		if getErr := d.reader.Get(bestEffortCtx, d.nn, &current); getErr == nil {
+			phaseForLabel = current.Status.Phase
+		}
+	}
+	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn, phaseForLabel); err != nil {
 		s.logger.Error(err, "degraded phase-label repair failed (status write remains authoritative)",
 			"session_id", d.sessionID,
-			"to", d.to,
+			"to", phaseForLabel,
 		)
 	}
 

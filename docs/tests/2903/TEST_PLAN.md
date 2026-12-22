@@ -192,7 +192,7 @@ source queried on authorizer error.
 | `UT-AF-2903-009` | `MessageID` determinism: same inputs → same id; distinct inputs → distinct ids; re-projection stable (post-restart parity) |
 | `UT-AF-2903-010` | Decision projection: causal_chain/tool_calls_count/workflow_options typed; `approval_ref` from stored rr_id; no approval card content |
 | `UT-AF-2903-011` | Read audit: `console.session_transcript_read` with actor, session fingerprint, as-of marker, state, count |
-| `UT-AF-2903-012` | Replay redaction parity (round 3): control-char normalization before redaction (bearer split by control char masked; \n/\t kept), causal_chain and option descriptions redacted, approval_ref never redacted; round 4: native Go containers ([]string, []map[string]any, map[string]string, []byte) walked — no container shape passes through unredacted |
+| `UT-AF-2903-012` | Replay redaction parity (round 3): control-char normalization before redaction (bearer split by control char masked; \n/\t kept), causal_chain and option descriptions redacted, approval_ref never redacted; round 4: native Go containers ([]string, []map[string]any, map[string]string, []byte) walked — no UTF-8 container shape passes through unredacted; invalid UTF-8 binary bytes pass through unchanged (base64-encoded on the wire, matching the wire serializer) |
 
 ### Tier 2: Integration
 
