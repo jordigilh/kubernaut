@@ -529,28 +529,30 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 			continue
 		}
 		if err != nil {
+			s.mu.Lock()
+			if !s.crdMaterialized[sessionID] {
+				// Deferred-CRD state: Create populates crdIndex while CRD
+				// creation waits for an RR (MaterializeCRD), so not-found
+				// here is the expected state of a live unmaterialized
+				// session — never a deletion. Keep the whole
+				// process-local entry (crdIndex names the future CRD).
+				s.mu.Unlock()
+				continue
+			}
 			// Retention-deletion enforcement (#2908 CodeRabbit
 			// r5018750457, owner-ruled): the TTL reconciler deletes the
 			// CRD and then calls this sweep (ttl.go), so the not-found
-			// branch IS the retention-deletion event — but only for a
-			// MATERIALIZED session. A session whose CRD was never created
-			// (Create populates crdIndex; MaterializeCRD is deferred
-			// until an RR exists) also lands here: that is the
-			// deferred-CRD state of a live session, never a deletion, so
-			// its read-eligibility state must survive (OWNER-009).
-			// When materialized, drop the process-local read state so
+			// branch IS the retention-deletion event for a materialized
+			// session. Drop the process-local read-eligibility state so
 			// ResolveOwner and the transcript read fail closed
 			// not_found, matching the pinned spec's "deleted by terminal
 			// retention ⇒ not_found". Terminal-but-retained sessions
 			// never reach this branch (their CRD still exists) —
 			// DD-AF-024 ruling 2's readable-while-retained is preserved.
-			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
-			if s.crdMaterialized[sessionID] {
-				delete(s.crdMaterialized, sessionID)
-				delete(s.pendingConfigs, sessionID)
-				delete(s.appNames, sessionID)
-			}
+			delete(s.crdMaterialized, sessionID)
+			delete(s.pendingConfigs, sessionID)
+			delete(s.appNames, sessionID)
 			s.mu.Unlock()
 			pruned++
 			continue
@@ -570,10 +572,15 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 
 // markCRDMaterialized records that the session's CRD actually exists, so
 // the prune sweep can distinguish a retention deletion from the
-// deferred-CRD state of a live session that never produced an RR.
+// deferred-CRD state of a live session that never produced an RR. The
+// marker is only set while the session is still registered: a concurrent
+// Delete clears the registry first, and a stale marker for a deleted
+// session must not leak.
 func (s *CRDSessionService) markCRDMaterialized(sessionID string) {
 	s.mu.Lock()
-	s.crdMaterialized[sessionID] = true
+	if _, ok := s.crdIndex[sessionID]; ok {
+		s.crdMaterialized[sessionID] = true
+	}
 	s.mu.Unlock()
 }
 

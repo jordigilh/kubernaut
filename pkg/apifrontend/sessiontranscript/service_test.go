@@ -702,11 +702,17 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			// secret, and typed nil containers must keep marshaling as null
 			// (not {} or []).
 			type secretStruct struct{ Token string }
+			type fixedHash [16]byte
+			fixed := fixedHash{}
+			copy(fixed[:], "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig8")
 			result := toolResultEvent("inv-shapes", turnTime, "kubernaut_investigate", map[string]any{
-				"ptr":     &secretStruct{Token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig6"},
-				"raw":     json.RawMessage(`{"token":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig7"}`),
-				"nil_map": map[string]string(nil),
-				"ok_id":   "rr-shapes",
+				"ptr":       &secretStruct{Token: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig6"},
+				"raw":       json.RawMessage(`{"token":"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig7"}`),
+				"fixed":     fixed,
+				"nil_bytes": []byte(nil),
+				"nil_raw":   json.RawMessage(nil),
+				"nil_map":   map[string]string(nil),
+				"ok_id":     "rr-shapes",
 			})
 			source.events = []adksession.Event{result}
 			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
@@ -719,6 +725,10 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"struct, pointer and named byte-slice shapes must not bypass the redaction walk")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_map"]).To(BeNil(),
 				"a typed nil container keeps marshaling as null, never {} or []")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_bytes"]).To(BeNil(),
+				"a nil []byte keeps marshaling as null, never \"\"")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_raw"]).To(BeNil(),
+				"a nil named byte-slice keeps marshaling as null")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-shapes"))
 		})
 		It("pins the default tail limit the session-side seam mirror relies on", func() { // session.transcriptDefaultTail mirrors this constant for the

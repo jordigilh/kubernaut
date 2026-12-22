@@ -332,6 +332,9 @@ func redactPayloadStrings(raw any) any {
 	case string:
 		return security.RedactText(stripControlChars(v))
 	case []byte:
+		if v == nil {
+			return nil
+		}
 		return security.RedactText(stripControlChars(string(v)))
 	case map[string]any:
 		if v == nil {
@@ -347,33 +350,66 @@ func redactPayloadStrings(raw any) any {
 	}
 
 	rv := reflect.ValueOf(raw)
-	if rv.Kind() == reflect.Slice && rv.Type().Elem().Kind() == reflect.Uint8 {
-		// Named byte-slice types (e.g. json.RawMessage): text payloads,
-		// redacted as such — never left for json.Marshal to base64-encode.
-		return security.RedactText(stripControlChars(string(rv.Bytes())))
+	if out, handled := redactByteShapedValue(rv); handled {
+		return out
 	}
 	switch rv.Kind() {
 	case reflect.Slice, reflect.Array, reflect.Map, reflect.Struct, reflect.Ptr:
-		// Normalize the composite through a JSON round-trip (preserving
-		// json tags and null for typed nils), then walk the decoded
-		// containers. Marshal/decode failures pass the original through:
-		// the wire serializer would face the same value.
-		encoded, err := json.Marshal(raw)
-		if err != nil {
-			return raw
-		}
-		var decoded any
-		if err := json.Unmarshal(encoded, &decoded); err != nil {
-			return raw
-		}
-		if decoded == nil {
-			return nil
-		}
-		return redactPayloadStrings(decoded)
+		return redactViaJSONRoundTrip(raw, rv)
 	default:
 		// Scalars and nil pass through unchanged.
 		return raw
 	}
+}
+
+// redactByteShapedValue treats byte-shaped values (named byte-slice types
+// like json.RawMessage, and fixed-size byte arrays) as text payloads
+// redacted as such — never left for json.Marshal to base64-encode. The
+// second return is false for non-byte shapes. Typed nils keep marshaling
+// as null.
+func redactByteShapedValue(rv reflect.Value) (any, bool) {
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return nil, false
+	}
+	if rv.Type().Elem().Kind() != reflect.Uint8 {
+		return nil, false
+	}
+	if rv.Kind() == reflect.Slice {
+		if rv.IsNil() {
+			return nil, true
+		}
+		return security.RedactText(stripControlChars(string(rv.Bytes()))), true
+	}
+	b := make([]byte, rv.Len())
+	for i := range b {
+		b[i] = byte(rv.Index(i).Uint())
+	}
+	return security.RedactText(stripControlChars(string(b))), true
+}
+
+// redactViaJSONRoundTrip normalizes a composite the fast paths do not
+// cover (native maps/slices, structs, pointers, named types) through a
+// JSON round-trip — preserving json tags and null for typed nils — then
+// walks the decoded containers. Marshal/decode failures pass the
+// original through: the wire serializer would face the same value.
+func redactViaJSONRoundTrip(raw any, rv reflect.Value) any {
+	if rv.Kind() == reflect.Slice || rv.Kind() == reflect.Map || rv.Kind() == reflect.Ptr {
+		if rv.IsNil() {
+			return nil
+		}
+	}
+	encoded, err := json.Marshal(raw)
+	if err != nil {
+		return raw
+	}
+	var decoded any
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		return raw
+	}
+	if decoded == nil {
+		return nil
+	}
+	return redactPayloadStrings(decoded)
 }
 
 // projectDecision maps the stored present_decision function-call args onto

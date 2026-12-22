@@ -319,7 +319,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		appendEvent(sessionID, "alice@corp", "inv-1", base)
 
-		Expect(svc.PruneTerminalEntries(ctx)).To(Equal(1), "the dangling crdIndex entry is still swept")
+		Expect(svc.PruneTerminalEntries(ctx)).To(Equal(0),
+			"the deferred-CRD state of a live session is never swept: not-found here is expected, not a deletion")
 
 		owner, err := svc.ResolveOwner(ctx, sessionID)
 		Expect(err).NotTo(HaveOccurred(), "an unmaterialized active session must not lose its owner resolution")
