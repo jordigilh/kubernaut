@@ -713,7 +713,10 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"fixed":     fixed,
 				"nested":    &nestedBytes{Token: []byte("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig9")},
 				"text_like": namedText("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig10"),
+				"iface":     error(secretErrorPayload{}),
 				"big_int":   int64(1234567890123456789),
+				"big_uint":  uint64(18446744073709551615),
+				"nil_any":   []any(nil),
 				"nil_bytes": []byte(nil),
 				"nil_raw":   json.RawMessage(nil),
 				"nil_map":   map[string]string(nil),
@@ -730,7 +733,11 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"struct, pointer, named string/byte and nested-bytes shapes must not bypass the redaction walk")
 			Expect(string(encoded)).To(ContainSubstring("1234567890123456789"),
 				"large integers inside composites keep exact precision (no float64 round-trip loss)")
+			Expect(string(encoded)).To(ContainSubstring("18446744073709551615"),
+				"uint64-range integers keep exact precision too")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["big_int"]).To(Equal(int64(1234567890123456789)))
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_any"]).To(BeNil(),
+				"a typed nil []any keeps marshaling as null, never []")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_map"]).To(BeNil(),
 				"a typed nil container keeps marshaling as null, never {} or []")
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["nil_bytes"]).To(BeNil(),
@@ -766,3 +773,12 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 		})
 	})
 })
+
+// secretErrorPayload is a non-empty interface value whose dynamic type
+// carries secret-bearing text; the redaction walk must unwrap and redact
+// it rather than passing the interface through verbatim (OCR round-4).
+type secretErrorPayload struct{}
+
+func (secretErrorPayload) Error() string {
+	return "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig11"
+}

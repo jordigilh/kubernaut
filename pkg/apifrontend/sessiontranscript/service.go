@@ -344,6 +344,9 @@ func redactPayloadStrings(raw any) any {
 		}
 		return redactArgsMap(v)
 	case []any:
+		if v == nil {
+			return nil
+		}
 		out := make([]any, 0, len(v))
 		for _, val := range v {
 			out = append(out, redactPayloadStrings(val))
@@ -352,6 +355,14 @@ func redactPayloadStrings(raw any) any {
 	}
 
 	rv := reflect.ValueOf(raw)
+	// Non-empty interface values unwrap to their dynamic type before any
+	// other handling; a nil interface stays null.
+	if rv.Kind() == reflect.Interface {
+		if rv.IsNil() {
+			return nil
+		}
+		return redactPayloadStrings(rv.Elem().Interface())
+	}
 	// Named string types (type Text string) are text payloads exactly like
 	// plain strings — redacted as such, never passed through verbatim.
 	if rv.Kind() == reflect.String {
@@ -439,9 +450,15 @@ func normalizeJSONNumbers(raw any) any {
 		if i, err := strconv.ParseInt(v.String(), 10, 64); err == nil {
 			return i
 		}
+		if u, err := strconv.ParseUint(v.String(), 10, 64); err == nil {
+			return u
+		}
 		f, err := v.Float64()
 		if err != nil {
-			return v.String()
+			// Outside every numeric range (e.g. an extreme exponent
+			// literal): keep the json.Number — it marshals as its exact
+			// numeric literal, preserving the wire type.
+			return v
 		}
 		return f
 	case map[string]any:
