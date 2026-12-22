@@ -271,7 +271,9 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 			// Fail-open safety (#2749 review finding 7): attribution and
 			// followup (#2899) decode failures must be observable, never
 			// silent -- the event is still projected with empty allowlists.
-			c.logger.Error(attributionErr, "audit event payload extraction failed",
+			// The message string is kept from #2749 so existing alerting
+			// keeps matching; the joined error carries both causes.
+			c.logger.Error(attributionErr, "audit event attribution extraction failed",
 				"event_type", resp.Data[i].EventType)
 		}
 		page.Events = append(page.Events, projected)
@@ -322,21 +324,26 @@ func boundedAttributionValue(value string) string {
 // maxFollowupTextBytes bounds the projected follow-up question/answer text
 // so a hostile or malformed persisted row cannot blow up a Console page
 // (#2899). Questions are already bounded at capture (8 KiB fallback); the
-// bound is generous defense-in-depth, not the primary control.
+// bound is generous defense-in-depth, not the primary control. The bound
+// INCLUDES the truncation marker, so the returned value never exceeds it.
 const maxFollowupTextBytes = 64 << 10
 
+// followupTruncationMarker labels text cut at the projection bound so the
+// Console never renders a truncated answer as complete.
+const followupTruncationMarker = "…[truncated]"
+
 // boundedFollowupText truncates on a UTF-8 rune boundary with an explicit
-// marker so the Console never renders a truncated answer as complete
-// (mirrors boundedAttributionValue's boundary discipline).
+// marker (mirrors boundedAttributionValue's boundary discipline, but
+// budgeting the marker inside the bound so the result cannot exceed it).
 func boundedFollowupText(value string) string {
 	if len(value) <= maxFollowupTextBytes {
 		return value
 	}
-	cut := value[:maxFollowupTextBytes]
+	cut := value[:maxFollowupTextBytes-len(followupTruncationMarker)]
 	for len(cut) > 0 && !utf8.ValidString(cut) {
 		cut = cut[:len(cut)-1]
 	}
-	return cut + "…[truncated]"
+	return cut + followupTruncationMarker
 }
 
 // followupPayloadFields is the allowlist extracted from the typed
@@ -482,12 +489,16 @@ func projectCorrelationAuditEvent(e *ogenclient.AuditEvent) (CorrelationAuditEve
 	if e.LegalHold.Set && !e.LegalHold.Null && e.LegalHold.Value {
 		projected.LegalHold = true
 	}
-	// Surface the first decode failure (attribution precedence); followup
-	// extraction degradation is folded into the same observable error.
-	if attributionErr == nil {
-		return projected, followupErr
+	// Surface every decode failure: a simultaneous attribution AND followup
+	// extraction failure must both be observable (errors.Join keeps both
+	// causes; fail-open safety still projects the shared columns).
+	if attributionErr != nil && followupErr != nil {
+		return projected, errors.Join(attributionErr, followupErr)
 	}
-	return projected, attributionErr
+	if attributionErr != nil {
+		return projected, attributionErr
+	}
+	return projected, followupErr
 }
 
 func optStringValue(v ogenclient.OptString) string {
