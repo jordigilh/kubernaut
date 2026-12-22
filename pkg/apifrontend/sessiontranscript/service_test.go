@@ -524,6 +524,7 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 					"causal_chain": []any{
 						"leak in worker",
 						"cred Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature leaked into chain",
+						"split Bearer\x00 eyJhbGciOiJIUzI1NiJ9.e30.sig2 across a control char",
 					},
 					"tool_calls_count": float64(3),
 				},
@@ -536,6 +537,8 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			for _, entry := range page.Events[0].Payload.CausalChain {
 				Expect(entry).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
 					"causal_chain is replayed payload text and must take the same redaction pass")
+				Expect(entry).NotTo(ContainSubstring("\x00"),
+					"control characters are stripped from causal_chain before redaction, as on the text path")
 			}
 			Expect(page.Events[0].Payload.CausalChain[0]).To(Equal("leak in worker"))
 		})
@@ -562,11 +565,19 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 		})
 
 		It("never redacts approval_ref", func() {
-			source.events = []adksession.Event{decisionEvent("inv-ref", turnTime)}
+			// The rr_id is deliberately credential-shaped: if redaction
+			// were ever misapplied to approval_ref, RedactText would alter
+			// this value — the exemption is pinned, not coincidental.
+			decision := toolCallEvent("inv-ref", turnTime, "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "Memory pressure; restart recommended",
+				"rr_id":      "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature",
+			})
+			source.events = []adksession.Event{decision}
 			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
 			Expect(err).NotTo(HaveOccurred())
-			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-alpha"),
-				"approval_ref is the durable console-matching identifier; redactValue could replace the whole value")
+			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature"),
+				"approval_ref is the durable console-matching identifier and passes through verbatim, never redacted")
 		})
 
 		It("redacts credential-shaped strings inside replayed tool args and results (recursive payload walk)", func() {
@@ -596,6 +607,13 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"credential-shaped strings inside replayed tool payloads must be redacted")
 			Expect(page.Events[0].Payload.ToolArgs["rr_id"]).To(Equal("rr-tool"),
 				"non-secret identifiers survive the payload redaction verbatim")
+		})
+		It("pins the default tail limit the session-side seam mirror relies on", func() {
+			// session.transcriptDefaultTail mirrors this constant for the
+			// exported GetTranscript clamp (unimportable there — import
+			// cycle). Changing the default here requires updating the
+			// mirror; this pin forces that consciously.
+			Expect(sessiontranscript.DefaultTailLimit).To(Equal(200))
 		})
 	})
 

@@ -362,17 +362,20 @@ func projectCausalChain(raw any) []string {
 	case []string:
 		entries := make([]string, 0, len(chain))
 		for _, entry := range chain {
-			// Replayed payload text takes the same redaction pass as the
-			// live stream (#2908 CodeRabbit round-3 security): causal-chain
-			// entries carry model-composed free text.
-			entries = append(entries, security.RedactText(entry))
+			// Defense-in-depth beyond the live stream: the live decision
+			// artifact path does not redact causal_chain (EmitArtifact's
+			// data map bypasses sanitizeStructuredText), so the replay's
+			// redaction here is stricter than live — deliberately, per the
+			// #2908 round-3 finding. Same normalization + redaction passes
+			// as the text path.
+			entries = append(entries, security.RedactText(stripControlChars(entry)))
 		}
 		return entries
 	case []any:
 		entries := make([]string, 0, len(chain))
 		for _, entry := range chain {
 			if s, ok := entry.(string); ok {
-				entries = append(entries, security.RedactText(s))
+				entries = append(entries, security.RedactText(stripControlChars(s)))
 			}
 		}
 		return entries
@@ -415,11 +418,12 @@ func projectWorkflowOptions(raw any) []WorkflowOption {
 		}
 		projectedOption := WorkflowOption{Name: name}
 		if s, ok := option["description"].(string); ok {
-			// Replayed payload text takes the same redaction pass as the
-			// live stream (#2908 CodeRabbit round-3 security). The option
-			// name is deliberately NOT redacted: it is an identifier the
-			// console matches, like approval_ref.
-			projectedOption.Description = security.RedactText(s)
+			// Defense-in-depth beyond the live stream (see
+			// projectCausalChain): descriptions are model-composed free
+			// text replayed to the owner. The option name is deliberately
+			// NOT redacted: it is an identifier the console matches, like
+			// approval_ref.
+			projectedOption.Description = security.RedactText(stripControlChars(s))
 		}
 		if c, ok := option["confidence"].(float64); ok {
 			confidence := c

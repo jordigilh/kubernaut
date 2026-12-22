@@ -297,7 +297,10 @@ const transcriptDefaultTail = 200
 // tail window. A cut of floor-passing events is always visible via
 // Truncated, and SeqOffsets carries the live bridge's group-base advance
 // for the tie groups the cut dropped, so replayed message_id values are
-// stable across tail sizes.
+// stable across tail sizes. The read fetches the full session history
+// (two O(history) allocations, bounded by the 60m default session)
+// because the pinned ADK store cannot compose the window correctly
+// under out-of-order appends.
 func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptRequest) (TranscriptResult, error) {
 	s.mu.RLock()
 	appName, hasApp := s.appNames[req.SessionID]

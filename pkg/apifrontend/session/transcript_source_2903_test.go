@@ -20,15 +20,18 @@ import (
 	"context"
 	"time"
 
+	"github.com/go-logr/logr"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
+	"strconv"
 
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
-	"strconv"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 )
 
 // IT-AF-2903-OWNER: the CRDSessionService owner-resolution and filtered
@@ -191,6 +194,9 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(result.Events).To(HaveLen(1), "tail=1 keeps exactly the most recent floor-passing event")
 		Expect(result.Truncated).To(BeTrue(),
 			"E0 qualifies for the inclusive after=T floor; cutting it from the tail window must be visible, never silent")
+		ooCutKey := "inv-1\x1f" + strconv.FormatInt(base.UTC().UnixNano(), 10)
+		Expect(result.SeqOffsets).To(HaveKeyWithValue(ooCutKey, 1),
+			"E1's numbering carries E0's group-base so its message_id cannot collide with E0's live key")
 	})
 
 	It("IT-AF-2903-OWNER-006 [CodeRabbit round-3]: a cut tie group keeps live numbering (dropped-head group-base offset)", func() {
@@ -227,4 +233,49 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(wide.Truncated).To(BeFalse())
 	})
+
+	It("IT-AF-2903-OWNER-007 [round-3 end-to-end]: the real store through the real projection derives one message_id across tail sizes", func() {
+		// Integration of the two halves the round-3 fix spans: the real
+		// CRDSessionService.GetTranscript (windowing + SeqOffsets) feeding
+		// the real crdSessionSource and sessiontranscript Service.Read
+		// (projection numbering). A cut tie group must yield the SAME
+		// message_id for E1 at tail=1 and tail=2 — the parity the pinned
+		// spec's "stable across reads" sentence claims.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base) // E0: live seq 0
+		appendEvent(sessionID, "alice@corp", "inv-1", base) // E1: live seq 1
+
+		stSvc, err := sessiontranscript.NewService(sessiontranscript.Dependencies{
+			Source:     sessiontranscript.NewCRDSessionSource(svc),
+			Authorizer: allowAllAuthorizer{},
+			Auditor:    nopAuditor{},
+			Logger:     logr.Discard(),
+		})
+		Expect(err).NotTo(HaveOccurred())
+
+		narrow, err := stSvc.Read(ctx, "alice@corp", []string{"sre"}, sessiontranscript.Query{SessionID: sessionID, Tail: 1})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(narrow.Events).To(HaveLen(1))
+		Expect(narrow.Completeness).To(Equal(sessiontranscript.CompletenessTruncated))
+
+		wide, err := stSvc.Read(ctx, "alice@corp", []string{"sre"}, sessiontranscript.Query{SessionID: sessionID, Tail: 2})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(wide.Events).To(HaveLen(2))
+		Expect(wide.Completeness).To(Equal(sessiontranscript.CompletenessComplete))
+
+		Expect(narrow.Events[0].MessageID).To(Equal(wide.Events[1].MessageID),
+			"E1 carries one message_id in every read — the end-to-end floor-then-tail + offset chain, not two halves")
+		Expect(wide.Events[0].MessageID).NotTo(Equal(wide.Events[1].MessageID))
+	})
 })
+
+type allowAllAuthorizer struct{}
+
+func (allowAllAuthorizer) Check(context.Context, string, []string, string) (bool, error) {
+	return true, nil
+}
+
+type nopAuditor struct{}
+
+func (nopAuditor) Emit(context.Context, *audit.Event) {}
