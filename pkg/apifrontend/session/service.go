@@ -421,12 +421,33 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		crdName = req.SessionID
 	}
 
-	nn := types.NamespacedName{Name: crdName, Namespace: s.namespace}
-	reader := s.getReader()
-	var existing v1alpha1.InvestigationSession
-	phase := string(v1alpha1.SessionPhaseActive) // fallback
-	if err := reader.Get(ctx, nn, &existing); err == nil {
-		phase = string(existing.Status.Phase)
+	// Ownership check BEFORE the destructive API-server delete (OCR
+	// round-4): if a concurrent Create/InitializeSessionByRR re-registered
+	// this crdName for a DIFFERENT session between the RLock resolution
+	// and here, the API delete would destroy the NEW session's CRD.
+	s.mu.RLock()
+	reused := false
+	if owner, mapped := s.crdOwners[crdName]; mapped && owner != req.SessionID {
+		reused = true
+	}
+	s.mu.RUnlock()
+	if reused {
+		// Clean up OUR session's process-local state (the re-registered
+		// entry belongs to the new session and stays), emit the audit,
+		// and delete the delegate's session — but do NOT delete the
+		// re-registered CRD.
+		s.mu.Lock()
+		delete(s.crdIndex, req.SessionID)
+		delete(s.pendingConfigs, req.SessionID)
+		delete(s.appNames, req.SessionID)
+		delete(s.crdMaterialized, req.SessionID)
+		s.mu.Unlock()
+		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
+			"session_id": req.SessionID,
+			"crd_name":   crdName,
+			"reused":     "true",
+		})
+		return s.delegate.Delete(ctx, req)
 	}
 
 	crd := &v1alpha1.InvestigationSession{
@@ -449,13 +470,16 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	// under the same lock — see moveSessionGauge) can never interleave
 	// between the take and the registry delete and recreate an orphaned
 	// entry (OCR round-4 take-once design). The crdOwners re-check
-	// guards against CRD-name reuse between the RLock resolution and
-	// this critical section (same guard as sweepSessionEntry).
+	// guards the narrow RLock-to-Lock window the pre-delete check above
+	// cannot cover.
 	s.mu.Lock()
 	if owner, mapped := s.crdOwners[crdName]; mapped && owner != req.SessionID {
-		// The entry was re-registered for a different session: not ours
-		// to wipe. Fall through to the delegate delete only.
 		s.mu.Unlock()
+		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
+			"session_id": req.SessionID,
+			"crd_name":   crdName,
+			"reused":     "true",
+		})
 		return s.delegate.Delete(ctx, req)
 	}
 	gaugePhase, gaugeWon := s.sessionPhases[crdName]
@@ -478,9 +502,8 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	} else {
 		// No tracked gauge phase: either another caller already
 		// decremented it, or the session never incremented the gauge.
-		// The CRD-read phase is logged for observability only.
 		s.logger.V(1).Info("session delete found no tracked gauge phase",
-			"session_id", req.SessionID, "crd_read_phase", phase)
+			"session_id", req.SessionID)
 	}
 	return s.delegate.Delete(ctx, req)
 }

@@ -336,14 +336,6 @@ func redactPayloadStrings(raw any) any {
 	}
 
 	rv := reflect.ValueOf(raw)
-	// Non-empty interface values unwrap to their dynamic type before any
-	// other handling; a nil interface stays null.
-	if rv.Kind() == reflect.Interface {
-		if rv.IsNil() {
-			return nil
-		}
-		return redactPayloadStrings(rv.Elem().Interface())
-	}
 	// Named string types (type Text string) are text payloads exactly like
 	// plain strings — redacted as such (including the base64 check), never
 	// passed through verbatim.
@@ -375,11 +367,15 @@ func redactFastPath(raw any) (any, bool) {
 		}
 		// Same handling as redactByteShapedValue (named byte-slice
 		// types): JSON content keeps its inlined raw-JSON shape,
-		// UTF-8 text degrades to a redacted string, binary content is
-		// reported unhandled for the round-trip to preserve (OCR
-		// round-4 parity).
-		out, handled := redactByteText(v)
-		return out, handled
+		// UTF-8 text degrades to a redacted string, binary content
+		// returns unchanged (handled=true) — the wire serializer
+		// base64-encodes it exactly as stored (OCR round-4 parity; no
+		// fallthrough to the reflect path that would re-scan it).
+		if !utf8.Valid(v) {
+			return raw, true
+		}
+		out, _ := redactByteText(v)
+		return out, true
 	case map[string]any:
 		if v == nil {
 			return v, true
@@ -556,6 +552,13 @@ func normalizeJSONNumbers(raw any) any {
 // the redacted decoded text (and true). Non-base64 or secret-free values
 // return false so the caller keeps the original.
 func redactBase64EncodedText(s string) (string, bool) {
+	// Guard: entire JSON documents (json.RawMessage payloads) reach this
+	// function via redactByteText -> redactPayloadText; decoding
+	// multi-KB documents as base64 is wasteful and never matches a
+	// credential pattern. A credential-shaped base64 string is short.
+	if len(s) > 512 {
+		return "", false
+	}
 	// Try the standard alphabet (padded and raw) then the URL-safe
 	// alphabet (padded and raw) — URL-safe encoding is common for JWT
 	// segments and token payloads (OCR round-4).

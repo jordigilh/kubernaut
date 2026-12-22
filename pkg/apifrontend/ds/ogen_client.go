@@ -276,7 +276,7 @@ func (c *OgenClient) QueryCorrelationAuditEvents(ctx context.Context, opts Corre
 		page.Events = append(page.Events, projected)
 	}
 	if attributionFailures > 0 {
-		c.logger.Info("audit event payload extraction degraded for page",
+		c.logger.Info("audit event attribution extraction degraded for page",
 			"failed_events", attributionFailures, "page_events", len(resp.Data))
 	}
 	return page, nil
