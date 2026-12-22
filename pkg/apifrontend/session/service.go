@@ -328,6 +328,12 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	s.mu.RLock()
 	appName, hasApp := s.appNames[req.SessionID]
 	s.mu.RUnlock()
+	// The appNames guard is the designed fail-closed for the process-bound
+	// store: a session absent from the registry is unknown, lost to a
+	// restart, or deleted — never an empty stand-in (the pinned spec's
+	// not_found). The Delete paths (normal and CRD-name-reuse) clean up
+	// appNames atomically with the delegate delete, so a live session's
+	// entry is never orphaned (OCR gate).
 	if !hasApp || req.UserID == "" || req.SessionID == "" {
 		return TranscriptResult{}, fmt.Errorf("transcript read for session %q: %w", req.SessionID, adksession.ErrNotFound)
 	}
@@ -474,6 +480,15 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	// cannot cover.
 	s.mu.Lock()
 	if owner, mapped := s.crdOwners[crdName]; mapped && owner != req.SessionID {
+		// CRD-name reuse in the narrow pre-delete-to-wipe window: the API
+		// delete above may have deleted the NEW session's CRD. Clean up
+		// OUR session's sessionID-keyed entries only — the crdName-keyed
+		// entries (crdOwners, sessionPhases) belong to the NEW session
+		// and its gauge contribution is not ours to take (OCR gate).
+		delete(s.crdIndex, req.SessionID)
+		delete(s.pendingConfigs, req.SessionID)
+		delete(s.appNames, req.SessionID)
+		delete(s.crdMaterialized, req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 			"session_id": req.SessionID,
