@@ -345,9 +345,10 @@ func redactPayloadStrings(raw any) any {
 		return redactPayloadStrings(rv.Elem().Interface())
 	}
 	// Named string types (type Text string) are text payloads exactly like
-	// plain strings — redacted as such, never passed through verbatim.
+	// plain strings — redacted as such (including the base64 check), never
+	// passed through verbatim.
 	if rv.Kind() == reflect.String {
-		return security.RedactText(stripControlChars(rv.String()))
+		return redactPayloadText(rv.String())
 	}
 	if out, handled := redactByteShapedValue(rv); handled {
 		return out
@@ -419,11 +420,12 @@ func redactPayloadText(text string) string {
 // redactByteShapedValue treats byte-shaped values (named byte-slice types
 // like json.RawMessage, and fixed-size byte arrays) as text payloads
 // redacted as such — never left for json.Marshal to base64-encode.
-// Non-UTF-8 binary payloads (hashes, signature bytes) are returned
-// UNCHANGED (handled=false): redacting them would corrupt the bytes into
-// U+FFFD replacement runes, and binary payloads carry no credential
-// patterns to match. The second return is false for non-byte shapes and
-// for binary content. Typed nils keep marshaling as null.
+// Non-UTF-8 binary payloads (hashes, signature bytes) return
+// handled=false: the caller's JSON round-trip then serializes them
+// exactly as the wire serializer would have (base64 for named slices,
+// raw JSON for RawMessage), preserving wire fidelity — binary content
+// carries no credential patterns to match. Typed nils keep marshaling
+// as null.
 func redactByteShapedValue(rv reflect.Value) (any, bool) {
 	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
 		return nil, false

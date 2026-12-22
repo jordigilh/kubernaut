@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	k8sretry "k8s.io/client-go/util/retry"
@@ -26,6 +27,9 @@ type degradedTransition struct {
 	to            v1alpha1.SessionPhase
 	userID        string
 	causeErr      error
+	// verifyCommit marks an ambiguous status-write failure: the recovery
+	// must verify the committed phase before acting.
+	verifyCommit bool
 }
 
 // recordDegradedTransition handles a phase transition whose status write
@@ -48,9 +52,29 @@ type degradedTransition struct {
 // transition that already moved the entry makes the move a no-op; the
 // AUDIT records unconditionally (the transition was live in the API
 // server).
+// committedCandidate marks an ambiguous status-write failure (transport
+// error after the request possibly reached the server): the recovery must
+// VERIFY the committed phase before acting, because a never-landed write
+// must not move the gauge. A certain commit (the label-update failure
+// path) needs no verification — the write's success was observed.
 func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degradedTransition) {
 	bestEffortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), degradedTransitionTimeout)
 	defer cancel()
+
+	if d.verifyCommit {
+		var crd v1alpha1.InvestigationSession
+		if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr != nil || crd.Status.Phase != d.to {
+			// The write never landed (or was superseded beyond
+			// recognition): there is no live transition to recover — no
+			// gauge move, no audit. The registry entry still holds the
+			// pre-write phase, so leaving it untouched is correct.
+			s.logger.Error(d.causeErr, "ambiguous phase-update failure verified as NOT committed; no recovery needed",
+				"session_id", d.sessionID,
+				"to", d.to,
+			)
+			return
+		}
+	}
 
 	// Best-effort label repair: updatePhaseLabel is idempotent (it
 	// re-applies the target phase label), and a caller retry cannot
@@ -64,6 +88,11 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 		)
 	}
 
+	// The gauge move is guarded by the registry lock AND the entry-holds-
+	// commit-from check (no TOCTOU: any concurrent Delete or superseding
+	// transition that already moved the entry makes this a no-op). The
+	// AUDIT records unconditionally when recovery runs — the transition
+	// was live in the API server.
 	s.mu.Lock()
 	if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
 		s.sessionPhases[d.crdName] = d.to
@@ -152,6 +181,16 @@ const maxPhaseMessageLen = 256
 //
 // The userID parameter is included in the audit event for traceability (AU-12).
 // Pass an empty string for system-initiated transitions (e.g. TTL expiry).
+// transitionAttempt carries the per-UpdatePhase mutable attempt state the
+// retry closure and the degraded recovery share (OCR round-4).
+type transitionAttempt struct {
+	from           v1alpha1.SessionPhase
+	committedFrom  v1alpha1.SessionPhase
+	lastLabelErr   error
+	committed      bool
+	committedAmbig bool
+}
+
 func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, to v1alpha1.SessionPhase, message, userID string) error {
 	if len(message) > maxPhaseMessageLen {
 		message = message[:maxPhaseMessageLen]
@@ -166,50 +205,31 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	nn := types.NamespacedName{Name: crdName, Namespace: s.namespace}
 	reader := s.getReader()
 
-	var from v1alpha1.SessionPhase
-	// committedFrom captures the pre-commit phase AT COMMIT TIME: a retry
-	// attempt re-reads and overwrites `from` with the already-committed
-	// phase, so the error-path gauge move below must not trust the final
-	// `from` value (OCR round-4).
-	var committedFrom v1alpha1.SessionPhase
-	committed := false
+	att := &transitionAttempt{}
 	err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
-		var crd v1alpha1.InvestigationSession
-		if err := reader.Get(ctx, nn, &crd); err != nil {
-			return fmt.Errorf("get session for phase update: %w", err)
-		}
-
-		from = crd.Status.Phase
-		if err := ValidateTransition(from, to); err != nil {
-			return fmt.Errorf("phase transition: %w", err)
-		}
-
-		applyPhaseStatus(&crd, from, to, message)
-		if err := s.client.Status().Update(ctx, &crd); err != nil {
-			return err
-		}
-		committed = true
-		committedFrom = from
-
-		return s.updatePhaseLabel(ctx, reader, nn, to)
+		return s.attemptPhaseTransition(ctx, reader, nn, to, message, att)
 	})
 	if err != nil {
-		if committed {
-			// The status write committed but the label update or a retry
-			// failed: the phase change is live in the API server, so the
-			// gauge move AND the audit trail must still run or the count
-			// leaks and the committed transition leaves no AU-12 record
-			// (OCR round-4) — a caller retry cannot recover the audit
-			// (ValidateTransition(to, to) rejects the re-run).
+		if att.committed || att.committedAmbig {
+			// The status write committed (or may have committed on an
+			// ambiguous transport failure): the phase change is possibly
+			// live in the API server, so the gauge move AND the audit
+			// trail must still run or the count leaks and the transition
+			// leaves no AU-12 record (OCR round-4) — a caller retry cannot
+			// recover the audit (ValidateTransition(to, to) rejects the
+			// re-run). The ambiguous case verifies the committed phase
+			// before acting; the gauge move is always guarded by the
+			// registry entry.
 			s.recordDegradedTransition(ctx, degradedTransition{
 				reader:        reader,
 				nn:            nn,
 				crdName:       crdName,
 				sessionID:     sessionID,
-				committedFrom: committedFrom,
+				committedFrom: att.committedFrom,
 				to:            to,
 				userID:        userID,
 				causeErr:      err,
+				verifyCommit:  att.committedAmbig && !att.committed,
 			})
 		}
 		return err
@@ -217,12 +237,12 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 
 	s.logger.Info("session phase updated",
 		"session_id", sessionID,
-		"from", from,
+		"from", att.from,
 		"to", to,
 	)
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
 		"session_id": sessionID,
-		"from_phase": string(from),
+		"from_phase": string(att.from),
 		"to_phase":   string(to),
 	})
 
@@ -233,7 +253,7 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	// Gauge move + phase tracking via the take-once helper: only a
 	// session this process counted (the sessionPhases entry exists)
 	// participates — see moveSessionGauge.
-	s.moveSessionGauge(crdName, from, to)
+	s.moveSessionGauge(crdName, att.from, to)
 
 	// Terminal transitions deliberately KEEP the crdIndex entry (and the
 	// crdMaterialized marker): the entry is the deletion watcher that
@@ -243,6 +263,62 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	// DD-AF-024 ruling 2). Growth is bounded by the retention window:
 	// the sweep drops the entry when the TTL reconciler deletes the CRD.
 	return nil
+}
+
+// attemptPhaseTransition performs ONE retry attempt of a phase transition:
+// re-read, validate, commit the status write, then update the phase
+// label. att carries the mutable state the degraded recovery relies on:
+// att.committedFrom captures the pre-commit phase AT COMMIT TIME (a retry
+// re-read overwrites att.from with the already-committed phase), and
+// att.lastLabelErr preserves the label-update conflict as the retry's
+// terminal cause (a re-run would otherwise surface a misleading
+// ValidateTransition(to, to) error). A non-conflict status-write failure
+// marks att.committedAmbig: the write may have committed server-side, and
+// the degraded recovery must never skip the AU-12 record on a
+// possibly-live transition (OCR round-4).
+func (s *CRDSessionService) attemptPhaseTransition(
+	ctx context.Context,
+	reader client.Reader,
+	nn types.NamespacedName,
+	to v1alpha1.SessionPhase,
+	message string,
+	att *transitionAttempt,
+) error {
+	var crd v1alpha1.InvestigationSession
+	if err := reader.Get(ctx, nn, &crd); err != nil {
+		return fmt.Errorf("get session for phase update: %w", err)
+	}
+
+	att.from = crd.Status.Phase
+	if att.from == to && att.committed {
+		// A retry after a COMMITTED write re-reads the committed phase
+		// (e.g. updatePhaseLabel returned a conflict): the transition is
+		// already live — stop retrying with the real cause instead of a
+		// misleading ValidateTransition(to, to) error (OCR round-4). The
+		// degraded recovery handles the gauge/audit.
+		return att.lastLabelErr
+	}
+	if err := ValidateTransition(att.from, to); err != nil {
+		return fmt.Errorf("phase transition: %w", err)
+	}
+
+	applyPhaseStatus(&crd, att.from, to, message)
+	if err := s.client.Status().Update(ctx, &crd); err != nil {
+		if apierrors.IsConflict(err) || apierrors.IsAlreadyExists(err) {
+			return err // retryable: re-read + revalidate
+		}
+		// Ambiguous transport failure (e.g. timeout after the request
+		// reached the server): the write may have committed (OCR
+		// round-4).
+		att.committedAmbig = true
+		att.committedFrom = att.from
+		return err
+	}
+	att.committed = true
+	att.committedFrom = att.from
+
+	att.lastLabelErr = s.updatePhaseLabel(ctx, reader, nn, to)
+	return att.lastLabelErr
 }
 
 // applyPhaseStatus sets crd.Status.Phase/Message and the phase-specific
