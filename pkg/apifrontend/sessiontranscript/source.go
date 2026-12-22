@@ -35,9 +35,9 @@ type SessionStore interface {
 }
 
 // NewCRDSessionSource adapts the CRDSessionService seams onto the service's
-// narrow Source. A nil store yields a Source whose every read fails closed:
-// ResolveOwner and ReadEvents return the store's not-found, which the
-// service classifies not_found — never an empty stand-in.
+// narrow Source. A nil store yields a Source whose every read fails closed
+// unavailable (errStoreUnwired: the spec's "session source unwired" 503),
+// never a not-found stand-in.
 func NewCRDSessionSource(store SessionStore) Source {
 	return &crdSessionSource{store: store}
 }

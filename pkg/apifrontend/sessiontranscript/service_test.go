@@ -568,6 +568,35 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-alpha"),
 				"approval_ref is the durable console-matching identifier; redactValue could replace the whole value")
 		})
+
+		It("redacts credential-shaped strings inside replayed tool args and results (recursive payload walk)", func() {
+			// The live stream never ships raw function call/response
+			// content (part_converter summarizes or suppresses it), so
+			// the replay must redact stored tool I/O strings (#2908 OCR
+			// gate): a secret nested in a map or slice is masked, while
+			// non-secret identifiers survive verbatim.
+			call := toolCallEvent("inv-tool", turnTime, "kubernaut_watch", map[string]any{
+				"rr_id": "rr-tool",
+				"nested": map[string]any{
+					"token": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.signature",
+					"list":  []any{"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig2"},
+				},
+			})
+			result := toolResultEvent("inv-tool", turnTime, "kubernaut_watch", map[string]any{
+				"output": "used token Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig3",
+			})
+			source.events = []adksession.Event{call, result}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(2))
+
+			encoded, err := json.Marshal(page.Events)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"credential-shaped strings inside replayed tool payloads must be redacted")
+			Expect(page.Events[0].Payload.ToolArgs["rr_id"]).To(Equal("rr-tool"),
+				"non-secret identifiers survive the payload redaction verbatim")
+		})
 	})
 
 	Describe("UT-AF-2903-011: read audit (AU-2/AU-3, CC7.2)", func() {

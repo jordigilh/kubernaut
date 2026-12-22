@@ -156,6 +156,15 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Events).To(HaveLen(1))
 		Expect(result.Truncated).To(BeFalse(), "cut events below the floor do not mark the page truncated")
+
+		// The exported seam guards its own tail bound: a non-positive
+		// value must never reach the window arithmetic (#2908 OCR gate).
+		result, err = svc.GetTranscript(ctx, session.TranscriptRequest{
+			SessionID: sessionID, UserID: "alice@corp", NumRecentEvents: -1,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(5),
+			"a non-positive tail clamps to the default window bound instead of panicking")
 	})
 
 	It("IT-AF-2903-OWNER-005 [CodeRabbit round-3]: an out-of-order append cannot silently drop a floor-qualifying tie-group sibling", func() {

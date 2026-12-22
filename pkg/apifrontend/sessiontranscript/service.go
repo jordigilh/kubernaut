@@ -245,7 +245,7 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	case part.FunctionCall != nil:
 		projected.Kind = KindToolCall
 		projected.Text = part.FunctionCall.Name
-		projected.Payload = &Payload{ToolName: part.FunctionCall.Name, ToolArgs: part.FunctionCall.Args}
+		projected.Payload = &Payload{ToolName: part.FunctionCall.Name, ToolArgs: redactArgsMap(part.FunctionCall.Args)}
 	case part.FunctionResponse != nil:
 		projected.Kind = KindToolResult
 		projected.Text = part.FunctionResponse.Name
@@ -257,7 +257,7 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 		if part.FunctionResponse.Response != nil {
 			projected.Payload = &Payload{
 				ToolName:   part.FunctionResponse.Name,
-				ToolResult: part.FunctionResponse.Response,
+				ToolResult: redactPayloadStrings(part.FunctionResponse.Response),
 			}
 		}
 	case part.Thought:
@@ -288,6 +288,47 @@ func stripControlChars(text string) string {
 		}
 		return r
 	}, text)
+}
+
+// redactArgsMap applies the payload redaction pass to a top-level tool
+// args map, preserving nil.
+func redactArgsMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, val := range m {
+		out[k] = redactPayloadStrings(val)
+	}
+	return out
+}
+
+// redactPayloadStrings applies the same control-character normalization
+// and secret-redaction pass as the text path to every string value inside
+// a replayed tool payload (maps and slices walked recursively; other
+// types pass through untouched). The live stream never ships raw function
+// call/response content (part_converter summarizes or suppresses it), so
+// the replay must not hand the owner stored tool I/O text the live stream
+// would have redacted (#2908 OCR gate). Identifiers that do not match a
+// credential shape survive verbatim, so console matching keys are safe.
+func redactPayloadStrings(raw any) any {
+	switch v := raw.(type) {
+	case string:
+		return security.RedactText(stripControlChars(v))
+	case map[string]any:
+		if v == nil {
+			return v
+		}
+		return redactArgsMap(v)
+	case []any:
+		out := make([]any, 0, len(v))
+		for _, val := range v {
+			out = append(out, redactPayloadStrings(val))
+		}
+		return out
+	default:
+		return raw
+	}
 }
 
 // projectDecision maps the stored present_decision function-call args onto

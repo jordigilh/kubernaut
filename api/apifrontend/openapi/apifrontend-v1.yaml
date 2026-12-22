@@ -878,8 +878,9 @@ paths:
           required: false
           description: >-
             Inclusive RFC3339 timestamp floor (events with Timestamp >=
-            after). Composes AFTER the tail window: tail selects the most
-            recent N events first, then the floor applies inside that
+            after). Composes FIRST: the floor applies to the full store,
+            then `tail` selects the most recent N floor-passing events. A
+            floor-qualifying event is never silently dropped by the tail
             window. Omitted means no floor.
           schema:
             type: string
@@ -888,13 +889,14 @@ paths:
           in: query
           required: false
           description: >-
-            Most-recent-N window applied before the `after` floor; defaults
+            Most-recent-N window applied AFTER the `after` floor; defaults
             to 200 and cannot exceed 500. The bound is deliberate and
             justified by the bounded remediation session (60m default
             timeout, bounded 5-10m RCA): a resync delta exceeding it is
             unlikely outside user-initiated post-remediation discussion.
             Events outside the window are unreachable (no backward paging
-            exists).
+            exists); a cut of floor-passing events is reported via
+            completeness: truncated.
           schema:
             type: integer
             minimum: 1

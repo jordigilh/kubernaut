@@ -36,8 +36,11 @@ import (
 // handler — the route is not registered, never a local fallback. The error
 // is logged, never swallowed silently (dimension 12: fail-open safety).
 // The production SAR checker satisfies the capability seam directly
-// (auditlifecycle lineage); Source and Authorizer are guarded above the
-// NewService call, so the error branch is a defensive backstop.
+// (auditlifecycle lineage). Source is guarded above (the SessInfra nil
+// check); the Authorizer type assertion is deliberately unguarded — a
+// misconfigured Authorizer that does not implement the capability seam
+// leaves a nil interface and NewService fails closed below, dropping the
+// route with a log line rather than serving ungated reads.
 func buildConsoleSessionTranscriptHandler(p routerBuildParams, logger logr.Logger) http.Handler {
 	if p.HDeps.SessInfra == nil || p.HDeps.SessInfra.SessionService == nil {
 		// A nil handler is the deliberate "route not registered" degradation

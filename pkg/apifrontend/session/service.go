@@ -286,6 +286,11 @@ func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) 
 	return "", fmt.Errorf("resolve owner for session %q: %w", sessionID, adksession.ErrNotFound)
 }
 
+// transcriptDefaultTail mirrors sessiontranscript.DefaultTailLimit for the
+// exported GetTranscript seam (the sessiontranscript package cannot be
+// imported here — import cycle via crdSessionSource).
+const transcriptDefaultTail = 200
+
 // GetTranscript reads the owner's stored events and composes the window
 // client-side (#2903, #2908 CodeRabbit round-3): the inclusive after floor
 // applies FIRST (events with Timestamp >= after), then the most-recent-N
@@ -327,15 +332,26 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 		}
 	}
 
+	// Guard the exported seam: production callers validate 1-MaxTailLimit
+	// (sessiontranscript.ValidateQuery), but GetTranscript is exported via
+	// the SessionStore interface — a non-positive tail must never reach the
+	// window arithmetic (a negative value would make passed[cut:] panic).
+	tail := req.NumRecentEvents
+	if tail < 1 {
+		// Mirrors sessiontranscript.DefaultTailLimit (the constant is
+		// unimportable here: sessiontranscript imports this package).
+		tail = transcriptDefaultTail
+	}
+
 	// Tail window over the floor-passing events. A cut is always visible
 	// (truncated), never silent. Dropped head events advance the sequence
 	// base of their tie group so replayed message_id values match the live
 	// bridge's group-base numbering at every tail size.
-	truncated := len(passed) > req.NumRecentEvents
+	truncated := len(passed) > tail
 	window := passed
 	var offsets map[string]int
 	if truncated {
-		cut := len(passed) - req.NumRecentEvents
+		cut := len(passed) - tail
 		window = passed[cut:]
 		offsets = make(map[string]int)
 		for _, evt := range passed[:cut] {
