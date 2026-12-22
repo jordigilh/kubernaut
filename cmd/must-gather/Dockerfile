@@ -42,7 +42,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
 # ========================================
 # Stage 2: runtime image
 # ========================================
-FROM registry.access.redhat.com/ubi10/ubi:latest@sha256:dd6d48c8ee2c9f29f76f8b00edbd936a8993980a0804140a9cb5a1a90533b992
+FROM registry.access.redhat.com/ubi10/ubi:latest@sha256:ed981255cbea5a1bab30f599846805f28e16c15eb56a8c3d780978cf2fa0c552
 
 ARG APP_VERSION=dev
 ARG GIT_COMMIT=unknown
