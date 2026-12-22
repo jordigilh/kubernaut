@@ -663,8 +663,38 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[0].Payload.ToolArgs["rr_id"]).To(Equal("rr-tool"),
 				"non-secret identifiers survive the payload redaction verbatim")
 		})
-		It("pins the default tail limit the session-side seam mirror relies on", func() {
-			// session.transcriptDefaultTail mirrors this constant for the
+
+		It("redacts credential-shaped strings inside native Go containers (no JSON round-trip shapes)", func() {
+			// #2908 CodeRabbit round-4 MAJOR: tool results written by Go
+			// tool code without a JSON round-trip carry native containers
+			// ([]string, []map[string]any, map[string]string, []byte).
+			// The walk must reach every string in them — a native
+			// container must never pass through unchanged.
+			result := toolResultEvent("inv-native", turnTime, "kubernaut_watch", map[string]any{
+				"plain_list":   []string{"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig1"},
+				"map_list":     []map[string]any{{"token": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig2"}},
+				"string_map":   map[string]string{"token": "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig3"},
+				"nested_slice": [][]string{{"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig4"}},
+				"blob":         []byte("token Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sig5"),
+				"ok_id":        "rr-native",
+			})
+			source.events = []adksession.Event{result}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+
+			encoded, err := json.Marshal(page.Events)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"credential-shaped strings inside every native container shape must be redacted")
+			blob, ok := page.Events[0].Payload.ToolResult.(map[string]any)["blob"].(string)
+			Expect(ok).To(BeTrue(),
+				"[]byte payloads are treated as text for redaction, never passed through to base64-encode the secret")
+			Expect(blob).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"))
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-native"),
+				"non-secret identifiers inside native containers survive verbatim")
+		})
+		It("pins the default tail limit the session-side seam mirror relies on", func() { // session.transcriptDefaultTail mirrors this constant for the
 			// exported GetTranscript clamp (unimportable there — import
 			// cycle). Changing the default here requires updating the
 			// mirror; this pin forces that consciously.

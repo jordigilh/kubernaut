@@ -26,8 +26,11 @@ import (
 	"google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"strconv"
 
+	v1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
@@ -43,6 +46,7 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		svc *session.CRDSessionService
 		dec *session.ServiceDecorator
 		ctx context.Context
+		k8s client.Client
 	)
 
 	createSession := func(username string) string {
@@ -55,7 +59,7 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 
 	BeforeEach(func() {
 		scheme := newScheme()
-		k8s := newFakeClient(scheme)
+		k8s = newFakeClient(scheme)
 		svc = session.NewCRDSessionService(adksession.InMemoryService(), k8s, scheme, "test-ns")
 		dec = session.NewServiceDecorator(svc)
 		ctx = context.Background()
@@ -182,9 +186,9 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		// marked truncated and E1's numbering carries E0's group-base.
 		sessionID := createSession("alice@corp")
 		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-		appendEvent(sessionID, "alice@corp", "inv-1", base)                    // E0(T)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                   // E0(T)
 		appendEvent(sessionID, "alice@corp", "inv-x", base.Add(-time.Minute)) // X(T-1), out-of-order append
-		appendEvent(sessionID, "alice@corp", "inv-1", base)                    // E1(T), same tie group as E0
+		appendEvent(sessionID, "alice@corp", "inv-1", base)                   // E1(T), same tie group as E0
 
 		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{
 			SessionID: sessionID, UserID: "alice@corp",
@@ -234,8 +238,7 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(wide.Truncated).To(BeFalse())
 	})
 
-	It("IT-AF-2903-OWNER-007 [round-3 end-to-end]: the real store through the real projection derives one message_id across tail sizes", func() {
-		// Integration of the two halves the round-3 fix spans: the real
+	It("IT-AF-2903-OWNER-007 [round-3 end-to-end]: the real store through the real projection derives one message_id across tail sizes", func() { // Integration of the two halves the round-3 fix spans: the real
 		// CRDSessionService.GetTranscript (windowing + SeqOffsets) feeding
 		// the real crdSessionSource and sessiontranscript Service.Read
 		// (projection numbering). A cut tie group must yield the SAME
@@ -267,6 +270,42 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(narrow.Events[0].MessageID).To(Equal(wide.Events[1].MessageID),
 			"E1 carries one message_id in every read — the end-to-end floor-then-tail + offset chain, not two halves")
 		Expect(wide.Events[0].MessageID).NotTo(Equal(wide.Events[1].MessageID))
+	})
+
+	It("IT-AF-2903-OWNER-008 [CodeRabbit round-4]: retention deletion ends replay; terminal-phase sessions stay readable while retained", func() {
+		// The production sequence (#2908 CodeRabbit r5018750457,
+		// owner-ruled enforcement): the TTL reconciler keeps a terminal
+		// session readable while retained (DD-AF-024 ruling 2), then
+		// deletes the CRD and calls PruneTerminalEntries — the prune's
+		// not-found branch is the retention-deletion event and must drop
+		// the process-local read-eligibility state so replay fails
+		// closed not_found, matching the pinned spec.
+		sessionID := createSession("alice@corp")
+		base := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		appendEvent(sessionID, "alice@corp", "inv-1", base)
+		Expect(svc.MaterializeCRD(ctx, sessionID, v1alpha1.ObjectRef{Name: "rr-2908", Namespace: "test-ns"})).To(Succeed())
+
+		// Terminal but retained: the read keeps working (ruling 2).
+		var crd v1alpha1.InvestigationSession
+		Expect(k8s.Get(ctx, types.NamespacedName{Name: sessionID, Namespace: "test-ns"}, &crd)).To(Succeed())
+		crd.Status.Phase = v1alpha1.SessionPhaseCompleted
+		Expect(k8s.Status().Update(ctx, &crd)).To(Succeed())
+		owner, err := svc.ResolveOwner(ctx, sessionID)
+		Expect(err).NotTo(HaveOccurred(), "a terminal-phase session stays readable while retained")
+		Expect(owner).To(Equal("alice@corp"))
+		result, err := svc.GetTranscript(ctx, session.TranscriptRequest{SessionID: sessionID, UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(1))
+
+		// Retention deletion: CRD deleted first, then the sweep (the TTL
+		// reconciler's call order, ttl.go).
+		Expect(k8s.Delete(ctx, &crd)).To(Succeed())
+		Expect(svc.PruneTerminalEntries(ctx)).To(Equal(1))
+
+		_, err = svc.ResolveOwner(ctx, sessionID)
+		Expect(err).To(HaveOccurred(), "retention deletion must end owner resolution (fail closed not_found)")
+		_, err = svc.GetTranscript(ctx, session.TranscriptRequest{SessionID: sessionID, UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred(), "retention deletion must end replay (fail closed not_found)")
 	})
 })
 
