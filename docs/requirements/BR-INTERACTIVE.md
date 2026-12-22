@@ -329,8 +329,9 @@ ephemeral progress that was never stored.
 One read-only endpoint in the existing Console read family:
 `GET /api/v1/console/sessions/{sessionID}/events` with an inclusive `after`
 timestamp floor and a most-recent-N `tail` window (composed
-tail-window-first-then-floor, matching the ADK store's execution-verified
-semantics). The contract of record is the committed OpenAPI spec
+floor-first-then-tail server-side over the full store, so a cut
+floor-qualifying event is always visible — DD-AF-024 ruling 5). The
+contract of record is the committed OpenAPI spec
 (`api/apifrontend/openapi/apifrontend-v1.yaml`, pinned commit `c84b591c7`),
 consumed by kubernaut-console#402's adapter.
 
@@ -411,6 +412,12 @@ support).
    owns that artifact event, not the bridge. The resynced message kind
    therefore renders at the seam for those turns; live rendering keys them
    by the console's client id.
+7. **Audit admission loss on a successful read (round-4 architecture
+   finding, owner-accepted)**: when the shared audit buffer stays full
+   beyond the bounded admission wait, the transcript read's audit record
+   is rejected while the read still serves 200. Observable via
+   `audit_events_dropped_total` and the adapter's rejection log
+   (DD-AF-024 ruling 7); durable persistence is planned via #1237.
 
 ### Owner rulings (review loop, 2026-12-22 — authoritative record: DD-AF-024/DD-AF-025)
 
@@ -421,9 +428,10 @@ support).
    spec and require a console repin.
 2. **Terminal-phase sessions stay readable**: the 404 trigger is the retention
    *deletion event*, never the terminal phase — the ≥30-day retention mandate
-   (NIST AU-11, ttl.go) exists precisely for late consumption. Honest
-   observation: after retention deletion the in-memory copy may serve until
-   the next process boundary (process-bound-store family).
+   (NIST AU-11, ttl.go) exists precisely for late consumption. Enforced in
+   round 4: the retention deletion itself ends replay (PruneTerminalEntries'
+   not-found branch drops the process-local read state; terminal-phase
+   sessions keep their entries while the CRD exists — IT-AF-2903-OWNER-008).
 3. **approval_ref is a candidate key**: the stored `rr_id` hint ships now with
    console-side verification against the authoritative approvals read
    (kubernaut-console#406); #2909 grounds `rr_id` server-side via the phase

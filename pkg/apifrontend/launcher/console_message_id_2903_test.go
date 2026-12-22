@@ -79,7 +79,7 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 		return ids
 	}
 
-	It("inserts the deterministic message_id into bridge status metadata for streamed parts", func() {
+	It("IT-AF-2903-BRIDGE-001: inserts the deterministic message_id into bridge status metadata for streamed parts", func() {
 		queue, ctx := partConverterBridgeCtx()
 		evt := streamEvent("inv-2903", turnTime, false, watchCallPart())
 

@@ -192,7 +192,7 @@ source queried on authorizer error.
 | `UT-AF-2903-009` | `MessageID` determinism: same inputs → same id; distinct inputs → distinct ids; re-projection stable (post-restart parity) |
 | `UT-AF-2903-010` | Decision projection: causal_chain/tool_calls_count/workflow_options typed; `approval_ref` from stored rr_id; no approval card content |
 | `UT-AF-2903-011` | Read audit: `console.session_transcript_read` with actor, session fingerprint, as-of marker, state, count |
-| `UT-AF-2903-012` | Replay redaction parity (round 3): control-char normalization before redaction (bearer split by control char masked; \n/\t kept), causal_chain and option descriptions redacted, approval_ref never redacted |
+| `UT-AF-2903-012` | Replay redaction parity (round 3): control-char normalization before redaction (bearer split by control char masked; \n/\t kept), causal_chain and option descriptions redacted, approval_ref never redacted; round 4: native Go containers ([]string, []map[string]any, map[string]string, []byte) walked — no container shape passes through unredacted |
 
 ### Tier 2: Integration
 
@@ -214,6 +214,7 @@ source queried on authorizer error.
 | `IT-AF-2903-OWNER-003` | `GetTranscript` applies the inclusive floor first, then the tail window, over the real ADK delegate and reports truncation |
 | `IT-AF-2903-OWNER-005` | Out-of-order appends: a floor-qualifying tie-group sibling cut by the tail window is never silently dropped (truncated=true) |
 | `IT-AF-2903-OWNER-006` | A cut tie group keeps live numbering: dropped-head group-base offsets make message_id stable across tail sizes |
+| `IT-AF-2903-OWNER-008` | Retention deletion ends replay (prune drops process-local read state); terminal-phase sessions stay readable while retained |
 | `UT-AF-2903-009b` | Nil part slots consume a sequence (live-bridge index parity); a cut nil-bearing tie group keeps one message_id across tail sizes |
 | `IT-AF-2903-WIRING-001` | Full production router wiring: authenticated GET reaches the handler and fails closed `not_found` for unknown sessions |
 | `IT-AF-2903-BRIDGE-001` | Live part-conversion emits `message_id` equal to the transcript projection's id for the same stored event |

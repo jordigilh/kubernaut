@@ -410,7 +410,7 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"the cut head's base is consumed, not re-issued to the surviving sibling")
 		})
 
-		It("consumes a sequence slot for nil parts, matching the live bridge's index-based numbering (nil-part fix)", func() {
+		It("UT-AF-2903-009b: consumes a sequence slot for nil parts, matching the live bridge's index-based numbering (nil-part fix)", func() {
 			// A stored event with [nil, A] must number A at sequence 1:
 			// the live bridge derives seq = base + partIndexOf(full
 			// slice) — nil slots shift indices — and GetTranscript's
@@ -434,7 +434,7 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"the nil slot consumes sequence 0; the surviving part takes index 1, as the live bridge does")
 		})
 
-		It("keeps one message_id for the surviving part of a cut nil-bearing tie group (cross-tail nil parity)", func() {
+		It("UT-AF-2903-009b: keeps one message_id for the surviving part of a cut nil-bearing tie group (cross-tail nil parity)", func() {
 			// The bot's counterexample shape: E0 = [nil, A] and E1 = [B]
 			// share (invocation_id, timestamp). Full window: nil=0, A=1,
 			// B=2. Narrow window (E0 cut, tail=1): the offset counts

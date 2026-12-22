@@ -34,7 +34,7 @@ Corpus backing:
 - Terminal transitions (`FinalizeSessionByRR`, the AgentSession-terminal-close reconciler) only update the CRD phase; the in-memory transcript, `pendingConfigs` and `appNames` survive — readable-while-retained is the designed steady state, not an oversight.
 - The retention path prunes only `crdIndex` bookkeeping (`PruneTerminalEntries`), leaving the read functional through the `pendingConfigs`/`appNames` paths.
 
-Honest observation recorded with the ruling: after a retention deletion, the in-memory copy may continue serving until the process restarts or an explicit `Delete()` — the documented "retention deletion ⇒ not_found" limit is conservative; the read fails closed no later than the next process boundary (the same process-bound-store family as the restart limit).
+Honest observation recorded with the ruling — **enforced as of round 4** (#2908 CodeRabbit r5018750457, owner-ruled): the TTL reconciler's delete-then-sweep call order makes `PruneTerminalEntries`' not-found branch the retention-deletion event; it now drops the process-local read-eligibility state (`crdIndex`, `pendingConfigs`, `appNames`) so owner resolution and the transcript read fail closed `not_found` at the deletion event itself (pinned by IT-AF-2903-OWNER-008). Terminal-phase sessions keep their entries while the CRD exists — readable-while-retained is untouched.
 
 The issue-text wording ("terminal retention deletion ⇒ missing") was over-read by tooling as "check `Status.Phase` and 404 on terminal"; the ruling confirms the deletion-event reading.
 
@@ -73,12 +73,37 @@ event carries one `message_id` at every tail size and matches the live
 bridge. The round-2 residual "tail-window tie-group split" (BR-INTERACTIVE
 residual #3) and the nil-part index divergence (residual #4) are both
 fixed — the numbering now matches the live bridge for cut tie groups and
-nil part slots alike; the spec's "stable across reads" sentence is now
+nil part slots alike. **Qualification (round 4, r5018750473):** this
+parity does not extend to the accepted duplicate long-running call
+residual (residual #5, upstream google/adk-go#3095) — a surviving thought
+after a duplicate decision part can carry live sequence 0 against replay
+sequence 1, so the cut-offset fix must not be read as parity for every
+stored event. The spec's "stable across reads" sentence is now
 backed by IT-AF-2903-OWNER-004/006/007 and UT-AF-2903-009 (including the
 nil-slot and cross-tail parity probes). The console's
 conservative truncated-page unkeyed-append rule (#402) stays in force for
 this PR; relaxing it (truncated pages stitch by exact key) is a console
 follow-up once the amended spec pins.
+
+### Ruling 7 — round-4: audit admission loss on a successful read is a bounded, observable residual
+
+If the shared `BufferedAuditStore` stays full beyond the bounded admission
+wait (#2844 design), the transcript read's audit record is rejected at
+admission while the handler still serves HTTP 200 — a lost AU-2/AU-3
+attribution record for a successful read, even on a same-release deployment
+(#2908 CodeRabbit architecture finding, Major). This is NOT covered by
+DD-AF-025 (which covers version-skew schema rejection only).
+
+Owner ruling: **accepted as a bounded, observable residual for this PR.**
+- The loss is observable and alertable: the shared store increments
+  `audit_events_dropped_total` (pkg/audit/metrics.go) on every admission
+  rejection, and the AF store adapter logs the rejection with event type
+  and correlation id (store_adapter.go).
+- The durable fix — audit-acknowledgment-before-disclosure (refuse the
+  transcript when the record cannot be admitted) — changes the read's
+  availability semantics and gets its own TDD cycle, not a rider on #2908.
+- Durable audit persistence (Redis/Valkey-backed buffering) is already
+  planned: #1237.
 
 ## Consequences
 

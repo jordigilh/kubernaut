@@ -45,7 +45,7 @@ var _ = Describe("IT-AF-2903-ROUTER: Console session-transcript router wiring", 
 		return router
 	}
 
-	It("registers the session-transcript route in the authenticated middleware tier (GET only, AU-9)", func() {
+	It("IT-AF-2903-ROUTER-001: registers the session-transcript route in the authenticated middleware tier (GET only, AU-9)", func() {
 		router := newRouter(func(next http.Handler) http.Handler { return next })
 
 		recorder := httptest.NewRecorder()
@@ -61,7 +61,7 @@ var _ = Describe("IT-AF-2903-ROUTER: Console session-transcript router wiring", 
 		}
 	})
 
-	It("keeps the session-transcript route behind the configured authentication middleware", func() {
+	It("IT-AF-2903-ROUTER-002: keeps the session-transcript route behind the configured authentication middleware", func() {
 		authCalls := 0
 		router := newRouter(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -76,7 +76,7 @@ var _ = Describe("IT-AF-2903-ROUTER: Console session-transcript router wiring", 
 		Expect(authCalls).To(Equal(1), "the route must sit behind the auth middleware")
 	})
 
-	It("omits the route entirely when no handler is wired (fail-closed degradation)", func() {
+	It("IT-AF-2903-ROUTER-003: omits the route entirely when no handler is wired (fail-closed degradation)", func() {
 		router, err := handler.NewRouter(handler.RouterConfig{
 			MetricsRegistry: metrics.NewRegistry(),
 			A2AHandler:      http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}),

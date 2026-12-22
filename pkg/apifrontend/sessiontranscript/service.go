@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -313,16 +314,24 @@ func redactArgsMap(m map[string]any) map[string]any {
 
 // redactPayloadStrings applies the same control-character normalization
 // and secret-redaction pass as the text path to every string value inside
-// a replayed tool payload (maps and slices walked recursively; other
-// types pass through untouched). The live stream never ships raw function
-// call/response content (part_converter summarizes or suppresses it), so
-// the replay must not hand the owner stored tool I/O text the live stream
-// would have redacted (#2908 OCR gate). Identifiers that do not match a
-// credential shape survive verbatim, so console matching keys are safe.
+// a replayed tool payload. JSON-shaped containers (map[string]any, []any)
+// walk the fast paths; native Go containers written by tool code without
+// a JSON round-trip ([]string, []map[string]any, map[string]string,
+// nested slices/maps) are walked via reflection so no container shape
+// passes through unchanged, and []byte payloads are treated as text
+// (redacting the decoded string) rather than left for json.Marshal to
+// base64-encode (#2908 CodeRabbit round-4). The live stream never ships
+// raw function call/response content (part_converter summarizes or
+// suppresses it), so the replay must not hand the owner stored tool I/O
+// text the live stream would have redacted (#2908 OCR gate). Identifiers
+// that do not match a credential shape survive verbatim, so console
+// matching keys are safe.
 func redactPayloadStrings(raw any) any {
 	switch v := raw.(type) {
 	case string:
 		return security.RedactText(stripControlChars(v))
+	case []byte:
+		return security.RedactText(stripControlChars(string(v)))
 	case map[string]any:
 		if v == nil {
 			return v
@@ -332,6 +341,26 @@ func redactPayloadStrings(raw any) any {
 		out := make([]any, 0, len(v))
 		for _, val := range v {
 			out = append(out, redactPayloadStrings(val))
+		}
+		return out
+	}
+
+	// Native containers: walk via reflection so every string inside any
+	// slice/array/map shape is reached (string values redacted; scalar
+	// and other leaf types pass through unchanged).
+	rv := reflect.ValueOf(raw)
+	switch rv.Kind() {
+	case reflect.Slice, reflect.Array:
+		out := make([]any, rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out[i] = redactPayloadStrings(rv.Index(i).Interface())
+		}
+		return out
+	case reflect.Map:
+		out := make(map[string]any, rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out[fmt.Sprintf("%v", iter.Key().Interface())] = redactPayloadStrings(iter.Value().Interface())
 		}
 		return out
 	default:

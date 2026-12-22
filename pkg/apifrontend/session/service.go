@@ -505,8 +505,11 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 }
 
 // PruneTerminalEntries removes crdIndex entries for sessions whose CRD is in
-// a terminal phase. Call periodically (e.g. from the TTL reconciler) to bound
-// map growth.
+// a terminal phase, and — when the CRD is deleted (the retention-deletion
+// event, reached via the TTL reconciler's delete-then-sweep call order) — the
+// full process-local read-eligibility state (crdIndex, pendingConfigs,
+// appNames) so the transcript read fails closed not_found. Call periodically
+// (e.g. from the TTL reconciler) to bound map growth.
 func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 	s.mu.RLock()
 	snapshot := make(map[string]string, len(s.crdIndex))
@@ -522,7 +525,26 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 		if err != nil && !apierrors.IsNotFound(err) {
 			continue
 		}
-		if err != nil || IsTerminal(crd.Status.Phase) {
+		if err != nil {
+			// Retention-deletion enforcement (#2908 CodeRabbit
+			// r5018750457, owner-ruled): the TTL reconciler deletes the
+			// CRD and then calls this sweep (ttl.go), so the not-found
+			// branch IS the retention-deletion event. Drop the
+			// process-local read-eligibility state so ResolveOwner and
+			// the transcript read fail closed not_found, matching the
+			// pinned spec's "deleted by terminal retention ⇒ not_found".
+			// Terminal-but-retained sessions never reach this branch
+			// (their CRD still exists) — DD-AF-024 ruling 2's
+			// readable-while-retained behavior is preserved.
+			s.mu.Lock()
+			delete(s.crdIndex, sessionID)
+			delete(s.pendingConfigs, sessionID)
+			delete(s.appNames, sessionID)
+			s.mu.Unlock()
+			pruned++
+			continue
+		}
+		if IsTerminal(crd.Status.Phase) {
 			s.mu.Lock()
 			delete(s.crdIndex, sessionID)
 			s.mu.Unlock()

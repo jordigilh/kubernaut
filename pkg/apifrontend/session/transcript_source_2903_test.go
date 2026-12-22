@@ -26,7 +26,6 @@ import (
 	"google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"strconv"
 
@@ -286,8 +285,10 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(svc.MaterializeCRD(ctx, sessionID, v1alpha1.ObjectRef{Name: "rr-2908", Namespace: "test-ns"})).To(Succeed())
 
 		// Terminal but retained: the read keeps working (ruling 2).
-		var crd v1alpha1.InvestigationSession
-		Expect(k8s.Get(ctx, types.NamespacedName{Name: sessionID, Namespace: "test-ns"}, &crd)).To(Succeed())
+		var list v1alpha1.InvestigationSessionList
+		Expect(k8s.List(ctx, &list)).To(Succeed())
+		Expect(list.Items).To(HaveLen(1))
+		crd := list.Items[0]
 		crd.Status.Phase = v1alpha1.SessionPhaseCompleted
 		Expect(k8s.Status().Update(ctx, &crd)).To(Succeed())
 		owner, err := svc.ResolveOwner(ctx, sessionID)

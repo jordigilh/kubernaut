@@ -88,7 +88,7 @@ var _ = Describe("IT-AF-2903-OPENAPI: Console session-transcript contract confor
 		}
 	}
 
-	It("serves a transcript page satisfying the SessionTranscriptPage schema and rejecting undocumented fields", func() {
+	It("IT-AF-2903-OPENAPI-001: serves a transcript page satisfying the SessionTranscriptPage schema and rejecting undocumented fields", func() {
 		doc := loadConsoleOpenAPI()
 		schema := consoleResponseSchema(doc, path, "application/json", http.StatusOK)
 
@@ -122,7 +122,7 @@ var _ = Describe("IT-AF-2903-OPENAPI: Console session-transcript contract confor
 		Expect(schema.VisitJSON(body)).NotTo(Succeed())
 	})
 
-	It("serves a truncated page satisfying the completeness vocabulary", func() {
+	It("IT-AF-2903-OPENAPI-002: serves a truncated page satisfying the completeness vocabulary", func() {
 		doc := loadConsoleOpenAPI()
 		schema := consoleResponseSchema(doc, path, "application/json", http.StatusOK)
 
@@ -136,7 +136,7 @@ var _ = Describe("IT-AF-2903-OPENAPI: Console session-transcript contract confor
 		Expect(schema.VisitJSON(body)).To(Succeed())
 	})
 
-	It("serves 403/404/503 state envelopes and the 400 problem+json satisfying their documented schemas", func() {
+	It("IT-AF-2903-OPENAPI-003: serves 403/404/503 state envelopes and the 400 problem+json satisfying their documented schemas", func() {
 		doc := loadConsoleOpenAPI()
 		forbidden := consoleResponseSchema(doc, path, "application/json", http.StatusForbidden)
 		notFound := consoleResponseSchema(doc, path, "application/json", http.StatusNotFound)
