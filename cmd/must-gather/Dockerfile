@@ -20,7 +20,7 @@
 # ========================================
 # Stage 1: build the mg-redact sanitizer binary
 # ========================================
-FROM docker.io/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a AS redactor-builder
+FROM docker.io/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3 AS redactor-builder
 
 # TARGETARCH is passed by CI (--build-arg TARGETARCH=amd64/arm64). When
 # unset (local podman build flows), the builder stage itself already runs
