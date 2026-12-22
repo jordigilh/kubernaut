@@ -14,6 +14,71 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 )
 
+// degradedTransition carries what recordDegradedTransition needs to
+// recover a phase transition whose status write committed but whose label
+// update or retry failed.
+type degradedTransition struct {
+	reader        client.Reader
+	nn            types.NamespacedName
+	crdName       string
+	sessionID     string
+	committedFrom v1alpha1.SessionPhase
+	to            v1alpha1.SessionPhase
+	userID        string
+	causeErr      error
+}
+
+// recordDegradedTransition handles a phase transition whose status write
+// committed but whose label update or retry failed. The phase change is
+// live in the API server, so the gauge move and the audit trail must
+// still run or the count leaks and the transition leaves no AU-12 record
+// (OCR round-4) — a caller retry cannot recover (ValidateTransition(to,
+// to) rejects the re-run).
+//
+// The failure may itself be ctx cancellation/deadline expiry, so this
+// best-effort recovery runs on a cancellation-stripped context
+// (WithoutCancel): the verification read and the audit emissions must not
+// be killed by the same expired ctx that triggered the branch.
+//
+// Gating: the AUDIT records the committed transition unconditionally (it
+// was live in the API server, and a superseding transition's own audit
+// names its own from-phase — the intermediate record is genuine either
+// way). The GAUGE move is gated on the verified phase: if a concurrent
+// follow-on transition already committed, IT performed its own take-once
+// gauge move and ours must not double-count; when verification is not
+// possible (ctx-exhausted read), the dec fires only when the entry still
+// holds the commit-time from-phase, so a superseding mover's entry is
+// never double-decremented.
+func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degradedTransition) {
+	bestEffortCtx := context.WithoutCancel(ctx)
+	var crd v1alpha1.InvestigationSession
+	if getErr := d.reader.Get(bestEffortCtx, d.nn, &crd); getErr == nil && crd.Status.Phase == d.to {
+		s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
+	} else {
+		s.mu.Lock()
+		if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
+			s.sessionPhases[d.crdName] = d.to
+			s.decSessionGauge(string(d.committedFrom))
+			s.incSessionGauge(string(d.to))
+		}
+		s.mu.Unlock()
+	}
+	s.logger.Error(d.causeErr, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
+		"session_id", d.sessionID,
+		"from", d.committedFrom,
+		"to", d.to,
+	)
+	s.emitAudit(bestEffortCtx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
+		"session_id": d.sessionID,
+		"from_phase": string(d.committedFrom),
+		"to_phase":   string(d.to),
+		"degraded":   "true",
+	})
+	if IsTerminal(d.to) {
+		s.emitSessionCompletedAudit(bestEffortCtx, d.nn, d.sessionID, d.userID, d.to)
+	}
+}
+
 // validTransitions defines the allowed phase transitions for an InvestigationSession.
 // Terminal phases (Completed, Cancelled, Failed) have no outgoing edges.
 var validTransitions = map[v1alpha1.SessionPhase][]v1alpha1.SessionPhase{
@@ -115,36 +180,23 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		return s.updatePhaseLabel(ctx, reader, nn, to)
 	})
 	if err != nil {
-		// The status write can commit while the label update fails (or a
-		// re-run trips ValidateTransition(to, to) on the committed phase):
-		// the phase change is live in the API server, so the gauge move
-		// AND the audit trail must still run or the count leaks and the
-		// committed transition leaves no AU-12 record (OCR round-4) — a
-		// caller retry cannot recover the audit (ValidateTransition(to,
-		// to) rejects the re-run). Best-effort: verify the committed
-		// phase, then move the gauge and emit the audit events for the
-		// committed transition using the commit-time from-phase.
-		if !committed {
-			return err
-		}
-		var crd v1alpha1.InvestigationSession
-		if getErr := reader.Get(ctx, nn, &crd); getErr != nil || crd.Status.Phase != to {
-			return err
-		}
-		s.moveSessionGauge(crdName, committedFrom, to)
-		s.logger.Error(err, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
-			"session_id", sessionID,
-			"from", committedFrom,
-			"to", to,
-		)
-		s.emitAudit(ctx, audit.EventSessionPhaseChanged, userID, map[string]string{
-			"session_id": sessionID,
-			"from_phase": string(committedFrom),
-			"to_phase":   string(to),
-			"degraded":   "true",
-		})
-		if IsTerminal(to) {
-			s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
+		if committed {
+			// The status write committed but the label update or a retry
+			// failed: the phase change is live in the API server, so the
+			// gauge move AND the audit trail must still run or the count
+			// leaks and the committed transition leaves no AU-12 record
+			// (OCR round-4) — a caller retry cannot recover the audit
+			// (ValidateTransition(to, to) rejects the re-run).
+			s.recordDegradedTransition(ctx, degradedTransition{
+				reader:        reader,
+				nn:            nn,
+				crdName:       crdName,
+				sessionID:     sessionID,
+				committedFrom: committedFrom,
+				to:            to,
+				userID:        userID,
+				causeErr:      err,
+			})
 		}
 		return err
 	}

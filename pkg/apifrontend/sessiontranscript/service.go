@@ -331,31 +331,7 @@ func redactArgsMap(m map[string]any) map[string]any {
 // redacted (#2908 OCR gate). Identifiers that do not match a credential
 // shape survive verbatim, so console matching keys are safe.
 func redactPayloadStrings(raw any) any {
-	switch v := raw.(type) {
-	case string:
-		return security.RedactText(stripControlChars(v))
-	case []byte:
-		if v == nil {
-			return nil
-		}
-		return security.RedactText(stripControlChars(string(v)))
-	case map[string]any:
-		if v == nil {
-			return v
-		}
-		return redactArgsMap(v)
-	case json.Number:
-		// A number literal is not credential text; keep it exactly (the
-		// normalizeJSONNumbers out-of-range fallback relies on this).
-		return v
-	case []any:
-		if v == nil {
-			return nil
-		}
-		out := make([]any, 0, len(v))
-		for _, val := range v {
-			out = append(out, redactPayloadStrings(val))
-		}
+	if out, handled := redactFastPath(raw); handled {
 		return out
 	}
 
@@ -383,6 +359,61 @@ func redactPayloadStrings(raw any) any {
 		// Scalars and nil pass through unchanged.
 		return raw
 	}
+}
+
+// redactFastPath handles the JSON-shaped containers and scalars the walk
+// hits most often; the second return is false for everything else (the
+// reflect-based paths in redactPayloadStrings take over).
+func redactFastPath(raw any) (any, bool) {
+	switch v := raw.(type) {
+	case string:
+		return redactPayloadText(v), true
+	case []byte:
+		if v == nil {
+			return nil, true
+		}
+		// Same UTF-8 guard as redactByteShapedValue: binary payloads
+		// (hashes, signature bytes) marshal as base64 exactly as stored
+		// — redacting them would corrupt the bytes into U+FFFD runes,
+		// and binary content carries no credential patterns to match.
+		if !utf8.Valid(v) {
+			return raw, true
+		}
+		return redactPayloadText(string(v)), true
+	case map[string]any:
+		if v == nil {
+			return v, true
+		}
+		return redactArgsMap(v), true
+	case json.Number:
+		// A number literal is not credential text; keep it exactly (the
+		// normalizeJSONNumbers out-of-range fallback relies on this).
+		return v, true
+	case []any:
+		if v == nil {
+			return nil, true
+		}
+		out := make([]any, 0, len(v))
+		for _, val := range v {
+			out = append(out, redactPayloadStrings(val))
+		}
+		return out, true
+	}
+	return nil, false
+}
+
+// redactPayloadText applies the replay redaction pass to one text payload:
+// control-character stripping, secret redaction, and the base64 check (a
+// base64 string whose DECODED text carries a redactable pattern — e.g. a
+// Marshal-encoded byte secret riding a fast-path string — is replaced by
+// the redacted decoded text; secret-free base64 survives verbatim, so
+// plain base64-shaped identifiers are untouched).
+func redactPayloadText(text string) string {
+	stripped := stripControlChars(text)
+	if redacted, replaced := redactBase64EncodedText(stripped); replaced {
+		return redacted
+	}
+	return security.RedactText(stripped)
 }
 
 // redactByteShapedValue treats byte-shaped values (named byte-slice types

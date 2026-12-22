@@ -202,6 +202,13 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		s.pendingConfigs[resp.Session.ID()] = cfg
 	}
 	s.appNames[resp.Session.ID()] = req.AppName
+	// Take-once on any stale entry for this crdName (a deleted session's
+	// CRD name reused by a new session): the old label is decremented
+	// before the new Active count lands, so the gauge can never double-
+	// count one CRD name (OCR round-4).
+	if stale, existed := s.sessionPhases[crdName]; existed {
+		s.decSessionGauge(string(stale))
+	}
 	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
 	// The gauge increment runs INSIDE the critical section: a concurrent
 	// Delete or retention wipe that takes the sessionPhases entry cannot
@@ -548,6 +555,15 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 // no-op. The entry write is last-lock-writer-wins; concurrent
 // transitions on one session are serialized by the K8s resourceVersion
 // at commit time, and the aggregate dec/inc nets out.
+//
+// from-label note (OCR round-4): the dec uses the CALLER-SUPPLIED from
+// (the commit-time CRD phase in UpdatePhase/forceSessionPhase). If the
+// stored entry diverged from the CRD's committed phase (an out-of-band
+// status write bypassing this service), the dec can hit a label that was
+// never incremented for this session. Out-of-band writes are outside
+// this service's contract (every phase change flows through UpdatePhase
+// or forceSessionPhase); the residual is a mislabeled decrement that
+// nets to zero in the aggregate, accepted here.
 func (s *CRDSessionService) moveSessionGauge(crdName string, from, to v1alpha1.SessionPhase) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -590,6 +606,15 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 // entries are deliberately KEPT: the crdIndex entry is the deletion
 // watcher that keeps the wipe reachable until the TTL reconciler deletes
 // the CRD; growth is bounded by the retention window.
+//
+// Cost note (OCR round-4): the sweep performs one UNCACHED API-server read
+// per tracked session, and the TTL reconciler invokes it after every
+// retention deletion — O(active sessions) round trips per deletion event.
+// Deletion events are rare (once per session lifetime at the ≥30-day
+// retention bound), so the uncached-per-deletion cost is accepted for the
+// correctness guarantee (a stale informer-cache miss must never wipe a
+// live session). If retention-deletion frequency ever grows, batch the
+// sweep to a periodic reconciler pass instead of per-deletion.
 func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, crdName string) bool {
 	// Capture the materialized flag BEFORE the uncached read: a
 	// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
@@ -980,6 +1005,10 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.mu.Lock()
 	s.crdIndex[kaSessionID] = crdName
 	s.crdOwners[crdName] = kaSessionID
+	// Take-once on any stale entry for this crdName (see Create's comment).
+	if stale, existed := s.sessionPhases[crdName]; existed {
+		s.decSessionGauge(string(stale))
+	}
 	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
 	// Gauge increment inside the critical section (take-once design; see
 	// Create's comment).
