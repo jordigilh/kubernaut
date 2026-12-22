@@ -311,13 +311,14 @@ func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) 
 
 // verifyRetentionState is the enforcement backstop for the transcript
 // read (CodeRabbit round-5): if the session's CRD was materialized, verify
-// it still exists via the cached reader. A transient sweep failure (the
-// TTL reconciler's delete-then-sweep call) can leave the process-local
-// entries intact after the CRD is gone; this cached check closes that gap
-// without adding an uncached API read per request. The informer cache
-// sees the deletion within its watch-propagation window; the residual
-// (sub-second window between API-server deletion and cache propagation)
-// is the same process-bound-store family as the restart limit.
+// it still exists via the injected client (typically informer-cache-backed
+// in production wiring). A transient sweep failure (the TTL reconciler's
+// delete-then-sweep call) can leave the process-local entries intact after
+// the CRD is gone; this check closes that gap without an uncached API read
+// per request. The cache sees the deletion within its watch-propagation
+// window; the residual (sub-second window between API-server deletion and
+// cache propagation) is the same process-bound-store family as the
+// restart limit.
 func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID string) error {
 	s.mu.RLock()
 	_, isMaterialized := s.crdMaterialized[sessionID]

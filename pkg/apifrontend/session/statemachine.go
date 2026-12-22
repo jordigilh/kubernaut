@@ -30,9 +30,6 @@ type degradedTransition struct {
 	// verifyCommit marks an ambiguous status-write failure: the recovery
 	// must verify the committed phase before acting.
 	verifyCommit bool
-	// labelPhase is the phase captured from the verification Get's own
-	// object — used for the label repair without a second read.
-	labelPhase v1alpha1.SessionPhase
 }
 
 // recordUnresolvedTransition handles a transient verification failure in
@@ -55,13 +52,7 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 		"verify_error", verifyErr.Error(),
 		"terminal", IsTerminal(d.to),
 	)
-	s.mu.Lock()
-	if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
-		s.sessionPhases[d.crdName] = d.to
-		s.decSessionGauge(string(d.committedFrom))
-		s.incSessionGauge(string(d.to))
-	}
-	s.mu.Unlock()
+	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
 		"session_id": d.sessionID,
 		"from_phase": string(d.committedFrom),
@@ -116,30 +107,34 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 			return
 		}
 		if getErr != nil {
+			if apierrors.IsNotFound(getErr) {
+				// NotFound is DEFINITIVE, not transient: the CRD is gone
+				// (concurrent Delete or retention wipe), so the status
+				// write cannot have landed. Same handling as the
+				// confirmed-not-committed path (CodeRabbit OCR gate).
+				s.logger.Error(d.causeErr, "ambiguous phase-update failure verified as NOT committed (CRD deleted); no recovery needed",
+					"session_id", d.sessionID,
+					"to", d.to,
+				)
+				return
+			}
 			s.recordUnresolvedTransition(bestEffortCtx, d, getErr)
 			return
 		}
-		// Verification CONFIRMED the commit: the label uses the phase from
-		// the verification Get's own object — no second read (CodeRabbit
-		// OCR gate).
-		d.labelPhase = crd.Status.Phase
+		// Verification CONFIRMED the commit: proceed with the full
+		// recovery (the label target is d.to — the verification Get
+		// confirmed crd.Status.Phase == d.to).
 	}
 
-	// Best-effort label repair: derive the label from the CURRENT status
-	// phase (a concurrent transition may have moved it past our target),
-	// not the earlier `to` — the label must match the authoritative
-	// status (CodeRabbit round-5). For the verified path, labelPhase was
-	// captured from the verification Get's own object (no second read —
-	// CodeRabbit OCR gate). A failure only logs; the status write (the
-	// authoritative record) already committed.
-	phaseForLabel := d.labelPhase
-	if phaseForLabel == "" {
-		phaseForLabel = d.to
-	}
-	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn, phaseForLabel); err != nil {
+	// Best-effort label repair. On the verified path, the verification
+	// Get confirmed crd.Status.Phase == d.to, so the label target IS d.to
+	// (labelPhase is always equal — the earlier re-read was dead code).
+	// A failure only logs; the status write (the authoritative record)
+	// already committed.
+	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn, d.to); err != nil {
 		s.logger.Error(err, "degraded phase-label repair failed (status write remains authoritative)",
 			"session_id", d.sessionID,
-			"to", phaseForLabel,
+			"to", d.to,
 		)
 	}
 
