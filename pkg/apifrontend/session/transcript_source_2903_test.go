@@ -42,6 +42,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // IT-AF-2903-OWNER: the CRDSessionService owner-resolution and filtered
@@ -670,6 +671,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 
 		inner := adksession.InMemoryService()
 		armed := false
+		delegateRan := false
+		prunedMidRead := -1
 		var testSvc *session.CRDSessionService
 		delegate := &racingDelegate{
 			Service: inner,
@@ -679,7 +682,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 				// uncached truth and this session is materialized, so the
 				// wipe removes appNames while the delegate still holds
 				// the events.
-				_ = testSvc.PruneTerminalEntries(ctx)
+				delegateRan = true
+				prunedMidRead = testSvc.PruneTerminalEntries(ctx)
 				return inner.Get(ctx, req)
 			},
 		}
@@ -701,6 +705,14 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		evt.Timestamp = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		Expect(testSvc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
 
+		// Re-arm the fabricated first read (CodeRabbit 5033828936): the
+		// setup calls above (MaterializeCRD / AppendEvent) also consume
+		// reader Gets — without this reset, the transcript request's
+		// PRE-read retention check reads the real (empty) store and fails
+		// not_found there, so the test passes without ever exercising the
+		// post-delegate recheck.
+		firstReadDone = false
+
 		// ARM the race only now (r5027845947): the setup calls above went
 		// through the delegate's passthrough; the transcript request is
 		// the first Get to trigger the mid-read sweep.
@@ -713,6 +725,12 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("not found"),
 			"the post-delegate recheck fails closed when the sweep wipes eligibility mid-read")
+		Expect(delegateRan).To(BeTrue(),
+			"the armed delegate actually ran (the failure came from the post-read recheck, not the pre-read check)")
+		Expect(prunedMidRead).To(Equal(1),
+			"the mid-read sweep removed the session entry (its own sweep on a later pass finds nothing)")
+		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(0),
+			"the entry is gone: the mid-read wipe was the take-once removal")
 	})
 
 	It("IT-AF-2903-OWNER-015 [CodeRabbit round-7]: serialized commit+gauge — an out-of-order gauge callback cannot strand the gauge at an intermediate phase", func() {
@@ -979,10 +997,11 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		evtB.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016b turn"}}}}
 		evtB.Timestamp = time.Date(2026, 12, 21, 12, 1, 0, 0, time.UTC)
 		Expect(testSvc.AppendEvent(ctx, getRespB.Session, evtB)).To(Succeed())
-		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016b", UserID: "alice@corp"})
+		resultB, err := testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016b", UserID: "alice@corp"})
 		Expect(err).NotTo(HaveOccurred(),
 			"the stale task entry must not bind the new session to the deleted CRD (fail-closed not_found would indicate a stale linkage)")
-		Expect(result.Events).To(HaveLen(1))
+		Expect(resultB.Events).To(HaveLen(1),
+			"the sess-016b page itself carries its own event (ocr-gate round-15: asserting the earlier sess-016a result let a zero-event sess-016b page pass)")
 	})
 
 	It("IT-AF-2903-OWNER-017 [CodeRabbit round-8]: a diverged gauge phase reconciles from the CRD's committed phase before the next move", func() {
@@ -1175,6 +1194,84 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("not found"),
 			"the retention-linked redelivery fails closed once the claiming session's Delete destroyed the shared CRD")
+	})
+
+	It("IT-AF-2903-OWNER-020 [ocr-gate round-15]: a replacement CRD reusing the name cannot resurrect an expired redelivery's transcript", func() {
+		// CodeRabbit 5033786477 / 5033846594: the retention link binds to
+		// the CRD GENERATION (UID), not just the name. Delete the linked
+		// generation out from under the redelivery (directly from the
+		// client, no sweep — the redelivery's entries stay), then
+		// recreate the name with a NEW generation. The name-only check
+		// would serve the stale transcript against the replacement; the
+		// UID-bound check must fail closed not_found.
+		testScheme := newScheme()
+		cachedK8s := newFakeClient(testScheme)
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
+			session.WithAPIReader(cachedK8s),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+
+		isCfg := session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-020", TaskID: "task-020",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		}
+		_, err := testSvc.CreateInvestigationSession(ctx, isCfg)
+		Expect(err).NotTo(HaveOccurred())
+		var early v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-020", Namespace: "test-ns"}, &early)).To(Succeed())
+		// The fake client does not assign UIDs: pin the generation's UID
+		// explicitly so the link records a concrete generation.
+		early.UID = "gen-020-original"
+		Expect(cachedK8s.Update(ctx, &early)).To(Succeed())
+		early.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(cachedK8s.Status().Update(ctx, &early)).To(Succeed())
+		boundUID := early.UID
+		Expect(boundUID).NotTo(BeEmpty(), "sanity: the generation UID is pinned")
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		claimCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-020"})
+		_, err = testDec.Create(claimCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-020a"})
+		Expect(err).NotTo(HaveOccurred())
+
+		// A2A redelivery joins the existing IS and binds in RETENTION
+		// mode, its link recording the live generation's UID.
+		_, err = testSvc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-020", TaskID: "task-020-other",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		retentionCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-020-other"})
+		_, err = testDec.Create(retentionCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-020e"})
+		Expect(err).NotTo(HaveOccurred())
+		getRespE, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-020e"})
+		Expect(err).NotTo(HaveOccurred())
+		evtE := adksession.NewEvent(ctx, "inv-020e")
+		evtE.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "020e turn"}}}}
+		evtE.Timestamp = time.Date(2026, 12, 21, 12, 5, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getRespE.Session, evtE)).To(Succeed())
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-020e", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(), "sanity: the redelivery reads while the bound generation lives")
+
+		// Delete the bound generation WITHOUT sweeping (the redelivery's
+		// process-local entries stay), then recreate the name as a NEW
+		// generation with a different UID.
+		Expect(cachedK8s.Delete(ctx, &early)).To(Succeed())
+		replacement := &v1alpha1.InvestigationSession{
+			ObjectMeta: metav1.ObjectMeta{Name: "is-rr-020", Namespace: "test-ns", UID: "gen-020-replacement"},
+			Spec:       early.Spec,
+		}
+		Expect(cachedK8s.Create(ctx, replacement)).To(Succeed())
+		var reloaded v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-020", Namespace: "test-ns"}, &reloaded)).To(Succeed())
+		Expect(reloaded.UID).NotTo(Equal(boundUID), "sanity: the replacement is a new generation")
+
+		// The expired redelivery fails closed against the replacement:
+		// the name exists, but the bound generation does not.
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-020e", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"a replacement CRD reusing the name must not resurrect the expired redelivery's transcript (UID-bound retention link)")
 	})
 })
 

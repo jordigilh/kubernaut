@@ -722,8 +722,19 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			nested, ok := page.Events[0].Payload.ToolArgs["nested"].(map[string]any)
 			Expect(ok).To(BeTrue(), "the nested map survives the key redaction")
 			Expect(nested).To(HaveLen(1), "the redacted key keeps its entry")
-			_, hasValue := nested["value-two"]
-			Expect(hasValue).To(BeFalse(), "sanity: value-two is a value, not a key")
+			// Inspect the projected KEYS directly at EVERY level (ocr-gate
+			// round-15): json.Marshal escapes NUL as \u0000, so a
+			// NotTo(ContainSubstring) on the marshaled body cannot
+			// discriminate a control character left in a key. Every key
+			// must be control-free and credential-free.
+			for _, m := range []map[string]any{page.Events[0].Payload.ToolArgs, nested} {
+				for k := range m {
+					Expect(k).NotTo(ContainSubstring("\x00"),
+						"control characters in map keys must be stripped like values")
+					Expect(k).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+						"credential-shaped map keys must be redacted like values")
+				}
+			}
 			for _, v := range nested {
 				Expect(v).To(Equal("value-two"), "the entry's value is preserved under the redacted key")
 			}
