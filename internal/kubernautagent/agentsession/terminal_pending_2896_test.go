@@ -289,9 +289,12 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 			"the stale Completed snapshot must not overwrite the winning terminal write")
 		Expect(got.Status.Reason).To(Equal(agentsessionv1.AgentSessionReasonTimesOutExceeded))
 
-		// OCR round 1 (cadence gap): while the publication was still
-		// pending against the terminal CR, Reconcile must have kept the
-		// resync cadence alive instead of returning no requeue.
+		// OCR round 1 (cadence gap) + CodeRabbit PR #2915 review
+		// (synchronization): while the publication is still pending against
+		// the terminal CR, Reconcile must keep the resync cadence alive.
+		// Block the async deliver goroutine at an explicit checkpoint (the
+		// in-flight flag) so the requeue and pending-state assertions are
+		// deterministic, then release and assert cleanup.
 		d2, cli2, key2 := seed2896(knobs, "as-2896-003b", "rr-3b", "sess-3b", nil)
 		knobs.failTerminalStatus.Store(true)
 		d2.OnTerminal(completedSnap2896("rr-3b", "sess-3b"))
@@ -299,11 +302,25 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		as2 := getAgentSession2896(ctx, cli2, key2)
 		as2.Status.Phase = agentsessionv1.AgentSessionPhaseFailed
 		Expect(cli2.Status().Update(ctx, as2)).To(Succeed())
+		d2.dispatchedMu.Lock()
+		cur := d2.pending["rr-3b"]
+		cur.delivering = true
+		d2.pending["rr-3b"] = cur
+		d2.dispatchedMu.Unlock()
 		res, err := d2.Reconcile(ctx, ctrl.Request{NamespacedName: key2})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(res.RequeueAfter).To(BeNumerically(">", 0),
 			"a terminal CR with a pending publication keeps the resync cadence (OCR round 1)")
-		Expect(d2.hasPendingPublications(key2)).To(BeTrue())
+		Expect(d2.hasPendingPublications(key2)).To(BeTrue(),
+			"delivery is checkpoint-blocked; the pending entry is still present")
+		d2.dispatchedMu.Lock()
+		cur = d2.pending["rr-3b"]
+		cur.delivering = false
+		d2.pending["rr-3b"] = cur
+		d2.dispatchedMu.Unlock()
+		d2.retryPendingPublications(ctx, key2)
+		Expect(pendingState2896(d2)).To(BeEmpty(),
+			"released delivery observes the terminal CR and clears the superseded publication")
 	})
 
 	ginkgo.It("UT-KA-2896-004: a pending publication superseded by a newer attempt identity is discarded, including the empty-sessionID window", func() {
@@ -518,15 +535,19 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 
 		d.OnTerminal(completedSnap2896("rr-7", "sess-7"))
 
-		for i := 0; i < maxPendingPublicationAttempts+3; i++ {
-			_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			time.Sleep(5 * time.Millisecond)
+		// CodeRabbit PR #2915 review (synchronization): drive each attempt
+		// synchronously through retryPendingPublications -- a direct call
+		// completes its deliver before returning -- spacing them past
+		// nextAttemptAt so none is skipped; no timing assumption about
+		// Reconcile's goroutine.
+		for i := 0; i < maxPendingPublicationAttempts; i++ {
+			time.Sleep(d.resyncInterval + 5*time.Millisecond)
+			d.retryPendingPublications(ctx, key)
 		}
 
-		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+		Expect(pendingState2896(d)).To(BeEmpty(),
 			"a doomed publication must terminate at the bounded retry budget")
-		Eventually(func() map[string]dispatchedEntry { return dispatchedState2896(d) }, "2s", "10ms").Should(BeEmpty())
+		Expect(dispatchedState2896(d)).To(BeEmpty())
 		Expect(sink.hasErrorContaining("terminal publication retries exhausted")).To(BeTrue(),
 			"the abandonment endpoint must be observable (fail-open safety)")
 		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
@@ -545,13 +566,14 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		as.Status.SessionID = "sess-8-new"
 		Expect(cli.Status().Update(ctx, as)).To(Succeed())
 
-		for i := 0; i < maxPendingPublicationAttempts+3; i++ {
-			_, err := d.Reconcile(ctx, ctrl.Request{NamespacedName: key})
-			Expect(err).NotTo(HaveOccurred())
-			time.Sleep(5 * time.Millisecond)
+		for i := 0; i < maxPendingPublicationAttempts; i++ {
+			// Synchronous per-attempt drive, same rationale as
+			// UT-KA-2896-007 (CodeRabbit PR #2915 review).
+			time.Sleep(d.resyncInterval + 5*time.Millisecond)
+			d.retryPendingPublications(ctx, key)
 		}
 
-		Eventually(func() map[string]pendingPublication { return pendingState2896(d) }, "2s", "10ms").Should(BeEmpty(),
+		Expect(pendingState2896(d)).To(BeEmpty(),
 			"an unlandable stale snapshot must exhaust and release, not retry forever")
 		got := getAgentSession2896(ctx, cli, key)
 		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),

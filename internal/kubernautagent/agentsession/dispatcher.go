@@ -160,12 +160,17 @@ type pendingPublication struct {
 	attempts      int
 	// delivering marks an in-flight deliver so concurrent Reconciles
 	// (resync requeue AND watch events) do not run two delivers for the
-	// same entry at once -- which would consume the bounded retry budget
-	// faster than one attempt per resync cycle (OCR round 2). Set under
-	// dispatchedMu in retryPendingPublications; cleared when the entry is
-	// rewritten by bumpPendingPublicationAttempt (finalizing paths delete
-	// the entry wholesale, flag included).
+	// same entry at once (OCR round 2). Set under dispatchedMu in
+	// retryPendingPublications; cleared when the entry is rewritten by
+	// bumpPendingPublicationAttempt (finalizing paths delete the entry
+	// wholesale, flag included).
 	delivering bool
+	// nextAttemptAt spaces retries one resyncInterval apart (CodeRabbit
+	// PR #2915 review): without it, a burst of watch events during a
+	// transient failure could burn the whole bounded budget in seconds
+	// and abandon a still-recoverable publication. A freshly parked
+	// snapshot keeps the zero time, so its first retry is immediate.
+	nextAttemptAt time.Time
 }
 
 // maxPendingPublicationAttempts bounds the retry budget of a pending
@@ -995,9 +1000,15 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 	applied, phase := d.writeTerminalStatus(context.Background(), entry.key, snap)
 	if applied || isTerminalPhase(phase) {
 		if snap.Status != session.StatusUserDriving {
+			// CodeRabbit PR #2915 review: a UserDriving acknowledgement
+			// must not clear a pending publication -- a concurrently
+			// parked CANCELLATION snapshot for the same session (force-
+			// cancel firing while this hook was mid-flight) is the only
+			// publisher that CR has; UserDriving is an interactive hold
+			// and owns no pending machinery, same as for park/unregister.
 			d.unregisterDispatched(snap.RemediationID, snap.SessionID)
+			d.clearPendingPublication(snap.RemediationID, snap.SessionID)
 		}
-		d.clearPendingPublication(snap.RemediationID, snap.SessionID)
 		return
 	}
 	// Not acknowledged (nothing landed, or a non-terminal guard skip):
@@ -1172,7 +1183,7 @@ func (d *Dispatcher) retryPendingPublications(ctx context.Context, key crclient.
 	d.dispatchedMu.Lock()
 	var todo []pendingPublication
 	for rem, p := range d.pending {
-		if p.key != key || p.delivering {
+		if p.key != key || p.delivering || time.Now().Before(p.nextAttemptAt) {
 			continue
 		}
 		p.delivering = true
@@ -1292,6 +1303,10 @@ func (d *Dispatcher) bumpPendingPublicationAttempt(p pendingPublication) {
 	}
 	cur.attempts++
 	cur.delivering = false
+	// CodeRabbit PR #2915 review: space the next attempt one resync
+	// interval out, so event bursts cannot exhaust the budget faster
+	// than the documented one-attempt-per-cycle cadence.
+	cur.nextAttemptAt = time.Now().Add(d.resyncInterval)
 	if cur.attempts < maxPendingPublicationAttempts {
 		d.pending[p.remediationID] = cur
 		return

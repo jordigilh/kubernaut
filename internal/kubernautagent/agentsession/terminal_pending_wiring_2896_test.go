@@ -51,9 +51,13 @@ import (
 // Status().Update is faulted while failTerminalStatusWrites is armed AND the
 // object being written already carries a terminal phase -- i.e. exactly the
 // terminal publication writes (dispatch-time writes carry Pending/
-// Investigating and always pass). Delegation mirrors the established
-// failNStatusUpdates idiom (internal/controller/aianalysis).
-func newPendingWiringClient2896(failTerminalStatusWrites *atomic.Bool) crclient.WithWatch {
+// Investigating and always pass). rejectedTerminalWrites counts the
+// faulted terminal writes, giving tests an explicit checkpoint that the
+// terminal hook actually attempted (and had rejected) its publication
+// (CodeRabbit PR #2915 review: elapsed time or a still-Investigating CR
+// proves nothing). Delegation mirrors the established failNStatusUpdates
+// idiom (internal/controller/aianalysis).
+func newPendingWiringClient2896(failTerminalStatusWrites *atomic.Bool, rejectedTerminalWrites *atomic.Int32) crclient.WithWatch {
 	scheme := runtime.NewScheme()
 	Expect(coordinationv1.AddToScheme(scheme)).To(Succeed())
 	Expect(agentsessionv1.AddToScheme(scheme)).To(Succeed())
@@ -64,6 +68,7 @@ func newPendingWiringClient2896(failTerminalStatusWrites *atomic.Bool) crclient.
 			SubResourceUpdate: func(ctx context.Context, c crclient.Client, subResourceName string, obj crclient.Object, opts ...crclient.SubResourceUpdateOption) error {
 				if failTerminalStatusWrites.Load() {
 					if as, ok := obj.(*agentsessionv1.AgentSession); ok && isTerminalAgentSessionPhase2896(as.Status.Phase) {
+						rejectedTerminalWrites.Add(1)
 						return fmt.Errorf("simulated transient terminal status write failure (#2896)")
 					}
 				}
@@ -92,6 +97,7 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.11 terminal publication pending un
 		ctx                 context.Context
 		cancel              context.CancelFunc
 		failTerminal        atomic.Bool
+		rejectedTerminal    atomic.Int32
 		cli                 crclient.WithWatch
 		mgr                 *session.Manager
 		block               chan struct{}
@@ -101,7 +107,8 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.11 terminal publication pending un
 	BeforeEach(func() {
 		ctx, cancel = context.WithCancel(context.Background())
 		failTerminal.Store(false)
-		cli = newPendingWiringClient2896(&failTerminal)
+		rejectedTerminal.Store(0)
+		cli = newPendingWiringClient2896(&failTerminal, &rejectedTerminal)
 		mgr = session.NewManager(session.NewStore(5*time.Minute), logr.Discard(), nil, kametrics.NewMetrics())
 		block = make(chan struct{})
 	})
@@ -137,6 +144,16 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.11 terminal publication pending un
 		// fires exactly once and its Completed write fails transiently.
 		failTerminal.Store(true)
 		close(block)
+
+		// CodeRabbit PR #2915 review: prove the faulted terminal write was
+		// actually attempted and rejected before drawing any conclusion --
+		// the rejection happens synchronously inside the hook's
+		// writeTerminalStatus, and the park follows within the same hook
+		// invocation. The pre-#2896 code path also reaches this checkpoint
+		// (it unregisters after the rejected write), so the discriminating
+		// assertion remains the post-fault republish below.
+		Eventually(rejectedTerminal.Load, "2s", "10ms").Should(BeNumerically(">=", 1),
+			"the terminal publication write must have been attempted and rejected while faulted")
 
 		// While faulted, the CR must stay non-terminal: the publication is
 		// pending, not dropped, and every resync-driven retry hits the same
