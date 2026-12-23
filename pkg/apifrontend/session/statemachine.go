@@ -232,16 +232,6 @@ func IsTerminal(phase v1alpha1.SessionPhase) bool {
 // must never be passed as the message parameter (see ADR-017).
 const maxPhaseMessageLen = 256
 
-// UpdatePhase transitions the InvestigationSession CRD to a new phase,
-// validating the transition and setting appropriate timestamps.
-//
-// The message parameter MUST be an operator-defined static string describing
-// the reason for the transition (e.g. "investigation complete", "user cancelled").
-// It MUST NOT contain user-originated content or PII. The message is truncated
-// to maxPhaseMessageLen (256 chars) as a defense-in-depth measure per ADR-017.
-//
-// The userID parameter is included in the audit event for traceability (AU-12).
-// Pass an empty string for system-initiated transitions (e.g. TTL expiry).
 // transitionAttempt carries the per-UpdatePhase mutable attempt state the
 // retry closure and the degraded recovery share (OCR round-4).
 type transitionAttempt struct {
@@ -253,6 +243,16 @@ type transitionAttempt struct {
 	committedAmbig bool
 }
 
+// UpdatePhase transitions the InvestigationSession CRD to a new phase,
+// validating the transition and setting appropriate timestamps.
+//
+// The message parameter MUST be an operator-defined static string describing
+// the reason for the transition (e.g. "investigation complete", "user cancelled").
+// It MUST NOT contain user-originated content or PII. The message is truncated
+// to maxPhaseMessageLen (256 chars) as a defense-in-depth measure per ADR-017.
+//
+// The userID parameter is included in the audit event for traceability (AU-12).
+// Pass an empty string for system-initiated transitions (e.g. TTL expiry).
 func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, to v1alpha1.SessionPhase, message, userID string) error {
 	if len(message) > maxPhaseMessageLen {
 		message = message[:maxPhaseMessageLen]

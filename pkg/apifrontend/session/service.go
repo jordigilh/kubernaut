@@ -554,6 +554,17 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		crdName = req.SessionID
 	}
 
+	// Destructive-window serialization (ocr-gate round-12): a claim-mode
+	// Create registering THIS name holds the same per-CRD phase lock while
+	// it writes crdOwners (acquireLinkageLock). Holding that lock from the
+	// ownership check below through the API delete and the wipe closes the
+	// race where the pre-check passed, a Create registered the name, and
+	// the API delete then destroyed the NEW session's CRD — damage the
+	// second re-check could only detect afterwards. Lock order matches
+	// Create/UpdatePhase: phaseLock first, then mu.
+	unlockPhase := s.lockSessionTransitions(crdName)
+	defer unlockPhase()
+
 	// Ownership check BEFORE the destructive API-server delete (OCR
 	// round-4): if a concurrent Create/InitializeSessionByRR re-registered
 	// this crdName for a DIFFERENT session between the RLock resolution
@@ -604,11 +615,12 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	// cannot cover.
 	s.mu.Lock()
 	if owner, mapped := s.crdOwners[crdName]; mapped && owner != req.SessionID {
-		// CRD-name reuse in the narrow pre-delete-to-wipe window: the API
-		// delete above may have deleted the NEW session's CRD. Clean up
-		// OUR session's sessionID-keyed entries only — the crdName-keyed
-		// entries (crdOwners, sessionPhases) belong to the NEW session
-		// and its gauge contribution is not ours to take (OCR gate).
+		// CRD-name reuse registered BEFORE Delete took the per-CRD phase
+		// lock (round-12 serialization closes the mid-Delete window): the
+		// entries below belong to the NEW session — clean up OUR session's
+		// sessionID-keyed entries only; the crdName-keyed entries
+		// (crdOwners, sessionPhases) belong to the NEW session and its
+		// gauge contribution is not ours to take (OCR gate).
 		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{

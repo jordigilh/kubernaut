@@ -17,6 +17,7 @@ limitations under the License.
 package launcher_test
 
 import (
+	"strconv"
 	"time"
 
 	"github.com/a2aproject/a2a-go/a2a"
@@ -42,14 +43,21 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 	// receives from the runner: one event per call, parts passed explicitly
 	// so multi-part fixtures stay visible, storage-assigned ID present
 	// (never crossing the wire), and the (invocation_id, timestamp)
-	// tie-group identity both seams derive the sequence from.
+	// tie-group identity both seams derive the sequence from. Every call
+	// gets a UNIQUE storage ID (ocr-gate round-12: real ADK storage
+	// assigns unique event IDs; the old hardcoded shared ID let distinct
+	// events collide into one sequencing context, masked only by the
+	// fallback that round-12 fixed — A1's shallow-copy modified event
+	// is the one legitimate shared-ID case, mirroring ADK's processor).
+	eventSeq := 0
 	streamEvent := func(inv string, ts time.Time, partial bool, parts ...*genai.Part) *adksession.Event {
+		eventSeq++
 		return &adksession.Event{
 			LLMResponse: model.LLMResponse{
 				Content: &genai.Content{Role: "model", Parts: parts},
 				Partial: partial,
 			},
-			ID: "storage-assigned", Timestamp: ts, InvocationID: inv, Author: "model",
+			ID: "storage-assigned-" + strconv.Itoa(eventSeq), Timestamp: ts, InvocationID: inv, Author: "model",
 		}
 	}
 
@@ -289,5 +297,38 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 			"repeat conversions of the same unknown pointer reuse the one recorded fresh id")
 		Expect(ids[1]).NotTo(Equal(ids[0]),
 			"the fresh id never collides with the event's stored slot id")
+	})
+
+	It("keeps fallback ids distinct from the NEXT event's base in the same tie-group (ocr-gate round-12)", func() {
+		// The old fallback drew its fresh sequence from groupBase — which
+		// is exactly the base the NEXT event in the same (invocationID,
+		// timestamp) tie-group uses for its first slot, so the two
+		// emissions shared a message_id (a dropped message under console
+		// dedup). Fallbacks now draw NEGATIVE sequences: the projection's
+		// seqs are always >= 0, so a fallback can never collide with any
+		// stored id in the tie-group.
+		queue, ctx := partConverterBridgeCtx()
+		convert := launcher.BuildStreamingPartConverterForTest()
+
+		// Event 1 (tie-group inv-tw): one known slot plus an unknown
+		// pointer drawing a fallback sequence.
+		first := streamEvent("inv-tw", turnTime, false, watchCallPart())
+		_, err := convert(ctx, first, first.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+		stranger := &genai.Part{Text: "not in the snapshot"}
+		_, err = convert(ctx, first, stranger)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Event 2, SAME invocationID + timestamp (tie-group): its first
+		// slot's id is exactly where the old fallback collided.
+		second := streamEvent("inv-tw", turnTime, false, watchCallPart())
+		_, err = convert(ctx, second, second.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+
+		ids := messageIDs(queue.events)
+		Expect(ids).To(HaveLen(3))
+		Expect(ids[1]).NotTo(Equal(ids[2]),
+			"the fallback id must not collide with the next event's first stored slot id")
+		Expect(ids).To(ConsistOf(ids[0], ids[1], ids[2]))
 	})
 })

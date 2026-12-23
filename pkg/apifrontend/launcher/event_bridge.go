@@ -152,9 +152,10 @@ type EventBridge struct {
 	// first with the unmodified event), plus a per-tie-group base advanced
 	// once per event by its full part count — exactly how the transcript
 	// projection numbers the same stored event.
-	msgSeqMu  sync.Mutex
-	groupBase map[string]int               // tie-group key -> next base for a new event
-	eventInfo map[string]*messageEventInfo // storage event ID -> sequencing info
+	msgSeqMu    sync.Mutex
+	groupBase   map[string]int               // tie-group key -> next base for a new event
+	fallbackSeq map[string]int               // tie-group key -> next NEGATIVE fallback sequence (unrecognized/extra parts; never collides with stored ids, ocr-gate round-12)
+	eventInfo   map[string]*messageEventInfo // storage event ID -> sequencing info
 }
 
 // messageEventInfo pins one stored event's live sequencing context: the
@@ -167,9 +168,10 @@ type EventBridge struct {
 // numbering — so two emissions never share a message_id (a shared id is
 // a dropped message under console dedup). Conversions beyond a pointer's
 // slot count (unknown pointers, or re-conversions of a modified event
-// ADK re-split) draw a fresh tie-group sequence recorded in allocated, so
-// repeats reuse the same fresh id instead of colliding with stored ones
-// (mismatch direction: unmatched keys, harmless per the a2a convention).
+// ADK re-split) draw a NEGATIVE tie-group sequence recorded in allocated,
+// so repeats reuse the same id and the value can never collide with any
+// stored id or a later event's base (mismatch direction: unmatched keys,
+// harmless per the a2a convention).
 type messageEventInfo struct {
 	base      int
 	slots     map[*genai.Part][]int
@@ -550,6 +552,7 @@ func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) str
 	defer b.msgSeqMu.Unlock()
 	if b.groupBase == nil {
 		b.groupBase = make(map[string]int)
+		b.fallbackSeq = make(map[string]int)
 		b.eventInfo = make(map[string]*messageEventInfo)
 	}
 
@@ -573,8 +576,11 @@ func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) str
 	// pointer consumes its next slot index, so a pointer in two slots
 	// derives two DIFFERENT ids matching the projection's per-slot
 	// numbering. Conversions beyond the pointer's slot count draw one
-	// recorded fresh tie-group sequence (reused verbatim on further
-	// repeats) — an extra unmatched key, never a dropped one.
+	// recorded NEGATIVE sequence per tie-group (reused verbatim on
+	// further repeats) — the projection's seqs are always >= 0, so a
+	// negative fallback can never collide with any stored id OR with the
+	// next event's base (ocr-gate round-12); still the unmatched-key
+	// direction the a2a convention calls harmless.
 	var seq int
 	if idxs := info.slots[part]; len(idxs) > 0 {
 		seq = info.base + idxs[0]
@@ -583,10 +589,13 @@ func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) str
 		seq = fresh
 	} else {
 		// Defensive fallback (unreachable per ADK's pointer-preserving
-		// splitting): an unrecognized or extra part gets a fresh sequence
-		// so the id stays unique.
-		seq = b.groupBase[key]
-		b.groupBase[key] = seq + 1
+		// splitting): an unrecognized or extra part draws a negative
+		// tie-group sequence so the id stays unique against every stored
+		// id (round-12: drawing from groupBase would collide with the
+		// NEXT event's base in the same tie-group — a dropped message
+		// under console dedup).
+		seq = b.fallbackSeq[key] - 1
+		b.fallbackSeq[key] = seq
 		info.allocated[part] = seq
 	}
 	return sessiontranscript.MessageID(evt.InvocationID, evt.Timestamp, seq)

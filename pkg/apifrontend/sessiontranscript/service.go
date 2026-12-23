@@ -579,8 +579,12 @@ func redactBase64EncodedText(s string) (string, bool) {
 	// Guard: entire JSON documents (json.RawMessage payloads) reach this
 	// function via redactByteText -> redactPayloadText; decoding
 	// multi-KB documents as base64 is wasteful and never matches a
-	// credential pattern. A credential-shaped base64 string is short.
-	if len(s) > 512 {
+	// credential pattern. Scope the length guard to VALID JSON only
+	// (ocr-gate round-12): a credential-shaped base64 string can be long
+	// (a ~800-char JWT) and is never a JSON document, so it must still
+	// be decoded and redacted — the flat length cap let such secrets
+	// ride through verbatim.
+	if len(s) > 512 && json.Valid([]byte(s)) {
 		return "", false
 	}
 	// Try the standard alphabet (padded and raw) then the URL-safe

@@ -18,6 +18,7 @@ package sessiontranscript_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -757,6 +758,38 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(blob).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"))
 			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-native"),
 				"non-secret identifiers inside native containers survive verbatim")
+		})
+
+		It("redacts base64-encoded secrets LONGER than the JSON-document guard (ocr-gate round-12)", func() {
+			// The length guard exists to skip decoding multi-KB JSON
+			// documents, but a flat cap let a >512-char credential-shaped
+			// base64 string (a long JWT riding a string field) skip the
+			// decoded-text redaction entirely while its raw form never
+			// matches RedactText patterns. The guard is now scoped to
+			// VALID JSON only, so a long base64 secret is still decoded
+			// and redacted.
+			longSecret := "Bearer " + strings.Repeat("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.", 10) + "sigL"
+			encodedSecret := base64.StdEncoding.EncodeToString([]byte(longSecret))
+			Expect(len(encodedSecret)).To(BeNumerically(">", 512),
+				"sanity: the encoded secret must exceed the old flat guard")
+
+			result := toolResultEvent("inv-longb64", turnTime, "kubernaut_watch", map[string]any{
+				"token_b64": encodedSecret,
+				"ok_id":     "rr-longb64",
+			})
+			source.events = []adksession.Event{result}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+
+			encoded, err := json.Marshal(page.Events)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring(encodedSecret),
+				"a >512-char base64-encoded credential must not ride through verbatim")
+			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"the decoded secret text must be redacted too")
+			Expect(page.Events[0].Payload.ToolResult.(map[string]any)["ok_id"]).To(Equal("rr-longb64"),
+				"non-secret identifiers still survive verbatim")
 		})
 
 		It("redacts through structs, pointers, named byte slices and preserves typed nils (walk completeness)", func() {
