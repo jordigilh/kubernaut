@@ -1322,6 +1322,88 @@ Raised during implementation, deliberately deferred rather than decided here:
   15-minute E2E cycle. Not done here to keep this already-large amendment scoped to the capacity-
   retry feature itself.
 
+## Amendment: #2896 — terminal publication pending until acknowledged (2026-12-22)
+
+From CodeRabbit's final review of PR #2883 (head `19cb1d6d8`), finding 2. `Dispatcher.OnTerminal`
+fired exactly once per winning terminal transition (Gap 2's single-commit-point), but it
+discarded `updateStatus`'s `(applied, phase)` result and unconditionally unregistered the
+dispatched entry — so a transiently failing terminal `AgentSession.Status` write (Get/Update
+transport error, conflict exhaustion) silently dropped the terminal outcome: the CR stayed
+non-terminal with no in-memory session to re-publish it. Only `TimesOutAt`-set sessions
+self-healed (`cancelOnTimeout` re-runs per reconcile of a non-terminal, timed-out CR);
+`TimesOutAt`-unset sessions (operator cancel) had no repair path at all. This violated
+BR-AA-KA-065.11 ("no silent drop on out-of-band terminal completion") and BR-AA-KA-065.4.
+
+**Resolution (design option A, approved on #2896 after adversarial review)**: terminal
+publication stays PENDING until acknowledged or superseded, entirely inside the Dispatcher
+that owns the in-memory session:
+
+- `writeTerminalStatus` returns the underlying `updateStatus` `(applied, phase)` result.
+- `OnTerminal` unregisters only on an acknowledged outcome: `applied`, or
+  `isTerminalPhase(phase)` (someone else terminalized the CR — by the #2885 same-Reason
+  invariant, either writer's outcome is equivalent downstream). Classification is on
+  `isTerminalPhase`, NOT `phase != ""`: a SessionID-identity guard skip returns a non-empty
+  NON-terminal phase and must not count as acknowledged. Everything else — transient write
+  failure, identity skip, or an unresolvable dispatch-Lease ownership check (tri-state: the
+  pre-#2896 bool form conflated "confirmed not-owner" with "check errored" and dropped the
+  snapshot in both) — parks the `TerminalSnapshot` in a new `Dispatcher.pending` map and
+  keeps the dispatched entry registered.
+- Retry rides `Reconcile`'s existing `RequeueAfter: resyncInterval` cadence for non-terminal
+  CRs — no new ticker goroutine lifecycle. Every qualification is re-established at
+  consumption time: attempt identity (a newer attempt, including the empty-`sessionID`
+  re-registration window, supersedes and discards), CR existence (NotFound → abandon), CR
+  terminal phase (superseded → clear), and tri-state lease ownership. The pending map is
+  never held across network I/O (snapshot under `dispatchedMu`, I/O outside it).
+- Bounded lifetime: at most one attempt per resync cycle — a per-entry
+  in-flight flag under `dispatchedMu` keeps overlapping Reconciles (resync
+  requeue AND watch events) from running concurrent delivers, and a
+  per-entry `nextAttemptAt` (set one `resyncInterval` after each failed
+  attempt) keeps an event burst from consuming the budget faster than the
+  cadence (CodeRabbit PR #2915 review). A requeue arriving inside the
+  spacing window skips (one cycle), so the quiescent cadence is one
+  attempt per ~2 resync cycles and the budget spans at most ~20 x
+  `resyncInterval` (~10 minutes at the 30s cadence), inside the
+  15-minute dispatch-Lease duration; event churn only ever delivers
+  earlier. On
+  exhaustion both maps are released with an Error log carrying
+  remediationID/sessionID/attempt count — the observable fail-open
+  endpoint. Deletion closure: a pending
+  entry is abandoned when `Reconcile` sees NotFound, and via an explicit
+  sweep in `reconcileDelete` (whose force-cancel hook can itself
+  synchronously park against a deleting CR).
+- `StatusUserDriving` is an interactive hold, not terminal publication: it neither
+  unregisters nor parks, exactly as before.
+- The retried write is the SAME logical write re-delivered through the same guarded
+  `writeTerminalStatus` (terminal-phase and SessionID-identity guards make replay
+  idempotent), so Gap 2's single-commit-point property is preserved; the 446fa24/#2814 guard
+  holds because the snapshot carries `CancelReason`/`Error`/`EvidenceStatus` and the #2885
+  `Reason=AgentSessionReasonTimesOutExceeded` marker verbatim — no reason-less writer is
+  introduced.
+
+**Residuals (accepted)**: pending entries are in-memory, matching this decision's Gap 4
+deliberate in-memory-ownership model — a KA restart loses them, and for `TimesOutAt`-unset
+sessions the restart-boundary safety net is AA's own `checkInvestigationTimeout` backstop
+(~25m), same as before this amendment. Exhaustion after the bounded budget leaves the CR
+non-terminal with an Error log only (observable, no metric added). A confirmed not-owner
+outcome keeps the dispatched entry registered with no pending snapshot and no live session
+(pre-#2896 behavior, preserved on both the OnTerminal and retry paths) — the entry is
+vacated by the next dispatch's `registerDispatched` re-registration. A pending entry whose
+attempt was superseded by a newer identity survives one extra reconcile cycle after the
+new attempt's acknowledged write (identity-guarded clear), then is discarded on that key's
+next Reconcile. A CR-carried durable publication state (option B) was rejected: it would
+reintroduce the multi-writer surface Gap 2 closed by construction and needs a CRD schema
+change for a doubly-faulty deep-tail interleaving.
+
+**Implemented**: `internal/kubernautagent/agentsession/dispatcher.go` (`OnTerminal`,
+`checkDispatchLeaseOwnership`, `pending`/`pendingPublication`, `parkPendingPublication`,
+`retryPendingPublications`/`deliverPendingPublication`, `abandonPendingPublications`,
+`finalizePendingPublication`, `bumpPendingPublicationAttempt`, `Reconcile`,
+`reconcileDelete`) and `status_writer.go` (`writeTerminalStatus` return threading); cells
+`UT-KA-2896-001..009b` + wiring cell `IT-KA-2896-001`
+(`terminal_pending_2896_test.go`/`terminal_pending_wiring_2896_test.go`,
+`docs/testing/2896/TEST_PLAN.md`). No `cmd/` wiring change — the hooks and Reconciler this
+rides are already registered in `cmd/kubernautagent/agentsession_wiring.go`.
+
 ## Consequences
 
 - **RBAC surface shrinks** for AA (drops IS Get/List/Watch, retaining only a narrow write-only
