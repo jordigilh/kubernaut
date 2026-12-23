@@ -945,10 +945,15 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 }
 
 // releaseSessionSlot releases a per-user concurrent investigation slot.
-// Idempotent and safe against double release: UserLimiter's counter CAS
-// floors at zero (UT-AF-009-016), so the cleanup closure and the pooled
-// watch-exit path firing for the same session cannot underflow another
-// live session's slot.
+// Exactly-once per session is guaranteed STRUCTURALLY, not by the limiter:
+// each post-acquire path routes through exactly one release site (the
+// cleanup closure, the pooled watch-exit goroutine, or the dead-on-handoff
+// branch), and the pool's onRelease merely triggers the watch exit rather
+// than releasing itself. UserLimiter's counter CAS floor at zero (UT-AF-009-016)
+// only prevents underflow of an empty entry — a second release for one
+// acquisition while the user holds other sessions WOULD steal one of their
+// slots, so any future additional release site must preserve the
+// one-site-per-session invariant (or move to a session-token release).
 func releaseSessionSlot(cfg *InvestigateConfig, username string) {
 	if cfg.SessionLimiter != nil {
 		cfg.SessionLimiter.ReleaseSession(username)
