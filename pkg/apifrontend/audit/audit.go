@@ -145,6 +145,11 @@ const (
 	// the CC7.2 remediation-reconstruction trail.
 	EventConsoleExecutionHistoryListRead EventType = "console.execution_history_list_read"
 	EventConsoleExecutionHistoryGetRead  EventType = "console.execution_history_get_read"
+
+	// Authenticated, read-only Console session-transcript as-of read
+	// (Issue #2903, BR-INTERACTIVE-013; AU-2/AU-3 attribution, AC-6 narrow
+	// kubernaut_get_session_transcript capability + session ownership).
+	EventConsoleSessionTranscriptRead EventType = "console.session_transcript_read"
 )
 
 // Event represents a SOC2-compatible audit event.

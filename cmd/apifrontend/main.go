@@ -852,6 +852,8 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		return handler.RouterConfig{}, nil, err
 	}
 
+	consoleSessionTranscriptHandler := buildConsoleSessionTranscriptHandler(p, logger)
+
 	routerCfg := handler.RouterConfig{
 		MetricsRegistry: metricsReg,
 		Logger:          logger,
@@ -876,6 +878,7 @@ func buildRouterConfig(p routerBuildParams) (handler.RouterConfig, http.Handler,
 		ConsoleInvestigationCancelHandler: consoleInvestigationCancelHandler,
 		ConsoleExecutionReadHandler:       consoleExecutionReadHandler,
 		ConsoleExecutionHistoryHandler:    consoleExecutionHistoryHandler,
+		ConsoleSessionTranscriptHandler:   consoleSessionTranscriptHandler,
 		Draining:                          p.Draining,
 	}
 	router, err := handler.NewRouter(routerCfg)

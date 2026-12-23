@@ -187,6 +187,16 @@ func buildA2AConfig(d *handlerDeps, rootAgent agent.Agent, sessionSvcForAgent *s
 		sessionSvc = adksession.InMemoryService()
 	}
 
+	// #2853: the LLM concurrency semaphore now reads its own knob,
+	// MaxLLMConcurrency, falling back to the pre-split shared value
+	// (MaxConcurrentSessions) when unset so existing deployments keep
+	// their configured behavior. The per-user investigation cap no
+	// longer influences global LLM concurrency.
+	llmConcurrency := d.Cfg.RateLimit.MaxLLMConcurrency
+	if llmConcurrency <= 0 {
+		llmConcurrency = d.Cfg.RateLimit.MaxConcurrentSessions
+	}
+
 	return launcher.A2AConfig{
 		Agent:               rootAgent,
 		SessionService:      sessionSvc,
@@ -198,7 +208,7 @@ func buildA2AConfig(d *handlerDeps, rootAgent agent.Agent, sessionSvcForAgent *s
 		SessionInterceptor: launcher.NewSessionInterceptor(
 			d.ActiveCtxRegistry, d.Logger.WithName("session-interceptor"),
 		),
-		LLMSemaphore: ratelimit.NewLLMSemaphore(d.Cfg.RateLimit.MaxConcurrentSessions),
+		LLMSemaphore: ratelimit.NewLLMSemaphore(llmConcurrency),
 		PresentationRecoveryTerminalizer: func(ctx context.Context, rrID string) error {
 			_, err := d.Backends.MCPClient.CompleteNoAction(ctx, ka.CompleteNoActionArgs{
 				RRID:             rrID,

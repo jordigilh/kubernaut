@@ -798,6 +798,151 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ConsoleStateEnvelope"
+  /api/v1/console/sessions/{sessionID}/events:
+    get:
+      operationId: getConsoleSessionEvents
+      summary: Read the console-typed session-transcript projection for one session
+      description: |
+        Returns the sanitized, console-typed projection of one interactive
+        session's stored transcript events (Issue #2903, BR-INTERACTIVE-013):
+        a resync read that restores durable-content parity (Q&A turns, tool
+        results, decisions) — never ephemeral progress. Strictly read-only
+        (FedRAMP AU-9): GET is the only method; no mutation, delete, clear
+        or export surface exists on this path.
+
+        Authorization (AC-6) is the narrow
+        `kubernaut_get_session_transcript` capability SAR plus session
+        ownership: the caller must be the session's owning user; service
+        accounts are rejected. The check runs fail-closed before the session
+        source is queried (an authorizer infrastructure failure is
+        `unavailable`, never an allowed or ambiguous read).
+
+        Filter composition (floor-then-tail, composed server-side over the
+        full store): `after` (RFC3339, inclusive: events with
+        Timestamp >= after) applies FIRST; `tail` then selects the most
+        recent N floor-passing events. A floor-qualifying event is never
+        silently dropped by the tail window: any cut of floor-passing
+        events is reported via `completeness: truncated`.
+
+        No backward paging is deliberate: remediation turns are bounded by
+        the 60m default session timeout and RCA is bounded (5-10 minutes,
+        finds-it-or-doesn't, no conversation carried), so a resync delta
+        exceeding the tail bound is unlikely; only user-initiated
+        post-remediation discussion grows it. Backward paging is deferred to
+        a future from-scratch history view, revisited on customer feedback.
+
+        `message_id` is a server-assigned deterministic composite of
+        invocation_id, event timestamp and per-invocation sequence. It is
+        stable across reads and restarts of the process-bound store, always
+        present, and opaque; clients must not parse it. Pre-change live
+        sessions never received the composite on the stream, so console
+        stitching for them falls back to timestamp dedup with same-timestamp
+        tie ambiguity (forward-only bridge; console tolerates).
+
+        Honest limits (documented, never silent): the store is process-bound
+        — a restart loses every session, and a resync of a lost session is
+        `not_found`, never an empty page; terminal retention deletion is
+        likewise `not_found`. Ephemeral progress (live status metadata such
+        as investigation or verification-step indicators) is stream-only and
+        never reconstructable from this read. Oversized tool results are
+        trimmed at storage before this read; model text and user messages
+        are stored untrimmed.
+
+        Approvals carry only a durable lightweight `approval_ref` reference
+        marker inside the payload when recorded; the approval action surface
+        is never part of this transcript (RAR-08 independent approval
+        journey, NAV-04 approval-only routes).
+
+        `kind` is an open string: clients must render unknown kinds as
+        opaque generic messages, never drop them. The projection is an
+        allowlist (`additionalProperties: false` on every schema): internal
+        storage-assigned event IDs, state deltas, branch and isolation-scope
+        metadata never cross the wire. The serialized response is bounded
+        server-side; an over-budget projection fails closed `unavailable`.
+      tags: [console]
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: sessionID
+          in: path
+          required: true
+          description: Exact session ID (no name, partial or latest
+            resolution); an empty-value reference is invalid
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 253
+            pattern: "^[A-Za-z0-9._-]+$"
+        - name: after
+          in: query
+          required: false
+          description: >-
+            Inclusive RFC3339 timestamp floor (events with Timestamp >=
+            after). Composes FIRST: the floor applies to the full store,
+            then `tail` selects the most recent N floor-passing events. A
+            floor-qualifying event is never silently dropped by the tail
+            window. Omitted means no floor.
+          schema:
+            type: string
+            format: date-time
+        - name: tail
+          in: query
+          required: false
+          description: >-
+            Most-recent-N window applied AFTER the `after` floor; defaults
+            to 200 and cannot exceed 500. The bound is deliberate and
+            justified by the bounded remediation session (60m default
+            timeout, bounded 5-10m RCA): a resync delta exceeding it is
+            unlikely outside user-initiated post-remediation discussion.
+            Events outside the window are unreachable (no backward paging
+            exists); a cut of floor-passing events is reported via
+            completeness: truncated.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 200
+      responses:
+        "200":
+          description: Transcript window; state=success with events, state=empty for a resolvable session with zero events after the floor (never an empty stand-in for a missing session)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SessionTranscriptPage"
+        "400":
+          description: Invalid, duplicated or unsupported query parameter, a supplied-but-empty value, a malformed query encoding, or a malformed session reference
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Missing or invalid authentication
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "403":
+          description: Transcript capability denied, service-account identity rejected, or the caller is not the session's owning user
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "404":
+          description: Session is absent (unknown, never created, lost to a restart of the process-bound store, or deleted by terminal retention) — fail closed, never another session's events
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+        "503":
+          description: >-
+            Session source unwired, the authorization check failed
+            (fail-closed), or the serialized response exceeds the response
+            budget (an over-budget read can be retried with a smaller tail).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ConsoleStateEnvelope"
+
   /api/v1/console/clusters:
     get:
       operationId: listConsoleClusters
@@ -2295,6 +2440,136 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/AuditLifecycleEvent"
+
+    SessionEventPayload:
+      type: object
+      additionalProperties: false
+      description: >-
+        Typed structured content per kind; a client unable to render a
+        payload shape degrades to the sibling `text` field, never fails.
+      properties:
+        tool_name:
+          type: string
+          description: Tool name (tool_call/tool_result kinds)
+        tool_args:
+          type: object
+          # Tool arguments are caller-defined by design; the payload is
+          # open, the envelope is closed (additionalProperties: false on
+          # SessionEvent/SessionTranscriptPage).
+          additionalProperties: true
+          description: Tool call arguments as recorded (tool_call kind)
+        tool_result:
+          oneOf:
+            - type: string
+            - type: object
+              additionalProperties: true
+          description: >-
+            Tool result as recorded, already trimmed at storage when
+            oversized (tool_result kind)
+        causal_chain:
+          type: array
+          items:
+            type: string
+          description: >-
+            RCA causal-chain entries (decision kind; summary-shaped message
+            payloads)
+        tool_calls_count:
+          type: integer
+          minimum: 0
+          description: >-
+            Number of tool calls backing a summary (decision;
+            summary-shaped message payloads)
+        workflow_options:
+          type: array
+          items:
+            type: object
+            required: [name]
+            additionalProperties: false
+            properties:
+              name:
+                type: string
+              confidence:
+                type: number
+              description:
+                type: string
+          description: Candidate workflows surfaced with a decision
+        approval_ref:
+          type: string
+          description: >-
+            Durable lightweight approval reference marker, derived
+            projection-side from the stored decision structure (the
+            recorded present_decision function call), consistent with the
+            deterministic message_id derivation model. A reference marker
+            only: the approval card, its payload and its action surface are
+            never part of this transcript (RAR-08 independent approval
+            journey, NAV-04 approval-only routes)
+
+    SessionEvent:
+      type: object
+      required: [message_id, invocation_id, author, time, kind, text]
+      additionalProperties: false
+      properties:
+        message_id:
+          type: string
+          minLength: 1
+          description: >-
+            Server-assigned deterministic composite of invocation_id, event
+            timestamp and per-invocation sequence. Stable across reads and
+            restarts of the process-bound store, always present, opaque;
+            clients must not parse it. Internal storage-assigned event IDs
+            never cross the wire.
+        invocation_id:
+          type: string
+          description: The invocation (turn) this event belongs to
+        author:
+          type: string
+          description: >-
+            Event author as recorded (e.g. user, model, service identity)
+        time:
+          type: string
+          format: date-time
+          description: Event timestamp, RFC3339 UTC
+        kind:
+          type: string
+          description: >-
+            Open kind string. Documented values: message, reasoning,
+            tool_call, tool_result, decision. Clients must render unknown
+            kinds as opaque generic messages, never drop them.
+        text:
+          type: string
+          description: Always-present degraded text rendering of the event
+        payload:
+          $ref: "#/components/schemas/SessionEventPayload"
+
+    SessionTranscriptPage:
+      type: object
+      required: [apiVersion, kind, state, session_id, completeness, events]
+      additionalProperties: false
+      properties:
+        apiVersion:
+          type: string
+          const: console.kubernaut.ai/v1
+        kind:
+          type: string
+          const: SessionTranscriptList
+        state:
+          $ref: "#/components/schemas/ConsoleReadState"
+        session_id:
+          type: string
+          description: The session ID this read was scoped to, echoed for verification
+        completeness:
+          type: string
+          enum: [complete, truncated]
+          description: >-
+            truncated when the tail window cut events that satisfy the
+            after floor (those events are unreachable; no backward paging
+            exists); complete otherwise. Never-emitted state subset for this
+            read: loading (client-only), partial and stale (this read has
+            no paging or freshness semantics).
+        events:
+          type: array
+          items:
+            $ref: "#/components/schemas/SessionEvent"
 
     ManagedScope:
       type: object

@@ -10160,6 +10160,201 @@ func (s *ApifrontendConsoleRemediationCaseWorkspaceReadPayloadResultState) Unmar
 	}
 }
 
+// Authenticated Console session-transcript as-of read result (BR-INTERACTIVE-013 chat resync,
+// AU-2/AU-3 attribution, AC-6 narrow kubernaut_get_session_transcript grant + session ownership, Issue
+// #2903).
+// Ref: #/components/schemas/ApifrontendConsoleSessionTranscriptReadPayload
+type ApifrontendConsoleSessionTranscriptReadPayload struct {
+	// Event type for discriminator (matches parent event_type).
+	EventType ApifrontendConsoleSessionTranscriptReadPayloadEventType `json:"event_type"`
+	// Bounded Console result state; loading is client-only. not_found covers unknown sessions and sessions
+	// lost to a restart of the process-bound store or terminal retention deletion (never an empty
+	// stand-in).
+	ResultState ApifrontendConsoleSessionTranscriptReadPayloadResultState `json:"result_state"`
+	// Opaque fingerprint of the queried session ID, never the raw id.
+	SessionFingerprint OptString `json:"session_fingerprint"`
+	// RFC3339 as-of marker (inclusive timestamp floor) when the read requested one; empty when the read
+	// requested the whole window.
+	AsOf OptString `json:"as_of"`
+	// Number of transcript events served by the read.
+	EventCount OptInt64 `json:"event_count"`
+	// True when the tail window cut events satisfying the as-of floor (honest completeness signal; no
+	// backward paging exists).
+	Truncated OptBool `json:"truncated"`
+	// Bounded request identifier when supplied by AF middleware.
+	RequestID OptString `json:"request_id"`
+}
+
+// GetEventType returns the value of EventType.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetEventType() ApifrontendConsoleSessionTranscriptReadPayloadEventType {
+	return s.EventType
+}
+
+// GetResultState returns the value of ResultState.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetResultState() ApifrontendConsoleSessionTranscriptReadPayloadResultState {
+	return s.ResultState
+}
+
+// GetSessionFingerprint returns the value of SessionFingerprint.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetSessionFingerprint() OptString {
+	return s.SessionFingerprint
+}
+
+// GetAsOf returns the value of AsOf.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetAsOf() OptString {
+	return s.AsOf
+}
+
+// GetEventCount returns the value of EventCount.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetEventCount() OptInt64 {
+	return s.EventCount
+}
+
+// GetTruncated returns the value of Truncated.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetTruncated() OptBool {
+	return s.Truncated
+}
+
+// GetRequestID returns the value of RequestID.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) GetRequestID() OptString {
+	return s.RequestID
+}
+
+// SetEventType sets the value of EventType.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetEventType(val ApifrontendConsoleSessionTranscriptReadPayloadEventType) {
+	s.EventType = val
+}
+
+// SetResultState sets the value of ResultState.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetResultState(val ApifrontendConsoleSessionTranscriptReadPayloadResultState) {
+	s.ResultState = val
+}
+
+// SetSessionFingerprint sets the value of SessionFingerprint.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetSessionFingerprint(val OptString) {
+	s.SessionFingerprint = val
+}
+
+// SetAsOf sets the value of AsOf.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetAsOf(val OptString) {
+	s.AsOf = val
+}
+
+// SetEventCount sets the value of EventCount.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetEventCount(val OptInt64) {
+	s.EventCount = val
+}
+
+// SetTruncated sets the value of Truncated.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetTruncated(val OptBool) {
+	s.Truncated = val
+}
+
+// SetRequestID sets the value of RequestID.
+func (s *ApifrontendConsoleSessionTranscriptReadPayload) SetRequestID(val OptString) {
+	s.RequestID = val
+}
+
+// Event type for discriminator (matches parent event_type).
+type ApifrontendConsoleSessionTranscriptReadPayloadEventType string
+
+const (
+	ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead ApifrontendConsoleSessionTranscriptReadPayloadEventType = "apifrontend.console.session_transcript_read"
+)
+
+// AllValues returns all ApifrontendConsoleSessionTranscriptReadPayloadEventType values.
+func (ApifrontendConsoleSessionTranscriptReadPayloadEventType) AllValues() []ApifrontendConsoleSessionTranscriptReadPayloadEventType {
+	return []ApifrontendConsoleSessionTranscriptReadPayloadEventType{
+		ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleSessionTranscriptReadPayloadEventType) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleSessionTranscriptReadPayloadEventType) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleSessionTranscriptReadPayloadEventType(data) {
+	case ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadEventTypeApifrontendConsoleSessionTranscriptRead
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
+// Bounded Console result state; loading is client-only. not_found covers unknown sessions and sessions
+// lost to a restart of the process-bound store or terminal retention deletion (never an empty
+// stand-in).
+type ApifrontendConsoleSessionTranscriptReadPayloadResultState string
+
+const (
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess     ApifrontendConsoleSessionTranscriptReadPayloadResultState = "success"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty       ApifrontendConsoleSessionTranscriptReadPayloadResultState = "empty"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable ApifrontendConsoleSessionTranscriptReadPayloadResultState = "unavailable"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden   ApifrontendConsoleSessionTranscriptReadPayloadResultState = "forbidden"
+	ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound    ApifrontendConsoleSessionTranscriptReadPayloadResultState = "not_found"
+)
+
+// AllValues returns all ApifrontendConsoleSessionTranscriptReadPayloadResultState values.
+func (ApifrontendConsoleSessionTranscriptReadPayloadResultState) AllValues() []ApifrontendConsoleSessionTranscriptReadPayloadResultState {
+	return []ApifrontendConsoleSessionTranscriptReadPayloadResultState{
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden,
+		ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound,
+	}
+}
+
+// MarshalText implements encoding.TextMarshaler.
+func (s ApifrontendConsoleSessionTranscriptReadPayloadResultState) MarshalText() ([]byte, error) {
+	switch s {
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden:
+		return []byte(s), nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound:
+		return []byte(s), nil
+	default:
+		return nil, errors.Errorf("invalid value: %q", s)
+	}
+}
+
+// UnmarshalText implements encoding.TextUnmarshaler.
+func (s *ApifrontendConsoleSessionTranscriptReadPayloadResultState) UnmarshalText(data []byte) error {
+	switch ApifrontendConsoleSessionTranscriptReadPayloadResultState(data) {
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateSuccess
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateEmpty
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateUnavailable
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateForbidden
+		return nil
+	case ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound:
+		*s = ApifrontendConsoleSessionTranscriptReadPayloadResultStateNotFound
+		return nil
+	default:
+		return errors.Errorf("invalid value: %q", data)
+	}
+}
+
 // Authenticated Console workflow-catalog exact-version read result (BR-AUDIT-005, AU-2/AU-3, Issue.
 // Ref: #/components/schemas/ApifrontendConsoleWorkflowGetReadPayload
 type ApifrontendConsoleWorkflowGetReadPayload struct {
@@ -14957,6 +15152,7 @@ type AuditEventEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendConsoleSessionTranscriptReadPayload        ApifrontendConsoleSessionTranscriptReadPayload
 	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
 	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
 	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
@@ -15155,6 +15351,7 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventEventData            AuditEventEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventEventData             AuditEventEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData              AuditEventEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData                AuditEventEventDataType = "apifrontend.console.session_transcript_read"
 	ApifrontendFollowupSessionStartedPayloadAuditEventEventData                      AuditEventEventDataType = "apifrontend.followup.session_started"
 	ApifrontendFollowupQueryReceivedPayloadAuditEventEventData                       AuditEventEventDataType = "apifrontend.followup.query_received"
 	ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData                     AuditEventEventDataType = "apifrontend.followup.answer_delivered"
@@ -15816,6 +16013,11 @@ func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryListReadPayload
 // IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
 func (s AuditEventEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData
+}
+
+// IsApifrontendConsoleSessionTranscriptReadPayload reports whether AuditEventEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventEventData) IsApifrontendConsoleSessionTranscriptReadPayload() bool {
+	return s.Type == ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData
 }
 
 // IsApifrontendFollowupSessionStartedPayload reports whether AuditEventEventData is ApifrontendFollowupSessionStartedPayload.
@@ -18761,6 +18963,27 @@ func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventEventData(v Ap
 	return s
 }
 
+// SetApifrontendConsoleSessionTranscriptReadPayload sets AuditEventEventData to ApifrontendConsoleSessionTranscriptReadPayload.
+func (s *AuditEventEventData) SetApifrontendConsoleSessionTranscriptReadPayload(v ApifrontendConsoleSessionTranscriptReadPayload) {
+	s.Type = ApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData
+	s.ApifrontendConsoleSessionTranscriptReadPayload = v
+}
+
+// GetApifrontendConsoleSessionTranscriptReadPayload returns ApifrontendConsoleSessionTranscriptReadPayload and true boolean if AuditEventEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventEventData) GetApifrontendConsoleSessionTranscriptReadPayload() (v ApifrontendConsoleSessionTranscriptReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleSessionTranscriptReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleSessionTranscriptReadPayload, true
+}
+
+// NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData returns new AuditEventEventData from ApifrontendConsoleSessionTranscriptReadPayload.
+func NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventEventData(v ApifrontendConsoleSessionTranscriptReadPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetApifrontendConsoleSessionTranscriptReadPayload(v)
+	return s
+}
+
 // SetApifrontendFollowupSessionStartedPayload sets AuditEventEventData to ApifrontendFollowupSessionStartedPayload.
 func (s *AuditEventEventData) SetApifrontendFollowupSessionStartedPayload(v ApifrontendFollowupSessionStartedPayload) {
 	s.Type = ApifrontendFollowupSessionStartedPayloadAuditEventEventData
@@ -19929,6 +20152,7 @@ type AuditEventRequestEventData struct {
 	ApifrontendConsoleExecutionVerificationReadPayload    ApifrontendConsoleExecutionVerificationReadPayload
 	ApifrontendConsoleExecutionHistoryListReadPayload     ApifrontendConsoleExecutionHistoryListReadPayload
 	ApifrontendConsoleExecutionHistoryGetReadPayload      ApifrontendConsoleExecutionHistoryGetReadPayload
+	ApifrontendConsoleSessionTranscriptReadPayload        ApifrontendConsoleSessionTranscriptReadPayload
 	ApifrontendFollowupSessionStartedPayload              ApifrontendFollowupSessionStartedPayload
 	ApifrontendFollowupQueryReceivedPayload               ApifrontendFollowupQueryReceivedPayload
 	ApifrontendFollowupAnswerDeliveredPayload             ApifrontendFollowupAnswerDeliveredPayload
@@ -20127,6 +20351,7 @@ const (
 	ApifrontendConsoleExecutionVerificationReadPayloadAuditEventRequestEventData                   AuditEventRequestEventDataType = "apifrontend.console.execution_verification_read"
 	ApifrontendConsoleExecutionHistoryListReadPayloadAuditEventRequestEventData                    AuditEventRequestEventDataType = "apifrontend.console.execution_history_list_read"
 	ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData                     AuditEventRequestEventDataType = "apifrontend.console.execution_history_get_read"
+	ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData                       AuditEventRequestEventDataType = "apifrontend.console.session_transcript_read"
 	ApifrontendFollowupSessionStartedPayloadAuditEventRequestEventData                             AuditEventRequestEventDataType = "apifrontend.followup.session_started"
 	ApifrontendFollowupQueryReceivedPayloadAuditEventRequestEventData                              AuditEventRequestEventDataType = "apifrontend.followup.query_received"
 	ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData                            AuditEventRequestEventDataType = "apifrontend.followup.answer_delivered"
@@ -20788,6 +21013,11 @@ func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryListRead
 // IsApifrontendConsoleExecutionHistoryGetReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleExecutionHistoryGetReadPayload.
 func (s AuditEventRequestEventData) IsApifrontendConsoleExecutionHistoryGetReadPayload() bool {
 	return s.Type == ApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData
+}
+
+// IsApifrontendConsoleSessionTranscriptReadPayload reports whether AuditEventRequestEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventRequestEventData) IsApifrontendConsoleSessionTranscriptReadPayload() bool {
+	return s.Type == ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData
 }
 
 // IsApifrontendFollowupSessionStartedPayload reports whether AuditEventRequestEventData is ApifrontendFollowupSessionStartedPayload.
@@ -23730,6 +23960,27 @@ func (s AuditEventRequestEventData) GetApifrontendConsoleExecutionHistoryGetRead
 func NewApifrontendConsoleExecutionHistoryGetReadPayloadAuditEventRequestEventData(v ApifrontendConsoleExecutionHistoryGetReadPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetApifrontendConsoleExecutionHistoryGetReadPayload(v)
+	return s
+}
+
+// SetApifrontendConsoleSessionTranscriptReadPayload sets AuditEventRequestEventData to ApifrontendConsoleSessionTranscriptReadPayload.
+func (s *AuditEventRequestEventData) SetApifrontendConsoleSessionTranscriptReadPayload(v ApifrontendConsoleSessionTranscriptReadPayload) {
+	s.Type = ApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData
+	s.ApifrontendConsoleSessionTranscriptReadPayload = v
+}
+
+// GetApifrontendConsoleSessionTranscriptReadPayload returns ApifrontendConsoleSessionTranscriptReadPayload and true boolean if AuditEventRequestEventData is ApifrontendConsoleSessionTranscriptReadPayload.
+func (s AuditEventRequestEventData) GetApifrontendConsoleSessionTranscriptReadPayload() (v ApifrontendConsoleSessionTranscriptReadPayload, ok bool) {
+	if !s.IsApifrontendConsoleSessionTranscriptReadPayload() {
+		return v, false
+	}
+	return s.ApifrontendConsoleSessionTranscriptReadPayload, true
+}
+
+// NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData returns new AuditEventRequestEventData from ApifrontendConsoleSessionTranscriptReadPayload.
+func NewApifrontendConsoleSessionTranscriptReadPayloadAuditEventRequestEventData(v ApifrontendConsoleSessionTranscriptReadPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetApifrontendConsoleSessionTranscriptReadPayload(v)
 	return s
 }
 
