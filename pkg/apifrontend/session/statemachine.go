@@ -42,9 +42,12 @@ type degradedTransition struct {
 // the value-check prevents the deferred reconciliation from ever firing
 // (the entry holds committedFrom while the CRD holds the target —
 // mismatch), leaving the gauge permanently wrong (CodeRabbit OCR gate).
-// The label is repaired from d.to for terminal targets (no next
-// transition exists) and skipped for non-terminal targets (the next
-// transition repairs it).
+// The label is repaired from the CRD's CURRENT status phase (ocr-gate
+// round-14: the 3-arg updatePhaseLabel reads the live CRD, not d.to — in
+// the unresolved path the commit was never verified, so the CRD may hold
+// a phase other than d.to, and the live read is the safer repair source)
+// for terminal targets (no next transition exists) and skipped for
+// non-terminal targets (the next transition repairs it).
 func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d degradedTransition, verifyErr error) {
 	s.logger.Error(d.causeErr, "ambiguous phase-update failure could not be verified; gauge and audit recorded with unresolved marker",
 		"session_id", d.sessionID,
