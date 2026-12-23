@@ -1,0 +1,41 @@
+# Gitleaks configuration for the 3rd-party gitleaks-based credential-leak
+# scanner that reads a repo-root .gitleaks.toml and scans full git history.
+#
+# This file coexists with .betterleaks.toml (the repo's own CI lane,
+# .github/workflows/betterleaks.yml); that lane invokes betterleaks v2 with
+# its own explicit config and is unaffected by this file.
+#
+# Triage discipline (mirrors .betterleaks.toml): allowlists are scoped to
+# exact path AND exact fake value (matchCondition = "and"), so any NEW value
+# or rule firing in these files is still caught. Both values are documented
+# synthetic test fixtures, individually triaged (see PR #2880, PR #2893 and
+# the 2026-12-20 #2892 betterleaks retriage of the same values).
+#
+# NOTE: the two fake values below are written with bracket-split regex
+# character classes ([K], [=]) so this config file itself contains no
+# contiguous secret-shaped literal that would trip the betterleaks lane or
+# this scanner. The regexes still match the exact values in history.
+
+title = "kubernaut gitleaks configuration"
+
+[extend]
+useDefault = true
+
+# Synthetic AWS access key ID proving the must-gather fail-closed scanner
+# gate (PR #2880 alerts #94/#95; PR #2893 later assembled it at runtime so
+# current HEAD carries no contiguous literal). Deliberately not the AWS
+# documentation key, which gitleaks rulesets suppress upstream.
+[[allowlists]]
+description = "must-gather gate fixture: synthetic AWS key (PR #2880/#2893 triage)"
+paths = ['''^cmd/must-gather/test/test_gather_main\.bats$''']
+regexes = ['''AKIAJ2XNE5FLM3Q4ZB7[K]''']
+condition = "and"
+
+# Redactor regression fixture: base64 of "user:password" proving the
+# Authorization: Basic redaction (DD-PLATFORM-013, #2878 lineage). Same
+# fixture is annotated // notsecret at HEAD for the same scanner.
+[[allowlists]]
+description = "redactor fixture: base64 user:password basic-auth value"
+paths = ['''^pkg/shared/sanitization/mustgather/text_test\.go$''']
+regexes = ['''dXNlcjpwYXNzd29yZA=[=]''']
+condition = "and"
