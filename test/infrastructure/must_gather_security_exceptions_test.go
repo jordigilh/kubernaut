@@ -454,9 +454,45 @@ var _ = Describe("Betterleaks repo-history CI lane [BR-SECURITY-2892]", func() {
 		Expect(config.Prefilter).NotTo(ContainSubstring("2502/TEST_PLAN"))
 		Expect(config.Prefilter).NotTo(ContainSubstring("triage_discriminator_2787"))
 
-		// The retired gitleaks config must be gone: one lane, one config.
-		_, err := os.Stat(filepath.Join(getProjectRoot(), ".gitleaks.toml"))
-		Expect(err).To(HaveOccurred(), ".gitleaks.toml must be deleted in the betterleaks swap")
+		// The gitleaks config that survives is the 3rd-party scanner's,
+		// not the repo-history CI lane's (#2917 vs this contract, #2919):
+		// one lane, one lane-config. The lane itself must never regress
+		// to reading .gitleaks.toml...
+		workflowBody, workflowErr := os.ReadFile(filepath.Join(getProjectRoot(), ".github/workflows/betterleaks.yml")) //nolint:gosec // G304: known project path
+		Expect(workflowErr).NotTo(HaveOccurred())
+		Expect(string(workflowBody)).NotTo(ContainSubstring(".gitleaks.toml"),
+			"the repo-history CI lane must invoke betterleaks with its own config, never the 3rd-party gitleaks config")
+
+		// ...and the 3rd-party .gitleaks.toml must stay scoped to its own
+		// purpose: coexistence header present, every allowlist a path AND
+		// value conjunction, no betterleaks DSL or triage content drifting
+		// into it.
+		gitleaksBody, gitleaksErr := os.ReadFile(filepath.Join(getProjectRoot(), ".gitleaks.toml")) //nolint:gosec // G304: known project path
+		Expect(gitleaksErr).NotTo(HaveOccurred(),
+			"the 3rd-party scanner's repo-root .gitleaks.toml must exist (#2917)")
+		gitleaks := string(gitleaksBody)
+		Expect(gitleaks).To(ContainSubstring("coexists with .betterleaks.toml"),
+			"the 3rd-party config must carry the coexistence header naming the lane split")
+		Expect(gitleaks).To(ContainSubstring(`condition = "and"`),
+			"every 3rd-party allowlist must be a path AND value conjunction")
+		// Tripwire mirroring the 156-group filter count: any change to the
+		// 3rd-party suppressions must consciously update it.
+		Expect(strings.Count(gitleaks, "[[allowlists]]")).To(Equal(2),
+			"3rd-party allowance count changed; retriage consciously and update")
+		// No betterleaks DSL and none of the value-scoped live-configuration
+		// paths from the betterleaks triage may appear here: porting the
+		// whole triage would fork the allowance set (the drift #2904 closed).
+		Expect(gitleaks).NotTo(ContainSubstring(`finding[`))
+		Expect(gitleaks).NotTo(ContainSubstring(`matchesAny(`))
+		for _, drift := range []string{
+			"integration-testing",
+			"db-secrets",
+			".env.development",
+			"2502/TEST_PLAN",
+		} {
+			Expect(gitleaks).NotTo(ContainSubstring(drift),
+				"betterleaks triage content must not drift into the 3rd-party config")
+		}
 	})
 
 	It("UT-SEC-2892-002: the workflow pins betterleaks, stays offline and gates on report content", func() {
