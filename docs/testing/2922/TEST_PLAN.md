@@ -20,9 +20,13 @@ the Lease between the check and the write AND the CR's `Status.SessionID` is
 empty or stale, the former owner's terminal outcome can land and the
 successor's dispatch/terminal writes no-op on the terminal phase. Through the
 #2896 retry path the window is structurally closed (lease renewal stops at the
-terminal commit; a successor can reclaim only at terminal+15min while the
-pending budget exhausts at ~10min); the residual exposure is the ORIGINAL
-OnTerminal check→write window, pre-existing and unchanged by #2895/#2896.
+terminal commit — precisely, at `stop()` deferred inside `investigateFn`,
+which precedes the manager's terminal commit — so the last renewal can
+precede the commit by up to `dispatchLeaseRenewInterval` = 5m and a successor
+can begin reclaiming at terminal+[10m,15m] depending on the last renewal
+tick, while the pending budget exhausts at ~10min); the residual exposure is
+the ORIGINAL OnTerminal check→write window, pre-existing and unchanged by
+#2895/#2896.
 
 ### 1.2 Resolution (issue's approved fix direction)
 
@@ -51,11 +55,19 @@ identity:
   `writeTerminalStatusFenced` with the fence for their key. The
   `StatusUserDriving` branch is fenced too: a not-owner replica has no more
   business writing an interactive hold than a terminal phase.
-- The pre-write qualification check (`checkDispatchLeaseOwnership` at
-  dispatcher.go:996 / :1291) is intentionally retained: it preserves the
-  existing tri-state park/supersede classification and logs (UT-KA-2896-009 /
-  009b pin that behavior), leaving the fence as a strictly-narrower second
-  gate. Cost: one extra successful Lease Get per normal terminal write.
+- The pre-write qualification check (`checkDispatchLeaseOwnership` in
+  `OnTerminal` / `deliverPendingPublication`) is intentionally retained: it
+  preserves the existing tri-state park/supersede classification and logs
+  (UT-KA-2896-009 / 009b pin that behavior), leaving the fence as a
+  strictly-narrower second gate. Cost: one extra successful Lease Get per
+  normal terminal write.
+- Budget interaction (accepted): each `updateStatusFenced` attempt shares one
+  10s deadline between the fence (worst case ~6.3s: 3 Lease Gets with backoff)
+  and the write itself, and a fence that resolves unknown parks and consumes
+  one bounded-budget attempt — a second unknown source the #2896 budget math
+  did not account for. The outcome is park/retry (never loss); the
+  exhaustion endpoint is the pre-existing observable fail-open
+  (`bumpPendingPublicationAttempt`), unchanged.
 - Observability (SOC2 CC7.2): a fenced-off write logs
   "status write fenced: dispatch lease ownership not confirmed at write time"
   with `owner`/`known` values, so a postmortem can distinguish a lost lease

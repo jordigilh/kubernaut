@@ -791,10 +791,18 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 // (cancel_on_timeout_log_2815_test.go's capturingLogSink2815), extended with
 // Error-level capture for the abandonment endpoint. Mutex-guarded: the
 // retry goroutine and considerAgentSession's dispatch goroutines log
-// concurrently (-race clean).
+// concurrently (-race clean). Entries carry their level so level-specific
+// probes (hasErrorContaining/hasInfoContaining) never silently match the
+// other level's logs (adversarial-review finding: an Info assertion must
+// not pass on an Error log).
 type capturingLogSink2896 struct {
 	mu      sync.Mutex
-	entries []string
+	entries []capturingLogEntry2896
+}
+
+type capturingLogEntry2896 struct {
+	errorLevel bool
+	msg        string
 }
 
 func (c *capturingLogSink2896) Init(_ logr.RuntimeInfo) {}
@@ -804,13 +812,13 @@ func (c *capturingLogSink2896) Enabled(_ int) bool { return true }
 func (c *capturingLogSink2896) Info(_ int, msg string, _ ...interface{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries = append(c.entries, msg)
+	c.entries = append(c.entries, capturingLogEntry2896{msg: msg})
 }
 
 func (c *capturingLogSink2896) Error(_ error, msg string, _ ...interface{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.entries = append(c.entries, msg)
+	c.entries = append(c.entries, capturingLogEntry2896{errorLevel: true, msg: msg})
 }
 
 func (c *capturingLogSink2896) WithValues(_ ...interface{}) logr.LogSink { return c }
@@ -818,16 +826,20 @@ func (c *capturingLogSink2896) WithValues(_ ...interface{}) logr.LogSink { retur
 func (c *capturingLogSink2896) WithName(_ string) logr.LogSink { return c }
 
 func (c *capturingLogSink2896) hasErrorContaining(substr string) bool {
+	return c.hasContaining(substr, true)
+}
+
+func (c *capturingLogSink2896) hasInfoContaining(substr string) bool {
+	return c.hasContaining(substr, false)
+}
+
+func (c *capturingLogSink2896) hasContaining(substr string, errorLevel bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, e := range c.entries {
-		if strings.Contains(e, substr) {
+		if e.errorLevel == errorLevel && strings.Contains(e.msg, substr) {
 			return true
 		}
 	}
 	return false
-}
-
-func (c *capturingLogSink2896) hasInfoContaining(substr string) bool {
-	return c.hasErrorContaining(substr)
 }

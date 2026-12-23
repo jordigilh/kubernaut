@@ -1442,6 +1442,12 @@ unit-cell use; the #2885 cells seed no Lease), and the
 `StatusUserDriving` branch is fenced too. One extra successful Lease Get
 per normal terminal write is the retained-qualification-check cost,
 accepted for the existing tri-state park/supede classification and logs.
+The #2896 residual bullet's "successor can reclaim only at terminal+15min"
+margin is renewal-interval-dependent in the precise trace (renewal stops at
+`stop()`, deferred before the manager's terminal commit, so the last renewal
+can precede the commit by up to `dispatchLeaseRenewInterval` = 5m and
+reclaim can begin at terminal+[10m,15m]) — the window still closes because
+the ~10min pending budget exhausts at or before the earliest reclaim.
 
 Sibling writers stay unfenced with explicit accepted-risk justifications
 (`cancelOnTimeout`'s deliberately replica-independent deadline enforcement;
