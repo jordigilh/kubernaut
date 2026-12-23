@@ -84,7 +84,9 @@ func buildPartConverter() adka2a.GenAIPartConverter {
 			return convertPartToText(part), nil
 		}
 
-		return emitPartViaBridge(ctx, bridge, part), nil
+		// The non-streaming converter announces no live stream identity:
+		// no message_id (#2903 key parity is a streaming-path contract).
+		return emitPartViaBridge(ctx, bridge, part, ""), nil
 	}
 }
 
@@ -279,10 +281,23 @@ func summarizePresentDecision(resp map[string]any) string {
 // preamble before tool calls) is routed to reasoning (ThinkingPanel) instead
 // of becoming a user-facing artifact. Only final definitive text without
 // FunctionCalls becomes an artifact.
+//
+// #2903 (BR-INTERACTIVE-013 SC-3): every part of a non-partial event that
+// reaches the bridge carries the deterministic message_id, derived from the
+// tie-group sequence the transcript projection also uses. The sequence is
+// consumed for EVERY part call (including suppressed ones) so the live
+// counter stays aligned with the projection's numbering; partial events are
+// stream-only and never consume a sequence.
 func buildStreamingPartConverter() adka2a.GenAIPartConverter {
 	return func(ctx context.Context, event *session.Event, part *genai.Part) (a2a.Part, error) {
 		if part == nil {
 			return nil, nil
+		}
+
+		bridge := EventBridgeFromContext(ctx)
+		var messageID string
+		if bridge != nil && event != nil && !event.Partial {
+			messageID = bridge.nextMessageID(event, part)
 		}
 
 		if part.FunctionResponse != nil && part.FunctionResponse.Name == "kubernaut_investigate" {
@@ -293,22 +308,21 @@ func buildStreamingPartConverter() adka2a.GenAIPartConverter {
 			return nil, nil
 		}
 
-		bridge := EventBridgeFromContext(ctx)
 		if bridge == nil {
 			return convertPartToText(part), nil
 		}
 
 		if part.FunctionResponse != nil && outputMetaTools[part.FunctionResponse.Name] {
-			emitStructuredOutput(ctx, bridge, part.FunctionResponse)
+			emitStructuredOutput(ctx, bridge, part.FunctionResponse, messageID)
 			return nil, nil
 		}
 
 		if isPlainText(part) && shouldRouteTextToReasoning(event) {
-			_ = bridge.EmitReasoning(ctx, ensureTrailingParagraphBreak(part.Text))
+			_ = bridge.EmitReasoningWithMeta(ctx, ensureTrailingParagraphBreak(part.Text), mergeMessageID(nil, messageID))
 			return nil, nil
 		}
 
-		return emitPartViaBridge(ctx, bridge, part), nil
+		return emitPartViaBridge(ctx, bridge, part, messageID), nil
 	}
 }
 
@@ -353,34 +367,43 @@ func eventHasFunctionCall(event *session.Event) bool {
 // ThinkingPanel). Decision-related responses use their respective metadata types.
 // LLM text output is returned as a TextPart (emoji-stripped) so the ADK executor
 // wraps it in a TaskArtifactUpdateEvent with the lastChunk lifecycle.
-func emitPartViaBridge(ctx context.Context, bridge *EventBridge, part *genai.Part) a2a.Part {
+func emitPartViaBridge(ctx context.Context, bridge *EventBridge, part *genai.Part, messageID string) a2a.Part {
 	switch {
 	case part.FunctionCall != nil:
 		if part.FunctionCall.Name == "kubernaut_present_decision" {
-			emitDecisionEvent(ctx, bridge, part.FunctionCall)
+			emitDecisionEvent(ctx, bridge, part.FunctionCall, messageID)
 			return nil
 		}
 		if text, ok := convertFunctionCall(part.FunctionCall).(a2a.TextPart); ok {
-			_ = bridge.EmitReasoning(ctx, text.Text)
+			_ = bridge.EmitReasoningWithMeta(ctx, text.Text, mergeMessageID(nil, messageID))
 		}
 		return nil
 	case part.FunctionResponse != nil:
 		if text, ok := convertFunctionResponse(part.FunctionResponse).(a2a.TextPart); ok {
 			switch {
 			case decisionMetaTools[part.FunctionResponse.Name]:
-				_ = bridge.EmitStructuredMeta(ctx, text.Text, map[string]any{"type": MetaTypeDecision})
+				_ = bridge.EmitStructuredMeta(ctx, text.Text, mergeMessageID(map[string]any{"type": MetaTypeDecision}, messageID))
 			case outputMetaTools[part.FunctionResponse.Name]:
-				_ = bridge.EmitStatus(ctx, text.Text)
+				_ = bridge.EmitStatusWithMeta(ctx, text.Text, mergeMessageID(map[string]any{"type": MetaTypeStatus}, messageID))
 			default:
-				_ = bridge.EmitReasoning(ctx, text.Text)
+				_ = bridge.EmitReasoningWithMeta(ctx, text.Text, mergeMessageID(nil, messageID))
 			}
 		}
 		return nil
 	case part.Thought:
-		_ = bridge.EmitReasoning(ctx, ensureTrailingParagraphBreak(part.Text))
+		_ = bridge.EmitReasoningWithMeta(ctx, ensureTrailingParagraphBreak(part.Text), mergeMessageID(nil, messageID))
 		return nil
 	default:
-		return a2a.TextPart{Text: stripEmoji(ensureTrailingParagraphBreak(part.Text))}
+		// ocr-gate round-14: the transcript projection assigns this final
+		// text part a stored message_id; stamp it into the TextPart
+		// metadata so the executor's TaskArtifactUpdateEvent carries the
+		// same key the as-of read returns (live/resync stitch parity for
+		// final text, matching the reasoning/status/artifact emissions).
+		text := a2a.TextPart{Text: stripEmoji(ensureTrailingParagraphBreak(part.Text))}
+		if messageID != "" {
+			text.SetMeta("message_id", messageID)
+		}
+		return text
 	}
 }
 
@@ -389,7 +412,7 @@ func emitPartViaBridge(ctx context.Context, bridge *EventBridge, part *genai.Par
 // (human-readable fallback). Compliant with A2A v1.0 artifact conventions.
 // Falls back to EmitStructuredMeta on schema validation failure for graceful
 // degradation (SI-17).
-func emitDecisionEvent(ctx context.Context, bridge *EventBridge, fc *genai.FunctionCall) {
+func emitDecisionEvent(ctx context.Context, bridge *EventBridge, fc *genai.FunctionCall, messageID string) {
 	// DD-KA-2496: project presentation fields only. Selection/assessment
 	// context is server-owned; execution and evidence state are not live data.
 	data := make(map[string]any, 7)
@@ -412,11 +435,11 @@ func emitDecisionEvent(ctx context.Context, bridge *EventBridge, fc *genai.Funct
 	}
 	textFallback := fmt.Sprintf("Decision: %s\n\n", summary)
 
-	meta := map[string]any{
+	meta := mergeMessageID(map[string]any{
 		"type":           MetaTypeDecision,
 		"schema":         "investigation_summary",
 		"schema_version": "1.0",
-	}
+	}, messageID)
 
 	_ = bridge.EmitArtifact(ctx, data, textFallback, meta)
 }
@@ -444,7 +467,7 @@ func projectDecisionRCAClassification(bridge *EventBridge, data map[string]any) 
 
 // emitStructuredOutput emits the FunctionResponse from kubernaut_watch as a
 // structured output event so the Console can render execution progress steps.
-func emitStructuredOutput(ctx context.Context, bridge *EventBridge, fr *genai.FunctionResponse) {
+func emitStructuredOutput(ctx context.Context, bridge *EventBridge, fr *genai.FunctionResponse, messageID string) {
 	if fr.Response == nil {
 		return
 	}
@@ -503,7 +526,7 @@ func emitStructuredOutput(ctx context.Context, bridge *EventBridge, fr *genai.Fu
 		return
 	}
 
-	_ = bridge.EmitStatusWithMeta(ctx, string(out), map[string]any{"type": MetaTypeOutput})
+	_ = bridge.EmitStatusWithMeta(ctx, string(out), mergeMessageID(map[string]any{"type": MetaTypeOutput}, messageID))
 }
 
 // convertPartToText is the fallback path when no EventBridge is available.

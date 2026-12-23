@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,8 +30,11 @@ import (
 	"github.com/a2aproject/a2a-go/a2a"
 	"github.com/a2aproject/a2a-go/a2asrv/eventqueue"
 	"github.com/go-logr/logr"
+	adksession "google.golang.org/adk/v2/session"
+	"google.golang.org/genai"
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/sessiontranscript"
 	katypes "github.com/jordigilh/kubernaut/pkg/kubernautagent/types"
 )
 
@@ -128,6 +132,65 @@ type EventBridge struct {
 	decisionProvisional  bool
 	decisionSelection    katypes.LiveSelectionContext
 	decisionSelectionSet bool
+	// msgSeq carries the live-side #2903 message_id sequence state. The
+	// runner appends each event to the store BEFORE yielding it (ADK
+	// run_node.go), so events reach the converter in store append order;
+	// the sequencer mirrors the transcript projection's tie-group rule
+	// (sessiontranscript.MessageID) so the live-streamed and resynced
+	// representations of one stored event share one key. Partial events
+	// (stream-only, never stored) never consume a sequence.
+	//
+	// Sequencing is event-granular and index-based (#2903 adversarial
+	// finding A1): ADK's inputRequiredProcessor converts a long-running
+	// part (e.g. kubernaut_present_decision) FIRST with the original
+	// event, then converts the remaining parts with a modified event
+	// sharing the same part pointers (input_required.go). Converter CALL
+	// order therefore does not follow Content.Parts order — so the
+	// sequence is derived from the part's index within the ORIGINAL
+	// event's part list (first sight of an event ID always carries the
+	// full original list, because the input-required batch is processed
+	// first with the unmodified event), plus a per-tie-group base advanced
+	// once per event by its full part count — exactly how the transcript
+	// projection numbers the same stored event.
+	msgSeqMu    sync.Mutex
+	groupBase   map[string]int               // tie-group key -> next base for a new event
+	fallbackSeq map[string]int               // tie-group key -> next NEGATIVE fallback sequence (unrecognized/extra parts; never collides with stored ids, ocr-gate round-12)
+	eventInfo   map[string]*messageEventInfo // storage event ID -> sequencing info
+}
+
+// messageEventInfo pins one stored event's live sequencing context: the
+// per-pointer slot-index queues for the original part list (pointer-stable
+// snapshot taken at first sight) and the tie-group base the event's slot
+// indices are added to. Slot queues (ocr-gate round-10, superseding the
+// round-9 consumed counter) guarantee that a part POINTER appearing in
+// several slots ([P, X, P]) hands each conversion its OWN slot index in
+// conversion order — matching the transcript projection's per-slot
+// numbering — so two emissions never share a message_id (a shared id is
+// a dropped message under console dedup). Conversions beyond a pointer's
+// slot count (unknown pointers, or re-conversions of a modified event
+// ADK re-split) draw a NEGATIVE tie-group sequence recorded in allocated,
+// so repeats reuse the same id and the value can never collide with any
+// stored id or a later event's base (mismatch direction: unmatched keys,
+// harmless per the a2a convention).
+type messageEventInfo struct {
+	base      int
+	slots     map[*genai.Part][]int
+	allocated map[*genai.Part]int
+}
+
+// newMessageEventInfo snapshots the event's part list as per-pointer
+// slot-index queues and consumes the tie-group base exactly as the
+// transcript projection will when numbering this event's parts.
+func newMessageEventInfo(base int, parts []*genai.Part) *messageEventInfo {
+	slots := make(map[*genai.Part][]int, len(parts))
+	for i, part := range parts {
+		slots[part] = append(slots[part], i)
+	}
+	return &messageEventInfo{
+		base:      base,
+		slots:     slots,
+		allocated: make(map[*genai.Part]int),
+	}
 }
 
 const (
@@ -353,7 +416,19 @@ func EventBridgeFromContext(ctx context.Context) *EventBridge {
 // limit (vs. 512 for ephemeral status) since reasoning can be multi-paragraph.
 // #1435: raised from 512 to prevent mid-sentence truncation in the Console.
 func (b *EventBridge) EmitReasoning(ctx context.Context, text string) error {
-	return b.emitWithLimit(ctx, text, maxReasoningTextLen, map[string]any{"type": MetaTypeReasoning}, false)
+	return b.EmitReasoningWithMeta(ctx, text, nil)
+}
+
+// EmitReasoningWithMeta is EmitReasoning with caller-supplied extra
+// metadata. The streaming converter (#2903) uses it to carry the
+// deterministic message_id so a live-streamed reasoning part and its
+// resynced transcript projection share one key.
+func (b *EventBridge) EmitReasoningWithMeta(ctx context.Context, text string, extra map[string]any) error {
+	meta := map[string]any{"type": MetaTypeReasoning}
+	for key, value := range extra {
+		meta[key] = value
+	}
+	return b.emitWithLimit(ctx, text, maxReasoningTextLen, meta, false)
 }
 
 // EmitOutput writes a TaskStatusUpdateEvent with metadata.type="output" for
@@ -456,6 +531,88 @@ func (b *EventBridge) EmitStatusWithMeta(ctx context.Context, text string, meta 
 	err := b.emitStatusEventWithMeta(ctx, text, meta)
 	b.mu.Unlock()
 	return err
+}
+
+// nextMessageID derives the deterministic message_id for one
+// stored-eligible part (#2903, BR-INTERACTIVE-013 SC-3), sequence =
+// tie-group base + the part's SLOT index within the original event's
+// part list, consumed one per conversion of that pointer in slot order.
+// The rule matches the transcript projection exactly (per-slot
+// numbering) and is robust to ADK's inputRequiredProcessor part
+// reordering (see the EventBridge field docs): bases are consumed once
+// per event in append order, slot indices come from the original
+// (first-sight) part list matched by pointer identity, which survives
+// the processor's event splitting — including one pointer occupying
+// several slots (ocr-gate round-10).
+// Only call this for non-partial events: partial events are stream-only
+// and never stored, so they must not consume a stored sequence.
+func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) string {
+	key := evt.InvocationID + "\x1f" + strconv.FormatInt(evt.Timestamp.UTC().UnixNano(), 10)
+	b.msgSeqMu.Lock()
+	defer b.msgSeqMu.Unlock()
+	if b.groupBase == nil {
+		b.groupBase = make(map[string]int)
+		b.fallbackSeq = make(map[string]int)
+		b.eventInfo = make(map[string]*messageEventInfo)
+	}
+
+	info, seen := b.eventInfo[evt.ID]
+	if !seen {
+		// First sight of this event always carries the original full part
+		// list (the input-required batch is converted before the modified
+		// event). Snapshot the slice so later mutation cannot shift the
+		// indices, and consume the tie-group base exactly as the transcript
+		// projection will when numbering this event's parts.
+		var parts []*genai.Part
+		if evt.Content != nil {
+			parts = append([]*genai.Part(nil), evt.Content.Parts...)
+		}
+		info = newMessageEventInfo(b.groupBase[key], parts)
+		b.eventInfo[evt.ID] = info
+		b.groupBase[key] += len(parts)
+	}
+
+	// Slot-queue assignment (ocr-gate round-10): each conversion of a
+	// pointer consumes its next slot index, so a pointer in two slots
+	// derives two DIFFERENT ids matching the projection's per-slot
+	// numbering. Conversions beyond the pointer's slot count draw one
+	// recorded NEGATIVE sequence per tie-group (reused verbatim on
+	// further repeats) — the projection's seqs are always >= 0, so a
+	// negative fallback can never collide with any stored id OR with the
+	// next event's base (ocr-gate round-12); still the unmatched-key
+	// direction the a2a convention calls harmless.
+	var seq int
+	if idxs := info.slots[part]; len(idxs) > 0 {
+		seq = info.base + idxs[0]
+		info.slots[part] = idxs[1:]
+	} else if fresh, have := info.allocated[part]; have {
+		seq = fresh
+	} else {
+		// Defensive fallback (unreachable per ADK's pointer-preserving
+		// splitting): an unrecognized or extra part draws a negative
+		// tie-group sequence so the id stays unique against every stored
+		// id (round-12: drawing from groupBase would collide with the
+		// NEXT event's base in the same tie-group — a dropped message
+		// under console dedup).
+		seq = b.fallbackSeq[key] - 1
+		b.fallbackSeq[key] = seq
+		info.allocated[part] = seq
+	}
+	return sessiontranscript.MessageID(evt.InvocationID, evt.Timestamp, seq)
+}
+
+// mergeMessageID stamps the deterministic message_id into caller meta when
+// present (#2903). Callers without a message_id (ephemeral progress,
+// partial streams) pass the map through unchanged.
+func mergeMessageID(meta map[string]any, messageID string) map[string]any {
+	if messageID == "" {
+		return meta
+	}
+	if meta == nil {
+		meta = make(map[string]any, 1)
+	}
+	meta["message_id"] = messageID
+	return meta
 }
 
 func (b *EventBridge) emitStatusEventWithMeta(ctx context.Context, text string, meta map[string]any) error {
