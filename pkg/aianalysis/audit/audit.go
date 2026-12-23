@@ -186,8 +186,15 @@ func (c *AuditClient) RecordAnalysisComplete(ctx context.Context, analysis *aian
 func (c *AuditClient) RecordLateResultObserved(ctx context.Context, analysis *aianalysisv1.AIAnalysis, as *agentsessionv1.AgentSession) error {
 	payload := buildAnalysisCompletePayload(analysis)
 	payload.SetEventType(EventTypeAnalysisLateResultObserved)
-	payload.SetSessionID(ogenclient.NewOptString(as.Status.SessionID))
-	payload.SetAgentSessionPhase(ogenclient.NewOptString(string(as.Status.Phase)))
+	// OCR round 2: set the observation fields only when populated — an
+	// unconditional NewOptString("") would record an empty string as a
+	// SET optional field instead of omitting it.
+	if as.Status.SessionID != "" {
+		payload.SetSessionID(ogenclient.NewOptString(as.Status.SessionID))
+	}
+	if as.Status.Phase != "" {
+		payload.SetAgentSessionPhase(ogenclient.NewOptString(string(as.Status.Phase)))
+	}
 	if as.Status.CompletedAt != nil {
 		payload.SetAgentSessionCompletedAt(ogenclient.NewOptDateTime(as.Status.CompletedAt.Time))
 	}

@@ -138,9 +138,13 @@ pass at 0 open findings before PR (methodology Tier 1 #5).
   observed (adversarial-review finding 5 + 7). Doubly-rare intersection;
   the IS closure itself remains truthful.
 - `recordPhaseMetrics` re-records the failure metric per terminal reconcile
-  (pre-existing behavior, metrics_recorder.go:47-53); the new watch path
-  makes terminal reconciles more frequent but does not change per-wake
-  semantics.
+  (pre-existing per-wake semantics, metrics_recorder.go:47-53 — no audit
+  duplication: RecordError fires only on a non-nil reconcile error, and the
+  analysis.completed/failed events are transition-scoped per AA-BUG-006);
+  both the new watch path and the 30s store-failure requeue make terminal
+  reconciles more frequent but do not change per-wake semantics. Accepted:
+  the extra counter increments are bounded to deep-tail analyses and end
+  when the dependency recovers (OCR round 2).
 - A condition-write failure after a successful store can duplicate the
   event on the next reconcile; there is no query-time dedupe for this event
   type — the duplicate is visible-but-benign in the timeline (adversarial
