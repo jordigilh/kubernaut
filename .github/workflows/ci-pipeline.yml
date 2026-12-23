@@ -1143,27 +1143,28 @@ jobs:
       - name: Validate Data Storage OpenAPI spec (ADR-031)
         if: matrix.service == 'datastorage'
         run: make validate-openapi-datastorage
-      - name: Collect must-gather logs on failure
+      - name: Publish validated must-gather bundles on failure
         if: failure() || cancelled()
         run: |
-          echo "📋 Collecting must-gather logs for triage..."
-          if [ -d "/tmp/kubernaut-must-gather" ]; then
-            echo "✅ Found must-gather directory"
-            ls -la /tmp/kubernaut-must-gather/
-            # Create timestamped archive for this service
-            TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-            tar -czf must-gather-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp kubernaut-must-gather/
-            echo "✅ Created must-gather archive: must-gather-${{ matrix.service }}-${TIMESTAMP}.tar.gz"
-          else
-            echo "⚠️  No must-gather directory found at /tmp/kubernaut-must-gather"
-            echo "    This may be expected if tests failed before must-gather was triggered"
-          fi
+          echo "📋 Publishing gate-validated must-gather bundles for triage..."
+          # Issue #2877: ship ONLY bundles the producer (gather.sh) validated
+          # end-to-end (fail-closed sanitization + archive gate -- a failed
+          # producer deletes its archive, so an existing readable bundle is
+          # the producer's success receipt for this run), re-verified here
+          # against the same archive gate. The raw expanded tree (including a
+          # failed run's partially-sanitized leftovers) is never uploaded.
+          bash scripts/ci/publish_must_gather_bundles.sh \
+            "integration-${{ matrix.service }}" \
+            . \
+            /tmp/kubernaut-must-gather*
       - name: Upload must-gather logs as artifacts
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: must-gather-logs-integration-${{ matrix.service }}-${{ github.run_id }}
-          path: must-gather-*.tar.gz
+          path: |
+            must-gather-*.tar.gz
+            must-gather-unavailable-*.txt
           retention-days: 14
           if-no-files-found: warn
       - name: Cleanup
@@ -1214,19 +1215,23 @@ jobs:
           path: cel-immutability-regression.log
           retention-days: 14
           if-no-files-found: ignore
-      - name: Collect must-gather logs on failure
+      - name: Publish validated must-gather bundles on failure
         if: failure() || cancelled()
         run: |
-          if [ -d "/tmp/kubernaut-must-gather" ]; then
-            TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-            tar -czf must-gather-cel-immutability-regression-${TIMESTAMP}.tar.gz -C /tmp kubernaut-must-gather/
-          fi
+          # Issue #2877: gate-verified bundles only; see the integration-tests
+          # job's publisher step for the contract rationale.
+          bash scripts/ci/publish_must_gather_bundles.sh \
+            "cel-immutability-regression" \
+            . \
+            /tmp/kubernaut-must-gather*
       - name: Upload must-gather logs as artifacts
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: must-gather-logs-cel-immutability-regression-${{ github.run_id }}
-          path: must-gather-*.tar.gz
+          path: |
+            must-gather-*.tar.gz
+            must-gather-unavailable-*.txt
           retention-days: 14
           if-no-files-found: warn
       - name: Cleanup
@@ -1553,11 +1558,11 @@ jobs:
           fi
       # Note: previously wrapped in nick-fields/retry@v4 (max_attempts: 3). Retries
       # mask flakes AND destroy diagnostics: a retry tears down the failing attempt's
-      # cluster and stands up a fresh one, so the "Collect must-gather logs on failure"
-      # step below only ever sees the LAST attempt's (often mid-bootstrap) cluster
-      # instead of the one that actually failed. A single attempt gets the full
-      # matrix.timeout budget (job-level timeout-minutes below), which is more time
-      # than any individual retry attempt got before.
+      # cluster and stands up a fresh one, so the "Publish validated must-gather
+      # bundles on failure" step below only ever sees the LAST attempt's (often
+      # mid-bootstrap) diagnostics instead of the one that actually failed. A single
+      # attempt gets the full matrix.timeout budget (job-level timeout-minutes below),
+      # which is more time than any individual retry attempt got before.
       - name: Run ${{ matrix.service }} E2E tests
         env:
           GINKGO_LABEL: ${{ matrix.ginkgo_label }}
@@ -1700,70 +1705,30 @@ jobs:
           retention-days: 1
           if-no-files-found: ignore
 
-      - name: Collect must-gather logs on failure
+      - name: Publish validated must-gather bundles on failure
         if: failure() || cancelled()
         run: |
-          echo "📋 Collecting must-gather logs for triage..."
-          TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-          
-          if [ -d "/tmp/kubernaut-must-gather" ]; then
-            echo "✅ Found must-gather directory (AfterSuite executed)"
-            ls -la /tmp/kubernaut-must-gather/
-            tar -czf must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp kubernaut-must-gather/
-            echo "✅ Created must-gather archive: must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz"
-          elif compgen -G "/tmp/*-e2e-logs-*" > /dev/null; then
-            # test/infrastructure DeleteCluster/ExportMustGatherLogs's "local mode"
-            # (IMAGE_REGISTRY unset, which this job never sets -- it reuses
-            # CI-prebuilt artifacts via KUBERNAUT_CI_ARTIFACT_TAG instead of pushing
-            # to a registry) already exported to /tmp/<serviceName>-e2e-logs-<ts>/
-            # AND deleted the Kind cluster itself, BEFORE this step ever runs --
-            # multi-cluster suites (e.g. fleet: local + remote) can produce more
-            # than one such directory. The "no must-gather dir -> try a live `kind
-            # export logs`" fallback below always found zero clusters in this case
-            # (RCA: PR #1820 E2E-FLEET-017 CI run 30702631735, "No kind clusters
-            # found") since the suite's own AfterSuite had already deleted them --
-            # collecting these already-exported directories directly, instead of
-            # attempting a live export, is the fix.
-            echo "✅ Found suite-exported log directory(ies) (local-mode AfterSuite already ran)"
-            ls -la /tmp/*-e2e-logs-*/ 2>/dev/null || true
-            tar -czf must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C /tmp $(cd /tmp && compgen -G "*-e2e-logs-*")
-            echo "✅ Created must-gather archive: must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz"
-          else
-            echo "⚠️  No must-gather directory found (BeforeSuite failure)"
-            echo "📋 Manually exporting Kind cluster logs..."
-            
-            # FIX: Dynamically detect cluster name (each E2E test uses custom names)
-            # Examples: gateway-e2e, authwebhook-e2e, notification-e2e, ro-e2e, etc.
-            CLUSTER_NAME=$(kind get clusters 2>/dev/null | grep -E "e2e|${{ matrix.service }}" | head -1)
-            
-            if [ -n "$CLUSTER_NAME" ]; then
-              echo "✅ Found Kind cluster: $CLUSTER_NAME"
-              
-              # Export Kind logs to temporary directory
-              EXPORT_DIR=$(mktemp -d)
-              kind export logs "$EXPORT_DIR" --name "$CLUSTER_NAME" || echo "⚠️  Kind export logs failed"
-              
-              if [ -d "$EXPORT_DIR" ]; then
-                echo "✅ Exported Kind logs to $EXPORT_DIR"
-                ls -la "$EXPORT_DIR"
-                tar -czf must-gather-e2e-${{ matrix.service }}-${TIMESTAMP}.tar.gz -C "$EXPORT_DIR" .
-                echo "✅ Created must-gather archive from Kind export"
-                rm -rf "$EXPORT_DIR"
-              else
-                echo "❌ Failed to export Kind logs"
-              fi
-            else
-              echo "❌ No Kind cluster found - tests failed before cluster creation"
-              echo "Available clusters:"
-              kind get clusters 2>&1 || echo "  (none)"
-            fi
-          fi
+          # Issue #2877: ship ONLY bundles the producer (gather.sh) validated
+          # end-to-end (fail-closed sanitization + archive gate -- a failed
+          # producer deletes its archive, so an existing readable bundle is
+          # the producer's success receipt for this run), re-verified here
+          # against the same archive gate. The raw expanded tree and the
+          # former ungated fallback exports (BeforeSuite/AfterSuite) are
+          # never uploaded -- an owner-accepted diagnostics trade-off; when
+          # no validated bundle exists the publisher uploads a note saying
+          # so. See docs/operations/ci-cd/MUST_GATHER_ARTIFACT_COLLECTION.md.
+          bash scripts/ci/publish_must_gather_bundles.sh \
+            "e2e-${{ matrix.service }}" \
+            . \
+            /tmp/kubernaut-must-gather*
       - name: Upload must-gather logs as artifacts
         if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: must-gather-logs-e2e-${{ matrix.service }}-${{ github.run_id }}
-          path: must-gather-e2e-*.tar.gz
+          path: |
+            must-gather-*.tar.gz
+            must-gather-unavailable-*.txt
           retention-days: 14
           if-no-files-found: warn
       - name: Cleanup Kind cluster

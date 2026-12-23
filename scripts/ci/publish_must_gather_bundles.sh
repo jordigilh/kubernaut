@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# Copyright 2026 Jordi Gil
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Kubernaut CI must-gather failure-artifact publisher (Issue #2877)
+# BR-PLATFORM-001.9; FedRAMP AU-9.
+#
+# Contract: a failed/cancelled CI job may ship ONLY must-gather bundles the
+# producer (cmd/must-gather/gather.sh, fail-closed since #2839/#2876)
+# validated end-to-end: sanitization passed, the secret-scanner gate passed,
+# and the archive gate passed. A producer failure exits 1 AND deletes its
+# archive, so an existing readable kubernaut-must-gather-*.tar.gz under the
+# run's output root IS the producer's success receipt for that run (the
+# invariant is "one job = one ephemeral runner = at most one producer per
+# output dir" -- CI runners start empty, so no stale bundle from an earlier
+# run can exist). This publisher re-runs the archive-gate check (readable
+# listing + zero .pre-sanitize/.sanitizing entries) on every bundle before
+# shipping it -- defense in depth against a bundle tampered with or replaced
+# after the producer finished. The raw expanded collection tree (including a
+# failed run's partially-sanitized leftovers) is NEVER archived or uploaded.
+#
+# If no bundle validates, a short text note is written instead, so artifact
+# readers see an honest "no validated bundle" instead of a silently missing
+# artifact.
+#
+# Usage: publish_must_gather_bundles.sh LANE DEST_DIR [SEARCH_ROOT...]
+#   LANE        label for artifact naming, e.g. "e2e-gateway" or
+#               "integration-aianalysis"
+#   DEST_DIR    workspace directory the upload step reads from (the files
+#               land there as must-gather-${LANE}-<bundle-name>.tar.gz or
+#               must-gather-unavailable-${LANE}.txt)
+#   SEARCH_ROOT output roots to search for bundles, e.g.
+#               /tmp/kubernaut-must-gather*
+#
+# Exit status: always 0. This script runs after the job has already failed
+# (or been cancelled); a publisher crash must not mask that failure, so
+# errors are logged, not propagated. No retries anywhere: the repo's stance
+# is that retries mask flakes and destroy diagnostics.
+
+set -uo pipefail
+
+if [ $# -lt 2 ]; then
+    echo "usage: publish_must_gather_bundles.sh LANE DEST_DIR [SEARCH_ROOT...]" >&2
+    exit 0
+fi
+
+LANE="$1"
+DEST_DIR="$2"
+shift 2 || true
+
+mkdir -p "${DEST_DIR}" || {
+    echo "ERROR: cannot create destination directory ${DEST_DIR}; nothing will be uploaded." >&2
+    exit 0
+}
+
+BUNDLE_GLOB='kubernaut-must-gather-*.tar.gz'
+NOTE_FILE="${DEST_DIR}/must-gather-unavailable-${LANE}.txt"
+
+# Collect candidate bundles from the search roots. Roots that do not exist
+# (e.g. an unexpanded glob when nothing was collected) are skipped, and both
+# duplicate roots and duplicate candidate files are deduplicated, so
+# overlapping/nested search globs never ship or count a bundle twice. Find
+# errors are logged (naming the failed root) but do not abort the publisher.
+declare -A seen_roots=()
+declare -A seen_bundles=()
+declare -a candidates=()
+for root in "$@"; do
+    [ -e "${root}" ] || continue
+    [ -n "${seen_roots[${root}]:-}" ] && continue
+    seen_roots["${root}"]=1
+    while IFS= read -r -d '' bundle; do
+        [ -n "${seen_bundles[${bundle}]:-}" ] && continue
+        seen_bundles["${bundle}"]=1
+        candidates+=("${bundle}")
+    done < <(find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 2>/dev/null || echo "⚠️  find failed under search root ${root}" >&2)
+done
+
+# Archive-gate re-verification (mirrors gather.sh's final gate): the listing
+# must be readable AND contain zero unsanitized leftovers. No grep -q: it
+# exits on first match and SIGPIPEs the producer side under pipefail,
+# turning a match into a false "clean" (see gather.sh's note on this).
+verify_bundle() {
+    local bundle="$1"
+    local listing leftovers
+    listing=$(env -u TAR_OPTIONS tar --quoting-style=literal -tzf "${bundle}" 2>/dev/null) || return 1
+    leftovers=$(printf '%s\n' "${listing}" | grep -E '\.(pre-sanitize|sanitizing)$' || true)
+    [ -z "${leftovers}" ] || return 1
+    return 0
+}
+
+SHIPPED=0
+for bundle in "${candidates[@]:-}"; do
+    [ -n "${bundle}" ] || continue
+    if verify_bundle "${bundle}"; then
+        target="${DEST_DIR}/must-gather-${LANE}-$(basename "${bundle}")"
+        if cp "${bundle}" "${target}"; then
+            echo "✅ Shipped gate-verified bundle: ${target}"
+            SHIPPED=$((SHIPPED + 1))
+        else
+            echo "⚠️  Could not copy verified bundle ${bundle}; skipping it." >&2
+        fi
+    else
+        echo "🚫 Rejected bundle ${bundle}: failed the archive-gate re-check (unreadable, or contains .pre-sanitize/.sanitizing leftovers)." >&2
+    fi
+done
+
+if [ "${SHIPPED}" -eq 0 ]; then
+    cat > "${NOTE_FILE}" <<EOF
+No validated must-gather bundle was available for this run (lane: ${LANE}).
+
+Possible reasons:
+- The must-gather producer failed closed (sanitization or archive gate
+  refusal) and deleted its archive -- its raw expanded tree is
+  intentionally NOT uploaded (issue #2877, BR-PLATFORM-001.9).
+- The job failed before must-gather ran (e.g. a BeforeSuite failure), or
+  must-gather produced no bundle for this lane.
+
+Raw expanded must-gather trees are never uploaded as CI artifacts.
+Consult the job log for the producer's own diagnostics.
+EOF
+    echo "⚠️  No validated must-gather bundle found; wrote ${NOTE_FILE} instead."
+fi
+
+echo "📋 Publisher summary: ${SHIPPED} gate-verified bundle(s) shipped for lane ${LANE}."
+exit 0

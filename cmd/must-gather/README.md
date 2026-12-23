@@ -24,7 +24,7 @@ Kubernaut Must-Gather is an enterprise diagnostic collection tool following the 
 
 ### Output
 
-Compressed tarball: `kubernaut-must-gather-<timestamp>.tar.gz` (typically <500MB)
+Compressed tarball: `kubernaut-must-gather-<timestamp>-<pid>.tar.gz` (typically <500MB; the PID suffix keeps concurrent same-second runs from colliding — issue #2877)
 
 ---
 
@@ -114,7 +114,7 @@ kubectl run kubernaut-must-gather \
 ## 📦 Output Structure
 
 ```
-kubernaut-must-gather-20260104-123456/
+kubernaut-must-gather-20260104-123456-4242/
 ├── cluster-scoped/
 │   ├── nodes/
 │   │   ├── nodes.yaml
@@ -261,8 +261,8 @@ rules:
 ### Extract the Archive
 
 ```bash
-tar -xzf kubernaut-must-gather-20260104-123456.tar.gz
-cd kubernaut-must-gather-20260104-123456
+tar -xzf kubernaut-must-gather-20260104-123456-4242.tar.gz
+cd kubernaut-must-gather-20260104-123456-4242
 ```
 
 ### Verify Integrity

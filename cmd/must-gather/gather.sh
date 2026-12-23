@@ -54,8 +54,18 @@ OPERATOR_NAMESPACE="kubernaut-operator-system"
 # subprocess, and bash arrays cannot cross that boundary via export (only
 # scalars can) -- confirmed by direct repro during this change.
 EXTRA_NAMESPACES_CSV=""
+# Issue #2877: the PID suffix makes same-second concurrency safe. The old
+# second-resolution timestamp let two runs started in the same second with
+# the same --dest-dir share COLLECTION_NAME and sweep each other's output
+# (including the archive gate's delete). PID is chosen over a UUID because
+# it adds no external tool dependency (uuidgen is not guaranteed in the
+# image) and keeps names lexicographically sortable by timestamp. Same-host
+# concurrent runs have distinct PIDs; the containerized E2E path runs each
+# gather in its own PID namespace AND its own OutputDir
+# (/tmp/kubernaut-must-gather/{service}/{cluster}), so names never collide
+# there either.
 TIMESTAMP=$(date +%Y%m%d-%H%M%S)
-COLLECTION_NAME="kubernaut-must-gather-${TIMESTAMP}"
+COLLECTION_NAME="kubernaut-must-gather-${TIMESTAMP}-$$"
 
 # Parse command-line arguments
 while [[ $# -gt 0 ]]; do
