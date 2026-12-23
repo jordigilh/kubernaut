@@ -79,11 +79,19 @@ for root in "$@"; do
     [ -e "${root}" ] || continue
     [ -n "${seen_roots[${root}]:-}" ] && continue
     seen_roots["${root}"]=1
+    # Capture find's stderr instead of discarding it: a skipped bundle is
+    # a silent failure otherwise. Logged below, never fatal.
+    find_err=$(mktemp)
     while IFS= read -r -d '' bundle; do
         [ -n "${seen_bundles[${bundle}]:-}" ] && continue
         seen_bundles["${bundle}"]=1
         candidates+=("${bundle}")
-    done < <(find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 2>/dev/null || echo "⚠️  find failed under search root ${root}" >&2)
+    done < <(find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 2>"${find_err}" || true)
+    if [ -s "${find_err}" ]; then
+        echo "⚠️  find reported errors under search root ${root} (bundles there were NOT considered):" >&2
+        cat "${find_err}" >&2
+    fi
+    rm -f "${find_err}"
 done
 
 # Archive-gate re-verification (mirrors gather.sh's final gate): the listing
@@ -100,14 +108,26 @@ verify_bundle() {
 }
 
 SHIPPED=0
+declare -A seen_targets=()
 for bundle in "${candidates[@]:-}"; do
     [ -n "${bundle}" ] || continue
     if verify_bundle "${bundle}"; then
         target="${DEST_DIR}/must-gather-${LANE}-$(basename "${bundle}")"
-        if cp "${bundle}" "${target}"; then
+        # Two different bundles (different source dirs) can share a
+        # basename; disambiguate deterministically instead of silently
+        # overwriting the first one. Hash goes BEFORE .tar.gz so the
+        # upload pattern (must-gather-*.tar.gz) still matches.
+        if [ -n "${seen_targets[${target}]:-}" ] && [ "${seen_targets[${target}]}" != "${bundle}" ]; then
+            target="${target%.tar.gz}-$(dirname "${bundle}" | cksum | tr -d ' ' | cut -c1-8).tar.gz"
+        fi
+        seen_targets["${target}"]="${bundle}"
+        # Copy to a temp name and mv into place: a failed cp (e.g. disk
+        # full) must not leave a truncated bundle for the upload step.
+        if cp "${bundle}" "${target}.tmp" && mv "${target}.tmp" "${target}"; then
             echo "✅ Shipped gate-verified bundle: ${target}"
             SHIPPED=$((SHIPPED + 1))
         else
+            rm -f "${target}.tmp"
             echo "⚠️  Could not copy verified bundle ${bundle}; skipping it." >&2
         fi
     else
@@ -116,7 +136,7 @@ for bundle in "${candidates[@]:-}"; do
 done
 
 if [ "${SHIPPED}" -eq 0 ]; then
-    cat > "${NOTE_FILE}" <<EOF
+    if cat > "${NOTE_FILE}" <<EOF
 No validated must-gather bundle was available for this run (lane: ${LANE}).
 
 Possible reasons:
@@ -129,7 +149,11 @@ Possible reasons:
 Raw expanded must-gather trees are never uploaded as CI artifacts.
 Consult the job log for the producer's own diagnostics.
 EOF
-    echo "⚠️  No validated must-gather bundle found; wrote ${NOTE_FILE} instead."
+    then
+        echo "⚠️  No validated must-gather bundle found; wrote ${NOTE_FILE} instead."
+    else
+        echo "ERROR: could not write the unavailable note ${NOTE_FILE} -- nothing will explain the missing artifact." >&2
+    fi
 fi
 
 echo "📋 Publisher summary: ${SHIPPED} gate-verified bundle(s) shipped for lane ${LANE}."
