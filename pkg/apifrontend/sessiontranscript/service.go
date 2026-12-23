@@ -571,6 +571,13 @@ func normalizeJSONNumbers(raw any) any {
 	}
 }
 
+// maxBase64RedactDecode is the absolute length cap above which a
+// non-JSON string skips the base64-decode redaction check entirely
+// (ocr-gate round-16): credential-shaped base64 (bearer tokens, JWTs) is
+// far below this bound, while multi-KB hex digests and log blobs would
+// otherwise burn up to four full decode attempts per replayed read.
+const maxBase64RedactDecode = 4096
+
 // redactBase64EncodedText checks whether a round-trip-produced string is
 // base64 whose decoded text carries a redactable pattern; if so it returns
 // the redacted decoded text (and true). Non-base64 or secret-free values
@@ -583,7 +590,14 @@ func redactBase64EncodedText(s string) (string, bool) {
 	// (ocr-gate round-12): a credential-shaped base64 string can be long
 	// (a ~800-char JWT) and is never a JSON document, so it must still
 	// be decoded and redacted — the flat length cap let such secrets
-	// ride through verbatim.
+	// ride through verbatim. A non-JSON absolute cap above any plausible
+	// credential (ocr-gate round-16): multi-KB hex digests or log blobs
+	// would otherwise burn up to four full decode attempts per string per
+	// replayed read — and a pure-alphanumeric string with length % 4 == 0
+	// decodes on the first attempt, allocating 3/4 the input size.
+	if len(s) > maxBase64RedactDecode {
+		return "", false
+	}
 	if len(s) > 512 && json.Valid([]byte(s)) {
 		return "", false
 	}

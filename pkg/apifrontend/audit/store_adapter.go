@@ -984,6 +984,16 @@ func consoleResultState(e *Event) string {
 		return consoleResultStateUnavailable
 	}
 	switch state {
+	// CONTRACT NOTE (ocr-gate round-16): the transcript-read event's
+	// result_state OpenAPI enum (api/openapi/data-storage-v1.yaml) permits
+	// only [success, empty, unavailable, forbidden, not_found]. "partial"
+	// and "stale" are kept in this pass-through for the OTHER console
+	// read families this builder serves; the transcript read's state
+	// vocabulary is pinned to the enum (inventory states emitted by
+	// pkg/apifrontend/sessiontranscript), so they are unreachable for
+	// this event type today. If a future transcript path ever emits one,
+	// DS rejects the payload wholesale and the audit record is LOST
+	// (AU-9) — extend the enum before extending the vocabulary.
 	case "success", "empty", "partial", "stale", consoleResultStateUnavailable, "forbidden", "not_found":
 		return state
 	default:

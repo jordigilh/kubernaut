@@ -149,8 +149,20 @@ type WorkflowOption struct {
 // Payload is the typed structured content per kind; a client unable to
 // render it degrades to the sibling text field, never fails.
 type Payload struct {
-	ToolName        string           `json:"tool_name,omitempty"`
-	ToolArgs        map[string]any   `json:"tool_args,omitempty"`
+	ToolName string         `json:"tool_name,omitempty"`
+	ToolArgs map[string]any `json:"tool_args,omitempty"`
+	// ToolResult carries the stored FunctionResponse payload. KNOWN
+	// CONFLATION (ocr-gate round-16, documented rather than re-shaped
+	// mid-review): the field is `any` with omitempty, so a non-nil
+	// Response that redacts/normalizes to a JSON-empty value ("", {},
+	// false, 0) is dropped from the wire — the client cannot distinguish
+	// "tool returned an empty result" from "no result shipped" (the
+	// explicit nil-Response branch omits the field for the latter). The
+	// empty-but-present case is rare (a tool response that redacts to
+	// nothing); if the console ever needs the distinction, change the
+	// wire shape to a sentinel (e.g. an always-present wrapper object)
+	// in a coordinated spec repin — do not widen this field's zero-value
+	// semantics unilaterally.
 	ToolResult      any              `json:"tool_result,omitempty"`
 	CausalChain     []string         `json:"causal_chain,omitempty"`
 	ToolCallsCount  int              `json:"tool_calls_count,omitempty"`
