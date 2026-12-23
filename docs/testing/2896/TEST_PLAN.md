@@ -129,9 +129,10 @@ reachable log behavior.
 | UT-KA-2896-010 | OnTerminal against an already-deleted CR abandons instead of parking | Unit | No both-map leak for a gone CR (OCR round 1) |
 | UT-KA-2896-011 | A stale deliver cannot delete a newer pending snapshot for the same remediationID | Unit | Identity-guarded supersede delete (OCR round 2) |
 | UT-KA-2896-012 | An in-flight deliver blocks overlapping retries from double-consuming the budget | Unit | One attempt per resync cycle (OCR round 2) |
+| UT-KA-2896-013 | A stale park cannot clobber a newer attempt's pending entry; a matching park refreshes its own | Unit | Identity-guarded park write (OCR round 3) |
 | IT-KA-2896-001 | Full production path: dispatch → terminal hook fires with SubResourceUpdate faulted → fault clears → reconcile/retry publishes terminal status with reason | Integration | Wiring: pending machinery reachable through production entry points |
 
-Coverage matrix numerator/denominator: 16 of 16 in-scope scenarios (15
+Coverage matrix numerator/denominator: 17 of 17 in-scope scenarios (16
 UT + 1 wiring IT); all critical (001, 002, 002b, 003, 008, 009) at 100%.
 Cells are white-box
 (`package agentsession`, mirroring `cancel_reason_2885_test.go`) so

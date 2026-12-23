@@ -1078,8 +1078,22 @@ func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session
 			"agentSession", key.Name, "namespace", key.Namespace)
 		return
 	}
+	// Consume-time identity re-verification (OCR round 3): the dispatched
+	// map is the authority for which attempt is current. A park whose
+	// sessionID no longer matches is a stale copy racing a newer attempt's
+	// registration -- discard it rather than clobbering the newer attempt's
+	// own pending entry; a matching park overwrites (refreshes) its own
+	// entry, which is always legitimate since OnTerminal fires once per
+	// session.
 	d.dispatchedMu.Lock()
 	defer d.dispatchedMu.Unlock()
+	entry, ok := d.dispatched[snap.RemediationID]
+	if !ok || entry.sessionID != snap.SessionID {
+		d.logger.Info("stale terminal publication park discarded: a newer attempt owns the remediation",
+			"remediation_id", snap.RemediationID, "pending_session_id", snap.SessionID,
+			"current_session_id", entry.sessionID)
+		return
+	}
 	d.pending[snap.RemediationID] = pendingPublication{
 		key:           key,
 		remediationID: snap.RemediationID,
@@ -1201,8 +1215,13 @@ func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPub
 	}
 	d.dispatchedMu.Unlock()
 
+	// OCR round 3: bound this Get like every other retry-path call
+	// (updateStatus and the lease check carry their own deadlines); the
+	// retry ctx is WithoutCancel and would otherwise be unbounded.
+	getCtx, cancel := context.WithTimeout(ctx, listTimeout)
+	defer cancel()
 	as := &agentsessionv1.AgentSession{}
-	if err := d.client.Get(ctx, p.key, as); err != nil {
+	if err := d.client.Get(getCtx, p.key, as); err != nil {
 		if apierrors.IsNotFound(err) {
 			d.abandonPendingPublications(p.key)
 			return

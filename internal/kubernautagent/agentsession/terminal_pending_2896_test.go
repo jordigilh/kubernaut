@@ -471,6 +471,30 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
 	})
 
+	ginkgo.It("UT-KA-2896-013: a stale park cannot clobber a newer attempt's pending entry, and a matching park refreshes its own", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, _, key := seed2896(knobs, "as-2896-013", "rr-13", "sess-13", nil)
+
+		// Newer attempt is current in the dispatched map and parks its own
+		// snapshot.
+		d.setDispatchedSessionID("rr-13", "sess-13-new")
+		d.OnTerminal(completedSnap2896("rr-13", "sess-13-new"))
+		Expect(pendingState2896(d)["rr-13"].sessionID).To(Equal("sess-13-new"))
+
+		// A stale park copy for the OLD attempt (racing the newer
+		// registration through OnTerminal's lookup-to-park window) must be
+		// discarded, not overwrite the newer entry (OCR round 3).
+		d.parkPendingPublication(key, completedSnap2896("rr-13", "sess-13"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-13"))
+		Expect(pendingState2896(d)["rr-13"].sessionID).To(Equal("sess-13-new"),
+			"the stale park is discarded; the newer attempt's pending entry survives")
+
+		// A matching park refreshes its own entry (legitimate: OnTerminal
+		// fires once per session, so this only re-parks the same snapshot).
+		d.parkPendingPublication(key, completedSnap2896("rr-13", "sess-13-new"))
+		Expect(pendingState2896(d)["rr-13"].sessionID).To(Equal("sess-13-new"))
+	})
+
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
 		knobs.failTerminalStatus.Store(true)
 		d, _, _ := seed2896(knobs, "as-2896-006", "rr-6", "sess-6", nil)
