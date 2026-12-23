@@ -29,6 +29,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"strconv"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
+
 	v1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
@@ -172,6 +175,56 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Events).To(HaveLen(5),
 			"a non-positive tail clamps to the default window bound instead of panicking")
+	})
+
+	It("IT-AF-2903-OWNER-010 [CodeRabbit round-5 proof]: an ambiguous terminal write that didn't land reconciles via retry — one gauge move, no double-count", func() {
+		// Scenario-B proof for the unresolved-commit recovery (r5024911353):
+		// an ambiguous status write that did NOT land triggers the optimistic
+		// gauge move; the caller's retry then succeeds and its own
+		// moveSessionGauge must be a NO-OP (the entry already holds the
+		// target). End state: gauge correct, exactly one move per phase.
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_010"}, []string{"phase"})
+		testScheme := newScheme()
+		testK8s := newFakeClient(testScheme)
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), testK8s, testScheme, "test-ns",
+			session.WithSessionsActive(gauge),
+			session.WithAPIReader(testK8s),
+		)
+
+		// Create a session: registers sessionPhases[crdName] = Active and
+		// increments the Active gauge. With an explicit SessionID,
+		// crdName == sessionID, so MoveSessionGaugeForTest's key matches.
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx = session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-010"})
+		_, err := testSvc.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-010-test"})
+		Expect(err).NotTo(HaveOccurred())
+
+		readGauge := func(phase string) float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(phase).Write(&m)
+			return m.GetGauge().GetValue()
+		}
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(1.0),
+			"Create registered the session as Active")
+
+		// Phase B (optimistic move): the ambiguous recovery moves the gauge
+		// from Active to Failed — the entry holds Active (the commit-time
+		// from-phase), so the value check passes and the move fires.
+		testSvc.MoveSessionGaugeForTest("sess-010-test", v1alpha1.SessionPhaseActive, v1alpha1.SessionPhaseFailed)
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0))
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(1.0),
+			"the optimistic move advanced the gauge to Failed")
+
+		// Phase C (retry): the caller's retry performs the same
+		// Active→Failed move. The entry already holds Failed (from the
+		// optimistic move), so the value check makes this a NO-OP —
+		// no double-count.
+		testSvc.MoveSessionGaugeForTest("sess-010-test", v1alpha1.SessionPhaseActive, v1alpha1.SessionPhaseFailed)
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(1.0),
+			"the retry's move is a no-op: the entry already holds Failed, so the value check prevents a double-count")
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0),
+			"the Active count stays at zero — exactly one move per phase transition")
 	})
 
 	It("IT-AF-2903-OWNER-005 [CodeRabbit round-3]: an out-of-order append cannot silently drop a floor-qualifying tie-group sibling", func() {

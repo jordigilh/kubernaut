@@ -311,24 +311,27 @@ func (s *CRDSessionService) ResolveOwner(ctx context.Context, sessionID string) 
 
 // verifyRetentionState is the enforcement backstop for the transcript
 // read (CodeRabbit round-5): if the session's CRD was materialized, verify
-// it still exists via the injected client (typically informer-cache-backed
-// in production wiring). A transient sweep failure (the TTL reconciler's
-// delete-then-sweep call) can leave the process-local entries intact after
-// the CRD is gone; this check closes that gap without an uncached API read
-// per request. The cache sees the deletion within its watch-propagation
-// window; the residual (sub-second window between API-server deletion and
-// cache propagation) is the same process-bound-store family as the
-// restart limit.
+// it still exists via the UNCACHED reader (getReader: apiReader when
+// wired, production always wires it via WithAPIReader). A transient sweep
+// failure (the TTL reconciler's delete-then-sweep call) can leave the
+// process-local entries intact after the CRD is gone; this uncached check
+// closes that gap — the informer cache could still hold the deleted CRD
+// (stale-cache miss), which is exactly the state the backstop exists to
+// catch (CodeRabbit round-5 rejection of the cached variant).
 func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID string) error {
 	s.mu.RLock()
 	_, isMaterialized := s.crdMaterialized[sessionID]
 	crdName, hasCRDName := s.crdIndex[sessionID]
 	s.mu.RUnlock()
-	if !isMaterialized || !hasCRDName || s.client == nil {
+	if !isMaterialized || !hasCRDName {
+		return nil
+	}
+	reader := s.getReader()
+	if reader == nil {
 		return nil
 	}
 	var crd v1alpha1.InvestigationSession
-	if err := s.client.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd); err != nil {
+	if err := reader.Get(ctx, types.NamespacedName{Name: crdName, Namespace: s.namespace}, &crd); err != nil {
 		if apierrors.IsNotFound(err) {
 			// The CRD is gone: retention deletion (or manual deletion)
 			// — fail closed not_found, matching the pinned spec.
@@ -630,6 +633,14 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	if s.sessionsActive != nil {
 		s.sessionsActive.WithLabelValues(phase).Dec()
 	}
+}
+
+// MoveSessionGaugeForTest exposes moveSessionGauge for the scenario-B
+// proof test (OWNER-010): the test drives the gauge move directly to
+// prove the value-check invariant without needing to simulate a
+// transport-level ambiguous failure.
+func (s *CRDSessionService) MoveSessionGaugeForTest(crdName string, from, to v1alpha1.SessionPhase) {
+	s.moveSessionGauge(crdName, from, to)
 }
 
 // moveSessionGauge performs the take-once gauge move for a phase
@@ -1052,7 +1063,7 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 	// inside the status closure where a post-write conflict would be
 	// swallowed by the phase-equality early return.
 	return k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
-		return s.updatePhaseLabel(ctx, reader, nn, phase)
+		return s.updatePhaseLabel(ctx, reader, nn)
 	})
 }
 
