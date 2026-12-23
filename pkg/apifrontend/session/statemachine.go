@@ -149,18 +149,14 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 		)
 	}
 
-	// The gauge move is guarded by the registry lock AND the entry-holds-
-	// commit-from check (no TOCTOU: any concurrent Delete or superseding
-	// transition that already moved the entry makes this a no-op). The
-	// AUDIT records unconditionally when recovery runs — the transition
-	// was live in the API server.
-	s.mu.Lock()
-	if phase, counted := s.sessionPhases[d.crdName]; counted && phase == d.committedFrom {
-		s.sessionPhases[d.crdName] = d.to
-		s.decSessionGauge(string(d.committedFrom))
-		s.incSessionGauge(string(d.to))
-	}
-	s.mu.Unlock()
+	// The gauge move is the single take-once helper (ocr-gate round-13):
+	// moveSessionGauge guards on entry == committedFrom under mu, so any
+	// concurrent Delete or superseding transition that already moved the
+	// entry makes this a no-op (no TOCTOU — this site holds no registry
+	// lock, so the helper's own mu acquisition is the same critical
+	// section the inline body had). The AUDIT records unconditionally
+	// when recovery runs — the transition was live in the API server.
+	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
 	s.logger.Error(d.causeErr, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
 		"session_id", d.sessionID,
 		"from", d.committedFrom,
