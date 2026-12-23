@@ -75,23 +75,41 @@ NOTE_FILE="${DEST_DIR}/must-gather-unavailable-${LANE}.txt"
 declare -A seen_roots=()
 declare -A seen_bundles=()
 declare -a candidates=()
+
+# scan_root APPENDS root's candidate bundles to the candidates array,
+# deduplicating. $2 is a stderr capture file; empty means pass find's
+# errors straight through to the log (mktemp fallback). find errors never
+# abort the publisher.
+scan_root() {
+    local root="$1" err_target="$2"
+    while IFS= read -r -d '' bundle; do
+        [ -n "${seen_bundles[${bundle}]:-}" ] && continue
+        seen_bundles["${bundle}"]=1
+        candidates+=("${bundle}")
+    done < <(if [ -n "${err_target}" ]; then
+                 find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 2>"${err_target}" || true
+             else
+                 find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 || true
+             fi)
+}
+
 for root in "$@"; do
     [ -e "${root}" ] || continue
     [ -n "${seen_roots[${root}]:-}" ] && continue
     seen_roots["${root}"]=1
     # Capture find's stderr instead of discarding it: a skipped bundle is
-    # a silent failure otherwise. Logged below, never fatal.
-    find_err=$(mktemp)
-    while IFS= read -r -d '' bundle; do
-        [ -n "${seen_bundles[${bundle}]:-}" ] && continue
-        seen_bundles["${bundle}"]=1
-        candidates+=("${bundle}")
-    done < <(find "${root}" -type f -name "${BUNDLE_GLOB}" -print0 2>"${find_err}" || true)
-    if [ -s "${find_err}" ]; then
-        echo "⚠️  find reported errors under search root ${root} (bundles there were NOT considered):" >&2
-        cat "${find_err}" >&2
+    # a silent failure otherwise. If mktemp itself fails (e.g. /tmp full),
+    # degrade to passing find's errors through inline -- still observable.
+    find_err=$(mktemp 2>/dev/null) || find_err=""
+    [ -n "${find_err}" ] || echo "⚠️  mktemp failed; find errors under ${root} (if any) appear inline." >&2
+    scan_root "${root}" "${find_err}"
+    if [ -n "${find_err}" ]; then
+        if [ -s "${find_err}" ]; then
+            echo "⚠️  find reported errors under search root ${root} (bundles there were NOT considered):" >&2
+            cat "${find_err}" >&2
+        fi
+        rm -f "${find_err}"
     fi
-    rm -f "${find_err}"
 done
 
 # Archive-gate re-verification (mirrors gather.sh's final gate): the listing
@@ -130,9 +148,13 @@ for bundle in "${candidates[@]:-}"; do
     tmp="${target}.verifying"
     if cp "${bundle}" "${tmp}"; then
         if verify_bundle "${tmp}"; then
-            mv "${tmp}" "${target}"
-            echo "✅ Shipped gate-verified bundle: ${target}"
-            SHIPPED=$((SHIPPED + 1))
+            if mv "${tmp}" "${target}"; then
+                echo "✅ Shipped gate-verified bundle: ${target}"
+                SHIPPED=$((SHIPPED + 1))
+            else
+                rm -f "${tmp}"
+                echo "⚠️  Could not move the verified bundle into place at ${target}; skipping it." >&2
+            fi
         else
             rm -f "${tmp}"
             echo "🚫 Rejected bundle ${bundle}: failed the archive-gate re-check (unreadable, or contains .pre-sanitize/.sanitizing leftovers)." >&2
