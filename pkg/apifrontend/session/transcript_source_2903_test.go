@@ -18,6 +18,8 @@ package session_test
 
 import (
 	"context"
+	"errors"
+	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -26,8 +28,10 @@ import (
 	"google.golang.org/adk/v2/model"
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"strconv"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
@@ -387,6 +391,164 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred(), "an unmaterialized active session must not lose its transcript read")
 		Expect(result.Events).To(HaveLen(1))
 	})
+	It("IT-AF-2903-OWNER-011 [CodeRabbit round-6]: ambiguous write + failed verification through the REAL UpdatePhase path — unresolved record immediately, retry reconciles with no double-count", func() {
+		// End-to-end scenario-B probe (r5026982799): a status write that
+		// fails transiently (not a conflict), then a verification read
+		// that also fails transiently — driven through the real
+		// UpdatePhase statemachine, not the gauge helper.
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_011"}, []string{"phase"})
+		recorder := &recordingAuditor{}
+		testScheme := newScheme()
+
+		// Injection state: the status write fails transiently ONCE (the
+		// ambiguous write); the NEXT read then fails transiently ONCE
+		// (the failed verification). Counters are armed AFTER setup so
+		// MaterializeCRD's own status write is not intercepted.
+		statusFailures := 0
+		verifyGetFailures := 0
+		k8sAmb := fake.NewClientBuilder().
+			WithScheme(testScheme).
+			WithStatusSubresource(&v1alpha1.InvestigationSession{}).
+			WithInterceptorFuncs(interceptor.Funcs{
+				SubResourceUpdate: func(ctx context.Context, c client.Client, subResourceName string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+					if statusFailures > 0 {
+						statusFailures--
+						return errors.New("etcd request timeout")
+					}
+					return c.SubResource(subResourceName).Update(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, key types.NamespacedName, obj client.Object, opts ...client.GetOption) error {
+					if statusFailures == 0 && verifyGetFailures > 0 {
+						verifyGetFailures--
+						return errors.New("transient apiserver read error")
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).Build()
+
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), k8sAmb, testScheme, "test-ns",
+			session.WithSessionsActive(gauge),
+			session.WithAuditor(recorder),
+			session.WithAPIReader(k8sAmb),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx = session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-011"})
+		_, err := testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-011-test"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testSvc.MaterializeCRD(ctx, "sess-011-test", v1alpha1.ObjectRef{Name: "rr-011", Namespace: "test-ns"})).To(Succeed())
+
+		// Arm the failure injections only now (setup is fully healthy).
+		statusFailures = 1
+		verifyGetFailures = 1
+
+		readGauge := func(phase string) float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(phase).Write(&m)
+			return m.GetGauge().GetValue()
+		}
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(1.0))
+
+		// Phase 1: the ambiguous transition. The status write fails
+		// transiently and the verification read also fails — the
+		// recovery records the gauge move and the audits IMMEDIATELY
+		// with the degraded=unresolved marker (CodeRabbit round-5/6).
+		err = testSvc.UpdatePhase(ctx, "sess-011-test", v1alpha1.SessionPhaseFailed, "ambiguous attempt", "alice@corp")
+		Expect(err).To(HaveOccurred(), "the write failure surfaces to the caller")
+
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0))
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(1.0),
+			"the unresolved recovery moved the gauge optimistically (immediate record, no deferral)")
+
+		Expect(recorder.events).To(HaveLen(3), "session-created + phase-changed (unresolved) + session-completed audits")
+		phaseChanged := recorder.events[1]
+		Expect(phaseChanged.Type).To(Equal(audit.EventSessionPhaseChanged))
+		Expect(phaseChanged.Detail["degraded"]).To(Equal("unresolved"),
+			"the AU-12 trail distinguishes the unresolved outcome from a confirmed transition")
+		Expect(phaseChanged.Detail["to_phase"]).To(Equal(string(v1alpha1.SessionPhaseFailed)))
+		Expect(recorder.events[2].Type).To(Equal(audit.EventSessionCompleted))
+
+		// The label repair reconciles against the ACTUAL status: the
+		// write never landed, so the CRD still holds Active and the
+		// repaired label matches it (never a stale Failed target).
+		var crd v1alpha1.InvestigationSession
+		Expect(k8sAmb.Get(ctx, types.NamespacedName{Name: "sess-011-test", Namespace: "test-ns"}, &crd)).To(Succeed())
+		Expect(crd.Status.Phase).To(Equal(v1alpha1.SessionPhaseActive), "the write never landed")
+		Expect(crd.Labels).To(HaveKeyWithValue(session.LabelPhase, string(v1alpha1.SessionPhaseActive)),
+			"the label repair derives from the object's own status phase, not the unverified target")
+
+		// Phase 2: the no-successful-retry state is bounded and
+		// observable — the gauge is ahead of the CRD with the
+		// degraded=unresolved marker recording why.
+		// Phase 3: the caller's retry commits. The value check makes
+		// the retry's gauge move a NO-OP — exactly one move total.
+		Expect(testSvc.UpdatePhase(ctx, "sess-011-test", v1alpha1.SessionPhaseFailed, "retry commits", "alice@corp")).To(Succeed())
+
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(1.0),
+			"the retry's move is a no-op: one gauge move per transition, no double-count")
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0))
+
+		Expect(k8sAmb.Get(ctx, types.NamespacedName{Name: "sess-011-test", Namespace: "test-ns"}, &crd)).To(Succeed())
+		Expect(crd.Status.Phase).To(Equal(v1alpha1.SessionPhaseFailed))
+		Expect(crd.Labels).To(HaveKeyWithValue(session.LabelPhase, string(v1alpha1.SessionPhaseFailed)),
+			"the committed transition repairs the label to the committed phase")
+	})
+
+	It("IT-AF-2903-OWNER-012 [CodeRabbit round-6]: a failed sweep with a stale cached client cannot keep a retention-deleted transcript readable (uncached backstop fails closed)", func() {
+		// The exact state r5026979809 asks to pin: the sweep fails
+		// transiently (process-local entries survive) while the CACHED
+		// client still holds the deleted CRD — the read must still fail
+		// closed, because verifyRetentionState consults the UNCACHED
+		// reader whose NotFound reflects the API server's truth.
+		testScheme := newScheme()
+		cachedK8s := newFakeClient(testScheme) // stale informer-cache stand-in: HOLDS the CRD
+
+		sweepGetFailures := 0 // armed only for the sweep itself
+		uncachedReader := &flakyReader{Client: newFakeClient(testScheme), getFailures: &sweepGetFailures}
+		// The uncached reader's backing store has NO CRD: once the
+		// transient failure is consumed, its Get returns a real
+		// NotFound — the API-server truth after retention deletion.
+
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
+			session.WithAPIReader(uncachedReader),
+		)
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx = session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-012"})
+		testDec := session.NewServiceDecorator(testSvc)
+		_, err := testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-012-test"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testSvc.MaterializeCRD(ctx, "sess-012-test", v1alpha1.ObjectRef{Name: "rr-012", Namespace: "test-ns"})).To(Succeed())
+		getResp, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-012-test"})
+		Expect(err).NotTo(HaveOccurred())
+		evt := adksession.NewEvent(ctx, "inv-1")
+		evt.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "retained turn"}}}}
+		evt.Timestamp = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
+
+		// Sanity: the cached client holds the materialized CRD.
+		var cachedCRD v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "sess-012-test", Namespace: "test-ns"}, &cachedCRD)).To(Succeed())
+
+		// The failed sweep: the uncached read errors transiently, so
+		// the sweep keeps the process-local entries (the transient
+		// failure is armed here and consumed by the sweep's Get).
+		sweepGetFailures = 1
+		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(0),
+			"the transient sweep failure keeps the entries (the read-time backstop is the enforcement)")
+
+		// The backstop: entries intact, the cached client still serving
+		// the CRD — yet the read fails closed not_found, because the
+		// UNCACHED reader's NotFound is the API server's truth. A
+		// stale informer cache cannot mask the deletion.
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-012-test", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"the transcript read fails closed not_found: the uncached backstop, not the stale cache, decides")
+	})
 })
 
 type allowAllAuthorizer struct{}
@@ -398,3 +560,27 @@ func (allowAllAuthorizer) Check(context.Context, string, []string, string) (bool
 type nopAuditor struct{}
 
 func (nopAuditor) Emit(context.Context, *audit.Event) {}
+
+// recordingAuditor captures audit events for the ambiguous-commit probe.
+type recordingAuditor struct{ events []*audit.Event }
+
+func (r *recordingAuditor) Emit(_ context.Context, event *audit.Event) {
+	r.events = append(r.events, event)
+}
+
+// flakyReader wraps a client.Client whose Get fails transiently while the
+// counter is positive, then delegates (a real NotFound when the backing
+// store lacks the object) — the uncached-reader stand-in for a transient
+// sweep failure followed by the API server's post-deletion truth.
+type flakyReader struct {
+	client.Client
+	getFailures *int
+}
+
+func (f *flakyReader) Get(ctx context.Context, key types.NamespacedName, obj client.Object, opts ...client.GetOption) error {
+	if f.getFailures != nil && *f.getFailures > 0 {
+		*f.getFailures--
+		return errors.New("transient apiserver read error")
+	}
+	return f.Client.Get(ctx, key, obj, opts...)
+}

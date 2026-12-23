@@ -62,7 +62,12 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 	if IsTerminal(d.to) {
 		s.emitSessionCompletedAudit(ctx, d.nn, d.sessionID, d.userID, d.to)
 		// Terminal targets have no next transition to repair the label.
-		if err := s.updatePhaseLabel(ctx, d.reader, d.nn); err != nil {
+		// Conflict-retried on its own read+update pair (CodeRabbit
+		// round-5): a metadata conflict from another writer must not
+		// leave an already-stale label unrepaired.
+		if err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
+			return s.updatePhaseLabel(ctx, d.reader, d.nn)
+		}); err != nil {
 			s.logger.Error(err, "unresolved-terminal phase-label repair failed (status write remains authoritative)",
 				"session_id", d.sessionID,
 				"to", d.to,
@@ -129,9 +134,15 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 	// Best-effort label repair. On the verified path, the verification
 	// Get confirmed crd.Status.Phase == d.to, so the label target IS d.to
 	// (labelPhase is always equal — the earlier re-read was dead code).
+	// Conflict-retried on its own read+update pair (CodeRabbit round-5):
+	// the attemptPhaseTransition retry does not cover this call, so a
+	// conflict from another metadata writer must be retried here or an
+	// already-stale label stays unrepaired.
 	// A failure only logs; the status write (the authoritative record)
 	// already committed.
-	if err := s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn); err != nil {
+	if err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
+		return s.updatePhaseLabel(bestEffortCtx, d.reader, d.nn)
+	}); err != nil {
 		s.logger.Error(err, "degraded phase-label repair failed (status write remains authoritative)",
 			"session_id", d.sessionID,
 			"to", d.to,
