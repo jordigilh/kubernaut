@@ -16,11 +16,14 @@ import (
 // unresolved/optimistic or degraded-confirmed one (BR-AUDIT-005, FedRAMP
 // AU-3/AU-12; DD-AF-025 covers the same-version wire change).
 //
+// The emission lands via PR #2908 (not yet merged at this branch's base);
+// these specs pin the persistence contract that emission writes into.
+//
 // The validatingStore lineage mirrors BufferedAuditStore's persist
 // contract: every stored event must pass ValidateAuditEventRequest against
 // the embedded OpenAPI spec copy before buffering (pattern:
 // store_adapter_audit_lifecycle_persist_test.go, #2749).
-var _ = Describe("IT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_changed degraded marker survives the real persist-path validation", func() {
+var _ = Describe("UT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_changed degraded marker survives the real persist-path validation", func() {
 
 	emitted := func(detail map[string]string) *validatingStore {
 		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}
@@ -50,7 +53,7 @@ var _ = Describe("IT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		Expect(string(payload.Degraded.Value)).To(Equal("unresolved"))
 	})
 
-	It("persists degraded=\"true\" (committed-but-degraded path) into the stored payload", func() {
+	It("UT-AF-2918-002: persists degraded=\"true\" (committed-but-degraded path) into the stored payload", func() {
 		store := emitted(map[string]string{
 			"session_id": "sess-2918",
 			"from_phase": "Pending",
@@ -65,7 +68,7 @@ var _ = Describe("IT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		Expect(string(payload.Degraded.Value)).To(Equal("true"))
 	})
 
-	It("leaves degraded unset (absent, not empty-string) when the emission omits the key", func() {
+	It("UT-AF-2918-003: leaves degraded unset (absent, not empty-string) when the emission omits the key", func() {
 		store := emitted(map[string]string{
 			"session_id": "sess-2918",
 			"from_phase": "Pending",
