@@ -696,6 +696,34 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		Expect(dispatchedState2896(d)).To(BeEmpty())
 	})
 
+	ginkgo.It("UT-KA-2922-005: a UserDriving interactive-hold write is never blocked by the fence (best-effort, no pending machinery)", func() {
+		// CodeRabbit PR #2926 review: fencing the UserDriving branch would
+		// create an UNRETRIED drop path for the interactive marker (the
+		// hook fires once per winning transition and UserDriving owns no
+		// pending machinery). The write must stay best-effort exactly as
+		// pre-#2922: even when the fence's Lease Get cannot resolve, the
+		// qualification check's owner confirmation stands and the marker
+		// lands.
+		knobs.fenceFailGet.Store(true)
+		d, cli, key := seed2896(knobs, "as-2922-005", "rr-22-5", "sess-22-5", nil)
+
+		d.OnTerminal(session.TerminalSnapshot{
+			SessionID:     "sess-22-5",
+			RemediationID: "rr-22-5",
+			Status:        session.StatusUserDriving,
+		})
+
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Interactive).To(BeTrue(),
+			"a qualified owner's interactive-hold marker must not be dropped by an unresolvable fence read")
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
+			"an interactive hold never writes a terminal phase")
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"UserDriving owns no pending machinery")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-22-5"),
+			"pre-existing behavior: UserDriving never unregisters")
+	})
+
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
 		knobs.failTerminalStatus.Store(true)
 		d, _, _ := seed2896(knobs, "as-2896-006", "rr-6", "sess-6", nil)

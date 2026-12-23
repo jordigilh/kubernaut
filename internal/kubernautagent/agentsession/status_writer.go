@@ -255,9 +255,9 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 // writeTerminalStatus keeps its unfenced 3-arg form for direct unit-cell use
 // (#2885 cells seed no dispatch Lease -- an unconditional fence would
 // spuriously block them). fence == nil preserves pre-#2922 behavior.
-//
-// The StatusUserDriving branch is fenced too: a not-owner replica has no
-// more business writing an interactive hold than a terminal phase.
+// The StatusUserDriving branch deliberately ignores the fence: an
+// interactive hold owns no pending machinery, so a fenced-off write would
+// be an unretried drop — see the branch's comment (CodeRabbit PR #2926).
 func (d *Dispatcher) writeTerminalStatusFenced(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot, fence *dispatchLeaseFence) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
@@ -267,7 +267,16 @@ func (d *Dispatcher) writeTerminalStatusFenced(ctx context.Context, key crclient
 		// terminal with Interactive=true still set. Harmless downstream:
 		// Phase is the authoritative terminal signal everywhere; Interactive
 		// only marks that a human drove at some point.
-		return d.updateStatusFenced(ctx, key, fence, func(as *agentsessionv1.AgentSession) bool {
+		//
+		// Deliberately UNFENCED (CodeRabbit PR #2926 review): UserDriving is
+		// an interactive hold, not terminal publication -- it owns no
+		// pending machinery (#2896), so a fenced-off write here would have
+		// NO retry path and would drop the interactive marker forever (the
+		// hook fires once per winning transition). The qualification check
+		// in OnTerminal already skips a confirmed not-owner/unresolvable
+		// outcome exactly as pre-#2922; this write is best-effort by design,
+		// same as every pre-#2922 UserDriving write.
+		return d.updateStatusFenced(ctx, key, nil, func(as *agentsessionv1.AgentSession) bool {
 			if isTerminalPhase(as.Status.Phase) {
 				return false
 			}

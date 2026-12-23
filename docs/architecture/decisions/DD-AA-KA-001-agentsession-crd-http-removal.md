@@ -1417,12 +1417,12 @@ rides are already registered in `cmd/kubernautagent/agentsession_wiring.go`.
 
 ## Amendment: #2922 — write-time lease-identity fencing for terminal status writes (2026-12-23)
 
-Closes this decision's #2896 residual bullet 1 (the ORIGINAL OnTerminal
-check→write window; CodeRabbit PR #2915 architecture finding A). The
-qualification-time `checkDispatchLeaseOwnership` and the terminal
-`AgentSession.Status` write were not atomic: a dispatch-Lease takeover in
-that window could let a former owner's terminal outcome land on the
-successor's attempt when the CR's `Status.SessionID` was empty or stale.
+Narrows to its storage-level minimum this decision's #2896 residual bullet 1
+(the ORIGINAL OnTerminal check→write window; CodeRabbit PR #2915 architecture
+finding A). The qualification-time `checkDispatchLeaseOwnership` and the
+terminal `AgentSession.Status` write were not atomic: a dispatch-Lease
+takeover in that window could let a former owner's terminal outcome land on
+the successor's attempt when the CR's `Status.SessionID` was empty or stale.
 
 **Resolution** (the issue's approved fix direction — consume-time
 re-verification, same discipline the pending machinery applies to attempt
@@ -1438,16 +1438,26 @@ carries a context marker (`leaseFenceContextKey`) distinguishing it from
 the qualification check (call-site-scoped test interception — production
 sets the marker but never reads it); a fenced-off write logs `owner`/`known`
 for SOC2 CC7.2 postmortems. `writeTerminalStatus` keeps its unfenced 3-arg form (direct
-unit-cell use; the #2885 cells seed no Lease), and the
-`StatusUserDriving` branch is fenced too. One extra successful Lease Get
-per normal terminal write is the retained-qualification-check cost,
+unit-cell use; the #2885 cells seed no Lease). The `StatusUserDriving`
+branch deliberately ignores the fence: an interactive hold owns no pending
+machinery, so a fenced-off write would be an unretried drop of the
+interactive marker (CodeRabbit PR #2926 review). One extra successful Lease
+Get per normal terminal write is the retained-qualification-check cost,
 accepted for the existing tri-state park/supede classification and logs.
-The #2896 residual bullet's "successor can reclaim only at terminal+15min"
-margin is renewal-interval-dependent in the precise trace (renewal stops at
-`stop()`, deferred before the manager's terminal commit, so the last renewal
-can precede the commit by up to `dispatchLeaseRenewInterval` = 5m and
-reclaim can begin at terminal+[10m,15m]) — the window still closes because
-the ~10min pending budget exhausts at or before the earliest reclaim.
+
+Residuals (accepted, CodeRabbit PR #2926 review): (1) the fence NARROWS the
+takeover-to-write race, it does not close it — a reclaim in the final
+Lease-read-to-Update window can still slip through, because a Lease update
+does not bump the AgentSession's resourceVersion and Status-update
+preconditions cannot contend on Lease identity; closing it fully would need
+storage-enforced conditional state coupling the Lease to the CR write
+(rejected with #2896 option B's multi-writer-surface rationale). (2) No
+guaranteed exhaustion-before-reclaim ordering: the epoch-aware reclaim path
+(`dispatchLeaseNeedsReclaim`) can fire while the dispatch Lease is fresh if
+the former owner's epoch is stale, and the pending budget bounds delivery
+attempts, not elapsed lifetime; the ~10min typical bound holds only under
+the quiescent-case assumptions (live owner renewing both Leases, ~30s
+resync scheduling).
 
 Sibling writers stay unfenced with explicit accepted-risk justifications
 (`cancelOnTimeout`'s deliberately replica-independent deadline enforcement;

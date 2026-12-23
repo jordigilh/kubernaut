@@ -19,14 +19,22 @@ and then write `AgentSession.Status` (`writeTerminalStatus` /
 the Lease between the check and the write AND the CR's `Status.SessionID` is
 empty or stale, the former owner's terminal outcome can land and the
 successor's dispatch/terminal writes no-op on the terminal phase. Through the
-#2896 retry path the window is structurally closed (lease renewal stops at the
-terminal commit — precisely, at `stop()` deferred inside `investigateFn`,
-which precedes the manager's terminal commit — so the last renewal can
-precede the commit by up to `dispatchLeaseRenewInterval` = 5m and a successor
-can begin reclaiming at terminal+[10m,15m] depending on the last renewal
-tick, while the pending budget exhausts at ~10min); the residual exposure is
-the ORIGINAL OnTerminal check→write window, pre-existing and unchanged by
-#2895/#2896.
+#2896 retry path this window is narrowed, not structurally closed: reclaim
+can also arrive earlier than the Lease duration via the epoch-aware path
+(`dispatchLeaseNeedsReclaim` permits takeover while the dispatch Lease is
+still fresh, if the former owner's epoch Lease is stale — e.g. a crashed
+replica whose in-memory pending queue is lost anyway), and the pending
+budget bounds delivery ATTEMPTS, not elapsed lifetime (delayed reconciles or
+slow API calls extend it). Under the healthy assumptions stated for the
+quiescent case (a live owner renewing both Leases, scheduling at the ~30s
+resync cadence), the ~10-attempt budget typically exhausts before a
+live-owner takeover is possible; that is a typical-case bound, not a
+guaranteed ordering. The residual exposure is the ORIGINAL OnTerminal
+check→write window, pre-existing and unchanged by #2895/#2896 — this change
+narrows it to the fence's single Lease-read-to-Update round trip; it does
+not eliminate the storage-level race (a reclaim in that final window can
+still slip through because a Lease update does not bump the AgentSession's
+resourceVersion — see the DD amendment's accepted-residual note).
 
 ### 1.2 Resolution (issue's approved fix direction)
 
@@ -114,10 +122,11 @@ post-takeover state; no global Get counters (adversarial-review finding 5).
 
 | ID | Scenario (BR) | Tier | Proves |
 |----|---------------|------|--------|
-| UT-KA-2922-001 | OnTerminal: Lease holder flips between the qualification check and the write-time fence → write must NOT land; snapshot parks; fenced-off log emitted | Unit | Write-time fencing closes the check→write window (065.3, 065.11) |
+| UT-KA-2922-001 | OnTerminal: Lease holder flips between the qualification check and the write-time fence → write must NOT land; snapshot parks; fenced-off log emitted | Unit | Write-time fencing removes the qualification→write window, narrowing the takeover race to the fence's final read→update round trip (065.3, 065.11) |
 | UT-KA-2922-002 | Pending-retry deliver: same takeover inside the retry's check→write window → write no-ops and stays pending; next retry sees the flipped holder, confirms not-owner, clears pending (keeps dispatched entry) | Unit | Fenced no-op converges through the existing tri-state machinery (065.11) |
 | UT-KA-2922-003 | Fence unresolvable (Lease Get fails only at the fence) → write does not land, stays pending; converges to acknowledged once the fault clears | Unit | Unknown-ownership fence outcome parks, never silently drops (065.11) |
 | UT-KA-2922-004 | Happy path: no faults, OnTerminal write lands Completed through the fenced writer; maps clear | Unit | The fence never spuriously blocks a legitimate owner (065.4) |
+| UT-KA-2922-005 | UserDriving interactive-hold write with an unresolvable fence read → marker still lands, never parked, never unregisters | Unit | The interactive hold stays best-effort (no unretried drop path — CodeRabbit PR #2926) |
 
 Coverage matrix: 4 of 4 in-scope scenarios; all critical (001, 002, 003)
 prove the fencing contract. RED confirmed pre-fix for the bug-fix cells
