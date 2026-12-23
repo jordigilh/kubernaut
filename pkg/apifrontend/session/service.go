@@ -98,6 +98,7 @@ type CRDSessionService struct {
 	sessionPhases   map[string]v1alpha1.SessionPhase // CRD name -> last gauge phase (mirrors incSessionGauge so the retention wipe can decrement; keyed by CRD name because both the wipe and the forced-transition paths see the CRD name)
 	pendingConfigs  map[string]*CreateConfig         // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
 	appNames        map[string]string                // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
+	retentionLinks  map[string]string                // sessionID -> CRD name for sessions retention-bound to a CRD they do NOT own (A2A redelivery over a claimed CRD; CodeRabbit r5027845921) — the read-time backstop checks this link so a retention-deleted CRD ends replay for the redelivery session too; cleared in Delete and the sweep
 	// phaseLocks serializes each session's commit + gauge effects
 	// (CodeRabbit r5027208770): two transitions can commit in order but
 	// invoke their gauge callbacks in reverse, leaving the gauge at an
@@ -144,6 +145,7 @@ func NewCRDSessionService(delegate adksession.Service, c client.Client, scheme *
 		sessionPhases:   make(map[string]v1alpha1.SessionPhase),
 		pendingConfigs:  make(map[string]*CreateConfig),
 		appNames:        make(map[string]string),
+		retentionLinks:  make(map[string]string),
 	}
 	for _, o := range opts {
 		o(svc)
@@ -224,13 +226,19 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	}
 
 	// Early-CRD linkage + per-CRD phase lock (OCR round-7 pass-4/5): see
-	// linkedTaskCRD for the linkage contract. acquireLinkageLock returns
-	// with mu HELD and the phase lock held; the s.mu.Unlock() below
-	// releases mu, and unlockPhase is called at the same boundary (not
-	// deferred to function end — the lock must not span the logging and
-	// audit emissions that follow, or a slow audit sink blocks
+	// linkedTaskCRDMode for the linkage contract. acquireLinkageLock
+	// returns with mu HELD and the phase lock held; the s.mu.Unlock()
+	// below releases mu, and unlockPhase is called at the same boundary
+	// (not deferred to function end — the lock must not span the logging
+	// and audit emissions that follow, or a slow audit sink blocks
 	// transitions on the same CRD; OCR round-7 pass-6).
-	effName, unlockPhase := s.acquireLinkageLock(cfg, crdName)
+	effName, retentionLink, unlockPhase := s.acquireLinkageLock(cfg, crdName)
+	if retentionLink != "" {
+		// RETENTION mode (r5027845921): a redelivery session over a
+		// claimed CRD enforces the same retention boundary via
+		// retentionLinks without claiming the name (single-driver).
+		s.retentionLinks[resp.Session.ID()] = retentionLink
+	}
 	s.crdIndex[resp.Session.ID()] = effName
 	s.crdOwners[effName] = resp.Session.ID()
 	if cfg != nil {
@@ -362,7 +370,15 @@ func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID 
 	s.mu.RLock()
 	_, isMaterialized := s.crdMaterialized[sessionID]
 	crdName, hasCRDName := s.crdIndex[sessionID]
+	retentionCRD, hasRetention := s.retentionLinks[sessionID]
 	s.mu.RUnlock()
+	// The retention-link path (r5027845921): a redelivery session bound
+	// to a CRD claimed by another live session enforces the same
+	// retention boundary — the link carries the CRD name the uncached
+	// check reads.
+	if hasRetention && (!isMaterialized || !hasCRDName || crdName != retentionCRD) {
+		crdName, isMaterialized = retentionCRD, true
+	}
 	if !isMaterialized || !hasCRDName {
 		return nil
 	}
@@ -513,6 +529,19 @@ func (s *CRDSessionService) List(ctx context.Context, req *adksession.ListReques
 	return s.delegate.List(ctx, req)
 }
 
+// cleanupReusedSession removes OUR session's sessionID-keyed process-local
+// entries when the CRD name has been re-registered for a DIFFERENT session
+// (reuse guard, OCR round-4): the re-registered crdName-keyed entries
+// (crdOwners, sessionPhases) belong to the new session and stay. The
+// caller MUST HOLD mu.
+func (s *CRDSessionService) cleanupReusedSession(sessionID string) {
+	delete(s.crdIndex, sessionID)
+	delete(s.pendingConfigs, sessionID)
+	delete(s.appNames, sessionID)
+	delete(s.crdMaterialized, sessionID)
+	delete(s.retentionLinks, sessionID)
+}
+
 // Delete removes the InvestigationSession CRD and delegates deletion to the
 // in-memory service. CRD deletion is attempted even if the delegate has no
 // state (orphan cleanup after restart).
@@ -541,10 +570,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// and delete the delegate's session — but do NOT delete the
 		// re-registered CRD.
 		s.mu.Lock()
-		delete(s.crdIndex, req.SessionID)
-		delete(s.pendingConfigs, req.SessionID)
-		delete(s.appNames, req.SessionID)
-		delete(s.crdMaterialized, req.SessionID)
+		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 			"session_id": req.SessionID,
@@ -583,10 +609,7 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// OUR session's sessionID-keyed entries only — the crdName-keyed
 		// entries (crdOwners, sessionPhases) belong to the NEW session
 		// and its gauge contribution is not ours to take (OCR gate).
-		delete(s.crdIndex, req.SessionID)
-		delete(s.pendingConfigs, req.SessionID)
-		delete(s.appNames, req.SessionID)
-		delete(s.crdMaterialized, req.SessionID)
+		s.cleanupReusedSession(req.SessionID)
 		s.mu.Unlock()
 		s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
 			"session_id": req.SessionID,
@@ -599,11 +622,8 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	if gaugeWon {
 		delete(s.sessionPhases, crdName)
 	}
-	delete(s.crdIndex, req.SessionID)
+	s.cleanupReusedSession(req.SessionID)
 	delete(s.crdOwners, crdName)
-	delete(s.pendingConfigs, req.SessionID)
-	delete(s.appNames, req.SessionID)
-	delete(s.crdMaterialized, req.SessionID)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
@@ -691,33 +711,41 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	}
 }
 
-// acquireLinkageLock resolves the early-CRD linkage target while holding
-// the per-CRD phase lock (OCR round-7 pass-5): peek the candidate without
+// acquireLinkageLock resolves the early-CRD linkage while holding the
+// per-CRD phase lock (OCR round-7 pass-5): peek the candidate without
 // committing, take the lock, re-resolve under mu, and retry with the
 // correct lock when the peek was stale (a concurrent registerTaskCRDLink
 // installed the linkage in the window). The loop is wait-free in practice:
 // the linkage only ever transitions unlinked→linked once per TaskID.
 //
-// RETURNS WITH mu HELD and the phase lock held — the caller MUST
+// Returns (effName, retentionLink, unlock): effName is the CLAIM-mode
+// linked name (or the self name), retentionLink is the RETENTION-mode CRD
+// name for redelivery sessions ("" otherwise; r5027845921), and unlock
+// releases the phase lock. RETURNS WITH mu HELD — the caller MUST
 // s.mu.Unlock() and invoke the returned unlock func.
-func (s *CRDSessionService) acquireLinkageLock(cfg *CreateConfig, crdName string) (string, func()) {
+func (s *CRDSessionService) acquireLinkageLock(cfg *CreateConfig, crdName string) (string, string, func()) {
 	for {
 		s.mu.RLock()
-		peekLinked, peekIsLinked := s.linkedTaskCRD(cfg)
+		peekLinked, peekMode := s.linkedTaskCRDMode(cfg)
 		s.mu.RUnlock()
 		lockName := crdName
-		if peekIsLinked {
+		if peekMode == linkClaim {
 			lockName = peekLinked
 		}
 		unlock := s.lockSessionTransitions(lockName)
 
 		s.mu.Lock()
 		effName := crdName
-		if linked, ok := s.linkedTaskCRD(cfg); ok {
+		retentionLink := ""
+		linked, mode := s.linkedTaskCRDMode(cfg)
+		switch mode {
+		case linkClaim:
 			effName = linked
+		case linkRetention:
+			retentionLink = linked
 		}
 		if effName == lockName {
-			return effName, unlock
+			return effName, retentionLink, unlock
 		}
 		// Stale peek: retry with the correct lock.
 		s.mu.Unlock()
@@ -725,47 +753,77 @@ func (s *CRDSessionService) acquireLinkageLock(cfg *CreateConfig, crdName string
 	}
 }
 
-// linkedTaskCRD resolves the early-CRD linkage target for a Create call
-// (OCR round-7): the live task CRD registered by CreateInvestigationSession
-// under the config's A2A TaskID, when one exists. The caller MUST hold mu
-// (read or write).
+// Linkage modes for the early-CRD path (OCR round-7 pass-8).
+const (
+	linkNone      = iota // no live task CRD — deferred self-named lifecycle
+	linkClaim            // TaskID owns the CRD — full name-keyed linkage
+	linkRetention        // CRD claimed by a live session (A2A redelivery) — retention-only link
+)
+
+// linkedTaskCRDMode resolves the early-CRD linkage target and MODE for a
+// Create call (OCR round-7): the live task CRD registered by
+// CreateInvestigationSession under the config's A2A TaskID, when one
+// exists. The caller MUST hold mu (read or write).
 //
-// Registry-scoped liveness AND ownership: the task-ID-keyed entries are
-// never cleaned up on Delete/sweep, so a stale entry can outlive its CRD;
-// and a prior Create may have already claimed the task CRD for a
-// still-active ADK session (crdOwners[taskCRD] then maps to that session,
-// not the TaskID — task retry / duplicate A2 delivery). Link ONLY while
-// the TaskID itself is the registered owner (no live ADK session has
-// claimed the CRD); otherwise the new session falls back to its own
-// deferred lifecycle instead of double-binding one CRD to two sessions
-// (single-driver enforcement + gauge under-count, OCR round-7 pass-3).
+// claim: the TaskID itself is the registered owner — full name-keyed
+// linkage (crdIndex, crdOwners, sessionPhases under the linked name).
 //
-// RESIDUAL (pass-4, documented): this check is registry-scoped, NOT an
-// API-server existence check — if the CRD is deleted in the window between
-// CreateInvestigationSession and Create (RR cascade-GC via OwnerReference,
-// manual deletion) while the TaskID entries linger, the linkage binds the
-// new session to a deleted CRD and its reads fail CLOSED not_found (safe
-// direction, no exposure). A task retry heals it: the retried
-// CreateInvestigationSession recreates the CRD and re-registers.
+// retention: the task CRD is materialized but claimed by a live ADK
+// session (A2A redelivery got a new task ID and joined the existing IS —
+// task-agnostic idempotency, #1332). The redelivery session must NOT
+// claim the name (single-driver), but its transcript still enforces the
+// same retention boundary: Create records a retentionLinks entry the
+// read-time backstop checks (CodeRabbit r5027845921).
 //
-// RESIDUAL (pass-7, documented): the linkage also does not read the CRD's
-// PHASE — Create asserts Active (sessionPhases + gauge) without an API
-// read. If the linked CRD was force-transitioned to terminal in the
-// CIS→Create window (ForceFinalizeSessionsByRR), the gauge transiently
-// mislabels the session Active until the next transition or sweep
-// reconciles it. Monitoring-accuracy only; the read path is unaffected.
-func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
+// RESIDUAL (documented): registry-scoped liveness, not an API existence
+// check — the CIS→Create deletion window binds a CLAIM-mode session to a
+// deleted CRD whose reads then fail CLOSED not_found (safe direction); a
+// task retry heals it. The linkage also does not read the CRD's PHASE —
+// a force-finalized CRD in the same window transiently mislabels the
+// gauge Active until the next transition or sweep reconciles.
+func (s *CRDSessionService) linkedTaskCRDMode(cfg *CreateConfig) (string, int) {
 	if cfg == nil || cfg.A2ATaskID == "" {
-		return "", false
+		return "", linkNone
 	}
 	taskCRD, hasTask := s.crdIndex[cfg.A2ATaskID]
 	if !hasTask || !s.crdMaterialized[cfg.A2ATaskID] {
-		return "", false
+		return "", linkNone
 	}
-	if owner, live := s.crdOwners[taskCRD]; !live || owner != cfg.A2ATaskID {
-		return "", false
+	owner, live := s.crdOwners[taskCRD]
+	if !live {
+		// Stale task entry (session wiped / CRD generation replaced): the
+		// registry never verifies the CRD still exists here — deferred
+		// fallback, per the documented residual.
+		return "", linkNone
 	}
-	return taskCRD, true
+	if owner == cfg.A2ATaskID {
+		return taskCRD, linkClaim
+	}
+	return taskCRD, linkRetention
+}
+
+// reconcileGaugePhase corrects a tracked phase that diverged from the
+// CRD's committed phase (CodeRabbit r5027845941): an unresolved optimistic
+// move can leave sessionPhases holding `to` while the status write never
+// landed (CRD still at `from`). Without correction, a later transition to a
+// DIFFERENT target finds entry≠from and silently skips the gauge move,
+// stranding the count at the never-committed phase. When the tracked entry
+// differs from the CRD's actual committed phase, dec the stale label, adopt
+// the committed phase, and re-count it — the move that follows then applies
+// from the true baseline. The caller MUST NOT hold mu.
+func (s *CRDSessionService) reconcileGaugePhase(crdName string, committed v1alpha1.SessionPhase) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if tracked, counted := s.sessionPhases[crdName]; counted && tracked != committed {
+		s.logger.Info("reconciling diverged gauge phase to the CRD's committed phase",
+			"crd_name", crdName,
+			"tracked", string(tracked),
+			"committed", string(committed),
+		)
+		s.decSessionGauge(string(tracked))
+		s.incSessionGauge(string(committed))
+		s.sessionPhases[crdName] = committed
+	}
 }
 
 // lockSessionTransitions serializes each session's commit + gauge effects
@@ -969,6 +1027,7 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		delete(s.crdMaterialized, sessionID)
 		delete(s.pendingConfigs, sessionID)
 		delete(s.appNames, sessionID)
+		delete(s.retentionLinks, sessionID)
 		s.mu.Unlock()
 		if gaugeWon {
 			s.decSessionGauge(string(gaugePhase))
@@ -1249,6 +1308,8 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 		if commitHook != nil {
 			commitHook()
 		}
+		// Reconcile a diverged tracked phase before the move (r5027845941).
+		s.reconcileGaugePhase(name, from)
 		// Gauge move + phase tracking via the take-once helper (guarded by
 		// the sessionPhases entry; see moveSessionGauge) — a concurrent
 		// Delete or retention wipe that already took the entry makes this
@@ -1463,10 +1524,24 @@ func (s *CRDSessionService) linkConcurrentIS(ctx context.Context, crdName string
 // the claim back to the TaskID would re-enable double-binding one CRD to
 // two sessions; claim only when unmapped or already the task's own.
 func (s *CRDSessionService) registerTaskCRDLink(crdName, taskID string) {
+	s.registerTaskCRDLinkClaim(crdName, taskID, false)
+}
+
+// registerTaskCRDLinkClaim is registerTaskCRDLink with a forced-claim
+// variant for the REPLACEMENT path (CodeRabbit r5027845931): when
+// CreateInvestigationSession deleted a terminal predecessor and created a
+// fresh CRD under the same name, the old generation's owner claim is
+// STALE — a live session from the previous generation must not keep
+// crdOwners pointing at a CRD it no longer owns (its Delete would destroy
+// the replacement). force=true claims unconditionally; the guard remains
+// for idempotent re-entry over the SAME CRD generation.
+func (s *CRDSessionService) registerTaskCRDLinkClaim(crdName, taskID string, force bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.crdIndex[taskID] = crdName
-	if owner, mapped := s.crdOwners[crdName]; !mapped || owner == taskID {
+	if force {
+		s.crdOwners[crdName] = taskID
+	} else if owner, mapped := s.crdOwners[crdName]; !mapped || owner == taskID {
 		s.crdOwners[crdName] = taskID
 	}
 	s.crdMaterialized[taskID] = true
@@ -1523,7 +1598,12 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 		return "", fmt.Errorf("create IS CRD: %w", err)
 	}
 
-	s.registerTaskCRDLink(crdName, cfg.TaskID)
+	// Fresh create (the reconcile path either saw NotFound or deleted a
+	// terminal predecessor): a deleted terminal means this is a
+	// REPLACEMENT generation — force the owner claim so the previous
+	// generation's stale claim cannot let its session's Delete destroy
+	// the replacement (CodeRabbit r5027845931).
+	s.registerTaskCRDLinkClaim(crdName, cfg.TaskID, true)
 
 	s.emitSessionCreatedAudit(ctx, cfg.Username, map[string]string{
 		"crd_name":  crdName,

@@ -334,9 +334,11 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 		commitHook()
 	}
 
-	// Gauge move + phase tracking via the take-once helper: only a
-	// session this process counted (the sessionPhases entry exists)
-	// participates — see moveSessionGauge.
+	// Reconcile a diverged tracked phase before the move (r5027845941):
+	// an unresolved optimistic move may have left the entry at a phase the
+	// CRD never committed; adopting the committed phase first lets the
+	// move apply from the true baseline instead of silently skipping.
+	s.reconcileGaugePhase(crdName, att.from)
 	s.moveSessionGauge(crdName, att.from, to)
 
 	// Terminal transitions deliberately KEEP the crdIndex entry (and the

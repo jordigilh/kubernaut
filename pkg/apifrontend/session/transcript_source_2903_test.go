@@ -20,7 +20,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
-	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -669,9 +669,11 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		// (real NotFound) — the sweep's read then wipes.
 
 		inner := adksession.InMemoryService()
+		armed := false
 		var testSvc *session.CRDSessionService
 		delegate := &racingDelegate{
 			Service: inner,
+			armed:   &armed,
 			onGet: func(ctx context.Context, req *adksession.GetRequest) (*adksession.GetResponse, error) {
 				// The sweep fires mid-read: the CRD is gone from the
 				// uncached truth and this session is materialized, so the
@@ -698,6 +700,11 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		evt.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "raced turn"}}}}
 		evt.Timestamp = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		Expect(testSvc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
+
+		// ARM the race only now (r5027845947): the setup calls above went
+		// through the delegate's passthrough; the transcript request is
+		// the first Get to trigger the mid-read sweep.
+		armed = true
 
 		// The read races the sweep: the delegate returns the events, but
 		// the mid-read wipe removed the eligibility — the recheck fails
@@ -734,9 +741,17 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 
 		entered := make(chan struct{})
 		release := make(chan struct{})
-		var hookOnce sync.Once
+		var hookClaimed atomic.Bool
 		testSvc.SetPhaseCommitHookForTest(func() {
-			hookOnce.Do(func() { close(entered); <-release })
+			// CAS claim (CodeRabbit r5027845956): only the FIRST caller
+			// pauses; concurrent callers pass straight through. A
+			// sync.Once.Do here would block the second caller at the hook
+			// itself, letting the Consistently assertion pass without the
+			// production phase lock.
+			if hookClaimed.CompareAndSwap(false, true) {
+				close(entered)
+				<-release
+			}
 		})
 		defer testSvc.SetPhaseCommitHookForTest(nil)
 
@@ -756,6 +771,14 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		// it must stay blocked until the first finishes.
 		Consistently(secondDone, "200ms").ShouldNot(Receive(),
 			"the second transition must not run between the first's commit and its gauge move")
+
+		// While the winner is paused, the CRD must hold the FIRST
+		// transition's committed phase — proof the second transition has
+		// not committed either (r5027845956).
+		var paused v1alpha1.InvestigationSession
+		Expect(testK8s.Get(ctx, types.NamespacedName{Name: "sess-015-serial", Namespace: "test-ns"}, &paused)).To(Succeed())
+		Expect(paused.Status.Phase).To(Equal(v1alpha1.SessionPhaseDisconnected),
+			"while the first transition is paused, the CRD holds only the first commit")
 
 		close(release)
 		Expect(<-firstDone).To(Succeed())
@@ -913,6 +936,14 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(cachedK8s.Delete(ctx, &early)).To(Succeed())
 		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(1))
 
+		// The RETENTION-linked redelivery session (sess-016e) enforces the
+		// same boundary: its read fails closed not_found through the
+		// retentionLinks check (r5027845921).
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016e", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"the retention-linked redelivery session fails closed when the claimed CRD is deleted")
+
 		// (b) A NEW session with the SAME TaskID must not bind to the
 		// stale (deleted) CRD: the crdOwners liveness check skips the
 		// linkage, the session keeps its own deferred lifecycle, and its
@@ -925,10 +956,119 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		evtB.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016b turn"}}}}
 		evtB.Timestamp = time.Date(2026, 12, 21, 12, 1, 0, 0, time.UTC)
 		Expect(testSvc.AppendEvent(ctx, getRespB.Session, evtB)).To(Succeed())
-		result, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016b", UserID: "alice@corp"})
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016b", UserID: "alice@corp"})
 		Expect(err).NotTo(HaveOccurred(),
 			"the stale task entry must not bind the new session to the deleted CRD (fail-closed not_found would indicate a stale linkage)")
 		Expect(result.Events).To(HaveLen(1))
+	})
+
+	It("IT-AF-2903-OWNER-017 [CodeRabbit round-8]: a diverged gauge phase reconciles from the CRD's committed phase before the next move", func() {
+		// Regression for r5027845941: an unresolved optimistic move leaves
+		// the tracked phase at Failed while the status write never landed
+		// (CRD still Active). A later transition to a DIFFERENT target
+		// (Active→Cancelled) previously found entry≠from and silently
+		// skipped the move, stranding Failed=1/Cancelled=0. The reconcile
+		// adopts the committed phase first, so the move applies from the
+		// true baseline.
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_017"}, []string{"phase"})
+		testScheme := newScheme()
+		testK8s := newFakeClient(testScheme)
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), testK8s, testScheme, "test-ns",
+			session.WithSessionsActive(gauge),
+			session.WithAPIReader(testK8s),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx = session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-017"})
+		_, err := testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-017-rec"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(testSvc.MaterializeCRD(ctx, "sess-017-rec", v1alpha1.ObjectRef{Name: "rr-017", Namespace: "test-ns"})).To(Succeed())
+
+		readGauge := func(phase string) float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(phase).Write(&m)
+			return m.GetGauge().GetValue()
+		}
+
+		// Simulate the unresolved optimistic move: the entry and gauge
+		// advance to Failed while the CRD still holds Active (the write
+		// never landed and no same-target retry ever comes).
+		testSvc.MoveSessionGaugeForTest("sess-017-rec", v1alpha1.SessionPhaseActive, v1alpha1.SessionPhaseFailed)
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(1.0))
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0))
+
+		// A later transition to a DIFFERENT target: the CRD is Active, so
+		// Active→Cancelled is valid. The reconcile adopts Active first
+		// (dec Failed, inc Active), then the move Active→Cancelled applies.
+		Expect(testSvc.UpdatePhase(ctx, "sess-017-rec", v1alpha1.SessionPhaseCancelled, "different target", "alice@corp")).To(Succeed())
+
+		Expect(readGauge(string(v1alpha1.SessionPhaseCancelled))).To(Equal(1.0),
+			"the later transition's gauge move applied after the reconcile")
+		Expect(readGauge(string(v1alpha1.SessionPhaseFailed))).To(Equal(0.0),
+			"the stranded unresolved count was reconciled away")
+		Expect(readGauge(string(v1alpha1.SessionPhaseActive))).To(Equal(0.0))
+
+		var crd v1alpha1.InvestigationSession
+		Expect(testK8s.Get(ctx, types.NamespacedName{Name: "sess-017-rec", Namespace: "test-ns"}, &crd)).To(Succeed())
+		Expect(crd.Status.Phase).To(Equal(v1alpha1.SessionPhaseCancelled))
+	})
+
+	It("IT-AF-2903-OWNER-018 [CodeRabbit round-8]: a CRD replacement invalidates the previous generation's owner claim", func() {
+		// Regression for r5027845931: S1 claim-links to is-<rr>; the IS
+		// goes terminal and CreateInvestigationSession REPLACES it (same
+		// name, new generation, new task). The stale owner claim must be
+		// invalidated — Delete(S1) must clean S1's entries without
+		// destroying the replacement CRD.
+		testScheme := newScheme()
+		cachedK8s := newFakeClient(testScheme)
+		sweepGetFailures := 0
+		uncachedReader := &flakyReader{Client: cachedK8s, getFailures: &sweepGetFailures}
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
+			session.WithAPIReader(uncachedReader),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+
+		isCfg1 := session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-018", TaskID: "task-018-gen1",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		}
+		_, err := testSvc.CreateInvestigationSession(ctx, isCfg1)
+		Expect(err).NotTo(HaveOccurred())
+		var gen1 v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-018", Namespace: "test-ns"}, &gen1)).To(Succeed())
+		gen1.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(cachedK8s.Status().Update(ctx, &gen1)).To(Succeed())
+
+		// S1 claim-links to the first generation.
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx1 := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-018-gen1"})
+		_, err = testDec.Create(createCtx1, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-018-s1"})
+		Expect(err).NotTo(HaveOccurred())
+
+		// The first generation goes terminal, then a replacement is
+		// created under a new task ID (reconcile deletes terminal →
+		// fresh create → FORCE claim).
+		Expect(testSvc.UpdatePhase(ctx, "task-018-gen1", v1alpha1.SessionPhaseFailed, "terminal", "alice@corp")).To(Succeed())
+		isCfg2 := session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-018", TaskID: "task-018-gen2",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		}
+		_, err = testSvc.CreateInvestigationSession(ctx, isCfg2)
+		Expect(err).NotTo(HaveOccurred())
+		var gen2 v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-018", Namespace: "test-ns"}, &gen2)).To(Succeed(),
+			"the replacement CRD exists")
+
+		// Delete(S1): S1 no longer owns the name (the force claim
+		// re-asserted task-018-gen2) — the reuse path cleans S1's
+		// process-local entries WITHOUT deleting the replacement.
+		err = testSvc.Delete(ctx, &adksession.DeleteRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-018-s1"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-018", Namespace: "test-ns"}, &gen2)).To(Succeed(),
+			"the replacement CRD survives the previous generation session's Delete")
 	})
 })
 
@@ -985,12 +1125,21 @@ func (r *racingReader) Get(ctx context.Context, key types.NamespacedName, obj cl
 
 // racingDelegate wraps the ADK delegate so its Get triggers the retention
 // sweep mid-read (OWNER-014): the delegate still returns the stored events
-// while the sweep has wiped the process-local read eligibility.
+// while the sweep has wiped the process-local read eligibility. ARMED
+// gating (CodeRabbit r5027845947): the test's own setup calls
+// (Get/AppendEvent) go through this delegate too — without the gate they
+// would consume racingReader's fabricated read and trigger the sweep
+// before the transcript request, making the test pass at the EARLIER
+// retention check instead of exercising the post-read eligibility recheck.
 type racingDelegate struct {
 	adksession.Service
 	onGet func(ctx context.Context, req *adksession.GetRequest) (*adksession.GetResponse, error)
+	armed *bool
 }
 
 func (d *racingDelegate) Get(ctx context.Context, req *adksession.GetRequest) (*adksession.GetResponse, error) {
+	if d.armed != nil && !*d.armed {
+		return d.Service.Get(ctx, req) // setup passthrough
+	}
 	return d.onGet(ctx, req)
 }
