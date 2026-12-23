@@ -35,8 +35,10 @@ import (
 )
 
 // Console session-transcript as-of read route (#2903,
-// BR-INTERACTIVE-013). GET only (AU-9): the Go 1.22 method-pattern mux
-// rejects every other method with 405 before the handler runs.
+// BR-INTERACTIVE-013). GET only (AU-9): the method-pattern mux rejects
+// POST/PUT/DELETE with its automatic 405; HEAD matches the "GET" pattern
+// (Go 1.22 semantics) and is rejected in-handler with the same 405 shape
+// plus an explicit Allow header (ocr-gate round-9).
 const consoleSessionTranscriptPathPattern = "/api/v1/console/sessions/{sessionID}/events"
 
 // maxSessionTranscriptResponseBytes is the serialized-response safety guard
@@ -65,6 +67,11 @@ func NewConsoleSessionTranscriptHandler(service *sessiontranscript.Service, logg
 
 func (h *ConsoleSessionTranscriptHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
+		// ocr-gate round-9: Go 1.22 method patterns match HEAD to "GET"
+		// routes, so HEAD reaches this in-handler 405 rather than the
+		// mux's automatic one. Set Allow explicitly (RFC 9110 §10.2.3)
+		// so every non-GET probe gets the same 405 shape.
+		w.Header().Set("Allow", http.MethodGet)
 		h.writeProblem(w, r, http.StatusMethodNotAllowed, "Method Not Allowed", "the session transcript read is read-only")
 		return
 	}

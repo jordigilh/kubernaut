@@ -159,10 +159,17 @@ type EventBridge struct {
 
 // messageEventInfo pins one stored event's live sequencing context: the
 // original full part list (pointer-stable snapshot taken at first sight)
-// and the tie-group base the event's part indices are added to.
+// and the tie-group base the event's part indices are added to. The
+// consumed map guards against a duplicate part POINTER appearing in two
+// slots (ocr-gate round-9: ADK never does this today, but a reused
+// pointer would otherwise derive the SAME message_id twice — a dropped
+// message under console dedup); repeat conversions of one pointer get
+// increasing offsets so every derived id stays unique (mismatch
+// direction: unmatched keys, harmless per the a2a convention).
 type messageEventInfo struct {
-	base  int
-	parts []*genai.Part
+	base     int
+	parts    []*genai.Part
+	consumed map[*genai.Part]int
 }
 
 const (
@@ -535,12 +542,16 @@ func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) str
 		if evt.Content != nil {
 			parts = append([]*genai.Part(nil), evt.Content.Parts...)
 		}
-		info = &messageEventInfo{base: b.groupBase[key], parts: parts}
+		info = &messageEventInfo{base: b.groupBase[key], parts: parts, consumed: make(map[*genai.Part]int)}
 		b.eventInfo[evt.ID] = info
 		b.groupBase[key] += len(parts)
 	}
 
-	seq := info.base + partIndexOf(info.parts, part)
+	// Duplicate-pointer guard (ocr-gate round-9): the FIRST match fixes
+	// the index; repeat conversions of the same pointer advance past it
+	// so two slots holding one pointer never share a message_id.
+	seq := info.base + partIndexOf(info.parts, part) + info.consumed[part]
+	info.consumed[part]++
 	if seq < info.base {
 		// Defensive fallback (unreachable per ADK's pointer-preserving
 		// splitting): an unrecognized part gets a fresh sequence so the id

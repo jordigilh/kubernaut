@@ -211,4 +211,28 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 				"a partial event is stream-only ephemera and must not claim a stored identity")
 		}
 	})
+
+	It("derives DISTINCT ids when one event holds the same part pointer in two slots (ocr-gate round-9)", func() {
+		// Defensive-shape probe: ADK never duplicates a part pointer within
+		// one event today, but a reused pointer would otherwise derive the
+		// SAME message_id for both converter calls (first-match index) —
+		// a dropped message under console dedup. The consumed-counter
+		// guard advances repeat conversions so every derived id is unique
+		// (mismatch direction: unmatched keys, harmless per the a2a
+		// convention).
+		queue, ctx := partConverterBridgeCtx()
+		shared := watchCallPart() // SAME pointer in both slots
+		evt := streamEvent("inv-dup", turnTime, false, shared, shared)
+
+		convert := launcher.BuildStreamingPartConverterForTest()
+		for _, part := range evt.Content.Parts {
+			_, err := convert(ctx, evt, part)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		ids := messageIDs(queue.events)
+		Expect(ids).To(HaveLen(2), "both slots emitted")
+		Expect(ids[0]).NotTo(Equal(ids[1]),
+			"the duplicate pointer must not derive one message_id for two slots")
+	})
 })

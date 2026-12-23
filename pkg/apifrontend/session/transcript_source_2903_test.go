@@ -938,7 +938,11 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 
 		// The RETENTION-linked redelivery session (sess-016e) enforces the
 		// same boundary: its read fails closed not_found through the
-		// retentionLinks check (r5027845921).
+		// retentionLinks check (r5027845921). The claiming session's wipe
+		// also cascades sess-016e's link entries away (ocr-gate round-9)
+		// — memory reclamation; the not_found outcome is identical either
+		// way because the backstop and the appNames guard both wrap
+		// ErrNotFound.
 		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016e", UserID: "alice@corp"})
 		Expect(err).To(HaveOccurred())
 		Expect(err.Error()).To(ContainSubstring("not found"),

@@ -1028,6 +1028,7 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		delete(s.pendingConfigs, sessionID)
 		delete(s.appNames, sessionID)
 		delete(s.retentionLinks, sessionID)
+		s.sweepRetentionLinksLocked(crdName)
 		s.mu.Unlock()
 		if gaugeWon {
 			s.decSessionGauge(string(gaugePhase))
@@ -1035,6 +1036,32 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		return true
 	}
 	return false
+}
+
+// sweepRetentionLinksLocked cascades a claiming session's retention wipe
+// to the RETENTION-mode redelivery sessions bound to the wiped CRD
+// (ocr-gate round-9). Those sessions can never be swept through their
+// own entries — their self-named crdIndex CRD is never created and
+// crdMaterialized is deliberately false, so sweepSessionEntry's not-found
+// branch returns early for them. The CLAIMING session's wipe is the one
+// event that knows the shared CRD is gone: clear their links so the
+// entries do not linger for the process lifetime (the read backstop
+// already fails them closed via the same CRD's NotFound; this is memory
+// reclamation, not enforcement). The population is redeliveries only —
+// the scan is O(redeliveries) per wipe.
+//
+// Callers must hold s.mu.
+func (s *CRDSessionService) sweepRetentionLinksLocked(wipedCRDName string) {
+	for sid, linked := range s.retentionLinks {
+		if linked != wipedCRDName {
+			continue
+		}
+		delete(s.retentionLinks, sid)
+		delete(s.appNames, sid)
+		delete(s.crdIndex, sid)
+		delete(s.crdMaterialized, sid)
+		delete(s.pendingConfigs, sid)
+	}
 }
 
 // markCRDMaterialized records that the session's CRD actually exists, so

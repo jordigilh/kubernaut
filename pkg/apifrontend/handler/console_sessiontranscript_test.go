@@ -228,6 +228,21 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 		Expect(source.resolveCalls).To(Equal(0), "the session source is never queried on authorizer error")
 	})
 
+	It("IT-AF-2903-005b [AU-9]: a HEAD request (Go 1.22 GET-pattern match) gets the in-handler 405 with an explicit Allow header", func() {
+		// ocr-gate round-9: the method-pattern mux dispatches HEAD to
+		// "GET" routes, so the 405 comes from the handler itself — and
+		// must advertise Allow: GET (RFC 9110 §10.2.3) like every other
+		// rejected method.
+		req := httptest.NewRequest(http.MethodHead, "/api/v1/console/sessions/sess-1/events", http.NoBody)
+		req = req.WithContext(auth.WithUserIdentity(req.Context(), &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}}))
+		recorder := httptest.NewRecorder()
+		newSessionTranscriptHandler(source, authorizer, auditor).ServeHTTP(recorder, req)
+		Expect(recorder.Code).To(Equal(http.StatusMethodNotAllowed), "HEAD reaches the in-handler 405")
+		Expect(recorder.Header().Get("Allow")).To(Equal(http.MethodGet),
+			"the 405 must advertise the only allowed method")
+		Expect(source.resolveCalls).To(Equal(0), "a rejected method never reaches the session source")
+	})
+
 	It("IT-AF-2903-006 [AU-2/AU-3]: an authorized owner read serves a 200 transcript page and emits exactly one read audit", func() {
 		ts := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 		source.events = []adksession.Event{stEvent("inv-1", ts, "model", "RCA complete")}

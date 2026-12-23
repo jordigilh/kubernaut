@@ -232,8 +232,9 @@ func registerConsoleReadRoutes(mux *http.ServeMux, cfg *RouterConfig, maxBytes i
 // registerConsoleSessionTranscriptRoute registers the #2903 Console
 // session-transcript as-of read on the same middleware tier (auth, optional
 // pre/post auth, body and deadline bounds) as the other Console reads.
-// GET only (AU-9): the Go 1.22 method-pattern mux rejects every other
-// method with 405 before the handler runs.
+// GET only (AU-9): the method-pattern mux rejects POST/PUT/DELETE with its
+// automatic 405; HEAD matches "GET" and gets the in-handler 405 with an
+// Allow header (ocr-gate round-9).
 func registerConsoleSessionTranscriptRoute(mux *http.ServeMux, cfg *RouterConfig, maxBytes int64) {
 	if cfg.ConsoleSessionTranscriptHandler == nil {
 		return

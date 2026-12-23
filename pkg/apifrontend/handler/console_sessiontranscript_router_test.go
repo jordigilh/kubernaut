@@ -59,6 +59,16 @@ var _ = Describe("IT-AF-2903-ROUTER: Console session-transcript router wiring", 
 			router.ServeHTTP(recorder, httptest.NewRequest(method, "/api/v1/console/sessions/sess-1/events", http.NoBody))
 			Expect(recorder.Code).To(Equal(http.StatusMethodNotAllowed), "method %s", method)
 		}
+
+		// ocr-gate round-9: HEAD matches the "GET" pattern (Go 1.22
+		// semantics), so it is NOT auto-rejected by the mux — it
+		// dispatches into the authenticated tier, and the real
+		// handler's in-handler 405 + Allow header is the rejection
+		// (pinned in IT-AF-2903-005b). With this stub the dispatch
+		// itself is observable as the stub's 204.
+		headRecorder := httptest.NewRecorder()
+		router.ServeHTTP(headRecorder, httptest.NewRequest(http.MethodHead, "/api/v1/console/sessions/sess-1/events", http.NoBody))
+		Expect(headRecorder.Code).To(Equal(http.StatusNoContent), "HEAD dispatches into the authenticated tier; the handler rejects it in-handler")
 	})
 
 	It("IT-AF-2903-ROUTER-002: keeps the session-transcript route behind the configured authentication middleware", func() {
