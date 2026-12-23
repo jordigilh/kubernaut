@@ -173,29 +173,33 @@ on the `kubernaut_investigate` production path (both MCP-bridge and A2A lanes co
 
 **Implemented behavior (replaces the original "MCP transport session init/close" design):**
 the per-user cap counts *investigation sessions*, not MCP transport sessions. A slot is
-acquired after `StartInvestigation` succeeds (past the reconnect/takeover barriers, so a
-same-user reconnection handback never consumes a second slot) and released exactly once when
-the investigation's bridge/pool session ends: the cleanup closure (events-channel-less start,
-non-blocking bridge TTL exit, no-pool blocking fallback) or the pooled path's terminal watch
-exit (`WatchTerminalEvents`, covering session_ended, pool release/EvictIdle, and the
-safety-net timeout). Slot lifetime is therefore bounded (inactivity timeout 180s,
-`NonBlockingBridgeTTL` 15m, or the watch safety net) — no process-lifetime lockout; AF
-restart resets the in-memory counters. The `af_sessions_active` gauge (phased, registered by
-`buildSessionInfra`) remains the *IS CRD lifecycle* signal and is unchanged; the per-user cap
-is a rate-limit concern and surfaces through the `ratelimit.denied` audit event
-(tier `user_session`) and 429 responses instead.
+acquired after the reconnect/takeover preflight barrier clears and **before** `StartInvestigation`
+(so a refusal never creates a KA session — KA's lease would outlive AF's MCP close for the
+disconnect grace period and admit an uncounted same-user replay; #2927 CodeRabbit round-2,
+CWE-770) and freed exactly once (sync.OnceFunc) by whichever terminal observer fires first:
+the blocking collector observing a terminal exit (session_ended/complete/cancelled), the pool
+removing its entry (onRelease/EvictIdle), the pooled terminal watch exiting, or the cleanup
+closure (events-channel-less start, non-blocking bridge TTL exit). The 30-minute watch safety
+net remains the lockout-protection backstop and can free a slot early for a >30m silent
+session — an accepted, bounded over-admission residual. AF restart resets the in-memory
+counters. The `af_sessions_active` gauge (phased, registered by `buildSessionInfra`) remains
+the *IS CRD lifecycle* signal and is unchanged; the per-user cap surfaces through the
+`ratelimit.denied` audit event (tier `user_session`) and lane-appropriate refusal results
+(MCP bridge: HTTP 200 + `isError: true` tool result; A2A: tool error in the JSON-RPC result)
+instead.
 
 **BR-RBAC-005 / SOC2 AC-2 / FedRAMP AU-2.** Test scenarios:
-UT-AF-1351-003/004/005/006/007 (`pkg/apifrontend/tools/ka_investigate_session_cap_test.go`),
+UT-AF-1351-003/004/005/006/007/008 (`pkg/apifrontend/tools/ka_investigate_session_cap_test.go`),
 IT-AF-1351-002 (`test/integration/apifrontend/investigation_session_handoff_test.go` and the
 bridge/A2A lane wiring ITs in `pkg/apifrontend/handler` / `pkg/apifrontend/agent`).
 
 | TC ID | Preconditions | Input | Expected Result | Type |
 |-------|---------------|-------|-----------------|------|
 | TC-C-07a | UserLimiter configured: max 5 sessions | 5 investigations started | All succeed | Unit |
-| TC-C-07b | Same | 6th investigation | Rate-limited (`rate limited` sentinel / 429); KA session closed; `ratelimit.denied` audited | Unit |
+| TC-C-07b | Same | 6th investigation | Refused with the rate-limit sentinel **before** any KA session starts; `ratelimit.denied` audited | Unit |
 | TC-C-07c | 5 sessions, then 3 terminal releases | Next investigation | Admitted (slots released) | Unit |
-| TC-C-07d | Pooled handoff, events channel closes | Watch exit | Slot released; next investigation admitted | Unit |
+| TC-C-07d | Pooled handoff, watch alive | Next investigation while held | Refused; after the watch ends (pool removal / session_ended / safety net) admitted | Unit |
+| TC-C-07e | Blocking collector consumes the terminal event | Next investigation | Admitted at once; pooled connection stays reusable | Unit |
 
 ### 5.8 WIRE-16 — Limiter and Cache Stop() on Shutdown
 

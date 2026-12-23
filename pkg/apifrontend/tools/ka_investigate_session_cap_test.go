@@ -138,7 +138,7 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 	Describe("UT-AF-1351-005: N+1th investigation is rejected with a typed rate-limit error", func() {
 		It("should return an error wrapping httputil.ErrRateLimited when the cap is exhausted", func() {
 			limiter := newSessionCapLimiter(1)
-			var closerCalled int32
+			var startCalls int32
 			mockMCP := &ka.MockMCPClient{
 				StartInvestigationFn: liveSessionStartFn("sess-cap-005"),
 			}
@@ -154,15 +154,21 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 				tools.InvestigateMCPArgs{RRID: "rr-cap-005a"}, false, "")
 			Expect(err).NotTo(HaveOccurred())
 
-			By("the refused call closes the KA session it had just started (no lease leak)")
-			mockMCP.StartInvestigationFn = immediateCleanupStartFn("sess-cap-005b", &closerCalled)
+			By("the refused call never starts a KA session (CWE-770: no lease to leak)")
+			mockMCP.StartInvestigationFn = func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+				atomic.AddInt32(&startCalls, 1)
+				return &ka.StartInvestigationResult{
+					SessionID: "sess-cap-005b",
+					Status:    "autonomous_started",
+				}, nil
+			}
 			_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
 				tools.InvestigateMCPArgs{RRID: "rr-cap-005b"}, false, "")
 			Expect(err).To(HaveOccurred())
 			Expect(errors.Is(err, httputil.ErrRateLimited)).To(BeTrue(),
 				"the refusal must carry the RFC 7807 rate-limited sentinel, got: %v", err)
-			Expect(atomic.LoadInt32(&closerCalled)).To(Equal(int32(1)),
-				"the refused start must close its KA session")
+			Expect(atomic.LoadInt32(&startCalls)).To(Equal(int32(0)),
+				"a refused start must never invoke StartInvestigation — the cap check precedes it")
 
 			By("the refusal emits an auditable rate-limit denial with actor attribution (AU-2/AC-2)")
 			var denial *audit.Event
@@ -248,14 +254,14 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 		})
 	})
 
-	Describe("UT-AF-1351-007: the session slot is released when the pooled watch exits", func() {
-		It("should free the slot after a pool handoff's terminal watch ends", func() {
+	Describe("UT-AF-1351-007: the pooled slot is held while the pooled session is live and freed when it ends", func() {
+		It("should hold the slot through a non-terminal blocking exit and free it when the watch ends", func() {
 			limiter := newSessionCapLimiter(1)
+			// Live (never-closing, empty) event channel: the blocking
+			// collector exits via the (test-shortened) inactivity timeout —
+			// a NON-terminal exit, so the slot must stay held — and the
+			// pooled terminal watch stays alive on the still-open channel.
 			eventCh := make(chan ka.InvestigationEvent, 10)
-			// Buffered terminal event so the blocking collect phase completes
-			// immediately; the channel stays open until the test closes it,
-			// keeping the pooled terminal watch (and its slot) alive.
-			eventCh <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: json.RawMessage(`{}`)}
 			mockMCP := &ka.MockMCPClient{
 				StartInvestigationFn: func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
 					return &ka.StartInvestigationResult{
@@ -280,10 +286,23 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 			}
 			ctx := sessionCapUserCtx("alice")
 
-			By("blocking investigation hands the session off to the pool (slot stays held)")
-			_, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+			oldTimeout := tools.BridgeInactivityTimeout
+			tools.BridgeInactivityTimeout = 50 * time.Millisecond
+			DeferCleanup(func() { tools.BridgeInactivityTimeout = oldTimeout })
+
+			By("the blocking investigation exits non-terminal (inactivity) and hands off to the pool")
+			result, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
 				tools.InvestigateMCPArgs{RRID: "rr-cap-007a"}, true, "")
 			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Status).To(Equal("timed_out"),
+				"a non-terminal exit must not free the slot")
+
+			By("the slot is still held after handoff: the next investigation for the same user is refused")
+			_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+				tools.InvestigateMCPArgs{RRID: "rr-cap-007b"}, false, "")
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, httputil.ErrRateLimited)).To(BeTrue(),
+				"the pooled path must keep holding the slot while the watch is alive")
 
 			By("the events channel closes; the terminal watch exits and releases the slot")
 			close(eventCh)
@@ -291,16 +310,68 @@ var _ = Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2, BR-RBAC-
 			By("a new investigation for the same user is eventually admitted")
 			Eventually(func() error {
 				_, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
-					tools.InvestigateMCPArgs{RRID: "rr-cap-007b"}, false, "")
+					tools.InvestigateMCPArgs{RRID: "rr-cap-007c"}, false, "")
 				return err
 			}, "5s", "50ms").ShouldNot(HaveOccurred())
+		})
+	})
+
+	Describe("UT-AF-1351-008: the blocking collector observing a terminal exit frees the slot immediately", func() {
+		It("should release the slot when the collector consumes the terminal event, keeping the pooled connection for reuse", func() {
+			limiter := newSessionCapLimiter(1)
+			// Buffered terminal event consumed by the BLOCKING collector —
+			// the pooled watch never sees it (CodeRabbit #2927 round-2:
+			// session_ended/complete are collector-consumed); the slot must
+			// still be freed at once, not at idle eviction.
+			eventCh := make(chan ka.InvestigationEvent, 10)
+			eventCh <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: json.RawMessage(`{}`)}
+			var poolSession capPoolSession
+			mockMCP := &ka.MockMCPClient{
+				StartInvestigationFn: func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+					return &ka.StartInvestigationResult{
+						SessionID: "sess-cap-008",
+						Status:    "autonomous_started",
+						Events:    eventCh,
+						Closer:    func() {},
+						Session:   &poolSession,
+					}, nil
+				},
+			}
+			pool := ka.NewKASessionPool(ka.PoolConfig{
+				Factory: func(_ context.Context) (ka.PoolSession, error) {
+					return &capPoolSession{}, nil
+				},
+				MaxEntries: 10,
+			})
+			cfg := &tools.InvestigateConfig{
+				MCPClient:      mockMCP,
+				SessionLimiter: limiter,
+				Pool:           pool,
+			}
+			ctx := sessionCapUserCtx("alice")
+
+			By("the blocking investigation completes (collector-consumed terminal event)")
+			result, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+				tools.InvestigateMCPArgs{RRID: "rr-cap-008a"}, true, "")
+			Expect(err).NotTo(HaveOccurred())
+			Expect(result.Status).To(Equal("completed"))
+
+			By("the slot was freed at completion: the next investigation is admitted immediately")
+			_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+				tools.InvestigateMCPArgs{RRID: "rr-cap-008b"}, false, "")
+			Expect(err).NotTo(HaveOccurred())
+
+			By("the pooled session itself was NOT closed — it remains reusable for discover/select")
+			Expect(poolSession.isClosed()).To(BeFalse())
 		})
 	})
 })
 
 // capPoolSession is a minimal ka.PoolSession test double for the pooled-path
-// release test.
-type capPoolSession struct{}
+// release tests.
+type capPoolSession struct {
+	closed int32
+}
 
 func (s *capPoolSession) CallTool(_ context.Context, _ *mcp.CallToolParams) (*mcp.CallToolResult, error) {
 	return &mcp.CallToolResult{}, nil
@@ -308,4 +379,6 @@ func (s *capPoolSession) CallTool(_ context.Context, _ *mcp.CallToolParams) (*mc
 
 func (s *capPoolSession) Ping(_ context.Context, _ *mcp.PingParams) error { return nil }
 
-func (s *capPoolSession) Close() error { return nil }
+func (s *capPoolSession) Close() error { atomic.AddInt32(&s.closed, 1); return nil }
+
+func (s *capPoolSession) isClosed() bool { return atomic.LoadInt32(&s.closed) > 0 }

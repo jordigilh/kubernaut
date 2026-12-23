@@ -333,14 +333,15 @@ var _ = Describe("AF per-user concurrent session cap — production dispatch (#2
 			MaxAge:                time.Hour,
 		})
 
+		// Per-start channel (a fresh one per StartInvestigation call, seeded
+		// with nothing): each admitted blocking investigation exits promptly
+		// via the test-shortened inactivity timeout — a NON-terminal exit
+		// that keeps its slot held (the pooled watch stays alive on the
+		// still-open channel), without stalling the suite for the 180s
+		// production timeout (#2927 CodeRabbit round-2).
 		startFn := func(sessionID string) func(ctx context.Context, args ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
-			// Buffered terminal event so each blocking collect phase
-			// completes immediately; the channel stays open for the test's
-			// lifetime, keeping each pooled terminal watch (and its held
-			// slot) alive — matching a live pooled session.
-			eventCh := make(chan ka.InvestigationEvent, 10)
-			eventCh <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: json.RawMessage(`{}`)}
 			return func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+				eventCh := make(chan ka.InvestigationEvent, 10)
 				return &ka.StartInvestigationResult{
 					SessionID: sessionID,
 					Status:    "autonomous_started",
@@ -372,15 +373,22 @@ var _ = Describe("AF per-user concurrent session cap — production dispatch (#2
 			Groups:   []string{"system:authenticated"},
 		})
 
+		oldTimeout := tools.BridgeInactivityTimeout
+		tools.BridgeInactivityTimeout = 100 * time.Millisecond
+		DeferCleanup(func() { tools.BridgeInactivityTimeout = oldTimeout })
+
 		By("investigations 1 and 2 (of cap 2) are admitted through the production dispatch path")
-		_, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+		resultA, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
 			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002a"}, true, "")
 		Expect(err).NotTo(HaveOccurred())
-		_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+		Expect(resultA.Status).To(Equal("timed_out"),
+			"the admitted investigations exit non-terminal and keep holding their slots")
+		resultB, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
 			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002b"}, true, "")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(resultB.Status).To(Equal("timed_out"))
 
-		By("the N+1th investigation for the same user is refused with the 429 sentinel")
+		By("the N+1th investigation for the same user is refused with the rate-limit sentinel")
 		_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
 			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002c"}, true, "")
 		Expect(err).To(HaveOccurred())
@@ -392,9 +400,10 @@ var _ = Describe("AF per-user concurrent session cap — production dispatch (#2
 			Username: "dave",
 			Groups:   []string{"system:authenticated"},
 		})
-		_, err = tools.HandleInvestigationMCPWithRegistry(bobCtx, cfg,
+		resultD, err := tools.HandleInvestigationMCPWithRegistry(bobCtx, cfg,
 			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002d"}, true, "")
 		Expect(err).NotTo(HaveOccurred())
+		Expect(resultD.Status).To(Equal("timed_out"))
 	})
 })
 

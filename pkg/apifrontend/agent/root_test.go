@@ -1230,27 +1230,21 @@ var _ = Describe("Root Agent", func() {
 		// InvestigateConfig.SessionLimiter — the N+1th investigation for a
 		// user at cap is refused with the rate-limited sentinel.
 		It("IT-AF-1351-002-A2A: kubernaut_investigate enforces the per-user session cap via AgentConfig.UserLimiter", func() {
-			// poolSessionDouble satisfies ka.PoolSession for the handoff path
-			// (declared at package level as poolSessionDouble).
-
-			startFn := func() func(context.Context, ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
-				return func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
-					// Buffered terminal event so the blocking collect phase
-					// completes immediately; the channel stays open so the
-					// pooled terminal watch holds the slot for the test's
-					// lifetime.
-					ch := make(chan ka.InvestigationEvent, 10)
-					ch <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: []byte(`{}`)}
-					return &ka.StartInvestigationResult{
-						SessionID: "sess-a2a-cap",
-						Status:    "autonomous_started",
-						Events:    ch,
-						Closer:    func() {},
-						Session:   poolSessionDouble{},
-					}, nil
-				}
-			}
-			mock := &ka.MockMCPClient{StartInvestigationFn: startFn()}
+			// Per-start live event channel + the test-shortened inactivity
+			// timeout: the first (blocking) investigation exits
+			// non-terminal and its slot stays held by the pooled watch, so
+			// the second call is observably refused without stalling the
+			// suite for the 180s production timeout.
+			mock := &ka.MockMCPClient{StartInvestigationFn: func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+				ch := make(chan ka.InvestigationEvent, 10)
+				return &ka.StartInvestigationResult{
+					SessionID: "sess-a2a-cap",
+					Status:    "autonomous_started",
+					Events:    ch,
+					Closer:    func() {},
+					Session:   poolSessionDouble{},
+				}, nil
+			}}
 
 			pool := ka.NewKASessionPool(ka.PoolConfig{
 				Factory: func(_ context.Context) (ka.PoolSession, error) {
@@ -1281,9 +1275,15 @@ var _ = Describe("Root Agent", func() {
 				Groups:   []string{"sre"},
 			})
 
-			_, err = investigateTool.Run(mockToolCtx{Context: baseCtx, callID: "call-a2a-cap-1"},
+			oldTimeout := toolspkg.BridgeInactivityTimeout
+			toolspkg.BridgeInactivityTimeout = 100 * time.Millisecond
+			DeferCleanup(func() { toolspkg.BridgeInactivityTimeout = oldTimeout })
+
+			result, err := investigateTool.Run(mockToolCtx{Context: baseCtx, callID: "call-a2a-cap-1"},
 				map[string]any{"rr_id": "rr-a2a-cap-001"})
 			Expect(err).NotTo(HaveOccurred())
+			Expect(result["status"]).To(Equal("timed_out"),
+				"the admitted A2A investigation exits non-terminal and keeps its slot held")
 
 			_, err = investigateTool.Run(mockToolCtx{Context: baseCtx, callID: "call-a2a-cap-2"},
 				map[string]any{"rr_id": "rr-a2a-cap-002"})

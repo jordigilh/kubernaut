@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -405,39 +406,7 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		return InvestigateMCPResult{}, fmt.Errorf("KA MCP client unavailable")
 	}
 
-	rrSeverity, ambiguous, preSignaledISCRDName, err := resolveInvestigationRR(ctx, cfg, &args)
-	if err != nil {
-		return InvestigateMCPResult{}, err
-	}
-	if ambiguous != nil {
-		return ambiguousInvestigationMCPResult(ambiguous), nil
-	}
-
-	// BR-INTERACTIVE-004: reject a known interactive lease holder before the
-	// readiness barriers. The barriers remain necessary for new/takeover paths.
-	if earlyResult, active := rejectKnownActiveSession(ctx, cfg, args.RRID, rrSeverity); active {
-		return *earlyResult, nil
-	}
-
-	identity := auth.UserIdentityFromContext(ctx)
-	// #2265: for a genuinely-new RR, createRRForInvestigation's BeforeCreate
-	// hook already signaled interactively -- strictly before the RR became
-	// visible to any other component. Calling signalInteractiveSession again
-	// here would be a redundant (if harmless) second attempt for that case,
-	// so it only runs when the hook didn't already succeed (pre-existing RR
-	// via rr_id, a dedup/AlreadyExists hit, or the hook itself fail-opened).
-	isCRDName := preSignaledISCRDName
-	if isCRDName == "" {
-		isCRDName, err = signalInteractiveSession(ctx, cfg, args.RRID, identity)
-		if err != nil {
-			return InvestigateMCPResult{}, err
-		}
-	}
-
-	kaSessionID := awaitInvestigationReady(ctx, cfg, args.RRID, isCRDName, blocking)
-
-	logger := logr.FromContextOrDiscard(ctx)
-	result, earlyResult, err := startKAInvestigation(ctx, cfg, args.RRID, kaSessionID, rrSeverity, logger)
+	rrSeverity, isCRDName, earlyResult, err := prepareInvestigationStart(ctx, cfg, &args)
 	if err != nil {
 		return InvestigateMCPResult{}, err
 	}
@@ -445,17 +414,29 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		return *earlyResult, nil
 	}
 
+	kaSessionID := awaitInvestigationReady(ctx, cfg, args.RRID, isCRDName, blocking)
+
+	logger := logr.FromContextOrDiscard(ctx)
+
 	// AF-CRIT-2 / BR-RBAC-005 / SOC2 AC-2 (#2853): enforce the AF-side
-	// per-user concurrent session cap. Placed strictly AFTER the
-	// reconnect/takeover barriers above (rejectKnownActiveSession preflight
-	// and startKAInvestigation's session_active race barrier), so the
-	// #2817 same-user reconnection handback and another user's takeover
-	// refusal never consume a slot. A refusal closes the just-started KA
-	// session (no lease leak) and returns the RFC 7807 rate-limited
-	// sentinel, which the HTTP surfaces map to 429.
-	sessionUsername, capErr := enforceSessionCap(ctx, cfg, args.RRID, username, result, logger)
+	// per-user concurrent session cap, then thread the exactly-once release
+	// through every post-acquisition path.
+	sessionUsername, release, capErr := acquireSessionSlotWithRelease(ctx, cfg, args.RRID, username, logger)
 	if capErr != nil {
 		return InvestigateMCPResult{}, capErr
+	}
+
+	result, earlyResult, err := startKAInvestigation(ctx, cfg, args.RRID, kaSessionID, rrSeverity, logger)
+	if err != nil {
+		release()
+		return InvestigateMCPResult{}, err
+	}
+	if earlyResult != nil {
+		// session_active race barrier / replay handback: no new session was
+		// started on this call — the pre-existing session holds its own slot
+		// from its own start, so this call's provisional slot goes back.
+		release()
+		return *earlyResult, nil
 	}
 
 	finalizeInvestigationStart(ctx, cfg, args.RRID, isCRDName, result, logger)
@@ -467,7 +448,7 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		if cfg.Registry != nil {
 			cfg.Registry.Deregister(result.SessionID)
 		}
-		releaseSessionSlot(cfg, sessionUsername)
+		release()
 	}
 
 	if result.Events == nil {
@@ -486,6 +467,7 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 			RRSeverity: rrSeverity,
 			Result:     result,
 			Cleanup:    cleanup,
+			Release:    release,
 			Logger:     logger,
 		}), nil
 	}
@@ -498,6 +480,45 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		Status:    result.Status,
 		RRID:      args.RRID,
 	}, nil
+}
+
+// prepareInvestigationStart runs the pre-start barriers for an investigation
+// call: RR resolution (new-RR creation or existing-rr_id takeover), the
+// BR-INTERACTIVE-004 known-active-session rejection, and interactive
+// signaling (IS CRD creation + correlation). A non-nil earlyResult means the
+// call finished without starting a session — an ambiguous RR candidate or an
+// active same-RR session handback — and must be returned as-is by the caller.
+func prepareInvestigationStart(ctx context.Context, cfg *InvestigateConfig, args *InvestigateMCPArgs) (rrSeverity string, isCRDName string, earlyResult *InvestigateMCPResult, err error) {
+	rrSeverity, ambiguous, preSignaledISCRDName, err := resolveInvestigationRR(ctx, cfg, args)
+	if err != nil {
+		return "", "", nil, err
+	}
+	if ambiguous != nil {
+		result := ambiguousInvestigationMCPResult(ambiguous)
+		return "", "", &result, nil
+	}
+
+	// BR-INTERACTIVE-004: reject a known interactive lease holder before the
+	// readiness barriers. The barriers remain necessary for new/takeover paths.
+	if early, active := rejectKnownActiveSession(ctx, cfg, args.RRID, rrSeverity); active {
+		return "", "", early, nil
+	}
+
+	identity := auth.UserIdentityFromContext(ctx)
+	// #2265: for a genuinely-new RR, createRRForInvestigation's BeforeCreate
+	// hook already signaled interactively -- strictly before the RR became
+	// visible to any other component. Calling signalInteractiveSession again
+	// here would be a redundant (if harmless) second attempt for that case,
+	// so it only runs when the hook didn't already succeed (pre-existing RR
+	// via rr_id, a dedup/AlreadyExists hit, or the hook itself fail-opened).
+	isCRDName = preSignaledISCRDName
+	if isCRDName == "" {
+		isCRDName, err = signalInteractiveSession(ctx, cfg, args.RRID, identity)
+		if err != nil {
+			return "", "", nil, err
+		}
+	}
+	return rrSeverity, isCRDName, nil, nil
 }
 
 // resolveInvestigationRR validates args, optionally creates a new RR from
@@ -878,6 +899,36 @@ func startKAInvestigation(ctx context.Context, cfg *InvestigateConfig, rrID, kaS
 	return result, nil, nil
 }
 
+// acquireSessionSlotWithRelease enforces the AF-side per-user concurrent
+// session cap (#2853, AF-CRIT-2 from #1351; BR-RBAC-005, SOC2 AC-2) and
+// returns the resolved slot owner together with the exactly-once release
+// func the caller must thread through every post-acquisition path.
+//
+// The acquire is placed strictly AFTER the rejectKnownActiveSession
+// reconnect/takeover barrier (so the #2817 same-user reconnection handback
+// and another user's takeover refusal never consume a slot) and strictly
+// BEFORE StartInvestigation, so a refusal never creates a KA session: KA's
+// lease would survive AF's MCP-session close for KA's disconnect grace
+// period (default 60s), during which a same-user retry would take the
+// replay path and hold an uncounted live session (CodeRabbit #2927
+// round-1, CWE-770). The refusal returns the httputil.ErrRateLimited
+// sentinel for lane-appropriate surfacing.
+//
+// release frees the slot exactly once per investigation, from whichever
+// terminal observer fires first: the blocking collector observing a
+// terminal exit, the pooled terminal watch (session_ended, pool
+// onRelease/EvictIdle, or the 30m safety net), or the cleanup closure
+// (non-blocking bridge TTL exit, no-pool fallback). sync.OnceFunc makes
+// the exactly-once guarantee real rather than call-site-structural.
+func acquireSessionSlotWithRelease(ctx context.Context, cfg *InvestigateConfig, rrID, fallbackUsername string, logger logr.Logger) (string, func(), error) {
+	sessionUsername, capErr := enforceSessionCap(ctx, cfg, rrID, fallbackUsername, logger)
+	if capErr != nil {
+		return "", nil, capErr
+	}
+	release := sync.OnceFunc(func() { releaseSessionSlot(cfg, sessionUsername) })
+	return sessionUsername, release, nil
+}
+
 // sessionSlotOwner resolves the per-user session-slot owner for the AF-side
 // concurrent investigation cap (#2853). Prefers the authenticated identity in
 // ctx (both production lanes carry it), falls back to the handler's username
@@ -897,18 +948,17 @@ func sessionSlotOwner(ctx context.Context, fallback string) string {
 
 // enforceSessionCap acquires the per-user concurrent investigation slot for
 // this call (#2853, AF-CRIT-2 from #1351; BR-RBAC-005, SOC2 AC-2). It must
-// run only after the reconnect/takeover barriers have cleared, so a
-// reconnection handback never consumes a second slot. On refusal it closes
-// the just-started KA session (no lease leak) and returns the typed
-// rate-limit error; on success it returns the resolved slot owner for the
-// caller to thread into the release paths.
-func enforceSessionCap(ctx context.Context, cfg *InvestigateConfig, rrID, fallbackUsername string, result *ka.StartInvestigationResult, logger logr.Logger) (string, error) {
+// run only after the rejectKnownActiveSession barrier has cleared (so a
+// reconnection handback never consumes a slot) and before StartInvestigation
+// (so a refusal never creates a KA session whose lease would outlive AF's
+// MCP close and admit an uncounted same-user replay during KA's disconnect
+// grace). On refusal it emits the AU-2/AC-2 denial audit event and returns
+// the typed rate-limit error; on success it returns the resolved slot owner
+// for the caller to thread into the release paths.
+func enforceSessionCap(ctx context.Context, cfg *InvestigateConfig, rrID, fallbackUsername string, logger logr.Logger) (string, error) {
 	sessionUsername := sessionSlotOwner(ctx, fallbackUsername)
 	if acquireSessionSlot(ctx, cfg, rrID, sessionUsername, logger) {
 		return sessionUsername, nil
-	}
-	if result != nil && result.Closer != nil {
-		result.Closer()
 	}
 	return sessionUsername, fmt.Errorf(
 		"max concurrent investigations for user %q reached: %w", sessionUsername, httputil.ErrRateLimited)
@@ -945,15 +995,15 @@ func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, usern
 }
 
 // releaseSessionSlot releases a per-user concurrent investigation slot.
-// Exactly-once per session is guaranteed STRUCTURALLY, not by the limiter:
-// each post-acquire path routes through exactly one release site (the
-// cleanup closure, the pooled watch-exit goroutine, or the dead-on-handoff
-// branch), and the pool's onRelease merely triggers the watch exit rather
-// than releasing itself. UserLimiter's counter CAS floor at zero (UT-AF-009-016)
-// only prevents underflow of an empty entry — a second release for one
-// acquisition while the user holds other sessions WOULD steal one of their
-// slots, so any future additional release site must preserve the
-// one-site-per-session invariant (or move to a session-token release).
+// Exactly-once per investigation is guaranteed by the sync.OnceFunc wrapper
+// the caller builds around it (#2927 CodeRabbit round-1/round-2): whichever
+// terminal observer fires first — blocking collector terminal exit, pooled
+// terminal watch (session_ended / pool onRelease / safety net), or the
+// cleanup closure — wins, and every later call is a no-op. UserLimiter's
+// counter CAS floor at zero (UT-AF-009-016) only prevents underflow of an
+// empty entry; a second release for one acquisition while the user holds
+// other sessions WOULD steal one of their slots, which is why the once
+// wrapper is mandatory at every call site.
 func releaseSessionSlot(cfg *InvestigateConfig, username string) {
 	if cfg.SessionLimiter != nil {
 		cfg.SessionLimiter.ReleaseSession(username)
@@ -1221,7 +1271,12 @@ type blockingInvestigationParams struct {
 	RRSeverity string
 	Result     *ka.StartInvestigationResult
 	Cleanup    func()
-	Logger     logr.Logger
+	// Release frees the per-user session-cap slot exactly once (#2927).
+	// Called when the blocking collector observes a terminal exit; the
+	// pooled path wraps it in the same sync.OnceFunc so its later
+	// watch-exit/pool-onRelease calls are no-ops.
+	Release func()
+	Logger  logr.Logger
 }
 
 // runBlockingInvestigation bridges KA events into a collected RCA summary,
@@ -1231,7 +1286,7 @@ type blockingInvestigationParams struct {
 // subsequent tool calls reuse the connection; otherwise it closes the session
 // via cleanup.
 func runBlockingInvestigation(ctx context.Context, cfg *InvestigateConfig, p blockingInvestigationParams) InvestigateMCPResult {
-	rrID, username, rrSeverity, result, cleanup, logger := p.RRID, p.Username, p.RRSeverity, p.Result, p.Cleanup, p.Logger
+	rrID, rrSeverity, result, logger := p.RRID, p.RRSeverity, p.Result, p.Logger
 	logger.Info("bridgeEventsCollectSummary: starting blocking event bridge",
 		"rr_id", rrID, "session_id", result.SessionID, "ctx_err", ctx.Err())
 	bridgeCtx := WithRRID(ctx, rrID)
@@ -1239,6 +1294,19 @@ func runBlockingInvestigation(ctx context.Context, cfg *InvestigateConfig, p blo
 	status := ExitReasonToStatus(exitReason)
 	logger.Info("bridgeEventsCollectSummary: finished",
 		"rr_id", rrID, "status", status, "exit_reason", exitReason, "summary_len", len(summary))
+
+	// #2927 CodeRabbit round-2: the blocking collector may be the only
+	// observer of the terminal event (session_ended/complete/cancelled all
+	// map to ExitReasonChannelClosed and are consumed here, never reaching
+	// the pooled watch). The investigation is over in that case, so free
+	// the per-user slot NOW while the pooled connection stays available
+	// for discover/select reuse — otherwise the slot lingered until idle
+	// eviction (up to ~12 extra minutes of false 429s). Non-terminal exits
+	// (inactivity timeout, ctx cancellation) keep the slot: the session may
+	// still be live, and the pooled path's own release sites own it then.
+	if exitReason == ExitReasonChannelClosed && p.Release != nil {
+		p.Release()
+	}
 
 	if exitReason == ExitReasonInactivityTimeout && cfg.Auditor != nil {
 		clusterID := ClusterIDFromContext(ctx)
@@ -1275,7 +1343,7 @@ func runBlockingInvestigation(ctx context.Context, cfg *InvestigateConfig, p blo
 		emitInvestigationSummaryArtifact(ctx, rca, rrID)
 	}
 
-	handoffOrCloseSession(ctx, cfg, rrID, username, result, cleanup, logger)
+	handoffOrCloseSession(ctx, cfg, p, logger)
 
 	return InvestigateMCPResult{
 		SessionID:        result.SessionID,
@@ -1289,14 +1357,27 @@ func runBlockingInvestigation(ctx context.Context, cfg *InvestigateConfig, p blo
 
 // handoffOrCloseSession hands the MCP session off to the pool (keyed by
 // rr_id+username) so discover_workflows/select_workflow reuse the same
-// connection and driver lease, or falls back to closing it via cleanup.
-func handoffOrCloseSession(ctx context.Context, cfg *InvestigateConfig, rrID, username string, result *ka.StartInvestigationResult, cleanup func(), logger logr.Logger) {
+// connection and driver lease, or falls back to closing it via cleanup. The
+// per-user session-cap slot (p.Release, a sync.OnceFunc) is freed by
+// whichever terminal observer fires first: the pool removing the entry
+// (onRelease), the pooled terminal watch exiting (session_ended on the
+// still-open channel, or the 30m safety net — the lockout-protection
+// backstop, which can free a slot early for a >30m silent session; accepted
+// residual, bounded and temporary), or the collector's terminal exit before
+// the handoff.
+func handoffOrCloseSession(ctx context.Context, cfg *InvestigateConfig, p blockingInvestigationParams, logger logr.Logger) {
+	rrID, username, result, cleanup := p.RRID, p.Username, p.Result, p.Cleanup
 	if cfg.Pool == nil || result.Session == nil || username == "" {
 		cleanup()
 		return
 	}
 	watchDone := make(chan struct{})
-	onRelease := func() { close(watchDone) }
+	onRelease := func() {
+		close(watchDone)
+		if p.Release != nil {
+			p.Release()
+		}
+	}
 	router, injectErr := cfg.Pool.InjectVerified(ctx, rrID, username, result.Session, onRelease)
 	if injectErr != nil {
 		logger.Info("investigation session dead on handoff, skipping pool inject",
@@ -1307,20 +1388,24 @@ func handoffOrCloseSession(ctx context.Context, cfg *InvestigateConfig, rrID, us
 		// The session will never be used again: free its per-user slot
 		// (#2853). cleanup() is deliberately not called on this branch, so
 		// the release must happen here.
-		releaseSessionSlot(cfg, username)
+		if p.Release != nil {
+			p.Release()
+		}
 		return
 	}
 	if cfg.Registry != nil {
 		cfg.Registry.Deregister(result.SessionID)
 	}
 	watchCtx := context.WithoutCancel(ctx)
-	// The per-user session slot is held for the pooled session's lifetime
-	// and freed exactly once when the terminal watch exits (#2853): via a
-	// session_ended terminal event, the pool's onRelease (EvictIdle or
-	// explicit release closing watchDone), or the safety-net timeout.
+	// The per-user session slot is freed exactly once (p.Release is a
+	// sync.OnceFunc) when this terminal watch exits — via a session_ended
+	// event, the pool's onRelease above (EvictIdle or explicit release
+	// closing watchDone), or the safety-net timeout.
 	go func() {
 		WatchTerminalEvents(watchCtx, result.Events, rrID, watchDone, router)
-		releaseSessionSlot(cfg, username)
+		if p.Release != nil {
+			p.Release()
+		}
 	}()
 	logger.Info("investigation session handed off to pool",
 		"rr_id", rrID, "session_id", result.SessionID, "username", username)
