@@ -1000,11 +1000,16 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 		return
 	}
 	if !known {
+		if snap.Status == session.StatusUserDriving {
+			// Interactive hold: no pending machinery applies (an
+			// unresolvable lease skips its write exactly as pre-#2896).
+			d.logger.Info("terminal hook: dispatch Lease ownership could not be resolved, skipping interactive-hold status write",
+				"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
+			return
+		}
 		d.logger.Info("terminal hook: dispatch Lease ownership could not be resolved, keeping terminal publication pending",
 			"remediation_id", snap.RemediationID, "session_id", snap.SessionID)
-		if snap.Status != session.StatusUserDriving {
-			d.parkPendingPublication(entry.key, snap)
-		}
+		d.parkPendingPublication(entry.key, snap)
 		return
 	}
 	applied, phase := d.writeTerminalStatus(context.Background(), entry.key, snap)

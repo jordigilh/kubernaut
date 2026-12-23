@@ -318,8 +318,13 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		cur.delivering = false
 		d2.pending["rr-3b"] = cur
 		d2.dispatchedMu.Unlock()
+		// CodeRabbit follow-up: the Reconcile goroutine launched above may
+		// claim the delivery the instant the flag clears, racing this
+		// synchronous retry (which then skips on the in-flight flag).
+		// Either claimant converges on the same finalization, so the
+		// cleanup assertion must be Eventually, not immediate.
 		d2.retryPendingPublications(ctx, key2)
-		Expect(pendingState2896(d2)).To(BeEmpty(),
+		Eventually(func() map[string]pendingPublication { return pendingState2896(d2) }, "2s", "10ms").Should(BeEmpty(),
 			"released delivery observes the terminal CR and clears the superseded publication")
 	})
 
