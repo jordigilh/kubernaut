@@ -98,6 +98,19 @@ type CRDSessionService struct {
 	sessionPhases   map[string]v1alpha1.SessionPhase // CRD name -> last gauge phase (mirrors incSessionGauge so the retention wipe can decrement; keyed by CRD name because both the wipe and the forced-transition paths see the CRD name)
 	pendingConfigs  map[string]*CreateConfig         // sessionID -> deferred CreateConfig; cleaned on Delete(). Since #1293, MaterializeCRD is deprecated so entries persist until session deletion (bounded by active session count).
 	appNames        map[string]string                // sessionID -> ADK AppName the session was created under (#2903: transcript reads address the store by it)
+	// phaseLocks serializes each session's commit + gauge effects
+	// (CodeRabbit r5027208770): two transitions can commit in order but
+	// invoke their gauge callbacks in reverse, leaving the gauge at an
+	// intermediate phase while the CRD holds the final one. Holding the
+	// per-CRD lock across the whole UpdatePhase/forceSessionPhase body
+	// (attempt, commit, gauge move) makes the callback order follow the
+	// lock order, which follows the commit order.
+	phaseLocks sync.Map
+	// phaseCommitHook is a test-only seam fired between a transition's
+	// successful commit and its gauge move (OWNER-015): it lets the
+	// interleaving test pause the first transition exactly where the
+	// out-of-order-callback bug lives. Nil in production (zero cost).
+	phaseCommitHook func()
 }
 
 // NewCRDSessionService creates a new CRDSessionService. The delegate should
@@ -196,8 +209,24 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	}
 
 	s.mu.Lock()
-	s.crdIndex[resp.Session.ID()] = crdName
-	s.crdOwners[crdName] = resp.Session.ID()
+	// Early-CRD linkage (#2908 CodeRabbit r5027219788): in the production
+	// early-CRD model, CreateInvestigationSession has already created the
+	// session's retention CRD (is-<rr>) and registered it under the A2A
+	// task ID BEFORE the ADK session exists. Link the ADK session to that
+	// CRD — the deferred self-named CRD that MaterializeCRD would create
+	// never exists in this flow, so without the linkage a
+	// retention-deleted is-<rr> would leave the transcript readable (the
+	// backstop would see no materialized marker). All name-keyed state
+	// (crdIndex, crdOwners, sessionPhases) uses the linked CRD name so
+	// the sweep, the gauge, and the read backstop share one identity.
+	effName := crdName
+	if cfg != nil && cfg.A2ATaskID != "" {
+		if taskCRD, ok := s.crdIndex[cfg.A2ATaskID]; ok && s.crdMaterialized[cfg.A2ATaskID] {
+			effName = taskCRD
+		}
+	}
+	s.crdIndex[resp.Session.ID()] = effName
+	s.crdOwners[effName] = resp.Session.ID()
 	if cfg != nil {
 		s.pendingConfigs[resp.Session.ID()] = cfg
 	}
@@ -207,12 +236,16 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	// before the new Active count lands, so the gauge can never double-
 	// count one CRD name (OCR round-4). The materialized flag resets too:
 	// the new session starts unmaterialized regardless of the prior
-	// session's lifecycle state.
+	// session's lifecycle state — unless the early-CRD linkage above
+	// found a live task CRD, in which case this session IS materialized.
 	delete(s.crdMaterialized, resp.Session.ID())
-	if stale, existed := s.sessionPhases[crdName]; existed {
+	if effName != crdName {
+		s.crdMaterialized[resp.Session.ID()] = true
+	}
+	if stale, existed := s.sessionPhases[effName]; existed {
 		s.decSessionGauge(string(stale))
 	}
-	s.sessionPhases[crdName] = v1alpha1.SessionPhaseActive
+	s.sessionPhases[effName] = v1alpha1.SessionPhaseActive
 	// The gauge increment runs INSIDE the critical section: a concurrent
 	// Delete or retention wipe that takes the sessionPhases entry cannot
 	// interleave between the entry write and the increment, so the
@@ -223,12 +256,12 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
 		"session_id", resp.Session.ID(),
-		"crd_name", crdName,
+		"crd_name", effName,
 		"user", req.UserID,
 	)
 	auditDetail := map[string]string{
 		"session_id": resp.Session.ID(),
-		"crd_name":   crdName,
+		"crd_name":   effName,
 		"phase":      string(v1alpha1.SessionPhaseActive),
 	}
 	if cfg != nil {
@@ -387,6 +420,22 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	})
 	if err != nil {
 		return TranscriptResult{}, err
+	}
+
+	// Recheck read eligibility after the delegate read (CodeRabbit
+	// r5027208763): a concurrent retention sweep or explicit Delete can
+	// wipe the process-local entries between the appName capture above
+	// and here. The delegate read already succeeded, so without this
+	// recheck the response would serve events for a session whose read
+	// eligibility was removed mid-read. A vanished entry fails closed
+	// not_found; a wipe after this recheck is the ordinary
+	// in-flight-read window (the single in-flight response is
+	// unavoidable and bounded).
+	s.mu.RLock()
+	_, stillEligible := s.appNames[req.SessionID]
+	s.mu.RUnlock()
+	if !stillEligible {
+		return TranscriptResult{}, fmt.Errorf("transcript read for session %q: %w", req.SessionID, adksession.ErrNotFound)
 	}
 
 	stored := getResp.Session.Events()
@@ -633,6 +682,36 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	if s.sessionsActive != nil {
 		s.sessionsActive.WithLabelValues(phase).Dec()
 	}
+}
+
+// lockSessionTransitions serializes each session's commit + gauge effects
+// (CodeRabbit r5027208770). Two transitions on one session can commit in
+// order but run their gauge callbacks in reverse; the value-checked
+// moveSessionGauge would then discard the second (fresher) move and apply
+// the first (staler) one, leaving the gauge at an intermediate phase while
+// the CRD holds the final one. Holding this per-CRD lock across the whole
+// UpdatePhase/forceSessionPhase body makes the callback order follow the
+// lock order, which follows the commit order. K8s resourceVersion already
+// serializes the commits; this closes the in-process gap after them.
+func (s *CRDSessionService) lockSessionTransitions(crdName string) func() {
+	v, _ := s.phaseLocks.LoadOrStore(crdName, &sync.Mutex{})
+	m, ok := v.(*sync.Mutex)
+	if !ok {
+		// Unreachable: LoadOrStore only ever stores *sync.Mutex values
+		// here; fail loudly rather than nil-deref if that invariant
+		// ever breaks.
+		panic("session.lockSessionTransitions: invalid lock type")
+	}
+	m.Lock()
+	return m.Unlock
+}
+
+// SetPhaseCommitHookForTest installs a seam fired between a transition's
+// successful commit and its gauge move (OWNER-015). It lets the
+// interleaving test pause the first transition exactly where the
+// out-of-order-callback bug lives, deterministically. Pass nil to clear.
+func (s *CRDSessionService) SetPhaseCommitHookForTest(hook func()) {
+	s.phaseCommitHook = hook
 }
 
 // MoveSessionGaugeForTest exposes moveSessionGauge for the scenario-B
@@ -991,6 +1070,12 @@ func (s *CRDSessionService) ForceFinalizeSessionsByRR(ctx context.Context, rrNam
 //     repairable by a retry, which observes the target status and would
 //     otherwise return without touching the stale label (AT09O).
 func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, uid types.UID, userID string, phase v1alpha1.SessionPhase) error {
+	// Serialize this session's commit + gauge effects with UpdatePhase
+	// (CodeRabbit r5027208770): a forced transition racing a normal one on
+	// the same session has the identical out-of-order-callback exposure.
+	unlockTransitions := s.lockSessionTransitions(name)
+	defer unlockTransitions()
+
 	nn := types.NamespacedName{Name: name, Namespace: s.namespace}
 	message := fmt.Sprintf("user action: %s (forced)", string(phase))
 	if len(message) > maxPhaseMessageLen {

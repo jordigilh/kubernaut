@@ -216,6 +216,9 @@ source queried on authorizer error.
 | `IT-AF-2903-OWNER-005` | Out-of-order appends: a floor-qualifying tie-group sibling cut by the tail window is never silently dropped (truncated=true) |
 | `IT-AF-2903-OWNER-006` | A cut tie group keeps live numbering: dropped-head group-base offsets make message_id stable across tail sizes |
 | `IT-AF-2903-OWNER-008` | Retention deletion ends replay (prune drops process-local read state); terminal-phase sessions stay readable while retained |
+| `IT-AF-2903-OWNER-013` | Early-CRD production flow: the ADK session is linked to the task CRD (`is-<rr>`), so retention deletion ends replay before, during (failed sweep) and after the sweep — distinct task and session IDs throughout |
+| `IT-AF-2903-OWNER-014` | A sweep wiping read eligibility mid-read cannot serve the delegate's events (post-delegate-read eligibility recheck fails closed `not_found`) |
+| `IT-AF-2903-OWNER-015` | Serialized commit+gauge per session: an out-of-order gauge callback cannot strand the gauge at an intermediate phase (per-CRD transition lock) |
 | `UT-AF-2903-009b` | Nil part slots consume a sequence (live-bridge index parity); a cut nil-bearing tie group keeps one message_id across tail sizes |
 | `IT-AF-2903-WIRING-001` | Full production router wiring: authenticated GET reaches the handler and fails closed `not_found` for unknown sessions |
 | `IT-AF-2903-BRIDGE-001` | Live part-conversion emits `message_id` equal to the transcript projection's id for the same stored event |

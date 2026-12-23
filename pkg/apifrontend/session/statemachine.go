@@ -267,6 +267,15 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	nn := types.NamespacedName{Name: crdName, Namespace: s.namespace}
 	reader := s.getReader()
 
+	// Serialize this session's commit + gauge effects (CodeRabbit
+	// r5027208770): the per-CRD lock spans the whole attempt-commit-gauge
+	// sequence, so a concurrent transition on the same session cannot
+	// commit between this transition's commit and its gauge move (the
+	// out-of-order-callback race that stranded the gauge at an
+	// intermediate phase while the CRD held the final one).
+	unlockTransitions := s.lockSessionTransitions(crdName)
+	defer unlockTransitions()
+
 	att := &transitionAttempt{}
 	err := k8sretry.RetryOnConflict(k8sretry.DefaultRetry, func() error {
 		return s.attemptPhaseTransition(ctx, reader, nn, to, message, att)
@@ -310,6 +319,13 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 
 	if IsTerminal(to) {
 		s.emitSessionCompletedAudit(ctx, nn, sessionID, userID, to)
+	}
+
+	// Test-only seam (OWNER-015): fired between the successful commit and
+	// the gauge move so the interleaving test can pause this transition
+	// exactly where the out-of-order-callback bug lived. Nil in production.
+	if s.phaseCommitHook != nil {
+		s.phaseCommitHook()
 	}
 
 	// Gauge move + phase tracking via the take-once helper: only a
