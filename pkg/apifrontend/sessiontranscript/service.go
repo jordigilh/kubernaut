@@ -253,6 +253,14 @@ func projectPage(sessionID string, events []adksession.Event, seqOffsets map[str
 // durable decision structure and the approval reference (#2903 gap 2).
 const presentDecisionTool = "kubernaut_present_decision"
 
+// getApprovalRequestTool is the approval-read tool whose stored response
+// carries the full approval card payload (workflow, parameters, actions,
+// evidence, review_token). The transcript contract is reference-only for
+// approvals (RAR-08, NAV-04): its response NEVER rides the ToolResult
+// payload — the tool_call renders by name and the decision event's
+// approval_ref marker is the durable reference (CodeRabbit 5037493508).
+const getApprovalRequestTool = "kubernaut_get_approval_request"
+
 // projectPart maps one stored part onto the console-typed wire event. The
 // text field is always present as the degraded rendering; payload carries
 // the typed structure per kind. Unknown part shapes degrade to an empty
@@ -280,6 +288,16 @@ func projectPart(evt adksession.Event, part *genai.Part, seq int) Event {
 	case part.FunctionResponse != nil:
 		projected.Kind = KindToolResult
 		projected.Text = part.FunctionResponse.Name
+		// Reference-only approval tools (CodeRabbit 5037493508): the
+		// stored kubernaut_get_approval_request response carries the
+		// workflow, parameters, recommended actions, evidence and
+		// review_token — the approval payload and its action surface
+		// NEVER ride the transcript (RAR-08, NAV-04, BR-INTERACTIVE-013
+		// SC-5). The tool call renders by name only; the durable
+		// approval_ref marker on the decision event is the reference.
+		if part.FunctionResponse.Name == getApprovalRequestTool {
+			break
+		}
 		// The pinned schema types tool_result as oneOf [string, object].
 		// The ADK shape is map[string]any (always a JSON object); a nil
 		// response would serialize as null and fail the console adapter's

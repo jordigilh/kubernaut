@@ -246,17 +246,24 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	// and audit emissions that follow, or a slow audit sink blocks
 	// transitions on the same CRD; OCR round-7 pass-6).
 	effName, retentionTarget, unlockPhase := s.acquireLinkageLock(cfg, crdName)
+	// Generation binding for EVERY session (CodeRabbit 5037493481): the
+	// retentionLink pins the CRD generation the session is bound to —
+	// claim mode binds the linked task CRD, retention mode the shared
+	// CRD it does not own, and the deferred self-named mode binds its
+	// own (not-yet-existing) name with an empty UID (name-only) until
+	// MaterializeCRD refreshes the binding. verifyRetentionState then
+	// rejects a REPLACEMENT generation reusing the name for every
+	// materialized session, not only retention-mode redeliveries.
+	bindName := effName
 	if retentionTarget != "" {
 		// RETENTION mode (r5027845921): a redelivery session over a
 		// claimed CRD enforces the same retention boundary via
-		// retentionLinks without claiming the name (single-driver). The
-		// link carries the generation UID (ocr-gate round-15) so a
-		// replacement CRD reusing the name cannot resurrect this
-		// redelivery's transcript after the bound generation is deleted.
-		s.retentionLinks[resp.Session.ID()] = retentionLink{
-			crdName: retentionTarget,
-			uid:     s.crdUIDs[retentionTarget],
-		}
+		// retentionLinks without claiming the name (single-driver).
+		bindName = retentionTarget
+	}
+	s.retentionLinks[resp.Session.ID()] = retentionLink{
+		crdName: bindName,
+		uid:     s.crdUIDs[bindName],
 	}
 	s.crdIndex[resp.Session.ID()] = effName
 	s.crdOwners[effName] = resp.Session.ID()
@@ -397,9 +404,13 @@ func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID 
 	s.mu.RUnlock()
 	// The retention-link path (r5027845921): a redelivery session bound
 	// to a CRD claimed by another live session enforces the same
-	// retention boundary — the link carries the CRD name the uncached
-	// check reads.
-	if hasRetention && (!isMaterialized || !hasCRDName || crdName != link.crdName) {
+	// retention boundary — its link points at a DIFFERENT name than its
+	// own deferred self-name, so the uncached check reads the bound CRD.
+	// (CodeRabbit 5037493481: claim/self/takeover sessions bind their OWN
+	// registered name — the name matches and the generation UID check
+	// below applies; a genuinely unmaterialized deferred session still
+	// returns early, its name-only binding carrying an empty UID.)
+	if hasRetention && crdName != link.crdName {
 		crdName, isMaterialized = link.crdName, true
 	}
 	if !isMaterialized || !hasCRDName {
@@ -939,6 +950,40 @@ func (s *CRDSessionService) MoveSessionGaugeForTest(crdName string, from, to v1a
 	s.moveSessionGauge(crdName, from, to)
 }
 
+// RegisterTaskCRDLinkClaimForTest exposes registerTaskCRDLinkClaim for the
+// generation-binding probes (CodeRabbit 5037493492): the stale-observation
+// race spans reconcileExistingIS's unlocked read and the locked
+// registration, which the public API cannot pause between — the probe
+// drives the locked body directly with a stale UID.
+func (s *CRDSessionService) RegisterTaskCRDLinkClaimForTest(crdName, taskID string, force bool, uid types.UID) {
+	s.registerTaskCRDLinkClaim(crdName, taskID, force, uid)
+}
+
+// SeedGenerationUIDForTest records a CRD generation UID in the registry
+// (CodeRabbit 5037493481 probes): the fake client does not assign UIDs on
+// create, so the probe stands in for the API-server-assigned UID the
+// lock-fresh force-claim record captures in production.
+func (s *CRDSessionService) SeedGenerationUIDForTest(crdName string, uid types.UID) {
+	s.mu.Lock()
+	s.crdUIDs[crdName] = uid
+	s.mu.Unlock()
+}
+
+// GenerationUIDForTest returns the recorded generation UID for a CRD name.
+func (s *CRDSessionService) GenerationUIDForTest(crdName string) types.UID {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.crdUIDs[crdName]
+}
+
+// RetentionLinkForTest returns a session's generation binding.
+func (s *CRDSessionService) RetentionLinkForTest(sessionID string) (crdName string, uid types.UID, ok bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	link, ok := s.retentionLinks[sessionID]
+	return link.crdName, link.uid, ok
+}
+
 // moveSessionGauge performs the take-once gauge move for a phase
 // transition, atomically under the registry lock. The guard is the
 // sessionPhases ENTRY itself (not crdOwners): only a session this
@@ -1162,6 +1207,34 @@ func (s *CRDSessionService) sweepRetentionLinksLocked(wipedCRDName string) []v1a
 	return taken
 }
 
+// bindSessionGeneration records the CRD generation a session is bound to
+// (CodeRabbit 5037493481): crdUIDs under the CRD name plus the session's
+// own retentionLink carrying a copy. Only a session still registered is
+// bound (a stale link for a deleted session must not be recreated);
+// uid empty leaves any existing binding's UID untouched (name-only).
+// Callers need not hold mu.
+func (s *CRDSessionService) bindSessionGeneration(sessionID, crdName string, uid types.UID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, registered := s.crdIndex[sessionID]; !registered {
+		return
+	}
+	if uid != "" {
+		s.crdUIDs[crdName] = uid
+	}
+	if link, ok := s.retentionLinks[sessionID]; ok {
+		if uid != "" {
+			link.uid = uid
+		}
+		if link.crdName == "" {
+			link.crdName = crdName
+		}
+		s.retentionLinks[sessionID] = link
+		return
+	}
+	s.retentionLinks[sessionID] = retentionLink{crdName: crdName, uid: uid}
+}
+
 // markCRDMaterialized records that the session's CRD actually exists, so
 // the prune sweep can distinguish a retention deletion from the
 // deferred-CRD state of a live session that never produced an RR. The
@@ -1257,6 +1330,12 @@ func (s *CRDSessionService) MaterializeCRD(ctx context.Context, sessionID string
 	// sweep's not-found branch reads as a retention deletion (not the
 	// deferred-CRD state of a live session that never produced an RR).
 	s.markCRDMaterialized(sessionID)
+	// Generation binding refresh (CodeRabbit 5037493481): record the
+	// created generation's UID and refresh the session's binding so the
+	// deferred self-named session's read verifies the generation from
+	// its first materialization — a later replacement reusing the name
+	// fails closed instead of serving the old transcript.
+	s.bindSessionGeneration(sessionID, crdName, crd.UID)
 
 	crd.Status.Phase = v1alpha1.SessionPhaseActive
 	crd.Status.Message = "session materialized"
@@ -1513,6 +1592,10 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 	s.crdIndex[kaSessionID] = crdName
 	s.crdOwners[crdName] = kaSessionID
 	s.crdUIDs[crdName] = crd.UID
+	// Generation binding (CodeRabbit 5037493481): the takeover session is
+	// materialized from its first registration — bind it to this exact
+	// generation so a later replacement reusing the name fails closed.
+	s.retentionLinks[kaSessionID] = retentionLink{crdName: crdName, uid: crd.UID}
 	// Take-once on any stale entry for this crdName (see Create's comment).
 	if stale, existed := s.sessionPhases[crdName]; existed {
 		s.decSessionGauge(string(stale))
@@ -1715,7 +1798,22 @@ func (s *CRDSessionService) registerTaskCRDLinkClaimLocked(crdName, taskID strin
 	}
 	s.crdMaterialized[taskID] = true
 	if uid != "" {
-		s.crdUIDs[crdName] = uid
+		// Stale-observation guard (CodeRabbit 5037493492): the guarded
+		// idempotent path reads the UID BEFORE acquiring the per-CRD
+		// phase lock (reconcileExistingIS runs outside it), so a caller
+		// paused across a generation replacement would otherwise
+		// overwrite the replacement's UID — recorded under the lock by
+		// the fresh-create path — with the OLD generation's UID,
+		// poisoning every retention link created afterwards. The
+		// guarded path therefore only records a UID when none is known;
+		// an existing entry was recorded either under the lock
+		// (fresh-create force path) or by an earlier guarded
+		// registration of the same live generation, and wins. The force
+		// path (claimed==true, create+claim under the lock) always
+		// refreshes — its UID is lock-fresh by construction.
+		if _, known := s.crdUIDs[crdName]; !known || force {
+			s.crdUIDs[crdName] = uid
+		}
 	}
 }
 

@@ -665,6 +665,38 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"approval_ref is the durable console-matching identifier and passes through verbatim, never redacted")
 		})
 
+		It("omits the kubernaut_get_approval_request response from the payload (reference-only, CodeRabbit 5037493508)", func() {
+			// The stored approval-read response carries the workflow,
+			// parameters, recommended actions, evidence and review_token —
+			// the approval payload and its action surface NEVER ride the
+			// transcript (RAR-08, NAV-04, BR-INTERACTIVE-013 SC-5). The
+			// tool_call renders by name only; the decision event's
+			// approval_ref marker is the durable reference.
+			approval := toolResultEvent("inv-approval", turnTime, "kubernaut_get_approval_request", map[string]any{
+				"workflow":     "wf-approval-1",
+				"parameters":   map[string]any{"cluster": "prod-east"},
+				"review_token": "tok-secret-review-9f2c",
+				"evidence":     []any{"runbook entry 42"},
+			})
+			source.events = []adksession.Event{approval}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+
+			encoded, err := json.Marshal(page)
+			Expect(err).NotTo(HaveOccurred())
+			wire := string(encoded)
+			Expect(wire).NotTo(ContainSubstring("wf-approval-1"), "the approval workflow never rides the transcript")
+			Expect(wire).NotTo(ContainSubstring("tok-secret-review-9f2c"), "the review token never rides the transcript")
+			Expect(wire).NotTo(ContainSubstring("runbook entry 42"), "the approval evidence never rides the transcript")
+
+			evt := page.Events[0]
+			Expect(evt.Kind).To(Equal("tool_result"))
+			Expect(evt.Text).To(Equal("kubernaut_get_approval_request"), "the degraded text renders the tool name only")
+			Expect(evt.Payload).To(BeNil(),
+				"the approval-read response is reference-only: no tool_result payload is projected")
+		})
+
 		It("redacts credential-shaped strings inside replayed tool args and results (recursive payload walk)", func() {
 			// The live stream never ships raw function call/response
 			// content (part_converter summarizes or suppresses it), so
