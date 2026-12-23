@@ -27,6 +27,28 @@ import (
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
 )
 
+// leaseFenceContextKey marks the write-time dispatch-Lease ownership check
+// (#2922) so the Lease Get it issues is distinguishable, at the client
+// interceptor layer, from the caller's qualification-time check — both hit
+// the same Lease object with the same semantics, but only the fence's Get
+// carries the marker. Production code only SETS the marker
+// (dispatchLeaseFence.check) and never reads it: the fenced-write log line
+// carries the tri-state owner/known outcome directly, with no marker
+// dependency. The sole reader is the test interceptor (isLeaseFenceGet),
+// which injects a takeover or fault exactly inside the check→write window
+// the fence exists to close.
+type leaseFenceContextKey struct{}
+
+func withLeaseFenceMarker(ctx context.Context) context.Context {
+	return context.WithValue(ctx, leaseFenceContextKey{}, true)
+}
+
+// isLeaseFenceGet reports whether ctx carries the write-time fence marker.
+func isLeaseFenceGet(ctx context.Context) bool {
+	v, _ := ctx.Value(leaseFenceContextKey{}).(bool)
+	return v
+}
+
 // maxStatusUpdateRetries bounds retry-on-conflict for Status subresource
 // updates. KA is the sole writer of AgentSession.Status (BR-AA-KA-065.9), so
 // a conflict here is never a Status-field collision -- but resourceVersion
@@ -58,12 +80,45 @@ const maxStatusUpdateRetries = 3
 // The no-op path still issues the unchanged Update today (preserving the
 // pre-#2815 behavior); skipping it is deliberately out of scope here.
 func (d *Dispatcher) updateStatus(ctx context.Context, key crclient.ObjectKey, mutate func(*agentsessionv1.AgentSession) bool) (applied bool, phase agentsessionv1.AgentSessionPhase) {
+	return d.updateStatusFenced(ctx, key, nil, mutate)
+}
+
+// updateStatusFenced is updateStatus with an optional write-time fence
+// (#2922, BR-AA-KA-065.3): when fence is non-nil, dispatch-Lease ownership
+// is re-established before EVERY mutate attempt inside the retry loop -- a
+// takeover between the caller's qualification check and this write no-ops
+// the write instead of letting a former owner's outcome land on the
+// successor's attempt (the same consume-time re-verification discipline the
+// #2896 pending machinery applies to attempt identity). Re-evaluation per
+// attempt means a conflict-retry re-fences too. Fence outcomes: known
+// not-owner, or unresolvable ownership, both return (false, "") -- the
+// exact contract of "nothing landed" -- so OnTerminal/deliverPendingPublication
+// park the snapshot and converge through the pending-retry machinery, whose
+// own qualification check clears on a confirmed not-owner. nil fence keeps
+// updateStatus's pre-#2922 behavior for every other writer (see the
+// sibling-writer table in docs/testing/2922/TEST_PLAN.md).
+func (d *Dispatcher) updateStatusFenced(ctx context.Context, key crclient.ObjectKey, fence *dispatchLeaseFence, mutate func(*agentsessionv1.AgentSession) bool) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	for attempt := 0; attempt < maxStatusUpdateRetries; attempt++ {
 		// Bounded per-call deadline (same rationale as dispatcher.go's
 		// listTimeout uses): callers such as OnTerminal/OnInteractiveUpgrade
 		// pass context.Background() with no deadline of its own, and this
 		// Dispatcher's client deliberately carries no rest.Config.Timeout.
 		callCtx, cancel := context.WithTimeout(ctx, listTimeout)
+
+		if fence != nil {
+			owner, known := fence.check(callCtx)
+			if !known || !owner {
+				cancel()
+				// SOC2 CC7.2 observability: a fenced-off write must be
+				// distinguishable in a postmortem from an apiserver error
+				// (adversarial-review finding 6). owner/known carry the
+				// tri-state outcome.
+				d.logger.Info("status write fenced: dispatch lease ownership not confirmed at write time",
+					"agentSession", key.Name, "namespace", key.Namespace,
+					"owner", owner, "known", known)
+				return false, ""
+			}
+		}
 
 		as := &agentsessionv1.AgentSession{}
 		if err := d.client.Get(callCtx, key, as); err != nil {
@@ -188,6 +243,22 @@ func cancelReasonClassification(cancelReason string) string {
 // isTerminalPhase(phase)) or superseded, instead of unregistering the
 // dispatched entry on a write that never landed.
 func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) (applied bool, phase agentsessionv1.AgentSessionPhase) {
+	return d.writeTerminalStatusFenced(ctx, key, snap, nil)
+}
+
+// writeTerminalStatusFenced is writeTerminalStatus with the #2922 write-time
+// dispatch-Lease fence: the two production callers -- OnTerminal and
+// deliverPendingPublication -- each already ran the qualification-time
+// checkDispatchLeaseOwnership immediately before; the fence re-establishes
+// ownership inside updateStatusFenced's retry loop so a takeover in the
+// check→write window no-ops the write (parked, retried, superseded).
+// writeTerminalStatus keeps its unfenced 3-arg form for direct unit-cell use
+// (#2885 cells seed no dispatch Lease -- an unconditional fence would
+// spuriously block them). fence == nil preserves pre-#2922 behavior.
+// The StatusUserDriving branch deliberately ignores the fence: an
+// interactive hold owns no pending machinery, so a fenced-off write would
+// be an unretried drop — see the branch's comment (CodeRabbit PR #2926).
+func (d *Dispatcher) writeTerminalStatusFenced(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot, fence *dispatchLeaseFence) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
 		// Note: a later Cancelled write for the same session (a parked
@@ -196,7 +267,16 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 		// terminal with Interactive=true still set. Harmless downstream:
 		// Phase is the authoritative terminal signal everywhere; Interactive
 		// only marks that a human drove at some point.
-		return d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
+		//
+		// Deliberately UNFENCED (CodeRabbit PR #2926 review): UserDriving is
+		// an interactive hold, not terminal publication -- it owns no
+		// pending machinery (#2896), so a fenced-off write here would have
+		// NO retry path and would drop the interactive marker forever (the
+		// hook fires once per winning transition). The qualification check
+		// in OnTerminal already skips a confirmed not-owner/unresolvable
+		// outcome exactly as pre-#2922; this write is best-effort by design,
+		// same as every pre-#2922 UserDriving write.
+		return d.updateStatusFenced(ctx, key, nil, func(as *agentsessionv1.AgentSession) bool {
 			if isTerminalPhase(as.Status.Phase) {
 				return false
 			}
@@ -208,7 +288,7 @@ func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.Objec
 		})
 	}
 
-	return d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
+	return d.updateStatusFenced(ctx, key, fence, func(as *agentsessionv1.AgentSession) bool {
 		if isTerminalPhase(as.Status.Phase) {
 			return false
 		}
