@@ -48,10 +48,10 @@ event; the analysis stays Failed; AF is unchanged:
   cascade-deleted) and an empty `RemediationRequestRef.Name` are silent no-ops.
 - Reconstruction (adversarial-review finding 1 — DataStorage Go changes ARE
   required): the new event type is added to the RR-reconstruction allow-lists
-  (`pkg/datastorage/reconstruction/query.go` correlation SQL `IN` list and
-  `IsReconstructionRelevant`) with a parser/mapper case, so BR-AUDIT-005
-  correlation-keyed reconstruction RETURNS the event — without this the
-  CC7.2 objective fails.
+  (`pkg/datastorage/reconstruction/query.go` correlation SQL `IN` list,
+  `IsReconstructionRelevant`, and the `eventDataDecoders` registry) with a
+  parser case, so BR-AUDIT-005 correlation-keyed reconstruction RETURNS the
+  event — without this the CC7.2 objective fails.
 - Idempotency: a `LateResultObserved` condition on the existing
   `AIAnalysisStatus.Conditions` field (no CRD schema change); the event is
   emitted at most once per analysis.
@@ -63,9 +63,8 @@ event; the analysis stays Failed; AF is unchanged:
   `agent_session_completed_at`, `analysis_completed_at`).
 - OpenAPI: discriminator mapping entry + payload `event_type` enum value +
   oneOf member in `api/openapi/data-storage-v1.yaml`; `make generate`
-  regenerates the AA/DS clients; DataStorage stores the event generically in
-  the unified audit table (ADR-034) — no DataStorage Go changes; BR-AUDIT-005
-  correlation queries return it unchanged.
+  regenerates the AA/DS clients; BR-AUDIT-005 correlation queries return the
+  event via the reconstruction changes below.
 
 ### 1.3 Out of scope (explicit non-goals)
 
@@ -78,35 +77,36 @@ event; the analysis stays Failed; AF is unchanged:
 ## 2. Scope
 
 Production: `api/openapi/data-storage-v1.yaml` (+ regenerated clients under
-`pkg/*/ogen-client`), `pkg/aianalysis/audit/audit.go` (event type/action
-constants, `RecordLateResultObserved`),
-`internal/controller/aianalysis/aianalysis_controller.go` (terminal-branch
-observation + condition), `pkg/aianalysis/handlers/interfaces.go` only if
-the audit interface requires widening. No `cmd/` wiring change
+`pkg/*/ogen-client` and the two embedded validator spec copies),
+`pkg/aianalysis/audit/audit.go` (event type/action constants,
+`RecordLateResultObserved`),
+`internal/controller/aianalysis/aianalysis_controller.go` +
+`late_result_2923.go` (terminal-branch observation, requeue-on-store-error,
+condition), and `pkg/datastorage/reconstruction/{query,parser}.go` (the
+event joins the correlation allow-lists and parser). No `cmd/` wiring change
 (`AIAnalysisReconciler.AuditClient` already wired in `cmd/aianalysis`).
 
-Wiring Manifest:
+Wiring Manifest (CHECKPOINT W):
 
-| Component | Production Entry Point | Wiring Code Location | IT Test ID |
-|-----------|------------------------|---------------------|-----------|
-| `RecordLateResultObserved` (AuditClient method) | `AIAnalysisReconciler.dispatchPhase` terminal branch | `cmd/aianalysis/main.go` (existing AuditClient wiring) | IT-AA-2923-001 |
+| Component | Production Entry Point | Wiring Code Location | Proving Test ID |
+|-----------|------------------------|---------------------|-----------------|
+| `RecordLateResultObserved` (AuditClient method) | `AIAnalysisReconciler.dispatchPhase` PhaseFailed terminal branch → `observeLateTerminalResult` | `cmd/aianalysis/main.go` (existing AuditClient wiring) | UT-AA-2923-001 (drives the production `Reconcile` → `dispatchPhase` → real `AuditClient` over a store spy end-to-end; no separate IT tier — the reconciler's manager wiring is the same production wiring exercised by the existing AA integration suites) |
 
 ## 3. Test Scenarios (requirements-based)
 
 | ID | Scenario (BR/control) | Tier | Proves |
 |----|----------------------|------|--------|
 | UT-AA-2923-001 | Failed analysis + late-Completed AgentSession (owner-identity matched) → `aianalysis.analysis.late_result_observed` emitted with correlation ID, actor, outcome, observation fields; analysis stays Failed (CC7.2/AU-2/AU-3) | Unit | The deep-tail outcome becomes a reconstructable audit event |
-| UT-AA-2923-002 | Normal-flow terminal analysis (Completed, or session not Completed) → no event | Unit | The observation-based discriminator does not misfire on normal completion |
+| UT-AA-2923-002 | Normal-flow terminal analysis (Completed, or session not Completed) → no event | Unit | The observation-based discriminator does not misfire on normal completion (covers the Completed-analysis scope scenario) |
 | UT-AA-2923-003 | Second reconcile after emission (condition present) → no duplicate event; condition unchanged | Unit | At-most-once idempotency via the Conditions marker |
 | UT-AA-2923-004 | AgentSession NotFound or same-named but owned by a different AIAnalysis UID, or empty RemediationRequestRef → no event, no error, no condition | Unit | Identity validation + missing-child tolerance (no resurrection, no spurious event) |
-| UT-AA-2923-005 | AgentSession Completed but analysis is Completed (not Failed) → no event | Unit | Scope: only a Failed analysis observes late results |
-| UT-AA-2923-006 | Audit-store failure during emission → logged, does not fail the reconcile; condition NOT set (retry next reconcile) | Unit | Fail-open observability without event loss (AU-9 grace) |
-| UT-DS-2923-007 | Reconstruction by correlation_id returns the late_result_observed event (timeline + structured fields) | Unit | BR-AUDIT-005/CC7.2: the event is reconstructable, not just stored |
-| IT-AA-2923-001 | Through the production reconciler: Failed analysis + late terminal AgentSession object → event observed via the audit-store spy | Integration | Wiring: the terminal branch reaches the audit client |
+| UT-AA-2923-006 | Audit-store failure during emission → logged, no reconcile error, condition NOT set, Result requeues; the retry emits exactly once and stops requeueing | Unit | Fail-open observability without event loss; the deep-tail steady state has no other retry trigger (AU-9 grace) |
+| UT-DS-2923-007 | Reconstruction by correlation_id returns the late_result_observed event (typed decode + structured fields + relevance) | Unit | BR-AUDIT-005/CC7.2: the event is reconstructable, not just stored |
 
-Coverage: 8 of 8 in-scope scenarios; critical (001, 003, 007) prove the
-reconstruction contract. RED confirmed pre-fix for 001 (no event exists on
-origin/main).
+Coverage: 6 of 6 in-scope scenarios (the Completed-analysis scope check
+folds into 002 per the adversarial post-implementation review); critical
+(001, 003, 006, 007) prove the reconstruction and retry contracts. RED
+confirmed pre-fix for 001 (no event exists on origin/main).
 
 ## 4. Discriminating-cell notes
 
@@ -132,10 +132,22 @@ pass at 0 open findings before PR (methodology Tier 1 #5).
 ## 6. Accepted edges (documented)
 
 - Parent-cancellation early return (`reconcileParentCancellation` handled
-  path) bypasses the terminal branch; a late write racing the cascade delete
-  in that state is unobserved (adversarial-review finding 5).
+  path) bypasses the terminal branch; and within the terminal branch,
+  `cascadeCancelAgentSession` runs before the observation, so a late
+  Completed result on a ParentCancelled analysis is deleted before it can be
+  observed (adversarial-review finding 5 + 7). Doubly-rare intersection;
+  the IS closure itself remains truthful.
 - `recordPhaseMetrics` re-records the failure metric per terminal reconcile
   (pre-existing behavior, metrics_recorder.go:47-53); the new watch path
   makes terminal reconciles more frequent but does not change per-wake
   semantics.
+- A condition-write failure after a successful store can duplicate the
+  event on the next reconcile; there is no query-time dedupe for this event
+  type — the duplicate is visible-but-benign in the timeline (adversarial
+  finding 2, post-implementation loop).
+- `docs/services/stateless/data-storage/api/audit-write-api.openapi.yaml`
+  (documentation-only spec copy) and
+  `test/shared/validators/history_selection_2496.go` switch on AA event
+  types completed/failed only; the new type is silently skipped there
+  (tolerant).
 

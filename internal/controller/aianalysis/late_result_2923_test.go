@@ -305,7 +305,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		Expect(spy3.countOf(lateResultEventTypeName)).To(Equal(int32(0)))
 	})
 
-	It("UT-AA-2923-006: a store failure does not set the condition; the next reconcile retries the emission", func() {
+	It("UT-AA-2923-006: a store failure requeues without setting the condition; the retry emits the event exactly once", func() {
 		ctx := context.Background()
 		scheme := lateResultTestScheme()
 		analysis := newLateResultAnalysis("ut-2923-006", "uid-2923-006")
@@ -319,17 +319,24 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 			Build()
 		r := newLateResultReconciler(k8sClient, spy)
 
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
+		// Adversarial-review finding 1: in the deep-tail steady state
+		// (both objects terminal, no further predicate-passing event) the
+		// ONLY retry trigger is the returned Result -- the store failure
+		// must requeue.
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
 		Expect(err).NotTo(HaveOccurred(), "an audit-store failure is fail-open: the reconcile must not error")
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0),
+			"a store failure must requeue: nothing else re-enters the terminal branch in the deep-tail steady state")
 
 		got := &aianalysisv1.AIAnalysis{}
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(analysis), got)).To(Succeed())
 		Expect(findLateResultCondition(got)).To(BeNil(),
-			"the condition is NOT set when the event was not stored (retry next reconcile)")
+			"the condition is NOT set when the event was not stored (retry next requeue)")
 
 		spy.failStore.Store(false)
-		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
+		res, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeZero(), "a successful emission stops the requeue cadence")
 		Expect(spy.countOf(lateResultEventTypeName)).To(Equal(int32(1)),
 			"the retry after recovery emits the event exactly once")
 	})

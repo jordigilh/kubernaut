@@ -178,8 +178,9 @@ func (c *AuditClient) RecordAnalysisComplete(ctx context.Context, analysis *aian
 // event exists so BR-AUDIT-005 correlation-keyed reconstruction (SOC2 CC7.2,
 // FedRAMP AU-2/AU-3) explains what happened to the result. Returns the
 // store error so the caller can withhold the at-most-once condition marker
-// and retry the emission on the next reconcile (event-first ordering:
-// at-least-once beats silent loss; a duplicate is dedupeable at query time).
+// and requeue (event-first ordering: at-least-once beats silent loss; a
+// duplicate after a condition-write failure is visible-but-benign — there is
+// no query-time dedupe for this event type).
 //
 // Uses OpenAPI-generated types (DD-AUDIT-004 V2.0).
 func (c *AuditClient) RecordLateResultObserved(ctx context.Context, analysis *aianalysisv1.AIAnalysis, as *agentsessionv1.AgentSession) error {

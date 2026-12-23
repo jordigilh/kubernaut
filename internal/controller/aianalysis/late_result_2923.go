@@ -50,6 +50,12 @@ const lateResultObservedReason = "LateTerminalResultObserved"
 // -- AA's existing AgentSession watch (mapAgentSessionToAIAnalysis) delivers
 // the late Phase transition here.
 //
+// Returns whether a requeue is needed: true only when the event was NOT
+// stored (store error) -- without a requeue nothing else ever re-enters the
+// terminal branch in the deep-tail steady state (both objects are terminal,
+// no further event passes either predicate), so the retry contract requires
+// the caller to return RequeueAfter (adversarial-review finding 1).
+//
 // Observation-based discriminator (adversarial-review finding 2): any
 // Completed AgentSession observed on a terminal-Failed analysis counts --
 // clock skew and write-visibility races are inherently covered because the
@@ -58,17 +64,18 @@ const lateResultObservedReason = "LateTerminalResultObserved"
 // result and transitions the analysis before it could ever be Failed.
 //
 // Ordering (adversarial decision): event FIRST, condition after. A store
-// failure leaves the condition unset so the next reconcile retries
-// (at-least-once); a condition-write failure after a successful store can
-// duplicate the event, which reconstruction dedupes -- the reverse ordering
-// could lose the event forever.
-func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, analysis *aianalysisv1.AIAnalysis, log logr.Logger) {
+// failure leaves the condition unset and requeues (at-least-once); a
+// condition-write failure after a successful store can duplicate the event,
+// which is visible-but-benign in the reconstruction timeline -- there is no
+// query-time dedupe for this event type (adversarial-review finding 2 of the
+// post-implementation loop).
+func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, analysis *aianalysisv1.AIAnalysis, log logr.Logger) bool {
 	if meta.FindStatusCondition(analysis.Status.Conditions, lateResultObservedConditionType) != nil {
-		return
+		return false
 	}
 	rrName := analysis.Spec.RemediationRequestRef.Name
 	if rrName == "" {
-		return
+		return false
 	}
 	as := &agentsessionv1.AgentSession{}
 	key := client.ObjectKey{Name: fmt.Sprintf("as-%s", rrName), Namespace: analysis.Namespace}
@@ -79,7 +86,7 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 			// else is logged but never fails the terminal reconcile.
 			log.Error(err, "Failed to get AgentSession for late-result observation", "agentSession", key.Name)
 		}
-		return
+		return false
 	}
 	// Owner-identity validation (adversarial-review finding 3, mirroring
 	// cancellation.MatchesCancellationIdentity's defense): a same-named
@@ -89,18 +96,18 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 		owner.Kind != "AIAnalysis" || owner.Name != analysis.Name || owner.UID != analysis.UID {
 		log.V(1).Info("Late-result observation skipped: AgentSession is not owned by this analysis",
 			"agentSession", key.Name, "ownerKind", ownerKindOrNull(owner), "ownerName", ownerNameOrNull(owner))
-		return
+		return false
 	}
 	if as.Status.Phase != agentsessionv1.AgentSessionPhaseCompleted {
-		return
+		return false
 	}
 	if r.AuditClient == nil {
-		return
+		return false
 	}
 	if err := r.AuditClient.RecordLateResultObserved(ctx, analysis, as); err != nil {
-		log.Error(err, "Failed to record late-result audit event; will retry on next reconcile",
+		log.Error(err, "Failed to record late-result audit event; requeuing to retry",
 			"analysis", analysis.Name, "agentSession", key.Name)
-		return
+		return true
 	}
 	meta.SetStatusCondition(&analysis.Status.Conditions, metav1.Condition{
 		Type:               lateResultObservedConditionType,
@@ -111,10 +118,12 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 	})
 	if err := r.Status().Update(ctx, analysis); err != nil {
 		// Event already stored; a failed condition write only risks a
-		// duplicate emission next reconcile (dedupeable), never a loss.
+		// duplicate emission next reconcile (visible-but-benign), never a
+		// loss.
 		log.Error(err, "Failed to persist LateResultObserved condition; the event may be re-emitted",
 			"analysis", analysis.Name)
 	}
+	return false
 }
 
 func ownerKindOrNull(owner *metav1.OwnerReference) string {
