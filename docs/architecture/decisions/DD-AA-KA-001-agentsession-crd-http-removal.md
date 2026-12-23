@@ -1354,11 +1354,17 @@ that owns the in-memory session:
   re-registration window, supersedes and discards), CR existence (NotFound → abandon), CR
   terminal phase (superseded → clear), and tri-state lease ownership. The pending map is
   never held across network I/O (snapshot under `dispatchedMu`, I/O outside it).
-- Bounded lifetime: one attempt per resync cycle (a per-entry in-flight
-  flag under `dispatchedMu` keeps overlapping Reconciles — resync requeue
-  AND watch events — from double-consuming the budget), at most
-  `maxPendingPublicationAttempts` (10) deliver attempts (~5 minutes at
-  the 30s cadence), well inside the 15-minute dispatch-Lease duration. On
+- Bounded lifetime: at most one attempt per resync cycle — a per-entry
+  in-flight flag under `dispatchedMu` keeps overlapping Reconciles (resync
+  requeue AND watch events) from running concurrent delivers, and a
+  per-entry `nextAttemptAt` (set one `resyncInterval` after each failed
+  attempt) keeps an event burst from consuming the budget faster than the
+  cadence (CodeRabbit PR #2915 review). A requeue arriving inside the
+  spacing window skips (one cycle), so the quiescent cadence is one
+  attempt per ~2 resync cycles and the budget spans at most ~20 x
+  `resyncInterval` (~10 minutes at the 30s cadence), inside the
+  15-minute dispatch-Lease duration; event churn only ever delivers
+  earlier. On
   exhaustion both maps are released with an Error log carrying
   remediationID/sessionID/attempt count — the observable fail-open
   endpoint. Deletion closure: a pending

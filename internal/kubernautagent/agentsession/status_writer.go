@@ -190,6 +190,12 @@ func cancelReasonClassification(cancelReason string) string {
 func (d *Dispatcher) writeTerminalStatus(ctx context.Context, key crclient.ObjectKey, snap session.TerminalSnapshot) (applied bool, phase agentsessionv1.AgentSessionPhase) {
 	status, sessionID := snap.Status, snap.SessionID
 	if status == session.StatusUserDriving {
+		// Note: a later Cancelled write for the same session (a parked
+		// cancellation delivered after this interactive-hold write, per
+		// OnTerminal's UserDriving-must-not-clear rule) can leave the CR
+		// terminal with Interactive=true still set. Harmless downstream:
+		// Phase is the authoritative terminal signal everywhere; Interactive
+		// only marks that a human drove at some point.
 		return d.updateStatus(ctx, key, func(as *agentsessionv1.AgentSession) bool {
 			if isTerminalPhase(as.Status.Phase) {
 				return false

@@ -174,12 +174,16 @@ type pendingPublication struct {
 }
 
 // maxPendingPublicationAttempts bounds the retry budget of a pending
-// terminal publication. One attempt is consumed per resync cycle (the
-// in-flight guard serializes delivers), so the budget spans ~10 x
-// resyncInterval (~5 minutes in production) -- inside the 15-minute
-// dispatchLeaseDuration, after which another replica may reclaim the
-// Lease and start a new attempt this stale snapshot must not terminalize
-// out from under.
+// terminal publication. Spacing (nextAttemptAt) allows at most one
+// attempt per resync cycle, and a skipped spacing window costs one full
+// cycle (the requeue that finds nextAttemptAt unelapsed skips), so the
+// quiescent cadence is one attempt per ~2 resync cycles -- the budget
+// spans at most ~20 x resyncInterval (~10 minutes in production), inside
+// the 15-minute dispatchLeaseDuration, after which another replica may
+// reclaim the Lease and start a new attempt this stale snapshot must not
+// terminalize out from under. Event churn only ever delivers EARLIER
+// than this bound, never later: an event-driven Reconcile past
+// nextAttemptAt runs the attempt immediately.
 const maxPendingPublicationAttempts = 10
 
 // absentDispatchedEntrySentinel replaces the zero-value sessionID in
@@ -1102,6 +1106,12 @@ func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session
 	// own pending entry; a matching park overwrites (refreshes) its own
 	// entry, which is always legitimate since OnTerminal fires once per
 	// session.
+	//
+	// The overwrite resets attempts/nextAttemptAt to zero: the bounded
+	// budget therefore relies on session.Manager's hook-fires-once-per-
+	// winning-transition contract (DD-AA-KA-001 Gap 2) rather than any
+	// map-level once enforcement -- a re-park is a NEW publication for a
+	// new winning transition, which deserves a fresh budget.
 	d.dispatchedMu.Lock()
 	defer d.dispatchedMu.Unlock()
 	entry, ok := d.dispatched[snap.RemediationID]
@@ -1239,6 +1249,15 @@ func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPub
 	}
 	d.dispatchedMu.Unlock()
 
+	// Residual (pre-existing window, unchanged by #2896): the identity
+	// re-verification above and the write below are not atomic; a
+	// dispatch-Lease recovery that re-registers under a new sessionID in
+	// that window is invisible to this in-flight deliver, and the CR-side
+	// SessionID guard inside writeTerminalStatus is the remaining
+	// backstop (which a same-replica recovered overwrite legitimately
+	// bypasses). Pre-#2896 OnTerminal had the identical window; the
+	// retry machinery extends its duration but does not create it.
+
 	// OCR round 3: bound this Get like every other retry-path call
 	// (updateStatus and the lease check carry their own deadlines); the
 	// retry ctx is WithoutCancel and would otherwise be unbounded.
@@ -1318,7 +1337,10 @@ func (d *Dispatcher) bumpPendingPublicationAttempt(p pendingPublication) {
 	cur.delivering = false
 	// CodeRabbit PR #2915 review: space the next attempt one resync
 	// interval out, so event bursts cannot exhaust the budget faster
-	// than the documented one-attempt-per-cycle cadence.
+	// than the resync cadence. The anchor is this attempt's completion;
+	// a requeue arriving before the spacing elapses skips (one cycle),
+	// so the quiescent cadence is ~2 cycles per attempt -- see
+	// maxPendingPublicationAttempts.
 	cur.nextAttemptAt = time.Now().Add(d.resyncInterval)
 	if cur.attempts < maxPendingPublicationAttempts {
 		d.pending[p.remediationID] = cur

@@ -51,15 +51,17 @@ Keep terminal publication pending until acknowledged or superseded:
   — finding 2. The pending map is never touched while holding
   `dispatchedMu` across I/O (finding 4): snapshot under the lock, I/O
   outside, re-acquire to finalize.
-- Retry lifetime is bounded: one attempt per resync cycle (a per-entry
-  in-flight flag under `dispatchedMu` keeps overlapping Reconciles —
-  resync requeue AND watch events — from double-consuming the budget),
-  at most `maxPendingPublicationAttempts` (10) deliver attempts (~5
-  minutes at the 30s cadence, inside the 15-minute dispatch-Lease
-  duration). On exhaustion the entry is cleared +
-  unregistered with an Error log carrying remediationID, sessionID, and
-  attempt count (findings 6, 7 — the observable fail-open endpoint; no
-  new metric, documented in the DD amendment note).
+- Retry lifetime is bounded: at most one attempt per resync cycle (a
+  per-entry in-flight flag under `dispatchedMu` prevents concurrent
+  delivers, and a per-entry `nextAttemptAt` set one `resyncInterval`
+  after each failed attempt keeps watch-event bursts from burning the
+  budget faster than the cadence); a requeue inside the spacing window
+  skips one cycle, so the quiescent cadence is ~2 cycles per attempt and
+  the budget spans at most ~20 x `resyncInterval` (~10 minutes at 30s,
+  inside the 15-minute dispatch-Lease duration). On exhaustion the entry
+  is cleared + unregistered with an Error log carrying remediationID,
+  sessionID, and attempt count (findings 6, 7 — the observable fail-open
+  endpoint; no new metric, documented in the DD amendment note).
 - Deletion closure (finding 3): a pending entry is abandoned
   (cleared + unregistered) when its CR is not found on retry, when
   `Reconcile` sees NotFound, and via an explicit sweep in
@@ -130,9 +132,11 @@ reachable log behavior.
 | UT-KA-2896-011 | A stale deliver cannot delete a newer pending snapshot for the same remediationID | Unit | Identity-guarded supersede delete (OCR round 2) |
 | UT-KA-2896-012 | An in-flight deliver blocks overlapping retries from double-consuming the budget | Unit | One attempt per resync cycle (OCR round 2) |
 | UT-KA-2896-013 | A stale park cannot clobber a newer attempt's pending entry; a matching park refreshes its own | Unit | Identity-guarded park write (OCR round 3) |
+| UT-KA-2896-014 | A UserDriving acknowledgement does not clear a concurrently parked cancellation snapshot | Unit | UserDriving owns no pending machinery (CodeRabbit PR #2915) |
+| UT-KA-2896-015 | `nextAttemptAt` spaces retries one resync interval apart regardless of event bursts | Unit | Budget consumed per cadence, not per event (CodeRabbit PR #2915) |
 | IT-KA-2896-001 | Full production path: dispatch → terminal hook fires with SubResourceUpdate faulted → fault clears → reconcile/retry publishes terminal status with reason | Integration | Wiring: pending machinery reachable through production entry points |
 
-Coverage matrix numerator/denominator: 17 of 17 in-scope scenarios (16
+Coverage matrix numerator/denominator: 19 of 19 in-scope scenarios (18
 UT + 1 wiring IT); all critical (001, 002, 002b, 003, 008, 009) at 100%.
 Cells are white-box
 (`package agentsession`, mirroring `cancel_reason_2885_test.go`) so

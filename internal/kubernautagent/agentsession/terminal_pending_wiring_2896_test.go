@@ -165,12 +165,16 @@ var _ = Describe("Dispatcher — BR-AA-KA-065.11 terminal publication pending un
 		}, "300ms", "10ms").Should(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
 			"a faulted terminal write must not terminalize the CR nor be dropped silently")
 
-		// Fault clears: the next reconcile delivers the parked snapshot.
+		// Fault clears: drive the resync cadence exactly as the Manager's
+		// RequeueAfter loop would (each poll re-reconciles), so the parked
+		// publication is delivered by a Reconcile-launched retry even if the
+		// park landed after the first reconcile -- no single-shot timing
+		// assumption (CodeRabbit PR #2915 fresh-eyes pass).
 		failTerminal.Store(false)
-		mustReconcile(ctx, dispatcherUnderTest, as)
 
 		got := &agentsessionv1.AgentSession{}
 		Eventually(func() agentsessionv1.AgentSessionPhase {
+			mustReconcile(ctx, dispatcherUnderTest, as)
 			Expect(cli.Get(ctx, key, got)).To(Succeed())
 			return got.Status.Phase
 		}, "2s", "10ms").Should(Equal(agentsessionv1.AgentSessionPhaseCompleted),

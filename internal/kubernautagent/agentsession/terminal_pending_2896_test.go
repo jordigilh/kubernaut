@@ -483,7 +483,7 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 
 		p := pendingState2896(d)["rr-12"]
 		Expect(p.attempts).To(Equal(0),
-			"an overlapping reconcile must not run a second deliver for an in-flight entry (one attempt per resync cycle)")
+			"an overlapping reconcile must not run a second deliver for an in-flight entry")
 		Expect(p.delivering).To(BeTrue())
 		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
 	})
@@ -510,6 +510,61 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		// fires once per session, so this only re-parks the same snapshot).
 		d.parkPendingPublication(key, completedSnap2896("rr-13", "sess-13-new"))
 		Expect(pendingState2896(d)["rr-13"].sessionID).To(Equal("sess-13-new"))
+	})
+
+	ginkgo.It("UT-KA-2896-014: a UserDriving acknowledgement does not clear a concurrently parked cancellation snapshot", func() {
+		// CodeRabbit PR #2915 review (major, data integrity): the
+		// cancellation's terminal publication is the CR's only publisher
+		// once parked; a UserDriving ack arriving after it (hook paused
+		// mid-flight, cancellation force-cancel firing concurrently) must
+		// not discard it.
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-014", "rr-14", "sess-14", nil)
+
+		// The cancellation snapshot parks (its write is faulted).
+		d.OnTerminal(timeoutCancelledSnap2896("rr-14", "sess-14"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-14"))
+
+		// The UserDriving hook completes its own successful write and
+		// acknowledges.
+		knobs.failTerminalStatus.Store(false)
+		d.OnTerminal(session.TerminalSnapshot{
+			SessionID:     "sess-14",
+			RemediationID: "rr-14",
+			Status:        session.StatusUserDriving,
+		})
+
+		Expect(pendingState2896(d)).To(HaveKey("rr-14"),
+			"a UserDriving acknowledgement owns no pending machinery and must not clear another snapshot's publication")
+		Expect(pendingState2896(d)["rr-14"].snap.Status).To(Equal(session.StatusCancelled))
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-14"),
+			"pre-existing behavior: UserDriving never unregisters")
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Interactive).To(BeTrue(), "the UserDriving write itself still landed")
+	})
+
+	ginkgo.It("UT-KA-2896-015: nextAttemptAt spaces retries one resync interval apart regardless of event bursts", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, _, key := seed2896(knobs, "as-2896-015", "rr-15", "sess-15", nil)
+		d.OnTerminal(completedSnap2896("rr-15", "sess-15"))
+
+		// A freshly parked snapshot retries immediately (zero nextAttemptAt).
+		d.retryPendingPublications(ctx, key)
+		Expect(pendingState2896(d)["rr-15"].attempts).To(Equal(1),
+			"the first retry is immediate for a fresh park")
+
+		// An immediate second attempt -- what a burst of watch events would
+		// produce -- is skipped: the budget is consumed at most once per
+		// resync interval, never per event.
+		d.retryPendingPublications(ctx, key)
+		Expect(pendingState2896(d)["rr-15"].attempts).To(Equal(1),
+			"an immediate retry inside the spacing window is skipped")
+
+		// After the spacing window passes, the next attempt runs.
+		time.Sleep(d.resyncInterval + 20*time.Millisecond)
+		d.retryPendingPublications(ctx, key)
+		Expect(pendingState2896(d)["rr-15"].attempts).To(Equal(2),
+			"the next attempt runs once the resync spacing has elapsed")
 	})
 
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
@@ -541,7 +596,7 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		// nextAttemptAt so none is skipped; no timing assumption about
 		// Reconcile's goroutine.
 		for i := 0; i < maxPendingPublicationAttempts; i++ {
-			time.Sleep(d.resyncInterval + 5*time.Millisecond)
+			time.Sleep(d.resyncInterval + 20*time.Millisecond)
 			d.retryPendingPublications(ctx, key)
 		}
 
@@ -569,7 +624,7 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 		for i := 0; i < maxPendingPublicationAttempts; i++ {
 			// Synchronous per-attempt drive, same rationale as
 			// UT-KA-2896-007 (CodeRabbit PR #2915 review).
-			time.Sleep(d.resyncInterval + 5*time.Millisecond)
+			time.Sleep(d.resyncInterval + 20*time.Millisecond)
 			d.retryPendingPublications(ctx, key)
 		}
 
