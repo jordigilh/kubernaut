@@ -1445,7 +1445,9 @@ interactive marker (CodeRabbit PR #2926 review). One extra successful Lease
 Get per normal terminal write is the retained-qualification-check cost,
 accepted for the existing tri-state park/supede classification and logs.
 
-Residuals (accepted, CodeRabbit PR #2926 review): (1) the fence NARROWS the
+Residuals (CodeRabbit PR #2926 review; the repo owner's merge of PR #2926 is
+the recorded acceptance, per the #2884 plan-of-record precedent): (1) the
+fence NARROWS the
 takeover-to-write race, it does not close it — a reclaim in the final
 Lease-read-to-Update window can still slip through, because a Lease update
 does not bump the AgentSession's resourceVersion and Status-update

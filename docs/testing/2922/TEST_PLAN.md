@@ -108,7 +108,8 @@ production paths already wired through `cmd/kubernautagent/
 agentsession_wiring.go`; CHECKPOINT W: no new components, IT-KA-2896-001
 still exercises the production `Reconcile → OnTerminal → writeTerminalStatus`
 path end-to-end). DD-AA-KA-001 amendment note in the PR records the residual
-closure.
+NARROWING and its accepted-residual disposition — it does not claim closure
+(see §1.1's storage-level race note).
 
 ## 3. Test Scenarios (requirements-based)
 
