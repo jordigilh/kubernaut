@@ -280,20 +280,32 @@ var _ = ginkgo.Describe("UT-AA-2814-004: timeoutFallbackEvidence treats a matchi
 		// already terminal here, so a force-cancel captures nothing for it.
 		_, _ = mgr.ForceCancelByRemediationID("rr-2814-013", "")
 
-		// The store still holds the attempt's committed classification
-		// (seeded via the terminal-permitted SetResult path).
-		store.SetResult(id, &katypes.InvestigationResult{
-			RCASummary: "committed",
-			EvidenceStatus: &katypes.EvidenceStatus{
-				Version: "1",
-				Source:  katypes.EvidenceSourceMCP,
-				Outcome: katypes.EvidenceOutcomeSuccess,
-			},
-		})
-
 		// ...and the no-match fallback recovers it from the store.
-		Expect(d.timeoutFallbackEvidence(as, nil)).NotTo(BeNil(),
+		//
+		// Determinism note (#2896 PR flake triage): ForceCancel commits
+		// Cancelled while the worker goroutine is still unwinding, and its
+		// post-failure storePartialResult(id, nil) (manager.go's
+		// bgCtx.Err() != nil branch) can clobber any result seeded here for
+		// as long as that goroutine is alive -- a one-shot overwrite. Poll
+		// seed+lookup until the worker has finished instead of a single
+		// racy seed+assert; once the goroutine is done the seeded
+		// classification is stable.
+		var evidence *katypes.EvidenceStatus
+		Eventually(func() *katypes.EvidenceStatus {
+			store.SetResult(id, &katypes.InvestigationResult{
+				RCASummary: "committed",
+				EvidenceStatus: &katypes.EvidenceStatus{
+					Version: "1",
+					Source:  katypes.EvidenceSourceMCP,
+					Outcome: katypes.EvidenceOutcomeSuccess,
+				},
+			})
+			evidence = d.timeoutFallbackEvidence(as, nil)
+			return evidence
+		}, "2s", "10ms").ShouldNot(BeNil(),
 			"when no capture matches the attempt, the store lookup remains the fallback for the owner-committed interleaving")
+		Expect(evidence.Source).To(Equal(katypes.EvidenceSourceMCP),
+			"the recovered evidence is the seeded classification, not a stale clobber")
 	})
 })
 
