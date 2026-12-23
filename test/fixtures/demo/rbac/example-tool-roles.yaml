@@ -70,6 +70,10 @@ rules:
       - "kubernaut_get_approval_request"
       - "kubernaut_complete_no_action"
       - "kubernaut_list_approval_requests"
+      # #2884: terminal-remediation follow-up Q&A (BR-INTERACTIVE-012) --
+      # granted to the remediation-reader personas that hold
+      # kubernaut_get_audit_trail (owner-ratified default).
+      - "kubernaut_followup_query"
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -225,6 +229,10 @@ rules:
       - "kubernaut_get_remediation_history"
       - "kubernaut_get_effectiveness"
       - "kubernaut_get_audit_trail"
+      # #2884: terminal-remediation follow-up Q&A (BR-INTERACTIVE-012) --
+      # granted to the remediation-reader personas that hold
+      # kubernaut_get_audit_trail (owner-ratified default).
+      - "kubernaut_followup_query"
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
