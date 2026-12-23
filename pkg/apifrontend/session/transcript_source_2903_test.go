@@ -995,6 +995,22 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err.Error()).To(ContainSubstring("not found"),
 			"the retention-linked redelivery session fails closed when the claimed CRD is deleted")
 
+		// The same-TaskID DUPLICATES (sess-016c duplicate delivery,
+		// sess-016d CIS retry) enforce the boundary identically
+		// (CodeRabbit r5037767009): the cascade above wiped their
+		// appNames entries, so their reads fail closed not_found at the
+		// appNames guard — previously only the redelivery (sess-016e)
+		// carried the post-deletion read assertion; the duplicates were
+		// gauge-asserted only.
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016c", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"the same-TaskID duplicate delivery fails closed once the claimed CRD is deleted and swept")
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016d", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"the same-TaskID CIS-retry duplicate fails closed once the claimed CRD is deleted and swept")
+
 		// (b) A NEW session with the SAME TaskID must not bind to the
 		// stale (deleted) CRD: the crdOwners liveness check skips the
 		// linkage, the session keeps its own deferred lifecycle, and its
