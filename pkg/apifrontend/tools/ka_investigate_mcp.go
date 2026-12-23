@@ -37,8 +37,10 @@ import (
 
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/security"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/severity"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/validate"
@@ -348,6 +350,16 @@ type InvestigateConfig struct {
 	// ClusterLister names known fleet clusters for the unattributed-refusal
 	// message (#2362). Nil-safe: a nil lister preserves the legacy message.
 	ClusterLister ClusterLister
+	// SessionLimiter enforces the AF-side per-user concurrent investigation
+	// session cap (#2853, AF-CRIT-2 from #1351; BR-RBAC-005, SOC2 AC-2 /
+	// FedRAMP AU-2). Both production lanes (MCP bridge and A2A agent) must
+	// share the SAME *ratelimit.UserLimiter instance. Nil disables the cap
+	// (tests and legacy HandleInvestigationMCP callers only). The slot is
+	// acquired only after the reconnect/takeover barriers
+	// (rejectKnownActiveSession preflight and KA's session_active race
+	// barrier) so a same-user reconnection handback never consumes a second
+	// slot, and released when the investigation's bridge/pool session ends.
+	SessionLimiter *ratelimit.UserLimiter
 }
 
 // HandleInvestigationMCP starts a dedicated MCP investigation session. When a
@@ -433,6 +445,19 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		return *earlyResult, nil
 	}
 
+	// AF-CRIT-2 / BR-RBAC-005 / SOC2 AC-2 (#2853): enforce the AF-side
+	// per-user concurrent session cap. Placed strictly AFTER the
+	// reconnect/takeover barriers above (rejectKnownActiveSession preflight
+	// and startKAInvestigation's session_active race barrier), so the
+	// #2817 same-user reconnection handback and another user's takeover
+	// refusal never consume a slot. A refusal closes the just-started KA
+	// session (no lease leak) and returns the RFC 7807 rate-limited
+	// sentinel, which the HTTP surfaces map to 429.
+	sessionUsername, capErr := enforceSessionCap(ctx, cfg, args.RRID, username, result, logger)
+	if capErr != nil {
+		return InvestigateMCPResult{}, capErr
+	}
+
 	finalizeInvestigationStart(ctx, cfg, args.RRID, isCRDName, result, logger)
 
 	cleanup := func() {
@@ -442,6 +467,7 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 		if cfg.Registry != nil {
 			cfg.Registry.Deregister(result.SessionID)
 		}
+		releaseSessionSlot(cfg, sessionUsername)
 	}
 
 	if result.Events == nil {
@@ -456,7 +482,7 @@ func HandleInvestigationMCPWithRegistry(ctx context.Context, cfg *InvestigateCon
 	if blocking {
 		return runBlockingInvestigation(ctx, cfg, blockingInvestigationParams{
 			RRID:       args.RRID,
-			Username:   username,
+			Username:   sessionUsername,
 			RRSeverity: rrSeverity,
 			Result:     result,
 			Cleanup:    cleanup,
@@ -852,6 +878,83 @@ func startKAInvestigation(ctx context.Context, cfg *InvestigateConfig, rrID, kaS
 	return result, nil, nil
 }
 
+// sessionSlotOwner resolves the per-user session-slot owner for the AF-side
+// concurrent investigation cap (#2853). Prefers the authenticated identity in
+// ctx (both production lanes carry it), falls back to the handler's username
+// argument (A2A lane passes the resolved agent user), and finally to the
+// shared "system" bucket — matching usernameFromContext's fail-safe
+// convention so unauthenticated callers cannot evade the cap with empty
+// usernames.
+func sessionSlotOwner(ctx context.Context, fallback string) string {
+	if identity := auth.UserIdentityFromContext(ctx); identity != nil && identity.Username != "" {
+		return identity.Username
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "system"
+}
+
+// enforceSessionCap acquires the per-user concurrent investigation slot for
+// this call (#2853, AF-CRIT-2 from #1351; BR-RBAC-005, SOC2 AC-2). It must
+// run only after the reconnect/takeover barriers have cleared, so a
+// reconnection handback never consumes a second slot. On refusal it closes
+// the just-started KA session (no lease leak) and returns the typed
+// rate-limit error; on success it returns the resolved slot owner for the
+// caller to thread into the release paths.
+func enforceSessionCap(ctx context.Context, cfg *InvestigateConfig, rrID, fallbackUsername string, result *ka.StartInvestigationResult, logger logr.Logger) (string, error) {
+	sessionUsername := sessionSlotOwner(ctx, fallbackUsername)
+	if acquireSessionSlot(ctx, cfg, rrID, sessionUsername, logger) {
+		return sessionUsername, nil
+	}
+	if result != nil && result.Closer != nil {
+		result.Closer()
+	}
+	return sessionUsername, fmt.Errorf(
+		"max concurrent investigations for user %q reached: %w", sessionUsername, httputil.ErrRateLimited)
+}
+
+// acquireSessionSlot acquires a per-user concurrent investigation slot,
+// emitting the AU-2/AC-2 rate-limit denial audit event (with actor
+// attribution and rr_id correlation for CC7.2 reconstruction) on refusal.
+// A nil limiter admits everything (cap disabled).
+func acquireSessionSlot(ctx context.Context, cfg *InvestigateConfig, rrID, username string, logger logr.Logger) bool {
+	if cfg.SessionLimiter == nil {
+		return true
+	}
+	if cfg.SessionLimiter.AcquireSession(username) {
+		return true
+	}
+	logger.Info("investigation refused: user at max concurrent session cap",
+		"rr_id", rrID, "username", username)
+	if cfg.Auditor != nil {
+		cfg.Auditor.Emit(ctx, &audit.Event{
+			Type:   audit.EventRateLimitDenied,
+			UserID: username,
+			// Both fields are set explicitly so the refusal reconstructs by
+			// remediation_id (CC7.2), mirroring the console cancel handler.
+			CorrelationID: rrID,
+			Detail: map[string]string{
+				"tier":   "user_session",
+				"rr_id":  rrID,
+				"reason": "max_concurrent_sessions",
+			},
+		})
+	}
+	return false
+}
+
+// releaseSessionSlot releases a per-user concurrent investigation slot.
+// Idempotent and safe against double release: UserLimiter's counter CAS
+// floors at zero (UT-AF-009-016), so the cleanup closure and the pooled
+// watch-exit path firing for the same session cannot underflow another
+// live session's slot.
+func releaseSessionSlot(cfg *InvestigateConfig, username string) {
+	if cfg.SessionLimiter != nil {
+		cfg.SessionLimiter.ReleaseSession(username)
+	}
+}
+
 type investigationStatusResponse struct {
 	Mode   string `json:"mode"`
 	Driver string `json:"driver,omitempty"`
@@ -1196,13 +1299,24 @@ func handoffOrCloseSession(ctx context.Context, cfg *InvestigateConfig, rrID, us
 		if cfg.Registry != nil {
 			cfg.Registry.Deregister(result.SessionID)
 		}
+		// The session will never be used again: free its per-user slot
+		// (#2853). cleanup() is deliberately not called on this branch, so
+		// the release must happen here.
+		releaseSessionSlot(cfg, username)
 		return
 	}
 	if cfg.Registry != nil {
 		cfg.Registry.Deregister(result.SessionID)
 	}
 	watchCtx := context.WithoutCancel(ctx)
-	go WatchTerminalEvents(watchCtx, result.Events, rrID, watchDone, router)
+	// The per-user session slot is held for the pooled session's lifetime
+	// and freed exactly once when the terminal watch exits (#2853): via a
+	// session_ended terminal event, the pool's onRelease (EvictIdle or
+	// explicit release closing watchDone), or the safety-net timeout.
+	go func() {
+		WatchTerminalEvents(watchCtx, result.Events, rrID, watchDone, router)
+		releaseSessionSlot(cfg, username)
+	}()
 	logger.Info("investigation session handed off to pool",
 		"rr_id", rrID, "session_id", result.SessionID, "username", username)
 }

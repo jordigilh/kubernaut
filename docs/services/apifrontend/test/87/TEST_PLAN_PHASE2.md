@@ -53,7 +53,7 @@ remediates 7 medium findings from the multi-dimensional FedRAMP readiness audit.
 - E2E 503 readiness strict assertion (no harness control)
 - TC-C-04 config watcher default merge (no prod surface)
 - TC-C-06 A2A non-stub (handler returns 501)
-- TC-C-07 MCP session lifecycle (AcquireSession not called)
+- TC-C-07 MCP session lifecycle (superseded: `AcquireSession` is now wired on the `kubernaut_investigate` production path — #2853; see `docs/tests/1351/TEST_PLAN.md` UT-AF-1351-003/004/005 and `docs/services/apifrontend/test/cycle-c-handler-config-api/TEST_PLAN.md` §5.7)
 - TC-C-09 severity audit emitter (no audit interface)
 - Memory-growth stress tests (needs dedicated hardware)
 

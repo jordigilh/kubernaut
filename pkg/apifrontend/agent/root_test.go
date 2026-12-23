@@ -2,12 +2,14 @@ package agent_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"iter"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"github.com/prometheus/client_golang/prometheus"
@@ -27,8 +29,10 @@ import (
 	agentpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/agent"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	sessionpkg "github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 	toolspkg "github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
@@ -1100,15 +1104,15 @@ var _ = Describe("Root Agent", func() {
 			Run(ctx agent.Context, args any) (map[string]any, error)
 		}
 
-		findTool := func(allTools []tool.Tool, name string) runnableTool {
+		findTool := func(allTools []tool.Tool) runnableTool {
 			for _, t := range allTools {
-				if t.Name() == name {
+				if t.Name() == "kubernaut_investigate" {
 					rt, ok := t.(runnableTool)
-					Expect(ok).To(BeTrue(), "tool %q must implement runnableTool", name)
+					Expect(ok).To(BeTrue(), "kubernaut_investigate must implement runnableTool")
 					return rt
 				}
 			}
-			Fail("tool " + name + " not found in tool list")
+			Fail("kubernaut_investigate not found in tool list")
 			return nil
 		}
 
@@ -1143,7 +1147,7 @@ var _ = Describe("Root Agent", func() {
 			_, allTools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
 
-			investigateTool := findTool(allTools, "kubernaut_investigate")
+			investigateTool := findTool(allTools)
 			ctx := newMockToolContext("call-auto-030")
 			_, _ = investigateTool.Run(ctx, map[string]any{"rr_id": "rr-wiring-030"})
 
@@ -1174,7 +1178,7 @@ var _ = Describe("Root Agent", func() {
 			_, allTools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
 
-			investigateTool := findTool(allTools, "kubernaut_investigate")
+			investigateTool := findTool(allTools)
 			ctx := newMockToolContext("call-pool-031")
 			_, _ = investigateTool.Run(ctx, map[string]any{"rr_id": "rr-wiring-031"})
 
@@ -1212,13 +1216,80 @@ var _ = Describe("Root Agent", func() {
 			_, allTools, err := agentpkg.NewRootAgent(cfg)
 			Expect(err).NotTo(HaveOccurred())
 
-			investigateTool := findTool(allTools, "kubernaut_investigate")
+			investigateTool := findTool(allTools)
 			ctx := newMockToolContext("call-err-032")
 			result, err := investigateTool.Run(ctx, map[string]any{"rr_id": "rr-wiring-032"})
 
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("connection refused"))
 			Expect(result).To(BeNil())
+		})
+
+		// #2853 (AF-CRIT-2 from #1351; BR-RBAC-005, SOC2 AC-2): proves the
+		// A2A lane wires AgentConfig.UserLimiter into the investigate tool's
+		// InvestigateConfig.SessionLimiter — the N+1th investigation for a
+		// user at cap is refused with the rate-limited sentinel.
+		It("IT-AF-1351-002-A2A: kubernaut_investigate enforces the per-user session cap via AgentConfig.UserLimiter", func() {
+			// poolSessionDouble satisfies ka.PoolSession for the handoff path
+			// (declared at package level as poolSessionDouble).
+
+			startFn := func() func(context.Context, ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+				return func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+					// Buffered terminal event so the blocking collect phase
+					// completes immediately; the channel stays open so the
+					// pooled terminal watch holds the slot for the test's
+					// lifetime.
+					ch := make(chan ka.InvestigationEvent, 10)
+					ch <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: []byte(`{}`)}
+					return &ka.StartInvestigationResult{
+						SessionID: "sess-a2a-cap",
+						Status:    "autonomous_started",
+						Events:    ch,
+						Closer:    func() {},
+						Session:   poolSessionDouble{},
+					}, nil
+				}
+			}
+			mock := &ka.MockMCPClient{StartInvestigationFn: startFn()}
+
+			pool := ka.NewKASessionPool(ka.PoolConfig{
+				Factory: func(_ context.Context) (ka.PoolSession, error) {
+					return poolSessionDouble{}, nil
+				},
+				MaxEntries: 10,
+			})
+
+			cfg := agentpkg.DefaultTestConfig()
+			cfg.MCPClient = mock
+			cfg.DedicatedClient = mock
+			cfg.Pool = pool
+			cfg.UserLimiter = ratelimit.NewUserLimiter(ratelimit.PerUserConfig{
+				MaxConcurrentSessions: 1,
+				// Generous tool-call headroom so the newRateLimitGuard
+				// AllowToolCall gate never shadows the session cap.
+				ToolCallsPerMinute: 600,
+				CleanupInterval:    time.Hour,
+				MaxAge:             time.Hour,
+			})
+
+			_, allTools, err := agentpkg.NewRootAgent(cfg)
+			Expect(err).NotTo(HaveOccurred())
+
+			investigateTool := findTool(allTools)
+			baseCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+				Username: "sre-a2a@example.com",
+				Groups:   []string{"sre"},
+			})
+
+			_, err = investigateTool.Run(mockToolCtx{Context: baseCtx, callID: "call-a2a-cap-1"},
+				map[string]any{"rr_id": "rr-a2a-cap-001"})
+			Expect(err).NotTo(HaveOccurred())
+
+			_, err = investigateTool.Run(mockToolCtx{Context: baseCtx, callID: "call-a2a-cap-2"},
+				map[string]any{"rr_id": "rr-a2a-cap-002"})
+			Expect(err).To(HaveOccurred())
+			Expect(errors.Is(err, httputil.ErrRateLimited)).To(BeTrue(),
+				"the N+1th A2A investigation must carry the rate-limited sentinel, got: %v", err)
 		})
 	})
 
@@ -1366,6 +1437,18 @@ var _ = Describe("kubernaut_investigate_alert wiring (#1372)", func() {
 })
 
 type stubPromClient struct{}
+
+// poolSessionDouble satisfies ka.PoolSession for the #2853 A2A-lane wiring
+// test's pool handoff path.
+type poolSessionDouble struct{}
+
+func (poolSessionDouble) CallTool(_ context.Context, _ *mcp.CallToolParams) (*mcp.CallToolResult, error) {
+	return &mcp.CallToolResult{}, nil
+}
+
+func (poolSessionDouble) Ping(_ context.Context, _ *mcp.PingParams) error { return nil }
+
+func (poolSessionDouble) Close() error { return nil }
 
 func (s *stubPromClient) GetAlerts(_ context.Context) ([]prom.Alert, error)    { return nil, nil }
 func (s *stubPromClient) GetRules(_ context.Context) ([]prom.RuleGroup, error) { return nil, nil }

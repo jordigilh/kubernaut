@@ -558,8 +558,14 @@ type operatorJWTClaimMappings struct {
 }
 
 type operatorRateLimitSpec struct {
-	UserRequestsPerSec    int `yaml:"userRequestsPerSec,omitempty"`
+	UserRequestsPerSec int `yaml:"userRequestsPerSec,omitempty"`
+	// MaxConcurrentSessions is the AF-side per-user concurrent
+	// investigation session cap (#2853, AF-CRIT-2; BR-RBAC-005, SOC2 AC-2).
 	MaxConcurrentSessions int `yaml:"maxConcurrentSessions,omitempty"`
+	// MaxLLMConcurrency bounds the A2A lane's global LLM concurrency
+	// semaphore. Optional: falls back to MaxConcurrentSessions when unset
+	// (the pre-#2853 shared-knob behavior).
+	MaxLLMConcurrency int `yaml:"maxLLMConcurrency,omitempty"`
 }
 
 type operatorConsoleSpec struct {

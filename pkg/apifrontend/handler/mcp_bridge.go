@@ -22,6 +22,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auditlifecycle"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ds"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
 	prom "github.com/jordigilh/kubernaut/pkg/apifrontend/prometheus"
@@ -276,6 +277,9 @@ func registerInvestigationTool(srv *mcp.Server, cfg *MCPBridgeConfig, sem *semap
 				Triager:       cfg.Triager,
 				ScopeChecker:  cfg.ScopeChecker,
 				ClusterLister: cfg.ClusterLister,
+				// #2853 (AF-CRIT-2): AF-side per-user concurrent session
+				// cap, shared with the A2A lane's UserLimiter instance.
+				SessionLimiter: cfg.UserLimiter,
 			}, args, false, "")
 		})
 }
@@ -580,6 +584,12 @@ func handleToolExecError[In any](ctx, toolCtx context.Context, cfg *MCPBridgeCon
 	resultLabel := "error"
 	if toolCtx.Err() != nil {
 		resultLabel = "timeout"
+	}
+	// #2853 (AF-CRIT-2): a per-user session-cap refusal is a rate-limit
+	// outcome, not a generic error — classify it like denyRateLimited so
+	// metrics and audit distinguish capacity refusals from failures.
+	if errors.Is(err, httputil.ErrRateLimited) {
+		resultLabel = "rate_limited"
 	}
 	recordMetrics(cfg, toolName, resultLabel, start)
 	redacted := security.RedactError(err)

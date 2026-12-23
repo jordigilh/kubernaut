@@ -194,10 +194,21 @@ type LoggingConfig struct {
 
 // RateLimitConfig holds rate limiting thresholds.
 type RateLimitConfig struct {
-	IPRequestsPerSec      int `yaml:"ipRequestsPerSec"`
-	UserRequestsPerSec    int `yaml:"userRequestsPerSec"`
+	IPRequestsPerSec   int `yaml:"ipRequestsPerSec"`
+	UserRequestsPerSec int `yaml:"userRequestsPerSec"`
+	// MaxConcurrentSessions is the AF-side per-user concurrent
+	// investigation session cap (#2853, AF-CRIT-2 from #1351; BR-RBAC-005,
+	// SOC2 AC-2). Enforced by UserLimiter.AcquireSession on the
+	// kubernaut_investigate production path (MCP bridge and A2A lanes).
 	MaxConcurrentSessions int `yaml:"maxConcurrentSessions"`
-	ToolCallsPerMinute    int `yaml:"toolCallsPerMinute"`
+	// MaxLLMConcurrency bounds the A2A lane's global LLM concurrency
+	// semaphore (LLMSemaphore). Split from MaxConcurrentSessions in #2853 —
+	// the two knobs previously shared one value even though they cap
+	// unrelated resources (per-user investigation slots vs. global LLM
+	// calls). When unset (<= 0), it falls back to MaxConcurrentSessions,
+	// preserving the pre-split behavior for existing deployments.
+	MaxLLMConcurrency  int `yaml:"maxLLMConcurrency"`
+	ToolCallsPerMinute int `yaml:"toolCallsPerMinute"`
 }
 
 // ShutdownConfig holds graceful shutdown parameters.

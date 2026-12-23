@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"sync/atomic"
+	"time"
 
 	"github.com/go-logr/logr"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,7 +37,9 @@ import (
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/auth"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/httputil"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/tools"
 )
 
@@ -300,6 +303,98 @@ var _ = Describe("investigation scope wiring (#2025)", func() {
 		)
 		Expect(err).To(HaveOccurred())
 		Expect(errors.Is(err, tools.ErrScopeUnavailable)).To(BeTrue(), "DD-FLEET-015: an unavailable checker is a scope-unavailable outcome, not a not-managed determination")
+	})
+})
+
+// =============================================================================
+// IT-AF-1351-002: AF-side per-user concurrent session cap (#2853, AF-CRIT-2)
+//
+// Wiring Manifest rows covered:
+//   - UserLimiter.AcquireSession via InvestigateConfig.SessionLimiter (both
+//     production investigate lanes — MCP bridge and A2A agent — construct
+//     this same config shape) — N+1th investigation refused with 429
+//   - UserLimiter.ReleaseSession via the pooled-path terminal watch
+//
+// BR-RBAC-005 / SOC2 AC-2 / FedRAMP AU-2.
+//
+// Pyramid Invariant:
+//   UT proves the acquire/release/reconnect logic
+//   (pkg/apifrontend/tools/ka_investigate_session_cap_test.go).
+//   IT (this block) proves the cap holds through the production dispatch
+//   path HandleInvestigationMCPWithRegistry against a real UserLimiter.
+// =============================================================================
+
+var _ = Describe("AF per-user concurrent session cap — production dispatch (#2853, AF-CRIT-2)", Label("integration", "session-handoff"), func() {
+
+	It("IT-AF-1351-002 [AC-2, AU-2]: N+1th investigation for a user at cap returns a typed rate-limit refusal", func() {
+		limiter := ratelimit.NewUserLimiter(ratelimit.PerUserConfig{
+			MaxConcurrentSessions: 2,
+			CleanupInterval:       time.Hour,
+			MaxAge:                time.Hour,
+		})
+
+		startFn := func(sessionID string) func(ctx context.Context, args ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+			// Buffered terminal event so each blocking collect phase
+			// completes immediately; the channel stays open for the test's
+			// lifetime, keeping each pooled terminal watch (and its held
+			// slot) alive — matching a live pooled session.
+			eventCh := make(chan ka.InvestigationEvent, 10)
+			eventCh <- ka.InvestigationEvent{Type: ka.EventTypeComplete, Data: json.RawMessage(`{}`)}
+			return func(_ context.Context, _ ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+				return &ka.StartInvestigationResult{
+					SessionID: sessionID,
+					Status:    "autonomous_started",
+					Events:    eventCh,
+					Closer:    func() {},
+					Session:   &handoffSession{id: sessionID},
+				}, nil
+			}
+		}
+
+		pool := ka.NewKASessionPool(ka.PoolConfig{
+			Factory: func(_ context.Context) (ka.PoolSession, error) {
+				return &handoffSession{id: "factory-sentinel"}, nil
+			},
+			MaxEntries: 10,
+			Logger:     logr.Discard(),
+		})
+
+		cfg := &tools.InvestigateConfig{
+			MCPClient: &ka.MockMCPClient{
+				StartInvestigationFn: startFn("sess-it-1351-002"),
+			},
+			Registry:       tools.NewMonitorRegistry(),
+			Pool:           pool,
+			SessionLimiter: limiter,
+		}
+		ctx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+			Username: "carol",
+			Groups:   []string{"system:authenticated"},
+		})
+
+		By("investigations 1 and 2 (of cap 2) are admitted through the production dispatch path")
+		_, err := tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002a"}, true, "")
+		Expect(err).NotTo(HaveOccurred())
+		_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002b"}, true, "")
+		Expect(err).NotTo(HaveOccurred())
+
+		By("the N+1th investigation for the same user is refused with the 429 sentinel")
+		_, err = tools.HandleInvestigationMCPWithRegistry(ctx, cfg,
+			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002c"}, true, "")
+		Expect(err).To(HaveOccurred())
+		Expect(errors.Is(err, httputil.ErrRateLimited)).To(BeTrue(),
+			"the N+1th investigation must carry the RFC 7807 rate-limited sentinel, got: %v", err)
+
+		By("another user's budget is unaffected (per-user isolation, AC-2)")
+		bobCtx := auth.WithUserIdentity(context.Background(), &auth.UserIdentity{
+			Username: "dave",
+			Groups:   []string{"system:authenticated"},
+		})
+		_, err = tools.HandleInvestigationMCPWithRegistry(bobCtx, cfg,
+			tools.InvestigateMCPArgs{RRID: "rr-it-1351-002d"}, true, "")
+		Expect(err).NotTo(HaveOccurred())
 	})
 })
 

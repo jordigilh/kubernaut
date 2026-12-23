@@ -9,7 +9,7 @@ The API Frontend enforces rate limits at two levels: per-IP and per-user. Limits
 | Per IP | 10 req/s | 20 | Protects against DDoS; applies before authentication |
 | Per User — requests | 30 req/min | 30 | Total HTTP requests per authenticated user |
 | Per User — tool calls | 60 calls/min | 60 | MCP `tools/call` invocations per user |
-| Per User — sessions | 3 concurrent | — | Maximum concurrent MCP sessions per user |
+| Per User — sessions | 3 concurrent | — | Maximum concurrent investigation sessions per user (`UserLimiter.AcquireSession`, enforced on the `kubernaut_investigate` production path in both the MCP-bridge and A2A lanes; #2853, BR-RBAC-005, SOC2 AC-2). A refusal returns the `rate limited` error (HTTP surfaces map it to `429`), closes the just-started KA session, and emits a `ratelimit.denied` audit event (tier `user_session`). Same-user reconnections/takeover handbacks never consume a second slot. Distinct from the KA-side global per-replica cap (`interactive.maxConcurrentSessions`). |
 | Per Session — tools | 10 concurrent | — | Maximum concurrent tool calls within a single session (semaphore) |
 
 ## Response Headers
@@ -42,6 +42,9 @@ rateLimit:
   userRequestsPerMin: 30
   userMaxConcurrentSessions: 3
   userToolCallsPerMin: 60
+  # Optional: global LLM concurrency bound for the A2A lane. Falls back to
+  # userMaxConcurrentSessions when unset (the pre-#2853 shared-knob behavior).
+  # maxLLMConcurrency: 10
 ```
 
 These values can be updated at runtime via config hot-reload (the service watches `config.yaml` for changes).

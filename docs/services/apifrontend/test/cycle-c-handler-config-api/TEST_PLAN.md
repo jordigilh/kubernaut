@@ -164,18 +164,38 @@ are processed and forwarded to KA.
 
 ### 5.7 WIRE-13 — Session Acquire/Release Lifecycle
 
-**Current behavior:** `AcquireSession` and `ReleaseSession` in `ratelimit.UserLimiter`
-are never called from the MCP session lifecycle. `af_sessions_active` gauge is always 0.
+**Status (#2853, AF-CRIT-2 from #1351): CLOSED** — `AcquireSession`/`ReleaseSession` are wired
+on the `kubernaut_investigate` production path (both MCP-bridge and A2A lanes converge on
+`tools.HandleInvestigationMCPWithRegistry` via `InvestigateConfig.SessionLimiter`).
 
-**Required behavior:** MCP session init calls `AcquireSession`, session close calls
-`ReleaseSession`. Gauge tracks active count.
+**Original observation (superseded):** `AcquireSession` and `ReleaseSession` in
+`ratelimit.UserLimiter` were never called from any production path.
+
+**Implemented behavior (replaces the original "MCP transport session init/close" design):**
+the per-user cap counts *investigation sessions*, not MCP transport sessions. A slot is
+acquired after `StartInvestigation` succeeds (past the reconnect/takeover barriers, so a
+same-user reconnection handback never consumes a second slot) and released exactly once when
+the investigation's bridge/pool session ends: the cleanup closure (events-channel-less start,
+non-blocking bridge TTL exit, no-pool blocking fallback) or the pooled path's terminal watch
+exit (`WatchTerminalEvents`, covering session_ended, pool release/EvictIdle, and the
+safety-net timeout). Slot lifetime is therefore bounded (inactivity timeout 180s,
+`NonBlockingBridgeTTL` 15m, or the watch safety net) — no process-lifetime lockout; AF
+restart resets the in-memory counters. The `af_sessions_active` gauge (phased, registered by
+`buildSessionInfra`) remains the *IS CRD lifecycle* signal and is unchanged; the per-user cap
+is a rate-limit concern and surfaces through the `ratelimit.denied` audit event
+(tier `user_session`) and 429 responses instead.
+
+**BR-RBAC-005 / SOC2 AC-2 / FedRAMP AU-2.** Test scenarios:
+UT-AF-1351-003/004/005/006/007 (`pkg/apifrontend/tools/ka_investigate_session_cap_test.go`),
+IT-AF-1351-002 (`test/integration/apifrontend/investigation_session_handoff_test.go` and the
+bridge/A2A lane wiring ITs in `pkg/apifrontend/handler` / `pkg/apifrontend/agent`).
 
 | TC ID | Preconditions | Input | Expected Result | Type |
 |-------|---------------|-------|-----------------|------|
-| TC-C-07a | UserLimiter configured: max 5 sessions | 5 sessions acquired | All succeed; gauge == 5 | Unit |
-| TC-C-07b | Same | 6th session | Rate-limited; error returned | Unit |
-| TC-C-07c | 5 sessions, then 3 released | Check gauge | Gauge == 2 | Unit |
-| TC-C-07d | 50 acquire/release cycles | After all cycles | Gauge == 0 (resource bounds) | Unit |
+| TC-C-07a | UserLimiter configured: max 5 sessions | 5 investigations started | All succeed | Unit |
+| TC-C-07b | Same | 6th investigation | Rate-limited (`rate limited` sentinel / 429); KA session closed; `ratelimit.denied` audited | Unit |
+| TC-C-07c | 5 sessions, then 3 terminal releases | Next investigation | Admitted (slots released) | Unit |
+| TC-C-07d | Pooled handoff, events channel closes | Watch exit | Slot released; next investigation admitted | Unit |
 
 ### 5.8 WIRE-16 — Limiter and Cache Stop() on Shutdown
 
