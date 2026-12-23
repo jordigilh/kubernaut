@@ -132,6 +132,9 @@ var _ = Describe("QueryAuditEventsForReconstruction", func() {
 			case "aianalysis.analysis.completed":
 				Expect(isAI).To(BeTrue())
 				Expect(aiPayload).ToNot(BeZero())
+			case "aianalysis.analysis.late_result_observed":
+				Expect(isAI).To(BeTrue())
+				Expect(aiPayload).ToNot(BeZero())
 			case "workflowexecution.selection.completed", "workflowexecution.execution.started":
 				Expect(isWE).To(BeTrue())
 				Expect(wePayload).ToNot(BeZero())
@@ -147,6 +150,8 @@ var _ = Describe("QueryAuditEventsForReconstruction", func() {
 			`{"event_type":"orchestrator.lifecycle.failed","rr_name":"rr-1","namespace":"default"}`),
 		Entry("aianalysis.analysis.completed", "aianalysis.analysis.completed",
 			`{"event_type":"aianalysis.analysis.completed","analysis_name":"aa-1","namespace":"default","phase":"Completed","approval_required":false,"degraded_mode":false,"warnings_count":0}`),
+		Entry("aianalysis.analysis.late_result_observed (#2923)", "aianalysis.analysis.late_result_observed",
+			`{"event_type":"aianalysis.analysis.late_result_observed","analysis_name":"aa-1","namespace":"default","phase":"Failed","approval_required":false,"degraded_mode":false,"warnings_count":0,"session_id":"sess-1","agent_session_phase":"Completed"}`),
 		Entry("workflowexecution.selection.completed", "workflowexecution.selection.completed",
 			`{"event_type":"workflowexecution.selection.completed","workflow_id":"wf-1","workflow_version":"v1","target_resource":"default/pod-1","phase":"Pending","container_image":"img","execution_name":"we-1"}`),
 		Entry("workflowexecution.execution.started", "workflowexecution.execution.started",
@@ -232,6 +237,7 @@ var _ = Describe("IsReconstructionRelevant", func() {
 		for _, eventType := range []string{
 			"gateway.signal.received",
 			"aianalysis.analysis.completed",
+			"aianalysis.analysis.late_result_observed",
 			"workflowexecution.selection.completed",
 			"workflowexecution.execution.started",
 			"orchestrator.lifecycle.created",

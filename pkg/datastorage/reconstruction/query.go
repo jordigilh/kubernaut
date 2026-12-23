@@ -74,6 +74,7 @@ const reconstructionEventsQuery = `
 		  'gateway.signal.received',
 		  'apifrontend.rr.created',
 		  'aianalysis.analysis.completed',
+		  'aianalysis.analysis.late_result_observed',
 		  'workflowexecution.selection.completed',
 		  'workflowexecution.execution.started',
 		  'orchestrator.lifecycle.created',
@@ -308,6 +309,7 @@ var eventDataDecoders = map[string]eventDataDecoder{
 	"orchestrator.lifecycle.failed": decodeOrchestratorAuditPayload(
 		ogenclient.AuditEventEventDataOrchestratorLifecycleFailedAuditEventEventData),
 	"aianalysis.analysis.completed": decodeAIAnalysisAuditPayload,
+	"aianalysis.analysis.late_result_observed": decodeAIAnalysisLateResultObservedPayload,
 	"workflowexecution.selection.completed": decodeWorkflowExecutionAuditPayload(
 		ogenclient.AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData),
 	"workflowexecution.execution.started": decodeWorkflowExecutionAuditPayload(
@@ -358,6 +360,19 @@ func decodeAIAnalysisAuditPayload(eventDataJSON []byte) (ogenclient.AuditEventEv
 	return data, nil
 }
 
+// decodeAIAnalysisLateResultObservedPayload decodes the #2923
+// aianalysis.analysis.late_result_observed event_data JSON into its typed
+// discriminated-union variant (same payload schema, distinct discriminator).
+func decodeAIAnalysisLateResultObservedPayload(eventDataJSON []byte) (ogenclient.AuditEventEventData, error) {
+	var payload ogenclient.AIAnalysisAuditPayload
+	if err := json.Unmarshal(eventDataJSON, &payload); err != nil {
+		return ogenclient.AuditEventEventData{}, err
+	}
+	var data ogenclient.AuditEventEventData
+	data.SetAIAnalysisAuditPayload(ogenclient.AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData, payload)
+	return data, nil
+}
+
 func decodeWorkflowExecutionAuditPayload(discriminator ogenclient.AuditEventEventDataType) eventDataDecoder {
 	return func(eventDataJSON []byte) (ogenclient.AuditEventEventData, error) {
 		var payload ogenclient.WorkflowExecutionAuditPayload
@@ -378,6 +393,7 @@ func IsReconstructionRelevant(eventType string) bool {
 		"gateway.signal.received":               true, // Gap #1, #3, #4
 		"apifrontend.rr.created":                true, // Issue #2043: AF-genesis event (no gateway.signal.received for AF-created RRs)
 		"aianalysis.analysis.completed":         true, // Gap #2
+		"aianalysis.analysis.late_result_observed": true, // #2923: deep-tail late terminal result (CC7.2/AU-3)
 		"workflowexecution.selection.completed": true, // Gap #5
 		"workflowexecution.execution.started":   true, // Gap #6
 		"orchestrator.lifecycle.created":        true, // Gap #8

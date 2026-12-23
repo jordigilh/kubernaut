@@ -156,6 +156,13 @@ type lateResultAuditSpy struct {
 	failStore atomic.Bool
 }
 
+// newLateResultAuditSpy initializes the embedded counter's map (embedding
+// does not run newAuditEventTypeCounter; a zero-valued spy panics on the
+// first StoreAudit).
+func newLateResultAuditSpy() *lateResultAuditSpy {
+	return &lateResultAuditSpy{auditEventTypeCounter: *newAuditEventTypeCounter()}
+}
+
 func (s *lateResultAuditSpy) StoreAudit(ctx context.Context, event *ogenclient.AuditEventRequest) error {
 	if s.failStore.Load() {
 		return apierrors.NewServerTimeout(schema.GroupResource{Group: "kubernaut.ai", Resource: "auditevents"}, "store", 1)
@@ -170,7 +177,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		scheme := lateResultTestScheme()
 		analysis := newLateResultAnalysis("ut-2923-001", "uid-2923-001")
 		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-001")
-		spy := &lateResultAuditSpy{}
+		spy := newLateResultAuditSpy()
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -201,7 +208,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		analysis.Status.Phase = PhaseCompleted
 		analysis.Status.Reason = aianalysisv1.ReasonAnalysisCompleted
 		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-002a")
-		spy := &lateResultAuditSpy{}
+		spy := newLateResultAuditSpy()
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -216,7 +223,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		// Failed analysis + still-Investigating session: nothing terminal to observe.
 		analysis2 := newLateResultAnalysis("ut-2923-002b", "uid-2923-002b")
 		as2 := newLateResultAgentSession(analysis2, agentsessionv1.AgentSessionPhaseInvestigating, "uid-2923-002b")
-		spy2 := &lateResultAuditSpy{}
+		spy2 := newLateResultAuditSpy()
 		k8sClient2 := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -234,7 +241,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		scheme := lateResultTestScheme()
 		analysis := newLateResultAnalysis("ut-2923-003", "uid-2923-003")
 		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-003")
-		spy := &lateResultAuditSpy{}
+		spy := newLateResultAuditSpy()
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -257,7 +264,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 
 		// Missing child (never created before the failure, or cascade-deleted).
 		analysis := newLateResultAnalysis("ut-2923-004a", "uid-2923-004a")
-		spy := &lateResultAuditSpy{}
+		spy := newLateResultAuditSpy()
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -271,7 +278,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		// Same-named child owned by a different AIAnalysis incarnation.
 		analysis2 := newLateResultAnalysis("ut-2923-004b", "uid-2923-004b")
 		as2 := newLateResultAgentSession(analysis2, agentsessionv1.AgentSessionPhaseCompleted, "uid-OTHER")
-		spy2 := &lateResultAuditSpy{}
+		spy2 := newLateResultAuditSpy()
 		k8sClient2 := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -286,7 +293,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		// Empty RemediationRequestRef: no deterministic child name to Get.
 		analysis3 := newLateResultAnalysis("ut-2923-004c", "uid-2923-004c")
 		analysis3.Spec.RemediationRequestRef = corev1.ObjectReference{}
-		spy3 := &lateResultAuditSpy{}
+		spy3 := newLateResultAuditSpy()
 		k8sClient3 := fake.NewClientBuilder().
 			WithScheme(scheme).
 			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
@@ -303,7 +310,7 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		scheme := lateResultTestScheme()
 		analysis := newLateResultAnalysis("ut-2923-006", "uid-2923-006")
 		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-006")
-		spy := &lateResultAuditSpy{}
+		spy := newLateResultAuditSpy()
 		spy.failStore.Store(true)
 		k8sClient := fake.NewClientBuilder().
 			WithScheme(scheme).

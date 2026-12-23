@@ -53,6 +53,12 @@ type ParsedAuditData struct {
 	// AI Analysis fields (Gap #4)
 	ProviderData string // from aianalysis.analysis.completed (stored as JSON string)
 
+	// #2923: late-result observation fields (from
+	// aianalysis.analysis.late_result_observed) — a terminal AgentSession
+	// result that arrived after the analysis's own Failed commit.
+	LateResultSessionID string
+	LateResultAgentPhase string
+
 	// Workflow fields (Gap #5-6)
 	SelectedWorkflowRef *WorkflowRefData  // from workflowexecution.selection.completed
 	ExecutionRef        *ExecutionRefData // from workflowexecution.execution.started
@@ -111,6 +117,8 @@ func ParseAuditEvent(event ogenclient.AuditEvent) (*ParsedAuditData, error) {
 		parsed, err = parseOrchestratorLifecycleFailed(event)
 	case "aianalysis.analysis.completed":
 		parsed, err = parseAIAnalysisCompleted(event)
+	case "aianalysis.analysis.late_result_observed":
+		parsed, err = parseAIAnalysisLateResultObserved(event)
 	case "workflowexecution.selection.completed":
 		parsed, err = parseWorkflowSelectionCompleted(event)
 	case "workflowexecution.execution.started":
@@ -310,6 +318,31 @@ func parseAIAnalysisCompleted(event ogenclient.AuditEvent) (*ParsedAuditData, er
 		encoder := &jx.Encoder{}
 		payload.ProviderResponseSummary.Value.Encode(encoder)
 		data.ProviderData = string(encoder.Bytes())
+	}
+
+	return data, nil
+}
+
+// parseAIAnalysisLateResultObserved extracts the #2923 deep-tail observation
+// (a terminal AgentSession result arriving after AIAnalysis's own Failed
+// commit) from aianalysis.analysis.late_result_observed events. The
+// observation fields ride the AIAnalysisAuditPayload; the analysis's own
+// failure remains recorded by its aianalysis.analysis.failed event.
+//
+//nolint:unparam // error return required for ParseAuditEvent switch-case signature consistency (see parseOrchestratorLifecycleCreated)
+func parseAIAnalysisLateResultObserved(event ogenclient.AuditEvent) (*ParsedAuditData, error) {
+	payload := event.EventData.AIAnalysisAuditPayload
+
+	data := &ParsedAuditData{
+		EventType:     event.EventType,
+		CorrelationID: event.CorrelationID,
+	}
+
+	if payload.SessionID.IsSet() {
+		data.LateResultSessionID = payload.SessionID.Value
+	}
+	if payload.AgentSessionPhase.IsSet() {
+		data.LateResultAgentPhase = payload.AgentSessionPhase.Value
 	}
 
 	return data, nil

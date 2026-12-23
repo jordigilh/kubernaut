@@ -1,0 +1,132 @@
+/*
+Copyright 2026 Jordi Gil.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package aianalysis
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
+	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// lateResultObservedConditionType is the AIAnalysisStatus.Conditions entry
+// marking that the #2923 late-result audit event was recorded. At-most-once
+// idempotency: every late-Completed AgentSession watch event re-reconciles
+// the (terminal) analysis, so without a persisted marker each reconcile
+// would re-emit the event.
+const lateResultObservedConditionType = "LateResultObserved"
+
+// lateResultObservedReason is the condition Reason for a recorded
+// observation (mirrors pkg/shared/cancellation's Reason constants style).
+const lateResultObservedReason = "LateTerminalResultObserved"
+
+// observeLateTerminalResult records the #2923 deep-tail event: KA's terminal
+// Completed write landing on the AgentSession AFTER this analysis already
+// committed PhaseFailed at its own checkInvestigationTimeout backstop
+// (DD-AA-KA-001 Amendment #2923; BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP
+// AU-2/AU-3). The analysis stays Failed; only the audit event and the
+// Conditions marker are written. Called from the PhaseFailed terminal branch
+// -- AA's existing AgentSession watch (mapAgentSessionToAIAnalysis) delivers
+// the late Phase transition here.
+//
+// Observation-based discriminator (adversarial-review finding 2): any
+// Completed AgentSession observed on a terminal-Failed analysis counts --
+// clock skew and write-visibility races are inherently covered because the
+// discriminator is the observation, not timestamp ordering. A normal
+// completion cannot reach this state: handleSessionCompleted processes the
+// result and transitions the analysis before it could ever be Failed.
+//
+// Ordering (adversarial decision): event FIRST, condition after. A store
+// failure leaves the condition unset so the next reconcile retries
+// (at-least-once); a condition-write failure after a successful store can
+// duplicate the event, which reconstruction dedupes -- the reverse ordering
+// could lose the event forever.
+func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, analysis *aianalysisv1.AIAnalysis, log logr.Logger) {
+	if meta.FindStatusCondition(analysis.Status.Conditions, lateResultObservedConditionType) != nil {
+		return
+	}
+	rrName := analysis.Spec.RemediationRequestRef.Name
+	if rrName == "" {
+		return
+	}
+	as := &agentsessionv1.AgentSession{}
+	key := client.ObjectKey{Name: fmt.Sprintf("as-%s", rrName), Namespace: analysis.Namespace}
+	if err := r.Get(ctx, key, as); err != nil {
+		if !apierrors.IsNotFound(err) {
+			// NotFound is expected (session never created before the
+			// failure, or cascade-deleted) and silently ignored; anything
+			// else is logged but never fails the terminal reconcile.
+			log.Error(err, "Failed to get AgentSession for late-result observation", "agentSession", key.Name)
+		}
+		return
+	}
+	// Owner-identity validation (adversarial-review finding 3, mirroring
+	// cancellation.MatchesCancellationIdentity's defense): a same-named
+	// AgentSession left by a prior AIAnalysis incarnation must not fire a
+	// spurious event for this one.
+	if owner := metav1.GetControllerOf(as); owner == nil ||
+		owner.Kind != "AIAnalysis" || owner.Name != analysis.Name || owner.UID != analysis.UID {
+		log.V(1).Info("Late-result observation skipped: AgentSession is not owned by this analysis",
+			"agentSession", key.Name, "ownerKind", ownerKindOrNull(owner), "ownerName", ownerNameOrNull(owner))
+		return
+	}
+	if as.Status.Phase != agentsessionv1.AgentSessionPhaseCompleted {
+		return
+	}
+	if r.AuditClient == nil {
+		return
+	}
+	if err := r.AuditClient.RecordLateResultObserved(ctx, analysis, as); err != nil {
+		log.Error(err, "Failed to record late-result audit event; will retry on next reconcile",
+			"analysis", analysis.Name, "agentSession", key.Name)
+		return
+	}
+	meta.SetStatusCondition(&analysis.Status.Conditions, metav1.Condition{
+		Type:               lateResultObservedConditionType,
+		Status:             metav1.ConditionTrue,
+		ObservedGeneration: analysis.Generation,
+		Reason:             lateResultObservedReason,
+		Message:            "terminal AgentSession result observed after the analysis committed Failed; recorded as a late-result audit event",
+	})
+	if err := r.Status().Update(ctx, analysis); err != nil {
+		// Event already stored; a failed condition write only risks a
+		// duplicate emission next reconcile (dedupeable), never a loss.
+		log.Error(err, "Failed to persist LateResultObserved condition; the event may be re-emitted",
+			"analysis", analysis.Name)
+	}
+}
+
+func ownerKindOrNull(owner *metav1.OwnerReference) string {
+	if owner == nil {
+		return "(none)"
+	}
+	return owner.Kind
+}
+
+func ownerNameOrNull(owner *metav1.OwnerReference) string {
+	if owner == nil {
+		return "(none)"
+	}
+	return owner.Name
+}

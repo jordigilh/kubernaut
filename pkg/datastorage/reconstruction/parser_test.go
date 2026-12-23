@@ -351,3 +351,40 @@ func createOrchestratorEventWithPartialTimeout(timestamp time.Time) ogenclient.A
 		},
 	}
 }
+
+// UT-DS-2923-007: the #2923 deep-tail observation event is parsed into
+// structured reconstruction data (BR-AUDIT-005 / SOC2 CC7.2 — the event must
+// be reconstructable by correlation_id, not merely stored).
+var _ = Describe("PARSER-AA-2923: Parse aianalysis.analysis.late_result_observed events (#2923)", func() {
+	It("UT-DS-2923-007: extracts the observed session ID and AgentSession phase", func() {
+		ts := time.Date(2026, 1, 12, 10, 0, 0, 0, time.UTC)
+		event := ogenclient.AuditEvent{
+			EventType:      "aianalysis.analysis.late_result_observed",
+			EventTimestamp: ts,
+			CorrelationID:  "rr-late-1",
+			EventData: ogenclient.AuditEventEventData{
+				Type: ogenclient.AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData,
+				AIAnalysisAuditPayload: ogenclient.AIAnalysisAuditPayload{
+					EventType:         ogenclient.AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved,
+					AnalysisName:      "aa-late-1",
+					Namespace:         "default",
+					Phase:             ogenclient.AIAnalysisAuditPayloadPhaseFailed,
+					ApprovalRequired:  false,
+					DegradedMode:      false,
+					WarningsCount:     0,
+					SessionID:         ogenclient.NewOptString("sess-late-1"),
+					AgentSessionPhase: ogenclient.NewOptString("Completed"),
+				},
+			},
+		}
+
+		parsed, err := reconstructionpkg.ParseAuditEvent(event)
+
+		Expect(err).ToNot(HaveOccurred())
+		Expect(parsed.EventType).To(Equal("aianalysis.analysis.late_result_observed"))
+		Expect(parsed.CorrelationID).To(Equal("rr-late-1"))
+		Expect(parsed.LateResultSessionID).To(Equal("sess-late-1"),
+			"the observed KA session ID rides the reconstruction output (AU-3)")
+		Expect(parsed.LateResultAgentPhase).To(Equal("Completed"))
+	})
+})

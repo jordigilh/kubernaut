@@ -289,6 +289,13 @@ func (r *AIAnalysisReconciler) dispatchPhase(ctx context.Context, analysis *aian
 		if analysis.Status.Reason == aianalysisv1.ReasonParentCancelled {
 			r.cascadeCancelAgentSession(ctx, analysis)
 		}
+		// #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-2/AU-3): a terminal
+		// AgentSession result arriving after the analysis's own Failed
+		// commit (backstop deep tail) is observed and recorded as a
+		// late-result audit event. The analysis stays Failed.
+		if currentPhase == PhaseFailed {
+			r.observeLateTerminalResult(ctx, analysis, log)
+		}
 		// AA-BUG-005: Must call recordPhaseMetrics for terminal states to record analysis.completed event
 		return ctrl.Result{}, nil
 	default:
