@@ -58,7 +58,7 @@ var _ = Describe("BR-AUDIT-005/SI-10: DS execution-history client error discrimi
 	}
 
 	It("UT-AF-2833-024 [BR-AUDIT-005, SI-10, CR-F2]: a DS 400 caller-input rejection maps to the invalid-query sentinel; a server failure stays an ordinary error", func() {
-	By("DS answers 400 problem+json (bad cursor syntax / window inversion)")
+		By("DS answers 400 problem+json (bad cursor syntax / window inversion)")
 		client := newHistoryClient(http.StatusBadRequest,
 			`{"type":"about:blank","title":"Invalid Parameter","status":400,"detail":"cursor is not valid base64url"}`)
 		_, err := client.ListExecutionHistory(context.Background(), ds.ExecutionHistoryQuery{

@@ -623,6 +623,12 @@ func buildFollowupQueryReceivedPayload(e *Event) ogenclient.AuditEventRequestEve
 		RrID:         detailStr(d, "rr_id"),
 		Question:     detailStr(d, "question"),
 		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+		// #2899 amendment (kubernaut-console#407 round-13): per-exchange
+		// correlation id generated at question-acceptance time; copied
+		// verbatim onto the outcome event. Always set (family wire
+		// shape) — empty means legacy/pre-acceptance rows, never
+		// corruption.
+		FollowupExchangeID: ogenclient.NewOptString(detailStr(d, "followup_exchange_id")),
 	})
 }
 
@@ -635,6 +641,8 @@ func buildFollowupAnswerDeliveredPayload(e *Event) ogenclient.AuditEventRequestE
 		Answer:       detailStr(d, "answer"),
 		ContextAsOf:  detailStr(d, "context_as_of"),
 		McpSessionID: ogenclient.NewOptString(detailStr(d, "mcp_session_id")),
+		// #2899 amendment: copied verbatim from the paired query_received.
+		FollowupExchangeID: ogenclient.NewOptString(detailStr(d, "followup_exchange_id")),
 	})
 }
 
@@ -655,6 +663,10 @@ func buildFollowupOutOfScopeRefusedPayload(e *Event) ogenclient.AuditEventReques
 		// queryable.
 		RequestedRrID:      ogenclient.NewOptString(detailStr(d, "requested_rr_id")),
 		RefusalCorrelation: ogenclient.NewOptString(detailStr(d, "refusal_correlation")),
+		// #2899 amendment: present only when the refusal is the outcome
+		// of an accepted exchange; pre-acceptance refusals serialize the
+		// legacy empty shape.
+		FollowupExchangeID: ogenclient.NewOptString(detailStr(d, "followup_exchange_id")),
 	})
 }
 

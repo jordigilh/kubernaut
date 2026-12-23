@@ -119,6 +119,40 @@ type AuditAttribution struct {
 	CaseRef string
 }
 
+// FollowupDetail carries the allowlisted apifrontend.followup.* typed
+// payload columns extracted for the Console transcript projection (#2899,
+// BR-INTERACTIVE-012 / BR-AUDIT-005 CC7.2 parity, AU-2/AU-3). Only these
+// named fields leave the ds layer; the raw payload is never surfaced
+// (AU-9/ASVS 7.x redaction). The zero value — on lifecycle-shaped or
+// pre-upgrade rows — means the columns are absent, never corrupted.
+type FollowupDetail struct {
+	// Question is the sanitized question text (query_received,
+	// answer_delivered, out_of_scope_refused when supplied).
+	Question string
+	// Answer is the sanitized answer text (answer_delivered).
+	Answer string
+	// ContextAsOf labels the recorded context the answer/refusal came
+	// from (answer_delivered; post-assembly refusals).
+	ContextAsOf string
+	// McpSessionID links records to the follow-up MCP session (#2887 A1).
+	McpSessionID string
+	// TerminalPhase is the RR's terminal phase at initialize time
+	// (session_started).
+	TerminalPhase string
+	// BoundPrincipal is the principal a refusal addressed (#2887 I3).
+	BoundPrincipal string
+	// RequestedRRID is the caller-supplied rr_id refused verification
+	// (round-4 AB1).
+	RequestedRRID string
+	// RefusalCorrelation is the request-scoped denial correlation
+	// (round-4 AB1).
+	RefusalCorrelation string
+	// FollowupExchangeID pairs one query_received with its at-most-one
+	// outcome (#2899 amendment, kubernaut-console#407 round-13). Empty
+	// on lifecycle events, pre-acceptance refusals and pre-upgrade rows.
+	FollowupExchangeID string
+}
+
 // CorrelationAuditEvent is the typed projection source for one audit event.
 // It intentionally excludes event_data, actor_ip, error_message and chain
 // hashes: the Console lifecycle read is a redacted projection (AU-9/ASVS 7.x).
@@ -143,6 +177,10 @@ type CorrelationAuditEvent struct {
 	RetentionDays *int
 	LegalHold     bool
 	Attribution   AuditAttribution
+	// Followup carries the follow-up family's typed payload columns; the
+	// zero value means the event is not an apifrontend.followup.* row (or
+	// predates the column).
+	Followup FollowupDetail
 }
 
 // CorrelationAuditPage is one bounded page of correlation-scoped events with

@@ -223,49 +223,17 @@ REFACTOR: Clean up (name what's being cleaned up; N/A if GREEN left nothing to c
 
 ### Detection Commands
 
-**Preference hierarchy**: gopls MCP > gopls CLI > grep
+Use the best code-search tooling your environment provides — introspect
+your available tools (MCP tools, IDE language features, CLI utilities)
+and choose by capability; do not treat any list as exhaustive.
 
-#### gopls (preferred -- type-safe, import-aware)
+The detection goals for this phase:
 
-gopls provides precise reference lookups using the Go type system. Results are identical
-regardless of interface; MCP is preferred for AI agents because it avoids shell parsing.
+1. Verify that each new exported function/type has at least one caller
+   in production code (`cmd/` or `handler/` paths, excluding `_test.go`).
+2. Find orphaned `pkg/` code — new files with no production reference.
 
-**Setup**:
-```bash
-# Install gopls (prerequisite: Go toolchain)
-go install golang.org/x/tools/gopls@latest
-
-# Start as MCP server (for AI agents that support MCP)
-gopls mcp
-# or with remote caching:
-gopls -remote=auto mcp
-```
-
-For Cursor IDE, the gopls MCP server is pre-configured (`user-gopls`). For other
-MCP-compatible agents (Claude Code, Windsurf, etc.), add `gopls mcp` to your MCP
-server configuration. For human developers, your IDE's "Find All References" uses
-gopls under the hood.
-
-**MCP usage** (AI agents):
-```
-go_symbol_references(file="/path/to/file.go", symbol="NewComponent")
-go_symbol_references(file="/path/to/file.go", symbol="pkg.HandleX")
-go_search(query="NewComponent")
-```
-
-**CLI usage** (universal):
-```bash
-# Find all references to a symbol at a specific position
-gopls references /path/to/file.go:42:6
-
-# Search symbols by name
-gopls symbols -query="NewComponent"
-```
-
-Verify that each new exported function/type has at least one caller in production code
-(`cmd/` or `handler/` paths, excluding `_test.go`).
-
-#### grep (fallback -- when gopls is unavailable)
+One illustrative CLI recipe (grep; any equivalent tooling works):
 
 ```bash
 # Verify new components have production callers
