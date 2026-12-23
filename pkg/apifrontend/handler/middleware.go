@@ -62,16 +62,31 @@ func normalizePath(p string) string {
 		return consoleInventoryListPath + "/{resourceID}"
 	case strings.HasPrefix(p, consoleClusterListPath+"/"):
 		return consoleClusterListPath + "/{clusterID}"
-	case strings.HasPrefix(p, consoleSessionTranscriptBasePath+"/") && strings.HasSuffix(p, "/events"):
+	case metricsSessionTranscriptPath(p):
 		// #2903: the parameterized session-transcript read collapses to its
-		// template; every other path under the prefix falls through to the
-		// "unknown" default so an unauthenticated client cannot mint labels.
+		// template; every other path under the prefix — deeper paths
+		// (/a/b/events), empty segments, missing /events — falls through
+		// to the "unknown" default so an unauthenticated client cannot
+		// mint labels (ocr-gate round-11: match the exact template shape,
+		// exactly one path segment between the prefix and /events).
 		return consoleSessionTranscriptPathPattern
 	case strings.HasPrefix(p, consoleWorkflowListPath+"/"):
 		return consoleWorkflowDetailPattern
 	default:
 		return "unknown"
 	}
+}
+
+// metricsSessionTranscriptPath reports whether p matches the
+// session-transcript template's exact shape: the base prefix, exactly
+// one non-empty path segment (the sessionID), and the "/events" suffix.
+func metricsSessionTranscriptPath(p string) bool {
+	rest, ok := strings.CutPrefix(p, consoleSessionTranscriptBasePath+"/")
+	if !ok || !strings.HasSuffix(rest, "/events") {
+		return false
+	}
+	id := strings.TrimSuffix(rest, "/events")
+	return id != "" && !strings.Contains(id, "/")
 }
 
 // backendIncarnationMiddleware adds the process identity to authenticated lifecycle responses.

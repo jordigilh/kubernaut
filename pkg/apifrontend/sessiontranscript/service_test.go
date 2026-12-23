@@ -490,6 +490,35 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 			Expect(page.Events[0].Payload.ApprovalRef).To(Equal("rr-native"))
 		})
 
+		It("clamps unusable tool_calls_count literals into a bounded range (ocr-gate round-11)", func() {
+			// SI-10: model-emitted JSON is untrusted input. A huge or
+			// negative count literal (JSON-decoded as float64) must clamp
+			// into [0, maxProjectedCount] instead of wrapping to a
+			// nonsense int; usable literals keep their exact value.
+			huge := toolCallEvent("inv-huge", turnTime, "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "count overflow probe",
+				"rca": map[string]any{
+					"tool_calls_count": 1e20,
+				},
+			})
+			negative := toolCallEvent("inv-neg", turnTime.Add(time.Second), "kubernaut_present_decision", map[string]any{
+				"session_id": "sess-2903",
+				"summary":    "negative count probe",
+				"rca": map[string]any{
+					"tool_calls_count": float64(-5),
+				},
+			})
+			source.events = []adksession.Event{huge, negative}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(2))
+			Expect(page.Events[0].Payload.ToolCallsCount).To(Equal(16777216),
+				"an unbounded float64 clamps to the bounded maximum instead of an implementation-specific int")
+			Expect(page.Events[1].Payload.ToolCallsCount).To(Equal(0),
+				"a negative literal clamps to zero, not a wrapped huge int")
+		})
+
 		It("applies the live stream's secret-redaction pass to every text field (replay/live parity)", func() {
 			// The live bridge redacts credential shapes before every text
 			// emission (sanitizeTextWithLimit -> security.RedactText,

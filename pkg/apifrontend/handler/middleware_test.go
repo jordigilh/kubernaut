@@ -110,6 +110,13 @@ func TestNormalizePath_ConsoleRoutes_BoundedCardinality(t *testing.T) {
 		"/api/v1/console/attacker-minted-label",
 		"/api/v1/console/audit/lifecycle/extra/segments",
 		"/api/v1/console/policies/scope/other",
+		// ocr-gate round-11: only the exact template shape (one non-empty
+		// sessionID segment + /events) collapses; deeper paths, empty
+		// segments and missing suffixes are unregistered and stay unknown.
+		"/api/v1/console/sessions/a/b/events",
+		"/api/v1/console/sessions//events",
+		"/api/v1/console/sessions/s-1",
+		"/api/v1/console/sessions/s-1/events/extra",
 	} {
 		if got := normalizePath(path); got != "unknown" {
 			t.Errorf("normalizePath(%q) = %q, want unknown (unbounded label values must collapse)", path, got)

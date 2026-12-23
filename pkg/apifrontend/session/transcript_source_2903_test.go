@@ -814,11 +814,18 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		cachedK8s := newFakeClient(testScheme)
 		sweepGetFailures := 0
 		uncachedReader := &flakyReader{Client: cachedK8s, getFailures: &sweepGetFailures}
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_016"}, []string{"phase"})
 		testSvc := session.NewCRDSessionService(
 			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
 			session.WithAPIReader(uncachedReader),
+			session.WithSessionsActive(gauge),
 		)
 		testDec := session.NewServiceDecorator(testSvc)
+		gaugeActive := func() float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(string(v1alpha1.SessionPhaseActive)).Write(&m)
+			return m.GetGauge().GetValue()
+		}
 
 		isCfg := session.CreateISConfig{
 			RRNamespace: "test-ns",
@@ -846,6 +853,8 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 			_, err = testSvc.CreateInvestigationSession(ctx, isCfg)
 			Expect(err).NotTo(HaveOccurred(), "idempotent re-entry %d", i)
 		}
+		Expect(gaugeActive()).To(Equal(float64(0)),
+			"sanity: CIS creates do not touch the ADK session gauge")
 
 		// The ADK session links through the (re-registered) task entry.
 		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
@@ -932,9 +941,19 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		// Delete the CRD and sweep: the linked session's entries
 		// (including crdOwners) are wiped; the task-ID-keyed entries
 		// linger as stale state.
+		activeBeforeSweep := gaugeActive()
 		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-016", Namespace: "test-ns"}, &early)).To(Succeed())
 		Expect(cachedK8s.Delete(ctx, &early)).To(Succeed())
 		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(1))
+
+		// Gauge take-once in the cascade (ocr-gate round-11): the wipe
+		// removes the CLAIMING session (sess-016a) AND every
+		// retention-linked redelivery bound to this CRD — sess-016c,
+		// sess-016d and sess-016e (all created while 016a's claim was
+		// live) — so all four Active counts drop. A leak here means the
+		// cascade missed a redelivery's phase entry.
+		Expect(gaugeActive()).To(Equal(activeBeforeSweep-4),
+			"the claiming session AND all retention-linked redeliveries decrement the Active gauge")
 
 		// The RETENTION-linked redelivery session (sess-016e) enforces the
 		// same boundary: its read fails closed not_found through the

@@ -670,17 +670,31 @@ func projectCausalChain(raw any) []string {
 
 // projectCount extracts the recorded tool-call count from either stored
 // shape: the grounding guard's native int or the JSON-decoded float64.
+// Model-emitted JSON is untrusted input (SI-10): a huge or negative
+// literal is clamped into [0, maxProjectedCount] instead of wrapping to a
+// nonsense int (ocr-gate round-11). The field is informational and
+// omitted when 0.
+const maxProjectedCount = 1 << 24 // ~16.7M: far beyond any real tool-call count
+
 func projectCount(raw any) int {
-	switch count := raw.(type) {
+	var count float64
+	switch c := raw.(type) {
 	case int:
-		return count
+		count = float64(c)
 	case int64:
-		return int(count)
+		count = float64(c)
 	case float64:
-		return int(count)
+		count = c
 	default:
 		return 0
 	}
+	if count < 0 {
+		count = 0
+	}
+	if count > maxProjectedCount {
+		count = maxProjectedCount
+	}
+	return int(count)
 }
 
 // projectWorkflowOptions extracts the recorded workflow options; entries

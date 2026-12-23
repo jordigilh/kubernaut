@@ -1028,10 +1028,19 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		delete(s.pendingConfigs, sessionID)
 		delete(s.appNames, sessionID)
 		delete(s.retentionLinks, sessionID)
-		s.sweepRetentionLinksLocked(crdName)
+		linkPhases := s.sweepRetentionLinksLocked(crdName)
 		s.mu.Unlock()
 		if gaugeWon {
 			s.decSessionGauge(string(gaugePhase))
+		}
+		// Gauge phases taken from wiped redelivery entries dec AFTER mu
+		// is released, mirroring Delete (gauge callbacks must not run
+		// under mu). Without this the redelivery sessions' Active counts
+		// leak forever — their own sweep path returns early and
+		// PruneTerminalEntries can never reach them again (ocr-gate
+		// round-11).
+		for _, phase := range linkPhases {
+			s.decSessionGauge(string(phase))
 		}
 		return true
 	}
@@ -1040,21 +1049,39 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 
 // sweepRetentionLinksLocked cascades a claiming session's retention wipe
 // to the RETENTION-mode redelivery sessions bound to the wiped CRD
-// (ocr-gate round-9). Those sessions can never be swept through their
-// own entries — their self-named crdIndex CRD is never created and
-// crdMaterialized is deliberately false, so sweepSessionEntry's not-found
-// branch returns early for them. The CLAIMING session's wipe is the one
-// event that knows the shared CRD is gone: clear their links so the
-// entries do not linger for the process lifetime (the read backstop
-// already fails them closed via the same CRD's NotFound; this is memory
-// reclamation, not enforcement). The population is redeliveries only —
-// the scan is O(redeliveries) per wipe.
+// (ocr-gate round-9; gauge take-once added round-11). Those sessions can
+// never be swept through their own entries — their self-named crdIndex
+// CRD is never created and crdMaterialized is deliberately false, so
+// sweepSessionEntry's not-found branch returns early for them. The
+// CLAIMING session's wipe is the one event that knows the shared CRD is
+// gone: clear their links so the entries do not linger for the process
+// lifetime (the read backstop already fails them closed via the same
+// CRD's NotFound; this is memory reclamation, not enforcement).
 //
-// Callers must hold s.mu.
-func (s *CRDSessionService) sweepRetentionLinksLocked(wipedCRDName string) {
+// Each wiped redelivery's own-name crdOwners/sessionPhases entries are
+// taken exactly like Delete does: the tracked phase is REMOVED under mu
+// and returned so the caller decrements the gauge after releasing it —
+// otherwise the session's Active count leaks for the process lifetime
+// (ocr-gate round-11). A re-registered name (crdOwners[effName] no
+// longer mapping to this session) keeps its entries, matching
+// cleanupReusedSession's reuse guard; the registering Create's take-once
+// owns the stale phase then.
+//
+// The population is redeliveries only — the scan is O(redeliveries) per
+// wipe. Callers must hold s.mu.
+func (s *CRDSessionService) sweepRetentionLinksLocked(wipedCRDName string) []v1alpha1.SessionPhase {
+	taken := make([]v1alpha1.SessionPhase, 0, 1)
 	for sid, linked := range s.retentionLinks {
 		if linked != wipedCRDName {
 			continue
+		}
+		effName := s.crdIndex[sid]
+		if owner, mapped := s.crdOwners[effName]; mapped && owner == sid {
+			if phase, counted := s.sessionPhases[effName]; counted {
+				taken = append(taken, phase)
+				delete(s.sessionPhases, effName)
+			}
+			delete(s.crdOwners, effName)
 		}
 		delete(s.retentionLinks, sid)
 		delete(s.appNames, sid)
@@ -1062,6 +1089,7 @@ func (s *CRDSessionService) sweepRetentionLinksLocked(wipedCRDName string) {
 		delete(s.crdMaterialized, sid)
 		delete(s.pendingConfigs, sid)
 	}
+	return taken
 }
 
 // markCRDMaterialized records that the session's CRD actually exists, so
