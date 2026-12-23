@@ -223,38 +223,12 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		return nil, fmt.Errorf("delegate create: %w", err)
 	}
 
-	// Peek the linkage candidate WITHOUT committing (OCR round-7 pass-4):
-	// the per-CRD phase lock must be held across the bookkeeping below so
-	// a committed-but-not-yet-gauged transition on the linked CRD cannot
-	// interleave with Create's sessionPhases write — the same
-	// commit+gauge serialization UpdatePhase/forceSessionPhase hold. The
-	// peek only picks WHICH lock to take; the authoritative resolution
-	// happens again under mu inside the critical section.
-	s.mu.RLock()
-	peekLinked, peekIsLinked := s.linkedTaskCRD(cfg)
-	s.mu.RUnlock()
-	phaseLockName := crdName
-	if peekIsLinked {
-		phaseLockName = peekLinked
-	}
-	unlockPhase := s.lockSessionTransitions(phaseLockName)
+	// Early-CRD linkage + per-CRD phase lock (OCR round-7 pass-4/5): see
+	// linkedTaskCRD for the linkage contract. acquireLinkageLock returns
+	// with mu HELD and the phase lock held; the existing s.mu.Unlock()
+	// below and the deferred unlock release them.
+	effName, unlockPhase := s.acquireLinkageLock(cfg, crdName)
 	defer unlockPhase()
-
-	s.mu.Lock()
-	// Early-CRD linkage (#2908 CodeRabbit r5027219788): in the production
-	// early-CRD model, CreateInvestigationSession has already created the
-	// session's retention CRD (is-<rr>) and registered it under the A2A
-	// task ID BEFORE the ADK session exists. Link the ADK session to that
-	// CRD — the deferred self-named CRD that MaterializeCRD would create
-	// never exists in this flow, so without the linkage a
-	// retention-deleted is-<rr> would leave the transcript readable (the
-	// backstop would see no materialized marker). All name-keyed state
-	// (crdIndex, crdOwners, sessionPhases) uses the linked CRD name so
-	// the sweep, the gauge, and the read backstop share one identity.
-	effName := crdName
-	if linked, ok := s.linkedTaskCRD(cfg); ok {
-		effName = linked
-	}
 	s.crdIndex[resp.Session.ID()] = effName
 	s.crdOwners[effName] = resp.Session.ID()
 	if cfg != nil {
@@ -711,6 +685,40 @@ func (s *CRDSessionService) incSessionGauge(phase string) {
 func (s *CRDSessionService) decSessionGauge(phase string) {
 	if s.sessionsActive != nil {
 		s.sessionsActive.WithLabelValues(phase).Dec()
+	}
+}
+
+// acquireLinkageLock resolves the early-CRD linkage target while holding
+// the per-CRD phase lock (OCR round-7 pass-5): peek the candidate without
+// committing, take the lock, re-resolve under mu, and retry with the
+// correct lock when the peek was stale (a concurrent registerTaskCRDLink
+// installed the linkage in the window). The loop is wait-free in practice:
+// the linkage only ever transitions unlinked→linked once per TaskID.
+//
+// RETURNS WITH mu HELD and the phase lock held — the caller MUST
+// s.mu.Unlock() and invoke the returned unlock func.
+func (s *CRDSessionService) acquireLinkageLock(cfg *CreateConfig, crdName string) (string, func()) {
+	for {
+		s.mu.RLock()
+		peekLinked, peekIsLinked := s.linkedTaskCRD(cfg)
+		s.mu.RUnlock()
+		lockName := crdName
+		if peekIsLinked {
+			lockName = peekLinked
+		}
+		unlock := s.lockSessionTransitions(lockName)
+
+		s.mu.Lock()
+		effName := crdName
+		if linked, ok := s.linkedTaskCRD(cfg); ok {
+			effName = linked
+		}
+		if effName == lockName {
+			return effName, unlock
+		}
+		// Stale peek: retry with the correct lock.
+		s.mu.Unlock()
+		unlock()
 	}
 }
 
