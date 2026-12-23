@@ -1392,7 +1392,18 @@ attempt was superseded by a newer identity survives one extra reconcile cycle af
 new attempt's acknowledged write (identity-guarded clear), then is discarded on that key's
 next Reconcile. A CR-carried durable publication state (option B) was rejected: it would
 reintroduce the multi-writer surface Gap 2 closed by construction and needs a CRD schema
-change for a doubly-faulty deep-tail interleaving.
+change for a doubly-faulty deep-tail interleaving. Two further deep-tail interleavings
+surfaced by CodeRabbit's architecture review of PR #2915 are accepted and tracked as
+follow-ups rather than fixed here (owner authorization on #2915):
+
+- **Write-time lease-identity fencing** (the check-ownership-then-write window): through
+  the retry path this window is structurally closed — lease renewal stops at the terminal
+  commit, so a successor can reclaim only at terminal+15min while the pending budget
+  exhausts at ~10min; the residual exposure is the ORIGINAL OnTerminal window,
+  pre-existing and unchanged by this amendment. Tracked in #2922.
+- **Terminal results arriving after AIAnalysis's own backstop deadline** (AA stays
+  Failed, AF closes the correlated IS): a cross-service disposition question, not a
+  KA-side patch. Tracked in #2923.
 
 **Implemented**: `internal/kubernautagent/agentsession/dispatcher.go` (`OnTerminal`,
 `checkDispatchLeaseOwnership`, `pending`/`pendingPublication`, `parkPendingPublication`,
