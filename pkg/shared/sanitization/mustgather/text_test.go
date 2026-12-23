@@ -75,7 +75,7 @@ var _ = Describe("Must-gather content patterns (BR-PLATFORM-001.9)", func() {
 			"Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.tokensig",
 			[]string{"eyJhbGciOiJIUzI1NiJ9.tokensig"}, []string{"Bearer [REDACTED]"}),
 		Entry("authorization header basic credentials",
-			"Authorization: Basic dXNlcjpwYXNzd29yZA==",
+			"Authorization: Basic dXNlcjpwYXNzd29yZA==", // notsecret
 			[]string{"dXNlcjpwYXNzd29yZA=="}, []string{"Authorization: [REDACTED]"}),
 		Entry("authorization header raw token any length",
 			`"authorization":"raw-token-value"`,
