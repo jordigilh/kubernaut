@@ -747,6 +747,13 @@ func (s *CRDSessionService) acquireLinkageLock(cfg *CreateConfig, crdName string
 // new session to a deleted CRD and its reads fail CLOSED not_found (safe
 // direction, no exposure). A task retry heals it: the retried
 // CreateInvestigationSession recreates the CRD and re-registers.
+//
+// RESIDUAL (pass-7, documented): the linkage also does not read the CRD's
+// PHASE — Create asserts Active (sessionPhases + gauge) without an API
+// read. If the linked CRD was force-transitioned to terminal in the
+// CIS→Create window (ForceFinalizeSessionsByRR), the gauge transiently
+// mislabels the session Active until the next transition or sweep
+// reconciles it. Monitoring-accuracy only; the read path is unaffected.
 func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
 	if cfg == nil || cfg.A2ATaskID == "" {
 		return "", false
@@ -882,13 +889,27 @@ func (s *CRDSessionService) PruneTerminalEntries(ctx context.Context) int {
 // live session). If retention-deletion frequency ever grows, batch the
 // sweep to a periodic reconciler pass instead of per-deletion.
 func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, crdName string) bool {
-	// Capture the materialized flag BEFORE the uncached read: a
-	// concurrent MaterializeCRD/InitializeSessionByRR creating the CRD
-	// mid-sweep must not flip an unmaterialized session into the
+	// Capture the materialized flag AND the ownership BEFORE the uncached
+	// read: a concurrent MaterializeCRD/InitializeSessionByRR creating the
+	// CRD mid-sweep must not flip an unmaterialized session into the
 	// destructive wipe path (TOCTOU, OCR round-4). The decision uses
 	// the snapshot-time state only.
+	//
+	// The early ownership check (OCR round-7 pass-7) also saves the
+	// uncached API read for entries that are not ours to wipe: task
+	// -ID-keyed linkage entries (crdIndex[TaskID]) whose CRD is claimed
+	// by a live ADK session, or whose session was already wiped — the
+	// stale task entries are never cleaned up (documented in
+	// linkedTaskCRD), so without this check they would impose an
+	// unbounded per-sweep API cost as they accumulate.
 	s.mu.RLock()
 	materialized := s.crdMaterialized[sessionID]
+	if owner, mapped := s.crdOwners[crdName]; !mapped || owner != sessionID {
+		s.mu.RUnlock()
+		// Not ours to wipe (task-keyed linkage entry, reused name, or
+		// already-removed owner): skip without the uncached read.
+		return false
+	}
 	s.mu.RUnlock()
 
 	// The destructive retention wipe structurally requires the uncached

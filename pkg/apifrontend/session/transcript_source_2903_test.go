@@ -632,10 +632,10 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 			"pre-prune: the backstop fails closed through the task-CRD linkage")
 
 		// Deletion after a FAILED sweep: the transient read error keeps
-		// the entries, and the read still fails closed. Two entries are
-		// swept (the task entry and the linked session entry), so arm
-		// the injector for both reads.
-		sweepGetFailures = 2
+		// the entries, and the read still fails closed. Only the session
+		// entry performs the uncached read (the task-keyed entry now
+		// skips via the early-ownership check), so arm one failure.
+		sweepGetFailures = 1
 		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(0), "the transient sweep failure keeps the entries")
 		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-early-distinct", UserID: "alice@corp"})
 		Expect(err).To(HaveOccurred())
