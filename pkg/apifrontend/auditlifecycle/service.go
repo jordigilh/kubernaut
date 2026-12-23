@@ -337,6 +337,18 @@ func projectEvent(source ds.CorrelationAuditEvent) Event {
 		Namespace:     source.Namespace,
 		LegalHold:     source.LegalHold,
 		RetentionDays: source.RetentionDays,
+		// #2899: the follow-up family's typed payload columns ride the
+		// wire verbatim (already sanitized at the emitter); per-type
+		// optionality is enforced by the omitempty wire shape.
+		Question:           source.Followup.Question,
+		Answer:             source.Followup.Answer,
+		ContextAsOf:        source.Followup.ContextAsOf,
+		McpSessionID:       source.Followup.McpSessionID,
+		TerminalPhase:      source.Followup.TerminalPhase,
+		BoundPrincipal:     source.Followup.BoundPrincipal,
+		RequestedRRID:      source.Followup.RequestedRRID,
+		RefusalCorrelation: source.Followup.RefusalCorrelation,
+		FollowupExchangeID: source.Followup.FollowupExchangeID,
 	}
 }
 

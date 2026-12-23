@@ -125,6 +125,25 @@ type Event struct {
 	Namespace     string `json:"namespace,omitempty"`
 	LegalHold     bool   `json:"legal_hold"`
 	RetentionDays *int   `json:"retention_days,omitempty"`
+
+	// apifrontend.followup.* typed payload columns (#2899,
+	// BR-INTERACTIVE-012): flat optional columns projected verbatim from
+	// the already-sanitized persisted payloads — never raw event_data.
+	// Present only on the five follow-up event types; absence is legacy
+	// shape, never corruption. The refusal/disposal reason rides Reason.
+	Question           string `json:"question,omitempty"`
+	Answer             string `json:"answer,omitempty"`
+	ContextAsOf        string `json:"context_as_of,omitempty"`
+	McpSessionID       string `json:"mcp_session_id,omitempty"`
+	TerminalPhase      string `json:"terminal_phase,omitempty"`
+	BoundPrincipal     string `json:"bound_principal,omitempty"`
+	RequestedRRID      string `json:"requested_rr_id,omitempty"`
+	RefusalCorrelation string `json:"refusal_correlation,omitempty"`
+	// FollowupExchangeID pairs one query_received with its at-most-one
+	// outcome (#2899 amendment, kubernaut-console#407 round-13):
+	// non-redactable opaque server-generated metadata, projected verbatim
+	// like mcp_session_id.
+	FollowupExchangeID string `json:"followup_exchange_id,omitempty"`
 }
 
 // Paging carries the honest completeness signals: total, whether more pages
