@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -372,18 +373,7 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 		return FollowupQueryResult{}, fmt.Errorf("rr_id is required")
 	}
 	if sessionRRID != "" && rrID != sessionRRID {
-		// AB1 (round-4): the session's rr_id is the VERIFIED binding target;
-		// the caller-supplied id was never verified for follow-up, so the
-		// refusal correlates under the verified id and the requested id
-		// rides in the detail map (requested_rr_id). R4-6: the session id
-		// is carried so the refusal is session-linkable.
-		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, sessionRRID, user, map[string]string{
-			"reason":          "rr_id_mismatch",
-			"rr_id":           sanitization.SanitizeForLog(sessionRRID),
-			"requested_rr_id": sanitization.SanitizeForLog(rrID),
-			"mcp_session_id":  sessionID,
-		})
-		return FollowupQueryResult{}, fmt.Errorf("follow-up query rr_id %q does not match the session's remediation %q", rrID, sessionRRID)
+		return FollowupQueryResult{}, refuseFollowupRRMismatch(ctx, cfg, sessionRRID, rrID, user, sessionID)
 	}
 	if question == "" {
 		return FollowupQueryResult{}, fmt.Errorf("question is required")
@@ -406,9 +396,14 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 	// question is sanitized BEFORE the prompt is built, so the model never
 	// sees unsanitized operator input.
 	sanitizedQuestion := sanitization.SanitizeForLog(question)
+	// #2899 amendment (console#407 round-13): the exchange id is generated
+	// at question-acceptance time and copied verbatim onto the outcome
+	// event; pre-acceptance refusals above never reach this point.
+	exchangeID := "fuex-" + uuid.New().String()
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupQueryReceived, rrID, user, map[string]string{
-		"question":       sanitizedQuestion,
-		"mcp_session_id": sessionID,
+		"question":             sanitizedQuestion,
+		"mcp_session_id":       sessionID,
+		"followup_exchange_id": exchangeID,
 	})
 
 	fc, err := AssembleFollowupContext(ctx, cfg, rec)
@@ -431,9 +426,10 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 	// presented as a grounded answer.
 	if answer.OutOfScope || strings.Contains(answer.Text, "OUT_OF_SCOPE") {
 		emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, rrID, user, map[string]string{
-			"question":       sanitizedQuestion,
-			"context_as_of":  fc.AsOfTerminal,
-			"mcp_session_id": sessionID,
+			"question":             sanitizedQuestion,
+			"context_as_of":        fc.AsOfTerminal,
+			"mcp_session_id":       sessionID,
+			"followup_exchange_id": exchangeID,
 			// I4: the model-generated refusal carries its classification.
 			"reason": "out_of_scope",
 		})
@@ -453,12 +449,31 @@ func HandleFollowupQuery(ctx context.Context, cfg FollowupConfig, args FollowupQ
 
 	sanitizedAnswer := sanitization.SanitizeForLog(answer.Text)
 	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupAnswerDelivered, rrID, user, map[string]string{
-		"question":       sanitizedQuestion,
-		"answer":         sanitizedAnswer,
-		"context_as_of":  fc.AsOfTerminal,
-		"mcp_session_id": sessionID,
+		"question":             sanitizedQuestion,
+		"answer":               sanitizedAnswer,
+		"context_as_of":        fc.AsOfTerminal,
+		"mcp_session_id":       sessionID,
+		"followup_exchange_id": exchangeID,
 	})
 	return FollowupQueryResult{RRID: rrID, AsOfTerminal: fc.AsOfTerminal, Answer: sanitizedAnswer}, nil
+}
+
+// refuseFollowupRRMismatch emits the cross-RR binding-mismatch refusal
+// (AC-4: cross-RR escalation closed) and returns its error.
+//
+// AB1 (round-4): the session's rr_id is the VERIFIED binding target; the
+// caller-supplied id was never verified for follow-up, so the refusal
+// correlates under the verified id and the requested id rides in the detail
+// map (requested_rr_id). R4-6: the session id is carried so the refusal is
+// session-linkable.
+func refuseFollowupRRMismatch(ctx context.Context, cfg FollowupConfig, sessionRRID, rrID, user, sessionID string) error {
+	emitFollowupAudit(ctx, cfg.Auditor, audit.EventFollowupOutOfScopeRefused, sessionRRID, user, map[string]string{
+		"reason":          "rr_id_mismatch",
+		"rr_id":           sanitization.SanitizeForLog(sessionRRID),
+		"requested_rr_id": sanitization.SanitizeForLog(rrID),
+		"mcp_session_id":  sessionID,
+	})
+	return fmt.Errorf("follow-up query rr_id %q does not match the session's remediation %q", rrID, sessionRRID)
 }
 
 // emitFollowupAudit emits one followup.* event with rr_id correlation

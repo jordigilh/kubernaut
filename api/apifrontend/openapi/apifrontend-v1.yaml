@@ -2147,6 +2147,53 @@ components:
           type: integer
           minimum: 1
           description: Per-event retention override in days (AU-11)
+        question:
+          type: string
+          description: >-
+            Sanitized follow-up question text; present only on
+            apifrontend.followup.* events (#2899, BR-INTERACTIVE-012).
+        answer:
+          type: string
+          description: >-
+            Sanitized follow-up answer text; present only on
+            apifrontend.followup.answer_delivered events (#2899).
+        context_as_of:
+          type: string
+          description: >-
+            As-of-terminal timestamp labeling the recorded context the
+            answer/refusal came from (#2899).
+        mcp_session_id:
+          type: string
+          description: >-
+            The follow-up MCP session linking records for an authorized
+            transcript projection (#287 A1, #2899).
+        terminal_phase:
+          type: string
+          description: >-
+            The remediation's terminal phase at follow-up session
+            initialize time (#2899).
+        bound_principal:
+          type: string
+          description: >-
+            The principal a follow-up refusal addressed (#287 I3, #2899).
+        requested_rr_id:
+          type: string
+          description: >-
+            The caller-supplied rr_id refused verification on a follow-up
+            binding-mismatch refusal (round-4 AB1, #2899).
+        refusal_correlation:
+          type: string
+          description: >-
+            Request-scoped correlation id a follow-up denial row is
+            queryable under (round-4 AB1, #2899).
+        followup_exchange_id:
+          type: string
+          description: >-
+            Per-exchange correlation id pairing one follow-up
+            query_received with its at-most-one outcome (#2899 amendment).
+            Non-redactable opaque server-generated metadata; empty on
+            lifecycle events, pre-acceptance refusals and pre-upgrade rows
+            (legacy shape, never corruption).
 
     AuditLifecycleRetention:
       type: object

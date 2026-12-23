@@ -220,7 +220,7 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 			Offset:  query.Offset,
 			HasMore: page.Paging.HasMore,
 		},
-		Events: page.Events,
+		Events: rarEvidenceRedactFollowup(page.Events),
 	}
 	if result.Events == nil {
 		result.Events = []auditlifecycle.Event{}
@@ -232,6 +232,30 @@ func HandleListApprovalRequestEvidence(ctx context.Context, client crclient.Clie
 	// measuring before adding the cursor could ship past it (review finding).
 	rarEvidenceFinalize(&result, query.Offset)
 	return result, nil
+}
+
+// rarEvidenceRedactFollowup strips the #2899 follow-up transcript columns
+// from the shared #2749 projection before the events cross the RAR
+// evidence wire. Those columns are Console audit-grant content (l3-audit,
+// AU-2/AU-3 CC7.2 parity): serving them here would widen the disclosure
+// under the narrower remediation-approver grant alone (AC-6) and let a
+// Console-sized Q&A event exceed the 16 KB tool-output budget
+// (CodeRabbit PR #2913, architecture findings 1 and 3). The frozen #2761
+// v1.0 event field allowlist is unchanged; the refusal/disposal reason
+// already rides the shared Reason column.
+func rarEvidenceRedactFollowup(events []auditlifecycle.Event) []auditlifecycle.Event {
+	for i := range events {
+		events[i].Question = ""
+		events[i].Answer = ""
+		events[i].ContextAsOf = ""
+		events[i].McpSessionID = ""
+		events[i].TerminalPhase = ""
+		events[i].BoundPrincipal = ""
+		events[i].RequestedRRID = ""
+		events[i].RefusalCorrelation = ""
+		events[i].FollowupExchangeID = ""
+	}
+	return events
 }
 
 // rarEvidenceState builds an event-less envelope for a terminal read state.

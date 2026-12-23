@@ -17089,15 +17089,22 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) encodeFields(e *jx.Encoder) 
 			s.McpSessionID.Encode(e)
 		}
 	}
+	{
+		if s.FollowupExchangeID.Set {
+			e.FieldStart("followup_exchange_id")
+			s.FollowupExchangeID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload = [6]string{
+var jsonFieldsNameOfApifrontendFollowupAnswerDeliveredPayload = [7]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "question",
 	3: "answer",
 	4: "context_as_of",
 	5: "mcp_session_id",
+	6: "followup_exchange_id",
 }
 
 // Decode decodes ApifrontendFollowupAnswerDeliveredPayload from json.
@@ -17174,6 +17181,16 @@ func (s *ApifrontendFollowupAnswerDeliveredPayload) Decode(d *jx.Decoder) error 
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "followup_exchange_id":
+			if err := func() error {
+				s.FollowupExchangeID.Reset()
+				if err := s.FollowupExchangeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"followup_exchange_id\"")
 			}
 		default:
 			return d.Skip()
@@ -17326,9 +17343,15 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) encodeFields(e *jx.Encoder
 			s.RefusalCorrelation.Encode(e)
 		}
 	}
+	{
+		if s.FollowupExchangeID.Set {
+			e.FieldStart("followup_exchange_id")
+			s.FollowupExchangeID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [9]string{
+var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [10]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "reason",
@@ -17338,6 +17361,7 @@ var jsonFieldsNameOfApifrontendFollowupOutOfScopeRefusedPayload = [9]string{
 	6: "context_as_of",
 	7: "requested_rr_id",
 	8: "refusal_correlation",
+	9: "followup_exchange_id",
 }
 
 // Decode decodes ApifrontendFollowupOutOfScopeRefusedPayload from json.
@@ -17442,6 +17466,16 @@ func (s *ApifrontendFollowupOutOfScopeRefusedPayload) Decode(d *jx.Decoder) erro
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"refusal_correlation\"")
+			}
+		case "followup_exchange_id":
+			if err := func() error {
+				s.FollowupExchangeID.Reset()
+				if err := s.FollowupExchangeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"followup_exchange_id\"")
 			}
 		default:
 			return d.Skip()
@@ -17565,13 +17599,20 @@ func (s *ApifrontendFollowupQueryReceivedPayload) encodeFields(e *jx.Encoder) {
 			s.McpSessionID.Encode(e)
 		}
 	}
+	{
+		if s.FollowupExchangeID.Set {
+			e.FieldStart("followup_exchange_id")
+			s.FollowupExchangeID.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload = [4]string{
+var jsonFieldsNameOfApifrontendFollowupQueryReceivedPayload = [5]string{
 	0: "event_type",
 	1: "rr_id",
 	2: "question",
 	3: "mcp_session_id",
+	4: "followup_exchange_id",
 }
 
 // Decode decodes ApifrontendFollowupQueryReceivedPayload from json.
@@ -17626,6 +17667,16 @@ func (s *ApifrontendFollowupQueryReceivedPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"mcp_session_id\"")
+			}
+		case "followup_exchange_id":
+			if err := func() error {
+				s.FollowupExchangeID.Reset()
+				if err := s.FollowupExchangeID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"followup_exchange_id\"")
 			}
 		default:
 			return d.Skip()
@@ -29370,6 +29421,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 					s.McpSessionID.Encode(e)
 				}
 			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -29398,6 +29455,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.McpSessionID.Set {
 					e.FieldStart("mcp_session_id")
 					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
 				}
 			}
 		}
@@ -29448,6 +29511,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.RefusalCorrelation.Set {
 					e.FieldStart("refusal_correlation")
 					s.RefusalCorrelation.Encode(e)
+				}
+			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
 				}
 			}
 		}
@@ -36402,6 +36471,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 					s.McpSessionID.Encode(e)
 				}
 			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
+				}
+			}
 		}
 	case ApifrontendFollowupAnswerDeliveredPayloadAuditEventRequestEventData:
 		e.FieldStart("event_type")
@@ -36430,6 +36505,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.McpSessionID.Set {
 					e.FieldStart("mcp_session_id")
 					s.McpSessionID.Encode(e)
+				}
+			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
 				}
 			}
 		}
@@ -36480,6 +36561,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.RefusalCorrelation.Set {
 					e.FieldStart("refusal_correlation")
 					s.RefusalCorrelation.Encode(e)
+				}
+			}
+			{
+				if s.FollowupExchangeID.Set {
+					e.FieldStart("followup_exchange_id")
+					s.FollowupExchangeID.Encode(e)
 				}
 			}
 		}
