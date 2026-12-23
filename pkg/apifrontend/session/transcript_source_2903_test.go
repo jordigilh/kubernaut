@@ -1048,11 +1048,18 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		cachedK8s := newFakeClient(testScheme)
 		sweepGetFailures := 0
 		uncachedReader := &flakyReader{Client: cachedK8s, getFailures: &sweepGetFailures}
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_018"}, []string{"phase"})
 		testSvc := session.NewCRDSessionService(
 			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
 			session.WithAPIReader(uncachedReader),
+			session.WithSessionsActive(gauge),
 		)
 		testDec := session.NewServiceDecorator(testSvc)
+		gaugeActive := func() float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(string(v1alpha1.SessionPhaseActive)).Write(&m)
+			return m.GetGauge().GetValue()
+		}
 
 		isCfg1 := session.CreateISConfig{
 			RRNamespace: "test-ns", RRName: "rr-018", TaskID: "task-018-gen1",
@@ -1070,6 +1077,7 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		createCtx1 := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-018-gen1"})
 		_, err = testDec.Create(createCtx1, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-018-s1"})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(gaugeActive()).To(Equal(float64(1)), "the claim-linked session is gauge-counted Active")
 
 		// The first generation goes terminal, then a replacement is
 		// created under a new task ID (reconcile deletes terminal →
@@ -1085,6 +1093,15 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-018", Namespace: "test-ns"}, &gen2)).To(Succeed(),
 			"the replacement CRD exists")
 
+		// ocr-gate round-14 gauge take-once pin: S1's Delete never ran,
+		// so its Active count was an ORPHAN under the replaced name. The
+		// force claim is the one event that knows a task registration
+		// (never gauge-counted) now owns the name — it must take and dec
+		// the orphaned phase so the count cannot leak for the process
+		// lifetime.
+		Expect(gaugeActive()).To(Equal(float64(0)),
+			"the force claim takes and decrements the previous generation's orphaned Active count")
+
 		// Delete(S1): S1 no longer owns the name (the force claim
 		// re-asserted task-018-gen2) — the reuse path cleans S1's
 		// process-local entries WITHOUT deleting the replacement.
@@ -1092,6 +1109,72 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-018", Namespace: "test-ns"}, &gen2)).To(Succeed(),
 			"the replacement CRD survives the previous generation session's Delete")
+		Expect(gaugeActive()).To(Equal(float64(0)),
+			"the reuse-path Delete takes no gauge phase (the orphan was already taken at force-claim time)")
+	})
+
+	It("IT-AF-2903-OWNER-019 [ocr-gate round-14]: an explicit Delete cascades the wipe to retention-linked redelivery sessions", func() {
+		// The retention sweep cascades because redelivery sessions can
+		// never be swept through their own entries — an explicit Delete
+		// destroys the same CRD, so it must cascade identically or the
+		// redeliveries' Active counts and process-local entries leak for
+		// the process lifetime.
+		testScheme := newScheme()
+		cachedK8s := newFakeClient(testScheme)
+		gauge := prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "sessions_test_019"}, []string{"phase"})
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
+			session.WithAPIReader(cachedK8s),
+			session.WithSessionsActive(gauge),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+		gaugeActive := func() float64 {
+			var m dto.Metric
+			_ = gauge.WithLabelValues(string(v1alpha1.SessionPhaseActive)).Write(&m)
+			return m.GetGauge().GetValue()
+		}
+
+		isCfg := session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-019", TaskID: "task-019",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		}
+		_, err := testSvc.CreateInvestigationSession(ctx, isCfg)
+		Expect(err).NotTo(HaveOccurred())
+		var early v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-019", Namespace: "test-ns"}, &early)).To(Succeed())
+		early.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(cachedK8s.Status().Update(ctx, &early)).To(Succeed())
+
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		claimCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-019"})
+		_, err = testDec.Create(claimCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-019a"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gaugeActive()).To(Equal(float64(1)), "the claiming session is Active")
+
+		// A2A redelivery under a new task ID joins the existing IS: the
+		// new TaskID registers against the claimed CRD and the new
+		// session binds in RETENTION mode.
+		_, err = testSvc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns", RRName: "rr-019", TaskID: "task-019-other",
+			Username: "alice@corp", Groups: []string{"sre"}, JoinMode: v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		retentionCtx := session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-019-other"})
+		_, err = testDec.Create(retentionCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-019e"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gaugeActive()).To(Equal(float64(2)), "claiming session plus retention redelivery are Active")
+
+		// Explicit Delete of the CLAIMING session destroys the shared CRD
+		// — the cascade must wipe the retention redelivery too.
+		err = testSvc.Delete(ctx, &adksession.DeleteRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-019a"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gaugeActive()).To(Equal(float64(0)),
+			"the explicit Delete cascades: BOTH the claiming session and the retention redelivery decrement Active")
+
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-019e", UserID: "alice@corp"})
+		Expect(err).To(HaveOccurred())
+		Expect(err.Error()).To(ContainSubstring("not found"),
+			"the retention-linked redelivery fails closed once the claiming session's Delete destroyed the shared CRD")
 	})
 })
 

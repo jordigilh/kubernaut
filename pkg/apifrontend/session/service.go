@@ -636,6 +636,14 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	}
 	s.cleanupReusedSession(req.SessionID)
 	delete(s.crdOwners, crdName)
+	// Retention-link cascade (ocr-gate round-14): an explicit Delete
+	// destroys the CRD exactly like the retention sweep does, so the
+	// RETENTION-mode redelivery sessions bound to it get the same wipe —
+	// they can never be swept through their own entries (their self-named
+	// CRD is never created, crdMaterialized is false). Without the
+	// cascade their Active counts and entries leak for the process
+	// lifetime.
+	linkPhases := s.sweepRetentionLinksLocked(crdName)
 	s.mu.Unlock()
 
 	s.emitAudit(ctx, audit.EventSessionDeleted, req.UserID, map[string]string{
@@ -649,6 +657,12 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 		// decremented it, or the session never incremented the gauge.
 		s.logger.V(1).Info("session delete found no tracked gauge phase",
 			"session_id", req.SessionID)
+	}
+	// Gauge phases taken from wiped redelivery entries dec AFTER mu is
+	// released, mirroring the retention sweep (gauge callbacks must not
+	// run under mu).
+	for _, phase := range linkPhases {
+		s.decSessionGauge(string(phase))
 	}
 	return s.delegate.Delete(ctx, req)
 }
@@ -1429,6 +1443,14 @@ func (s *CRDSessionService) InitializeSessionByRR(ctx context.Context, rrNamespa
 		setRROwnerReference(ctx, s.client, s.logger, crd, rrNamespace, rrName)
 	}
 
+	// Destructive-window serialization (ocr-gate round-14): Delete holds
+	// this same per-CRD lock across its ownership check + API delete, so a
+	// takeover registration (crdOwners write below) cannot interleave
+	// inside that window. Lock order phase→mu matches Delete and
+	// acquireLinkageLock. Held across the API calls like UpdatePhase.
+	unlockPhase := s.lockSessionTransitions(crdName)
+	defer unlockPhase()
+
 	if err := s.client.Create(ctx, crd); err != nil {
 		if apierrors.IsAlreadyExists(err) {
 			return nil
@@ -1603,13 +1625,36 @@ func (s *CRDSessionService) registerTaskCRDLink(crdName, taskID string) {
 // the replacement). force=true claims unconditionally; the guard remains
 // for idempotent re-entry over the SAME CRD generation.
 func (s *CRDSessionService) registerTaskCRDLinkClaim(crdName, taskID string, force bool) {
+	// Destructive-window serialization (ocr-gate round-14): Delete holds
+	// this same per-CRD lock across its ownership check + API delete, so a
+	// task claim cannot register the name inside that window. Lock order
+	// phase→mu matches Delete and acquireLinkageLock.
+	unlockPhase := s.lockSessionTransitions(crdName)
+	defer unlockPhase()
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.crdIndex[taskID] = crdName
-	if force {
+	claimed := force
+	if !force {
+		if owner, mapped := s.crdOwners[crdName]; !mapped || owner == taskID {
+			claimed = true
+		}
+	}
+	if claimed {
 		s.crdOwners[crdName] = taskID
-	} else if owner, mapped := s.crdOwners[crdName]; !mapped || owner == taskID {
-		s.crdOwners[crdName] = taskID
+		// Gauge take-once (ocr-gate round-14): a task-claimed CRD is
+		// never gauge-counted by this process (CreateInvestigationSession
+		// sessions have no ADK session), so any tracked phase under this
+		// name is an ORPHANED count — the previous owner's Delete skipped
+		// the take because its reuse branch saw the name already
+		// re-registered (crdOwners != its session). Take and dec it here,
+		// mirroring Create's stale-entry take-once, so the count cannot
+		// leak for the process lifetime.
+		if stale, existed := s.sessionPhases[crdName]; existed {
+			s.decSessionGauge(string(stale))
+			delete(s.sessionPhases, crdName)
+		}
 	}
 	s.crdMaterialized[taskID] = true
 }

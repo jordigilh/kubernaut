@@ -331,4 +331,24 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 			"the fallback id must not collide with the next event's first stored slot id")
 		Expect(ids).To(ConsistOf(ids[0], ids[1], ids[2]))
 	})
+
+	It("stamps the deterministic message_id into the final-text artifact TextPart (ocr-gate round-14)", func() {
+		// Final definitive text (no function calls, not partial) returns
+		// as the executor's artifact TextPart — the projection assigns
+		// that stored event a message_id, so the returned part must carry
+		// the same key or a live final answer can never stitch with its
+		// resynced render.
+		queue, ctx := partConverterBridgeCtx()
+		convert := launcher.BuildStreamingPartConverterForTest()
+		evt := streamEvent("inv-final", turnTime, false, &genai.Part{Text: "final answer with no tool calls"})
+
+		returned, err := convert(ctx, evt, evt.Content.Parts[0])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(queue.events).To(BeEmpty(), "final text emits no bridge event; it returns as the executor artifact")
+
+		text, ok := returned.(a2a.TextPart)
+		Expect(ok).To(BeTrue(), "the final text returns as a TextPart artifact")
+		Expect(text.Meta()["message_id"]).To(Equal(sessiontranscript.MessageID("inv-final", turnTime, 0)),
+			"the artifact part carries the same message_id the as-of read returns for this event")
+	})
 })

@@ -394,7 +394,16 @@ func emitPartViaBridge(ctx context.Context, bridge *EventBridge, part *genai.Par
 		_ = bridge.EmitReasoningWithMeta(ctx, ensureTrailingParagraphBreak(part.Text), mergeMessageID(nil, messageID))
 		return nil
 	default:
-		return a2a.TextPart{Text: stripEmoji(ensureTrailingParagraphBreak(part.Text))}
+		// ocr-gate round-14: the transcript projection assigns this final
+		// text part a stored message_id; stamp it into the TextPart
+		// metadata so the executor's TaskArtifactUpdateEvent carries the
+		// same key the as-of read returns (live/resync stitch parity for
+		// final text, matching the reasoning/status/artifact emissions).
+		text := a2a.TextPart{Text: stripEmoji(ensureTrailingParagraphBreak(part.Text))}
+		if messageID != "" {
+			text.SetMeta("message_id", messageID)
+		}
+		return text
 	}
 }
 
