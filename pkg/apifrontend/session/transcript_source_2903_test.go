@@ -859,6 +859,38 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred(), "the first session keeps its linkage and reads")
 		Expect(result.Events).To(HaveLen(1))
 
+		// (d) CIS retry while a live session has CLAIMED the CRD: the
+		// owner claim must not be clobbered back to the TaskID (that
+		// would re-enable double-binding); a further Create with the same
+		// TaskID stays unlinked.
+		_, err = testSvc.CreateInvestigationSession(ctx, isCfg)
+		Expect(err).NotTo(HaveOccurred(), "the idempotent retry succeeds")
+		_, err = testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016d"})
+		Expect(err).NotTo(HaveOccurred())
+		getRespD, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016d"})
+		Expect(err).NotTo(HaveOccurred())
+		evtD := adksession.NewEvent(ctx, "inv-016d")
+		evtD.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016d turn"}}}}
+		evtD.Timestamp = time.Date(2026, 12, 21, 12, 3, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getRespD.Session, evtD)).To(Succeed())
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016d", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(),
+			"the CIS retry must not re-assert TaskID ownership over the live session's claim")
+
+		// (e) Same RR, DIFFERENT TaskID: the reconcile-done path rejects
+		// the task mismatch instead of binding the new TaskID to the
+		// existing CRD.
+		_, err = testSvc.CreateInvestigationSession(ctx, session.CreateISConfig{
+			RRNamespace: "test-ns",
+			RRName:      "rr-016",
+			TaskID:      "task-016-other",
+			Username:    "alice@corp",
+			Groups:      []string{"sre"},
+			JoinMode:    v1alpha1.SessionJoinModeStart,
+		})
+		Expect(err).To(MatchError(ContainSubstring("task_mismatch")),
+			"a different task's ID must not bind to the existing CRD")
+
 		// Delete the CRD and sweep: the linked session's entries
 		// (including crdOwners) are wiped; the task-ID-keyed entries
 		// linger as stale state.

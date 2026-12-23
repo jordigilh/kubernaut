@@ -223,6 +223,23 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 		return nil, fmt.Errorf("delegate create: %w", err)
 	}
 
+	// Peek the linkage candidate WITHOUT committing (OCR round-7 pass-4):
+	// the per-CRD phase lock must be held across the bookkeeping below so
+	// a committed-but-not-yet-gauged transition on the linked CRD cannot
+	// interleave with Create's sessionPhases write — the same
+	// commit+gauge serialization UpdatePhase/forceSessionPhase hold. The
+	// peek only picks WHICH lock to take; the authoritative resolution
+	// happens again under mu inside the critical section.
+	s.mu.RLock()
+	peekLinked, peekIsLinked := s.linkedTaskCRD(cfg)
+	s.mu.RUnlock()
+	phaseLockName := crdName
+	if peekIsLinked {
+		phaseLockName = peekLinked
+	}
+	unlockPhase := s.lockSessionTransitions(phaseLockName)
+	defer unlockPhase()
+
 	s.mu.Lock()
 	// Early-CRD linkage (#2908 CodeRabbit r5027219788): in the production
 	// early-CRD model, CreateInvestigationSession has already created the
@@ -699,17 +716,26 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 
 // linkedTaskCRD resolves the early-CRD linkage target for a Create call
 // (OCR round-7): the live task CRD registered by CreateInvestigationSession
-// under the config's A2A TaskID, when one exists. The caller MUST hold mu.
+// under the config's A2A TaskID, when one exists. The caller MUST hold mu
+// (read or write).
 //
-// Liveness AND ownership: the task-ID-keyed entries are never cleaned up on
-// Delete/sweep, so a stale entry can outlive its CRD; and a prior Create
-// may have already claimed the task CRD for a still-active ADK session
-// (crdOwners[taskCRD] then maps to that session, not the TaskID — task
-// retry / duplicate A2 delivery). Link ONLY while the TaskID itself is the
-// registered owner (no live ADK session has claimed the CRD and the CRD
-// was not deleted); otherwise the new session falls back to its own
+// Registry-scoped liveness AND ownership: the task-ID-keyed entries are
+// never cleaned up on Delete/sweep, so a stale entry can outlive its CRD;
+// and a prior Create may have already claimed the task CRD for a
+// still-active ADK session (crdOwners[taskCRD] then maps to that session,
+// not the TaskID — task retry / duplicate A2 delivery). Link ONLY while
+// the TaskID itself is the registered owner (no live ADK session has
+// claimed the CRD); otherwise the new session falls back to its own
 // deferred lifecycle instead of double-binding one CRD to two sessions
 // (single-driver enforcement + gauge under-count, OCR round-7 pass-3).
+//
+// RESIDUAL (pass-4, documented): this check is registry-scoped, NOT an
+// API-server existence check — if the CRD is deleted in the window between
+// CreateInvestigationSession and Create (RR cascade-GC via OwnerReference,
+// manual deletion) while the TaskID entries linger, the linkage binds the
+// new session to a deleted CRD and its reads fail CLOSED not_found (safe
+// direction, no exposure). A task retry heals it: the retried
+// CreateInvestigationSession recreates the CRD and re-registers.
 func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
 	if cfg == nil || cfg.A2ATaskID == "" {
 		return "", false
@@ -1393,16 +1419,25 @@ func (s *CRDSessionService) linkConcurrentIS(ctx context.Context, crdName string
 }
 
 // registerTaskCRDLink records the TaskID → CRD-name linkage that Create()'s
-// early-CRD path reads (OCR round-7): crdIndex[TaskID] + crdOwners[crdName] +
-// the materialized marker, in one critical section. Called from every
+// early-CRD path reads (OCR round-7): crdIndex[TaskID], the crdOwners owner
+// claim, and the materialized marker — all in ONE critical section (pass-4:
+// markCRDMaterialized re-acquires mu and left a window where a concurrent
+// Create saw crdIndex set but crdMaterialized unset). Called from every
 // CreateInvestigationSession exit path that leaves a live IS CRD behind
 // (fresh create, reconcile-done idempotent re-entry, AlreadyExists).
+//
+// The owner claim is guarded (pass-4): a live ADK session may already have
+// claimed this CRD (crdOwners[crdName] == that session's ID). Overwriting
+// the claim back to the TaskID would re-enable double-binding one CRD to
+// two sessions; claim only when unmapped or already the task's own.
 func (s *CRDSessionService) registerTaskCRDLink(crdName, taskID string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.crdIndex[taskID] = crdName
-	s.crdOwners[crdName] = taskID
-	s.mu.Unlock()
-	s.markCRDMaterialized(taskID)
+	if owner, mapped := s.crdOwners[crdName]; !mapped || owner == taskID {
+		s.crdOwners[crdName] = taskID
+	}
+	s.crdMaterialized[taskID] = true
 }
 
 // CreateInvestigationSession creates an InvestigationSession CRD using the
@@ -1492,6 +1527,15 @@ func (s *CRDSessionService) reconcileExistingIS(ctx context.Context, crdName str
 
 	if !IsTerminal(existing.Status.Phase) {
 		if existing.Spec.UserIdentity.Username == cfg.Username {
+			// Task identity check (OCR round-7 pass-4): the idempotent
+			// done-path registers cfg.TaskID against this CRD — binding a
+			// DIFFERENT task's ID to an existing CRD (same RR, same user)
+			// would let the wrong ADK session claim it. An empty legacy
+			// A2ATaskID is allowed (pre-field CRDs).
+			if existing.Spec.A2ATaskID != "" && existing.Spec.A2ATaskID != cfg.TaskID {
+				return true, "", fmt.Errorf("task_mismatch: an active investigation session for RR %s/%s belongs to task %s (requested %s)",
+					cfg.RRNamespace, cfg.RRName, existing.Spec.A2ATaskID, cfg.TaskID)
+			}
 			return true, crdName, nil
 		}
 		return true, "", fmt.Errorf("session_active: an active investigation session already exists for RR %s/%s",
