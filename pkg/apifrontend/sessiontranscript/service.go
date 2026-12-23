@@ -577,12 +577,12 @@ func normalizeJSONNumbers(raw any) any {
 		}
 		return out
 	case string:
-		// json.Marshal base64-encodes byte-shaped values nested inside
-		// composites; a decodable secret inside such a string is replaced
-		// by its redacted decoded text.
-		if redacted, ok := redactBase64EncodedText(v); ok {
-			return redacted
-		}
+		// Strings pass through untouched here: redactPayloadText (reached
+		// via redactPayloadStrings -> redactFastPath on the walk back up)
+		// is the single redaction point and performs the base64-decode
+		// check itself — duplicating it here would double the up-to-four
+		// decode attempts per string on the request path (ocr-gate
+		// round-17).
 		return v
 	default:
 		return raw
