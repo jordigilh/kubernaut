@@ -26,6 +26,7 @@ import (
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/handler"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/ka"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/launcher"
+	"github.com/jordigilh/kubernaut/pkg/apifrontend/ratelimit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/session"
 
 	isv1alpha1 "github.com/jordigilh/kubernaut/api/investigationsession/v1alpha1"
@@ -154,6 +155,93 @@ var _ = Describe("MCP Bridge Integration (httptest backends)", func() {
 				ContainSubstring("investigation stream"),
 				ContainSubstring("investigation service"),
 			))
+		})
+	})
+
+	Describe("AF per-user concurrent session cap (#2853, AF-CRIT-2)", func() {
+
+		It("IT-AF-1351-002-BRIDGE [AC-2]: N+1th kubernaut_investigate through the MCP bridge is refused at the per-user cap", func() {
+			setupStackWithKAHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+			}), newFakeDSClient())
+
+			// Rebuild the stack with a UserLimiter at cap 1 wired into the
+			// bridge, then drive kubernaut_investigate twice through the
+			// production MCP dispatch path.
+			auditor = &fakeAuditor{}
+			testUser = &auth.UserIdentity{Username: "sre@kubernaut.ai", Groups: []string{"sre"}}
+			limiter := ratelimit.NewUserLimiter(ratelimit.PerUserConfig{
+				MaxConcurrentSessions: 1,
+				// Generous tool-call headroom so the wrapTool AllowToolCall
+				// gate never shadows the session-cap behavior under test.
+				ToolCallsPerMinute: 600,
+				CleanupInterval:    time.Hour,
+				MaxAge:             time.Hour,
+			})
+			cfg := handler.MCPConfig{
+				ServerName:    "af-it",
+				ServerVersion: "0.0.1-test",
+				Enabled:       true,
+				Bridge: &handler.MCPBridgeConfig{
+					K8sClient:   newFakeDynamicClient(),
+					TypedClient: newBridgeTypedClient(),
+					KAMCPClient: &ka.MockMCPClient{
+						StartInvestigationFn: func(_ context.Context, args ka.StartInvestigationArgs) (*ka.StartInvestigationResult, error) {
+							// Live (never-closing) event channel: the
+							// non-blocking bridge goroutine holds the
+							// session slot for the test's lifetime.
+							ch := make(chan ka.InvestigationEvent, 10)
+							return &ka.StartInvestigationResult{
+								SessionID: "mcp-sess-" + args.RRID,
+								Status:    "autonomous_started",
+								Events:    ch,
+								Closer:    func() {},
+							}, nil
+						},
+					},
+					DSClient:           newFakeDSClient(),
+					Authorizer:         &mapAuthorizer{roles: map[string][]string{"sre": {"*"}}},
+					Logger:             logr.Discard(),
+					Auditor:            auditor,
+					Metrics:            newBridgeMetrics(),
+					ToolTimeout:        5 * time.Second,
+					MaxConcurrentTools: 10,
+					InteractiveEnabled: true,
+					UserLimiter:        limiter,
+				},
+			}
+
+			var err error
+			h, err = handler.NewMCPHandler(cfg)
+			Expect(err).NotTo(HaveOccurred())
+			sessionID = mcpInitialize(h, testUser)
+
+			By("the first investigation is admitted")
+			status, body := mcpCallTool(h, sessionID, "kubernaut_investigate", map[string]any{
+				"rr_id": "rr-cap-it-001",
+			}, testUser)
+			Expect(status).To(Equal(http.StatusOK))
+			Expect(extractTextContent(body)).To(ContainSubstring("autonomous_started"))
+
+			By("the N+1th investigation for the same user is refused with the rate-limit error")
+			status, body = mcpCallTool(h, sessionID, "kubernaut_investigate", map[string]any{
+				"rr_id": "rr-cap-it-002",
+			}, testUser)
+			Expect(status).To(Equal(http.StatusOK))
+			text := extractTextContent(body)
+			Expect(text).To(ContainSubstring("rate limit"),
+				"the N+1th investigate must surface the rate-limit refusal, got: %s", text)
+
+			By("the refusal is audited with actor attribution (AU-2/AC-2)")
+			var denial *audit.Event
+			for _, e := range auditor.events {
+				if e.Type == audit.EventRateLimitDenied {
+					denial = e
+				}
+			}
+			Expect(denial).NotTo(BeNil(), "EventRateLimitDenied must be emitted on cap refusal")
+			Expect(denial.UserID).To(Equal("sre@kubernaut.ai"))
+			Expect(denial.Detail["rr_id"]).To(Equal("rr-cap-it-002"))
 		})
 	})
 

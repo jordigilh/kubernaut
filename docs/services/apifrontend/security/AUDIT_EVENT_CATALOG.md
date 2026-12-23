@@ -204,9 +204,10 @@ follow-up event cannot blow the 16 KB tool-output budget.
 | Event Type | Constant | NIST Control | Trigger | Detail Fields |
 |-----------|----------|-------------|---------|---------------|
 | `ratelimit.denied` | `EventRateLimitDenied` | SC-5 | Request rejected by rate limiter | `client_ip`, `limit`, `window` |
+| `ratelimit.denied` (tier `user_session`) | `EventRateLimitDenied` | SC-5, **AC-2** | Per-user concurrent investigation session cap refused a `kubernaut_investigate` start (#2853, AF-CRIT-2 from #1351; BR-RBAC-005) | `rr_id`, `tier` (`user_session`), `reason` (`max_concurrent_sessions`); actor via `UserID`, correlation via `CorrelationID` |
 | `circuitbreaker.trip` | `EventCircuitBreakerTrip` | SI-17 | Circuit breaker opens (dependency unhealthy) | `dependency`, `failures` |
 
-**Emitted from:** `pkg/apifrontend/ratelimit/ratelimit.go`, (circuit breaker state change)
+**Emitted from:** `pkg/apifrontend/ratelimit/ratelimit.go`, `pkg/apifrontend/tools/ka_investigate_mcp.go` (session-cap tier), (circuit breaker state change)
 
 ---
 
