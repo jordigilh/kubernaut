@@ -8873,6 +8873,15 @@ components:
         to_phase:
           type: string
           description: New phase
+        degraded:
+          type: string
+          enum: ['unresolved', 'true']
+          description: |
+            Statemachine recovery degraded marker (Issue #2918). Present only
+            when the transition was emitted by the ambiguous-commit recovery:
+            "unresolved" for the transient-verification path (optimistic,
+            not yet confirmed), "true" for the committed-but-degraded path.
+            Absent for ordinary confirmed transitions (AU-3/AU-12, BR-AUDIT-005).
 
     ApifrontendSessionDeletedPayload:
       type: object

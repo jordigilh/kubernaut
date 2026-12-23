@@ -490,12 +490,21 @@ func buildSessionCreatedPayload(e *Event) ogenclient.AuditEventRequestEventData 
 
 func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEventData {
 	d := e.Detail
-	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(ogenclient.ApifrontendSessionPhaseChangedPayload{
+	p := ogenclient.ApifrontendSessionPhaseChangedPayload{
 		EventType: ogenclient.ApifrontendSessionPhaseChangedPayloadEventTypeApifrontendSessionPhaseChanged,
 		SessionID: detailStr(d, "session_id"),
 		FromPhase: detailStr(d, "from_phase"),
 		ToPhase:   detailStr(d, "to_phase"),
-	})
+	}
+	// Issue #2918: the statemachine recovery emits the degraded marker only
+	// on the ambiguous-commit paths; presence, not value, decides persistence
+	// (absent stays absent, never an empty string) so the stored AU-12 trail
+	// distinguishes confirmed, degraded-confirmed, and unresolved transitions.
+	if v, ok := d["degraded"]; ok {
+		p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
+			ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+	}
+	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(p)
 }
 
 func buildSessionDeletedPayload(e *Event) ogenclient.AuditEventRequestEventData {

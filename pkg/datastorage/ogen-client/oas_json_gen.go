@@ -21165,13 +21165,20 @@ func (s *ApifrontendSessionPhaseChangedPayload) encodeFields(e *jx.Encoder) {
 		e.FieldStart("to_phase")
 		e.Str(s.ToPhase)
 	}
+	{
+		if s.Degraded.Set {
+			e.FieldStart("degraded")
+			s.Degraded.Encode(e)
+		}
+	}
 }
 
-var jsonFieldsNameOfApifrontendSessionPhaseChangedPayload = [4]string{
+var jsonFieldsNameOfApifrontendSessionPhaseChangedPayload = [5]string{
 	0: "event_type",
 	1: "session_id",
 	2: "from_phase",
 	3: "to_phase",
+	4: "degraded",
 }
 
 // Decode decodes ApifrontendSessionPhaseChangedPayload from json.
@@ -21229,6 +21236,16 @@ func (s *ApifrontendSessionPhaseChangedPayload) Decode(d *jx.Decoder) error {
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"to_phase\"")
 			}
+		case "degraded":
+			if err := func() error {
+				s.Degraded.Reset()
+				if err := s.Degraded.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"degraded\"")
+			}
 		default:
 			return d.Skip()
 		}
@@ -21281,6 +21298,46 @@ func (s *ApifrontendSessionPhaseChangedPayload) MarshalJSON() ([]byte, error) {
 
 // UnmarshalJSON implements stdjson.Unmarshaler.
 func (s *ApifrontendSessionPhaseChangedPayload) UnmarshalJSON(data []byte) error {
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendSessionPhaseChangedPayloadDegraded as json.
+func (s ApifrontendSessionPhaseChangedPayloadDegraded) Encode(e *jx.Encoder) {
+	e.Str(string(s))
+}
+
+// Decode decodes ApifrontendSessionPhaseChangedPayloadDegraded from json.
+func (s *ApifrontendSessionPhaseChangedPayloadDegraded) Decode(d *jx.Decoder) error {
+	if s == nil {
+		return errors.New("invalid: unable to decode ApifrontendSessionPhaseChangedPayloadDegraded to nil")
+	}
+	v, err := d.StrBytes()
+	if err != nil {
+		return err
+	}
+	// Try to use constant string.
+	switch ApifrontendSessionPhaseChangedPayloadDegraded(v) {
+	case ApifrontendSessionPhaseChangedPayloadDegradedUnresolved:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedUnresolved
+	case ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+		*s = ApifrontendSessionPhaseChangedPayloadDegradedTrue
+	default:
+		*s = ApifrontendSessionPhaseChangedPayloadDegraded(v)
+	}
+
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s ApifrontendSessionPhaseChangedPayloadDegraded) MarshalJSON() ([]byte, error) {
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *ApifrontendSessionPhaseChangedPayloadDegraded) UnmarshalJSON(data []byte) error {
 	d := jx.DecodeBytes(data)
 	return s.Decode(d)
 }
@@ -28643,6 +28700,12 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				e.FieldStart("to_phase")
 				e.Str(s.ToPhase)
 			}
+			{
+				if s.Degraded.Set {
+					e.FieldStart("degraded")
+					s.Degraded.Encode(e)
+				}
+			}
 		}
 	case ApifrontendSessionDeletedPayloadAuditEventEventData:
 		e.FieldStart("event_type")
@@ -35692,6 +35755,12 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 			{
 				e.FieldStart("to_phase")
 				e.Str(s.ToPhase)
+			}
+			{
+				if s.Degraded.Set {
+					e.FieldStart("degraded")
+					s.Degraded.Encode(e)
+				}
 			}
 		}
 	case ApifrontendSessionDeletedPayloadAuditEventRequestEventData:
@@ -54121,6 +54190,46 @@ func (s OptApifrontendSessionCompletedPayloadUserDecision) MarshalJSON() ([]byte
 func (s *OptApifrontendSessionCompletedPayloadUserDecision) UnmarshalJSON(data []byte) error {
 	if string(data) == "null" {
 		*s = OptApifrontendSessionCompletedPayloadUserDecision{}
+		return nil
+	}
+	d := jx.DecodeBytes(data)
+	return s.Decode(d)
+}
+
+// Encode encodes ApifrontendSessionPhaseChangedPayloadDegraded as json.
+func (o OptApifrontendSessionPhaseChangedPayloadDegraded) Encode(e *jx.Encoder) {
+	if !o.Set {
+		return
+	}
+	e.Str(string(o.Value))
+}
+
+// Decode decodes ApifrontendSessionPhaseChangedPayloadDegraded from json.
+func (o *OptApifrontendSessionPhaseChangedPayloadDegraded) Decode(d *jx.Decoder) error {
+	if o == nil {
+		return errors.New("invalid: unable to decode OptApifrontendSessionPhaseChangedPayloadDegraded to nil")
+	}
+	o.Set = true
+	if err := o.Value.Decode(d); err != nil {
+		return err
+	}
+	return nil
+}
+
+// MarshalJSON implements stdjson.Marshaler.
+func (s OptApifrontendSessionPhaseChangedPayloadDegraded) MarshalJSON() ([]byte, error) {
+	if !s.Set {
+		return []byte("null"), nil
+	}
+	e := jx.Encoder{}
+	s.Encode(&e)
+	return e.Bytes(), nil
+}
+
+// UnmarshalJSON implements stdjson.Unmarshaler.
+func (s *OptApifrontendSessionPhaseChangedPayloadDegraded) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*s = OptApifrontendSessionPhaseChangedPayloadDegraded{}
 		return nil
 	}
 	d := jx.DecodeBytes(data)
