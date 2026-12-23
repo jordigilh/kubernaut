@@ -111,27 +111,35 @@ SHIPPED=0
 declare -A seen_targets=()
 for bundle in "${candidates[@]:-}"; do
     [ -n "${bundle}" ] || continue
-    if verify_bundle "${bundle}"; then
-        target="${DEST_DIR}/must-gather-${LANE}-$(basename "${bundle}")"
-        # Two different bundles (different source dirs) can share a
-        # basename; disambiguate deterministically instead of silently
-        # overwriting the first one. Hash goes BEFORE .tar.gz so the
-        # upload pattern (must-gather-*.tar.gz) still matches.
-        if [ -n "${seen_targets[${target}]:-}" ] && [ "${seen_targets[${target}]}" != "${bundle}" ]; then
-            target="${target%.tar.gz}-$(dirname "${bundle}" | cksum | tr -d ' ' | cut -c1-8).tar.gz"
-        fi
-        seen_targets["${target}"]="${bundle}"
-        # Copy to a temp name and mv into place: a failed cp (e.g. disk
-        # full) must not leave a truncated bundle for the upload step.
-        if cp "${bundle}" "${target}.tmp" && mv "${target}.tmp" "${target}"; then
+    target="${DEST_DIR}/must-gather-${LANE}-$(basename "${bundle}")"
+    # Two different bundles (different source dirs) can share a
+    # basename; disambiguate with a hash of the FULL source path
+    # (unique per candidate) before .tar.gz so the upload pattern
+    # (must-gather-*.tar.gz) still matches. Loop-guarded so a hashed
+    # target can itself never silently overwrite a prior one.
+    if [ -n "${seen_targets[${target}]:-}" ] && [ "${seen_targets[${target}]}" != "${bundle}" ]; then
+        target="${target%.tar.gz}-$(printf '%s' "${bundle}" | cksum | tr -d ' ' | cut -c1-8).tar.gz"
+        while [ -n "${seen_targets[${target}]:-}" ] && [ "${seen_targets[${target}]}" != "${bundle}" ]; do
+            target="${target%.tar.gz}-x.tar.gz"
+        done
+    fi
+    seen_targets["${target}"]="${bundle}"
+    # Copy-then-verify-then-rename: the bytes that ship are exactly the
+    # bytes the gate re-check ran over (no verify/copy TOCTOU), and a
+    # failed cp (e.g. disk full) leaves no truncated bundle behind.
+    tmp="${target}.verifying"
+    if cp "${bundle}" "${tmp}"; then
+        if verify_bundle "${tmp}"; then
+            mv "${tmp}" "${target}"
             echo "✅ Shipped gate-verified bundle: ${target}"
             SHIPPED=$((SHIPPED + 1))
         else
-            rm -f "${target}.tmp"
-            echo "⚠️  Could not copy verified bundle ${bundle}; skipping it." >&2
+            rm -f "${tmp}"
+            echo "🚫 Rejected bundle ${bundle}: failed the archive-gate re-check (unreadable, or contains .pre-sanitize/.sanitizing leftovers)." >&2
         fi
     else
-        echo "🚫 Rejected bundle ${bundle}: failed the archive-gate re-check (unreadable, or contains .pre-sanitize/.sanitizing leftovers)." >&2
+        rm -f "${tmp}"
+        echo "⚠️  Could not copy bundle ${bundle}; skipping it." >&2
     fi
 done
 
