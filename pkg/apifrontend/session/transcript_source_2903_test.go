@@ -839,6 +839,26 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred())
 		Expect(result.Events).To(HaveLen(1), "the linked session reads through the live task CRD")
 
+		// (c) Duplicate delivery while the first session is alive: the
+		// task CRD is now CLAIMED by sess-016a (crdOwners), so a second
+		// Create with the same TaskID must NOT rebind — one CRD, one
+		// live session (single-driver); the duplicate keeps its own
+		// deferred lifecycle.
+		_, err = testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016c"})
+		Expect(err).NotTo(HaveOccurred())
+		getRespC, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016c"})
+		Expect(err).NotTo(HaveOccurred())
+		evtC := adksession.NewEvent(ctx, "inv-016c")
+		evtC.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016c turn"}}}}
+		evtC.Timestamp = time.Date(2026, 12, 21, 12, 2, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getRespC.Session, evtC)).To(Succeed())
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016c", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(),
+			"the duplicate delivery must not rebind the claimed task CRD (a not_found here would mean the second session bound to the same CRD)")
+		result, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016a", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(), "the first session keeps its linkage and reads")
+		Expect(result.Events).To(HaveLen(1))
+
 		// Delete the CRD and sweep: the linked session's entries
 		// (including crdOwners) are wiped; the task-ID-keyed entries
 		// linger as stale state.

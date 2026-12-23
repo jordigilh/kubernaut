@@ -701,12 +701,15 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 // (OCR round-7): the live task CRD registered by CreateInvestigationSession
 // under the config's A2A TaskID, when one exists. The caller MUST hold mu.
 //
-// Liveness: the task-ID-keyed entries are never cleaned up on Delete/sweep,
-// so a stale entry can outlive its CRD (task retry after the session was
-// deleted). crdOwners[taskCRD] is mapped iff a live registration exists
-// (every creation path registers it; Delete and the sweep remove it) —
-// link only when a live owner is present; otherwise the new session falls
-// back to its own deferred lifecycle instead of binding to a deleted CRD.
+// Liveness AND ownership: the task-ID-keyed entries are never cleaned up on
+// Delete/sweep, so a stale entry can outlive its CRD; and a prior Create
+// may have already claimed the task CRD for a still-active ADK session
+// (crdOwners[taskCRD] then maps to that session, not the TaskID — task
+// retry / duplicate A2 delivery). Link ONLY while the TaskID itself is the
+// registered owner (no live ADK session has claimed the CRD and the CRD
+// was not deleted); otherwise the new session falls back to its own
+// deferred lifecycle instead of double-binding one CRD to two sessions
+// (single-driver enforcement + gauge under-count, OCR round-7 pass-3).
 func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
 	if cfg == nil || cfg.A2ATaskID == "" {
 		return "", false
@@ -715,7 +718,7 @@ func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
 	if !hasTask || !s.crdMaterialized[cfg.A2ATaskID] {
 		return "", false
 	}
-	if _, live := s.crdOwners[taskCRD]; !live {
+	if owner, live := s.crdOwners[taskCRD]; !live || owner != cfg.A2ATaskID {
 		return "", false
 	}
 	return taskCRD, true
@@ -1178,6 +1181,16 @@ func (s *CRDSessionService) forceSessionPhase(ctx context.Context, name string, 
 			"to_phase":   string(phase),
 			"forced":     "true",
 		})
+		// Test-only seam (OWNER-015; OCR round-7 pass-3): fired here too so
+		// the documented "between commit and gauge move" contract holds on
+		// the forced path as well. Read under mu; runs inside the per-CRD
+		// phase lock this function holds.
+		s.mu.RLock()
+		commitHook := s.phaseCommitHook
+		s.mu.RUnlock()
+		if commitHook != nil {
+			commitHook()
+		}
 		// Gauge move + phase tracking via the take-once helper (guarded by
 		// the sessionPhases entry; see moveSessionGauge) — a concurrent
 		// Delete or retention wipe that already took the entry makes this
@@ -1359,6 +1372,26 @@ type CreateISConfig struct {
 	JoinMode    v1alpha1.SessionJoinMode
 }
 
+// linkConcurrentIS handles the AlreadyExists race in
+// CreateInvestigationSession (OCR round-7 pass-3): a concurrent writer
+// created the CRD in the window after reconcileExistingIS verified
+// NotFound, so the foreign-owner check ran on stale state. Re-verify —
+// reconcile now sees the existing object and applies the same same-user /
+// single-driver checks — and register the TaskID linkage only when the
+// existing CRD is verifiably ours. If the race persists (!done), fail
+// closed and let the caller retry rather than binding the TaskID to a
+// potentially foreign CRD.
+func (s *CRDSessionService) linkConcurrentIS(ctx context.Context, crdName string, cfg CreateISConfig, cause error) (string, error) {
+	done, result, verifyErr := s.reconcileExistingIS(ctx, crdName, cfg)
+	if done {
+		if verifyErr == nil {
+			s.registerTaskCRDLink(crdName, cfg.TaskID)
+		}
+		return result, verifyErr
+	}
+	return "", fmt.Errorf("create IS CRD: concurrently created, retry: %w", cause)
+}
+
 // registerTaskCRDLink records the TaskID → CRD-name linkage that Create()'s
 // early-CRD path reads (OCR round-7): crdIndex[TaskID] + crdOwners[crdName] +
 // the materialized marker, in one critical section. Called from every
@@ -1418,11 +1451,7 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 
 	if err := s.client.Create(ctx, crd); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			// Same registration requirement as the reconcile-done branch
-			// above (OCR round-7): the CRD exists, so the linkage must be
-			// recorded even though nothing was created this call.
-			s.registerTaskCRDLink(crdName, cfg.TaskID)
-			return crdName, nil
+			return s.linkConcurrentIS(ctx, crdName, cfg, err)
 		}
 		return "", fmt.Errorf("create IS CRD: %w", err)
 	}
