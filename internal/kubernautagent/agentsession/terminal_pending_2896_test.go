@@ -420,6 +420,57 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 			"the dispatched entry is released with the abandoned publication")
 	})
 
+	ginkgo.It("UT-KA-2896-011: a stale deliver cannot delete a newer pending snapshot for the same remediationID", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-011", "rr-11", "sess-11", nil)
+
+		// A newer attempt re-registers and parks its own snapshot (OCR
+		// round 2 interleaving: this can happen while a stale deliver copy
+		// for the OLD attempt is mid-flight).
+		d.setDispatchedSessionID("rr-11", "sess-11-new")
+		d.OnTerminal(completedSnap2896("rr-11", "sess-11-new"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-11"),
+			"the new attempt's own unacknowledged write parks")
+		Expect(pendingState2896(d)["rr-11"].sessionID).To(Equal("sess-11-new"))
+
+		// The stale deliver, copied before the newer park, must not delete
+		// the newer entry when it discovers the supersede.
+		stale := pendingPublication{
+			key:           key,
+			remediationID: "rr-11",
+			sessionID:     "sess-11",
+			snap:          completedSnap2896("rr-11", "sess-11"),
+		}
+		d.deliverPendingPublication(ctx, stale)
+
+		Expect(pendingState2896(d)).To(HaveKey("rr-11"),
+			"the supersede delete is identity-guarded: only the stale deliver's OWN entry may be discarded")
+		Expect(pendingState2896(d)["rr-11"].sessionID).To(Equal("sess-11-new"))
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+	})
+
+	ginkgo.It("UT-KA-2896-012: an in-flight deliver blocks overlapping retries from double-consuming the budget", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2896-012", "rr-12", "sess-12", nil)
+		d.OnTerminal(completedSnap2896("rr-12", "sess-12"))
+
+		// Simulate a deliver already in flight (retryPendingPublications
+		// sets this flag under the lock when it copies the entry out).
+		d.dispatchedMu.Lock()
+		cur := d.pending["rr-12"]
+		cur.delivering = true
+		d.pending["rr-12"] = cur
+		d.dispatchedMu.Unlock()
+
+		d.retryPendingPublications(ctx, key)
+
+		p := pendingState2896(d)["rr-12"]
+		Expect(p.attempts).To(Equal(0),
+			"an overlapping reconcile must not run a second deliver for an in-flight entry (one attempt per resync cycle)")
+		Expect(p.delivering).To(BeTrue())
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+	})
+
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
 		knobs.failTerminalStatus.Store(true)
 		d, _, _ := seed2896(knobs, "as-2896-006", "rr-6", "sess-6", nil)

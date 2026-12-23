@@ -1354,13 +1354,14 @@ that owns the in-memory session:
   re-registration window, supersedes and discards), CR existence (NotFound → abandon), CR
   terminal phase (superseded → clear), and tri-state lease ownership. The pending map is
   never held across network I/O (snapshot under `dispatchedMu`, I/O outside it).
-- Bounded lifetime: at most 10 non-finalizing deliver attempts — a ceiling,
-  not a schedule: Reconcile fires on resync requeue AND watch events, so
-  concurrent delivers can consume the budget faster than the ~5-minute
-  wall-clock span 10 × 30s implies. Either way the budget is well inside
-  the 15-minute dispatch-Lease duration. On exhaustion both maps are
-  released with an Error log carrying remediationID/sessionID/attempt
-  count — the observable fail-open endpoint. Deletion closure: a pending
+- Bounded lifetime: one attempt per resync cycle (a per-entry in-flight
+  flag under `dispatchedMu` keeps overlapping Reconciles — resync requeue
+  AND watch events — from double-consuming the budget), at most
+  `maxPendingPublicationAttempts` (10) deliver attempts (~5 minutes at
+  the 30s cadence), well inside the 15-minute dispatch-Lease duration. On
+  exhaustion both maps are released with an Error log carrying
+  remediationID/sessionID/attempt count — the observable fail-open
+  endpoint. Deletion closure: a pending
   entry is abandoned when `Reconcile` sees NotFound, and via an explicit
   sweep in `reconcileDelete` (whose force-cancel hook can itself
   synchronously park against a deleting CR).

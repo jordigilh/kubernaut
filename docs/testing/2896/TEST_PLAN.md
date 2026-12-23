@@ -51,12 +51,12 @@ Keep terminal publication pending until acknowledged or superseded:
   — finding 2. The pending map is never touched while holding
   `dispatchedMu` across I/O (finding 4): snapshot under the lock, I/O
   outside, re-acquire to finalize.
-- Retry lifetime is bounded: at most `maxPendingPublicationAttempts`
-  (10) non-finalizing deliver attempts — a ceiling, not a schedule:
-  Reconcile fires on resync requeue AND watch events, so concurrent
-  delivers can consume the budget faster than the ~5-minute wall-clock
-  span 10 × 30s implies. Either way the budget is well inside the
-  15-minute dispatch-Lease duration. On exhaustion the entry is cleared +
+- Retry lifetime is bounded: one attempt per resync cycle (a per-entry
+  in-flight flag under `dispatchedMu` keeps overlapping Reconciles —
+  resync requeue AND watch events — from double-consuming the budget),
+  at most `maxPendingPublicationAttempts` (10) deliver attempts (~5
+  minutes at the 30s cadence, inside the 15-minute dispatch-Lease
+  duration). On exhaustion the entry is cleared +
   unregistered with an Error log carrying remediationID, sessionID, and
   attempt count (findings 6, 7 — the observable fail-open endpoint; no
   new metric, documented in the DD amendment note).
@@ -127,9 +127,11 @@ reachable log behavior.
 | UT-KA-2896-009 | Lease check unresolvable at OnTerminal → snapshot parked, not dropped; confirmed not-owner → superseded, not parked | Unit | Tri-state lease ownership (review finding 2) |
 | UT-KA-2896-009b | Deliver path's known not-owner branch clears pending but keeps the dispatched entry | Unit | Pre-#2896 keep-entry behavior on the retry path |
 | UT-KA-2896-010 | OnTerminal against an already-deleted CR abandons instead of parking | Unit | No both-map leak for a gone CR (OCR round 1) |
+| UT-KA-2896-011 | A stale deliver cannot delete a newer pending snapshot for the same remediationID | Unit | Identity-guarded supersede delete (OCR round 2) |
+| UT-KA-2896-012 | An in-flight deliver blocks overlapping retries from double-consuming the budget | Unit | One attempt per resync cycle (OCR round 2) |
 | IT-KA-2896-001 | Full production path: dispatch → terminal hook fires with SubResourceUpdate faulted → fault clears → reconcile/retry publishes terminal status with reason | Integration | Wiring: pending machinery reachable through production entry points |
 
-Coverage matrix numerator/denominator: 14 of 14 in-scope scenarios (13
+Coverage matrix numerator/denominator: 16 of 16 in-scope scenarios (15
 UT + 1 wiring IT); all critical (001, 002, 002b, 003, 008, 009) at 100%.
 Cells are white-box
 (`package agentsession`, mirroring `cancel_reason_2885_test.go`) so

@@ -158,14 +158,23 @@ type pendingPublication struct {
 	sessionID     string
 	snap          session.TerminalSnapshot
 	attempts      int
+	// delivering marks an in-flight deliver so concurrent Reconciles
+	// (resync requeue AND watch events) do not run two delivers for the
+	// same entry at once -- which would consume the bounded retry budget
+	// faster than one attempt per resync cycle (OCR round 2). Set under
+	// dispatchedMu in retryPendingPublications; cleared when the entry is
+	// rewritten by bumpPendingPublicationAttempt (finalizing paths delete
+	// the entry wholesale, flag included).
+	delivering bool
 }
 
 // maxPendingPublicationAttempts bounds the retry budget of a pending
-// terminal publication. Retries ride Reconcile's resyncInterval requeue
-// (30s in production), so the budget spans ~5 minutes -- well inside the
-// 15-minute dispatchLeaseDuration, after which another replica may
-// reclaim the Lease and start a new attempt this stale snapshot must not
-// terminalize out from under.
+// terminal publication. One attempt is consumed per resync cycle (the
+// in-flight guard serializes delivers), so the budget spans ~10 x
+// resyncInterval (~5 minutes in production) -- inside the 15-minute
+// dispatchLeaseDuration, after which another replica may reclaim the
+// Lease and start a new attempt this stale snapshot must not terminalize
+// out from under.
 const maxPendingPublicationAttempts = 10
 
 // DispatcherOption configures optional Dispatcher behavior beyond
@@ -1140,16 +1149,21 @@ func (d *Dispatcher) abandonPendingPublications(key crclient.ObjectKey) {
 // retryPendingPublications re-delivers every pending publication targeting
 // key. It is launched per Reconcile (which requeues every non-terminal
 // AgentSession at resyncInterval) -- the self-healing cadence #2896 rides
-// rather than a new ticker goroutine. Entries are copied out under the
-// lock and all I/O happens outside it, so a flaky CR never stalls other
-// terminal hooks on this replica.
+// rather than a new ticker goroutine. A per-entry in-flight flag marks the
+// entry under the same lock as the copy, so overlapping Reconciles (resync
+// requeue AND watch events) never run two delivers for one entry; entries
+// are copied out under the lock and all I/O happens outside it, so a flaky
+// CR never stalls other terminal hooks on this replica.
 func (d *Dispatcher) retryPendingPublications(ctx context.Context, key crclient.ObjectKey) {
 	d.dispatchedMu.Lock()
 	var todo []pendingPublication
-	for _, p := range d.pending {
-		if p.key == key {
-			todo = append(todo, p)
+	for rem, p := range d.pending {
+		if p.key != key || p.delivering {
+			continue
 		}
+		p.delivering = true
+		d.pending[rem] = p
+		todo = append(todo, p)
 	}
 	d.dispatchedMu.Unlock()
 	for _, p := range todo {
@@ -1168,11 +1182,16 @@ func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPub
 	// remediationID (dispatch-Lease recovery) supersedes this snapshot.
 	// The empty-sessionID window right after registerDispatched counts as
 	// superseded too -- a fresh attempt is in flight whose ID is not yet
-	// known, and it can never match a parked older ID.
+	// known, and it can never match a parked older ID. The pending-map
+	// delete is identity-guarded: a NEWER snapshot (same remediationID,
+	// different sessionID) can have been parked since this deliver's copy
+	// was taken, and a stale deliver must not delete it (OCR round 2).
 	d.dispatchedMu.Lock()
 	entry, ok := d.dispatched[p.remediationID]
 	if !ok || entry.sessionID == "" || entry.sessionID != p.sessionID {
-		delete(d.pending, p.remediationID)
+		if cur, pok := d.pending[p.remediationID]; pok && cur.sessionID == p.sessionID {
+			delete(d.pending, p.remediationID)
+		}
 		current := entry.sessionID
 		d.dispatchedMu.Unlock()
 		d.logger.Info("pending terminal publication superseded by a newer attempt, discarding",
@@ -1242,7 +1261,9 @@ func (d *Dispatcher) finalizePendingPublication(p pendingPublication, msg string
 }
 
 // bumpPendingPublicationAttempt consumes one retry attempt for p and, at
-// the budget's end, releases both maps with an observable error log.
+// the budget's end, releases both maps with an observable error log. The
+// rewrite clears the in-flight flag so the next resync cycle can deliver
+// again (one attempt per cycle).
 func (d *Dispatcher) bumpPendingPublicationAttempt(p pendingPublication) {
 	d.dispatchedMu.Lock()
 	defer d.dispatchedMu.Unlock()
@@ -1251,6 +1272,7 @@ func (d *Dispatcher) bumpPendingPublicationAttempt(p pendingPublication) {
 		return
 	}
 	cur.attempts++
+	cur.delivering = false
 	if cur.attempts < maxPendingPublicationAttempts {
 		d.pending[p.remediationID] = cur
 		return
