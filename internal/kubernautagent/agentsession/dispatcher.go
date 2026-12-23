@@ -182,6 +182,12 @@ type pendingPublication struct {
 // out from under.
 const maxPendingPublicationAttempts = 10
 
+// absentDispatchedEntrySentinel replaces the zero-value sessionID in
+// supersede logs when the dispatched entry is absent entirely (already
+// unregistered), so a postmortem log never reads as "the current attempt
+// has an empty session ID".
+const absentDispatchedEntrySentinel = "(none)"
+
 // DispatcherOption configures optional Dispatcher behavior beyond
 // NewDispatcher's required parameters (AGENTS.md Options-pattern
 // convention, mirroring session.NewStore's StoreOption).
@@ -1100,9 +1106,13 @@ func (d *Dispatcher) parkPendingPublication(key crclient.ObjectKey, snap session
 	defer d.dispatchedMu.Unlock()
 	entry, ok := d.dispatched[snap.RemediationID]
 	if !ok || entry.sessionID != snap.SessionID {
+		current := entry.sessionID
+		if !ok {
+			current = absentDispatchedEntrySentinel
+		}
 		d.logger.Info("stale terminal publication park discarded: a newer attempt owns the remediation",
 			"remediation_id", snap.RemediationID, "pending_session_id", snap.SessionID,
-			"current_session_id", entry.sessionID)
+			"current_session_id", current)
 		return
 	}
 	d.pending[snap.RemediationID] = pendingPublication{
@@ -1218,6 +1228,9 @@ func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPub
 			delete(d.pending, p.remediationID)
 		}
 		current := entry.sessionID
+		if !ok {
+			current = absentDispatchedEntrySentinel
+		}
 		d.dispatchedMu.Unlock()
 		d.logger.Info("pending terminal publication superseded by a newer attempt, discarding",
 			"remediation_id", p.remediationID, "pending_session_id", p.sessionID,
