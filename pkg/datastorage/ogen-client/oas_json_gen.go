@@ -7721,6 +7721,30 @@ func (s *AIAnalysisAuditPayload) encodeFields(e *jx.Encoder) {
 		}
 	}
 	{
+		if s.SessionID.Set {
+			e.FieldStart("session_id")
+			s.SessionID.Encode(e)
+		}
+	}
+	{
+		if s.AgentSessionPhase.Set {
+			e.FieldStart("agent_session_phase")
+			s.AgentSessionPhase.Encode(e)
+		}
+	}
+	{
+		if s.AgentSessionCompletedAt.Set {
+			e.FieldStart("agent_session_completed_at")
+			s.AgentSessionCompletedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
+		if s.AnalysisCompletedAt.Set {
+			e.FieldStart("analysis_completed_at")
+			s.AnalysisCompletedAt.Encode(e, json.EncodeDateTime)
+		}
+	}
+	{
 		if s.RepeatJustification.Set {
 			e.FieldStart("repeat_justification")
 			s.RepeatJustification.Encode(e)
@@ -7792,7 +7816,7 @@ func (s *AIAnalysisAuditPayload) encodeFields(e *jx.Encoder) {
 	}
 }
 
-var jsonFieldsNameOfAIAnalysisAuditPayload = [25]string{
+var jsonFieldsNameOfAIAnalysisAuditPayload = [29]string{
 	0:  "event_type",
 	1:  "analysis_name",
 	2:  "namespace",
@@ -7807,17 +7831,21 @@ var jsonFieldsNameOfAIAnalysisAuditPayload = [25]string{
 	11: "workflow_name",
 	12: "workflow_rationale",
 	13: "workflow_selection_confidence",
-	14: "repeat_justification",
-	15: "repeat_justification_required",
-	16: "prior_workflow_match",
-	17: "repeat_validation_outcome",
-	18: "handoff_digest",
-	19: "prior_remediation_uids",
-	20: "selection_assessment",
-	21: "reason",
-	22: "sub_reason",
-	23: "provider_response_summary",
-	24: "error_details",
+	14: "session_id",
+	15: "agent_session_phase",
+	16: "agent_session_completed_at",
+	17: "analysis_completed_at",
+	18: "repeat_justification",
+	19: "repeat_justification_required",
+	20: "prior_workflow_match",
+	21: "repeat_validation_outcome",
+	22: "handoff_digest",
+	23: "prior_remediation_uids",
+	24: "selection_assessment",
+	25: "reason",
+	26: "sub_reason",
+	27: "provider_response_summary",
+	28: "error_details",
 }
 
 // Decode decodes AIAnalysisAuditPayload from json.
@@ -7978,6 +8006,46 @@ func (s *AIAnalysisAuditPayload) Decode(d *jx.Decoder) error {
 				return nil
 			}(); err != nil {
 				return errors.Wrap(err, "decode field \"workflow_selection_confidence\"")
+			}
+		case "session_id":
+			if err := func() error {
+				s.SessionID.Reset()
+				if err := s.SessionID.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"session_id\"")
+			}
+		case "agent_session_phase":
+			if err := func() error {
+				s.AgentSessionPhase.Reset()
+				if err := s.AgentSessionPhase.Decode(d); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agent_session_phase\"")
+			}
+		case "agent_session_completed_at":
+			if err := func() error {
+				s.AgentSessionCompletedAt.Reset()
+				if err := s.AgentSessionCompletedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"agent_session_completed_at\"")
+			}
+		case "analysis_completed_at":
+			if err := func() error {
+				s.AnalysisCompletedAt.Reset()
+				if err := s.AnalysisCompletedAt.Decode(d, json.DecodeDateTime); err != nil {
+					return err
+				}
+				return nil
+			}(); err != nil {
+				return errors.Wrap(err, "decode field \"analysis_completed_at\"")
 			}
 		case "repeat_justification":
 			if err := func() error {
@@ -8177,6 +8245,8 @@ func (s *AIAnalysisAuditPayloadEventType) Decode(d *jx.Decoder) error {
 		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed:
 		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed
+	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved:
+		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved
 	default:
 		*s = AIAnalysisAuditPayloadEventType(v)
 	}
@@ -25245,7 +25315,7 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
-	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
+	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
 		switch s.Type {
 		case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData:
 			e.FieldStart("event_type")
@@ -25253,6 +25323,9 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 		case AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
 			e.FieldStart("event_type")
 			e.Str("aianalysis.analysis.failed")
+		case AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
+			e.FieldStart("event_type")
+			e.Str("aianalysis.analysis.late_result_observed")
 		}
 		{
 			s := s.AIAnalysisAuditPayload
@@ -25320,6 +25393,30 @@ func (s AuditEventEventData) encodeFields(e *jx.Encoder) {
 				if s.WorkflowSelectionConfidence.Set {
 					e.FieldStart("workflow_selection_confidence")
 					s.WorkflowSelectionConfidence.Encode(e)
+				}
+			}
+			{
+				if s.SessionID.Set {
+					e.FieldStart("session_id")
+					s.SessionID.Encode(e)
+				}
+			}
+			{
+				if s.AgentSessionPhase.Set {
+					e.FieldStart("agent_session_phase")
+					s.AgentSessionPhase.Encode(e)
+				}
+			}
+			{
+				if s.AgentSessionCompletedAt.Set {
+					e.FieldStart("agent_session_completed_at")
+					s.AgentSessionCompletedAt.Encode(e, json.EncodeDateTime)
+				}
+			}
+			{
+				if s.AnalysisCompletedAt.Set {
+					e.FieldStart("analysis_completed_at")
+					s.AnalysisCompletedAt.Encode(e, json.EncodeDateTime)
 				}
 			}
 			{
@@ -29976,6 +30073,9 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 				case "aianalysis.analysis.failed":
 					s.Type = AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData
 					found = true
+				case "aianalysis.analysis.late_result_observed":
+					s.Type = AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData
+					found = true
 				case "workflowexecution.execution.started":
 					s.Type = AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData
 					found = true
@@ -30488,7 +30588,7 @@ func (s *AuditEventEventData) Decode(d *jx.Decoder) error {
 		if err := s.SignalProcessingAuditPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
+	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
 		if err := s.AIAnalysisAuditPayload.Decode(d); err != nil {
 			return err
 		}
@@ -32295,7 +32395,7 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				}
 			}
 		}
-	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
+	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
 		switch s.Type {
 		case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData:
 			e.FieldStart("event_type")
@@ -32303,6 +32403,9 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 		case AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
 			e.FieldStart("event_type")
 			e.Str("aianalysis.analysis.failed")
+		case AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
+			e.FieldStart("event_type")
+			e.Str("aianalysis.analysis.late_result_observed")
 		}
 		{
 			s := s.AIAnalysisAuditPayload
@@ -32370,6 +32473,30 @@ func (s AuditEventRequestEventData) encodeFields(e *jx.Encoder) {
 				if s.WorkflowSelectionConfidence.Set {
 					e.FieldStart("workflow_selection_confidence")
 					s.WorkflowSelectionConfidence.Encode(e)
+				}
+			}
+			{
+				if s.SessionID.Set {
+					e.FieldStart("session_id")
+					s.SessionID.Encode(e)
+				}
+			}
+			{
+				if s.AgentSessionPhase.Set {
+					e.FieldStart("agent_session_phase")
+					s.AgentSessionPhase.Encode(e)
+				}
+			}
+			{
+				if s.AgentSessionCompletedAt.Set {
+					e.FieldStart("agent_session_completed_at")
+					s.AgentSessionCompletedAt.Encode(e, json.EncodeDateTime)
+				}
+			}
+			{
+				if s.AnalysisCompletedAt.Set {
+					e.FieldStart("analysis_completed_at")
+					s.AnalysisCompletedAt.Encode(e, json.EncodeDateTime)
 				}
 			}
 			{
@@ -37026,6 +37153,9 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 				case "aianalysis.analysis.failed":
 					s.Type = AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData
 					found = true
+				case "aianalysis.analysis.late_result_observed":
+					s.Type = AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData
+					found = true
 				case "workflowexecution.execution.started":
 					s.Type = AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData
 					found = true
@@ -37538,7 +37668,7 @@ func (s *AuditEventRequestEventData) Decode(d *jx.Decoder) error {
 		if err := s.SignalProcessingAuditPayload.Decode(d); err != nil {
 			return err
 		}
-	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
+	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
 		if err := s.AIAnalysisAuditPayload.Decode(d); err != nil {
 			return err
 		}

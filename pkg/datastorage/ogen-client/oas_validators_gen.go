@@ -3044,6 +3044,8 @@ func (s AIAnalysisAuditPayloadEventType) Validate() error {
 		return nil
 	case "aianalysis.analysis.failed":
 		return nil
+	case "aianalysis.analysis.late_result_observed":
+		return nil
 	default:
 		return errors.Errorf("invalid value: %v", s)
 	}
@@ -7995,7 +7997,7 @@ func (s AuditEventEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
+	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
 		if err := s.AIAnalysisAuditPayload.Validate(); err != nil {
 			return err
 		}
@@ -8901,7 +8903,7 @@ func (s AuditEventRequestEventData) Validate() error {
 			return err
 		}
 		return nil
-	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
+	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
 		if err := s.AIAnalysisAuditPayload.Validate(); err != nil {
 			return err
 		}

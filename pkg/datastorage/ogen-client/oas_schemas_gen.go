@@ -4662,7 +4662,8 @@ func (s *AIAnalysisApprovalDecisionPayload) SetWorkflowID(val OptString) {
 	s.WorkflowID = val
 }
 
-// Type-safe audit event payload for AIAnalysis (analysis.completed, analysis.failed).
+// Type-safe audit event payload for AIAnalysis (analysis.completed, analysis.failed,
+// analysis.late_result_observed).
 // Ref: #/components/schemas/AIAnalysisAuditPayload
 type AIAnalysisAuditPayload struct {
 	// Event type for discriminator (matches parent event_type).
@@ -4694,7 +4695,15 @@ type AIAnalysisAuditPayload struct {
 	// configuration.
 	WorkflowRationale OptString `json:"workflow_rationale"`
 	// Selection confidence only; omitted when unknown, never inherited from RCA.
-	WorkflowSelectionConfidence OptFloat64                                       `json:"workflow_selection_confidence"`
+	WorkflowSelectionConfidence OptFloat64 `json:"workflow_selection_confidence"`
+	// KA session ID of the late terminal result (late_result_observed only).
+	SessionID OptString `json:"session_id"`
+	// Observed AgentSession phase (late_result_observed only).
+	AgentSessionPhase OptString `json:"agent_session_phase"`
+	// AgentSession Status.CompletedAt as observed (late_result_observed only).
+	AgentSessionCompletedAt OptDateTime `json:"agent_session_completed_at"`
+	// AIAnalysis Status.CompletedAt (its own terminal commit; late_result_observed only).
+	AnalysisCompletedAt         OptDateTime                                      `json:"analysis_completed_at"`
 	RepeatJustification         OptRepeatJustification                           `json:"repeat_justification"`
 	RepeatJustificationRequired OptBool                                          `json:"repeat_justification_required"`
 	PriorWorkflowMatch          OptBool                                          `json:"prior_workflow_match"`
@@ -4779,6 +4788,26 @@ func (s *AIAnalysisAuditPayload) GetWorkflowRationale() OptString {
 // GetWorkflowSelectionConfidence returns the value of WorkflowSelectionConfidence.
 func (s *AIAnalysisAuditPayload) GetWorkflowSelectionConfidence() OptFloat64 {
 	return s.WorkflowSelectionConfidence
+}
+
+// GetSessionID returns the value of SessionID.
+func (s *AIAnalysisAuditPayload) GetSessionID() OptString {
+	return s.SessionID
+}
+
+// GetAgentSessionPhase returns the value of AgentSessionPhase.
+func (s *AIAnalysisAuditPayload) GetAgentSessionPhase() OptString {
+	return s.AgentSessionPhase
+}
+
+// GetAgentSessionCompletedAt returns the value of AgentSessionCompletedAt.
+func (s *AIAnalysisAuditPayload) GetAgentSessionCompletedAt() OptDateTime {
+	return s.AgentSessionCompletedAt
+}
+
+// GetAnalysisCompletedAt returns the value of AnalysisCompletedAt.
+func (s *AIAnalysisAuditPayload) GetAnalysisCompletedAt() OptDateTime {
+	return s.AnalysisCompletedAt
 }
 
 // GetRepeatJustification returns the value of RepeatJustification.
@@ -4906,6 +4935,26 @@ func (s *AIAnalysisAuditPayload) SetWorkflowSelectionConfidence(val OptFloat64) 
 	s.WorkflowSelectionConfidence = val
 }
 
+// SetSessionID sets the value of SessionID.
+func (s *AIAnalysisAuditPayload) SetSessionID(val OptString) {
+	s.SessionID = val
+}
+
+// SetAgentSessionPhase sets the value of AgentSessionPhase.
+func (s *AIAnalysisAuditPayload) SetAgentSessionPhase(val OptString) {
+	s.AgentSessionPhase = val
+}
+
+// SetAgentSessionCompletedAt sets the value of AgentSessionCompletedAt.
+func (s *AIAnalysisAuditPayload) SetAgentSessionCompletedAt(val OptDateTime) {
+	s.AgentSessionCompletedAt = val
+}
+
+// SetAnalysisCompletedAt sets the value of AnalysisCompletedAt.
+func (s *AIAnalysisAuditPayload) SetAnalysisCompletedAt(val OptDateTime) {
+	s.AnalysisCompletedAt = val
+}
+
 // SetRepeatJustification sets the value of RepeatJustification.
 func (s *AIAnalysisAuditPayload) SetRepeatJustification(val OptRepeatJustification) {
 	s.RepeatJustification = val
@@ -4965,8 +5014,9 @@ func (s *AIAnalysisAuditPayload) SetErrorDetails(val OptErrorDetails) {
 type AIAnalysisAuditPayloadEventType string
 
 const (
-	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted AIAnalysisAuditPayloadEventType = "aianalysis.analysis.completed"
-	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed    AIAnalysisAuditPayloadEventType = "aianalysis.analysis.failed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted          AIAnalysisAuditPayloadEventType = "aianalysis.analysis.completed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed             AIAnalysisAuditPayloadEventType = "aianalysis.analysis.failed"
+	AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved AIAnalysisAuditPayloadEventType = "aianalysis.analysis.late_result_observed"
 )
 
 // AllValues returns all AIAnalysisAuditPayloadEventType values.
@@ -4974,6 +5024,7 @@ func (AIAnalysisAuditPayloadEventType) AllValues() []AIAnalysisAuditPayloadEvent
 	return []AIAnalysisAuditPayloadEventType{
 		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted,
 		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed,
+		AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved,
 	}
 }
 
@@ -4983,6 +5034,8 @@ func (s AIAnalysisAuditPayloadEventType) MarshalText() ([]byte, error) {
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisCompleted:
 		return []byte(s), nil
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed:
+		return []byte(s), nil
+	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved:
 		return []byte(s), nil
 	default:
 		return nil, errors.Errorf("invalid value: %q", s)
@@ -4997,6 +5050,9 @@ func (s *AIAnalysisAuditPayloadEventType) UnmarshalText(data []byte) error {
 		return nil
 	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed:
 		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisFailed
+		return nil
+	case AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved:
+		*s = AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved
 		return nil
 	default:
 		return errors.Errorf("invalid value: %q", data)
@@ -14962,6 +15018,7 @@ const (
 	AuditEventEventDataSignalprocessingSignalProcessedAuditEventEventData            AuditEventEventDataType = "signalprocessing.signal.processed"
 	AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData                AuditEventEventDataType = "aianalysis.analysis.completed"
 	AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData                   AuditEventEventDataType = "aianalysis.analysis.failed"
+	AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData       AuditEventEventDataType = "aianalysis.analysis.late_result_observed"
 	AuditEventEventDataWorkflowexecutionExecutionStartedAuditEventEventData          AuditEventEventDataType = "workflowexecution.execution.started"
 	AuditEventEventDataWorkflowexecutionPhaseTransitionedAuditEventEventData         AuditEventEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventEventDataWorkflowexecutionSelectionCompletedAuditEventEventData        AuditEventEventDataType = "workflowexecution.selection.completed"
@@ -15159,7 +15216,7 @@ func (s AuditEventEventData) IsSignalProcessingAuditPayload() bool {
 // IsAIAnalysisAuditPayload reports whether AuditEventEventData is AIAnalysisAuditPayload.
 func (s AuditEventEventData) IsAIAnalysisAuditPayload() bool {
 	switch s.Type {
-	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData:
+	case AuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData, AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData:
 		return true
 	default:
 		return false
@@ -16156,6 +16213,13 @@ func NewAuditEventEventDataAianalysisAnalysisCompletedAuditEventEventData(v AIAn
 func NewAuditEventEventDataAianalysisAnalysisFailedAuditEventEventData(v AIAnalysisAuditPayload) AuditEventEventData {
 	var s AuditEventEventData
 	s.SetAIAnalysisAuditPayload(AuditEventEventDataAianalysisAnalysisFailedAuditEventEventData, v)
+	return s
+}
+
+// NewAuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData returns new AuditEventEventData from AIAnalysisAuditPayload.
+func NewAuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData(v AIAnalysisAuditPayload) AuditEventEventData {
+	var s AuditEventEventData
+	s.SetAIAnalysisAuditPayload(AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData, v)
 	return s
 }
 
@@ -19926,6 +19990,7 @@ const (
 	AuditEventRequestEventDataSignalprocessingSignalProcessedAuditEventRequestEventData            AuditEventRequestEventDataType = "signalprocessing.signal.processed"
 	AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData                AuditEventRequestEventDataType = "aianalysis.analysis.completed"
 	AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData                   AuditEventRequestEventDataType = "aianalysis.analysis.failed"
+	AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData       AuditEventRequestEventDataType = "aianalysis.analysis.late_result_observed"
 	AuditEventRequestEventDataWorkflowexecutionExecutionStartedAuditEventRequestEventData          AuditEventRequestEventDataType = "workflowexecution.execution.started"
 	AuditEventRequestEventDataWorkflowexecutionPhaseTransitionedAuditEventRequestEventData         AuditEventRequestEventDataType = "workflowexecution.phase.transitioned"
 	AuditEventRequestEventDataWorkflowexecutionSelectionCompletedAuditEventRequestEventData        AuditEventRequestEventDataType = "workflowexecution.selection.completed"
@@ -20123,7 +20188,7 @@ func (s AuditEventRequestEventData) IsSignalProcessingAuditPayload() bool {
 // IsAIAnalysisAuditPayload reports whether AuditEventRequestEventData is AIAnalysisAuditPayload.
 func (s AuditEventRequestEventData) IsAIAnalysisAuditPayload() bool {
 	switch s.Type {
-	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData:
+	case AuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData:
 		return true
 	default:
 		return false
@@ -21120,6 +21185,13 @@ func NewAuditEventRequestEventDataAianalysisAnalysisCompletedAuditEventRequestEv
 func NewAuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData(v AIAnalysisAuditPayload) AuditEventRequestEventData {
 	var s AuditEventRequestEventData
 	s.SetAIAnalysisAuditPayload(AuditEventRequestEventDataAianalysisAnalysisFailedAuditEventRequestEventData, v)
+	return s
+}
+
+// NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData returns new AuditEventRequestEventData from AIAnalysisAuditPayload.
+func NewAuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData(v AIAnalysisAuditPayload) AuditEventRequestEventData {
+	var s AuditEventRequestEventData
+	s.SetAIAnalysisAuditPayload(AuditEventRequestEventDataAianalysisAnalysisLateResultObservedAuditEventRequestEventData, v)
 	return s
 }
 
