@@ -2316,6 +2316,7 @@ components:
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
             - $ref: '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
+            - $ref: '#/components/schemas/ApifrontendConsoleSessionTranscriptReadPayload'
             - $ref: '#/components/schemas/ApifrontendFollowupSessionStartedPayload'
             - $ref: '#/components/schemas/ApifrontendFollowupQueryReceivedPayload'
             - $ref: '#/components/schemas/ApifrontendFollowupAnswerDeliveredPayload'
@@ -2515,6 +2516,7 @@ components:
               'apifrontend.console.execution_verification_read': '#/components/schemas/ApifrontendConsoleExecutionVerificationReadPayload'
               'apifrontend.console.execution_history_list_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryListReadPayload'
               'apifrontend.console.execution_history_get_read': '#/components/schemas/ApifrontendConsoleExecutionHistoryGetReadPayload'
+              'apifrontend.console.session_transcript_read': '#/components/schemas/ApifrontendConsoleSessionTranscriptReadPayload'
               # #2884 (BR-INTERACTIVE-012): AF-managed terminal-remediation
               # follow-up session lifecycle and Q&A capture.
               'apifrontend.followup.session_started': '#/components/schemas/ApifrontendFollowupSessionStartedPayload'
@@ -9775,6 +9777,53 @@ components:
         truncated:
           type: boolean
           description: True when the served page was truncated by the paging limit
+        request_id:
+          type: string
+          maxLength: 255
+          description: Bounded request identifier when supplied by AF middleware
+
+    ApifrontendConsoleSessionTranscriptReadPayload:
+      type: object
+      additionalProperties: false
+      required: [event_type, result_state]
+      description: >-
+        Authenticated Console session-transcript as-of read result
+        (BR-INTERACTIVE-013 chat resync, AU-2/AU-3 attribution, AC-6 narrow
+        kubernaut_get_session_transcript grant + session ownership, Issue
+        #2903).
+      properties:
+        event_type:
+          type: string
+          enum: ['apifrontend.console.session_transcript_read']
+          description: Event type for discriminator (matches parent event_type)
+        result_state:
+          type: string
+          enum: [success, empty, unavailable, forbidden, not_found]
+          description: >-
+            Bounded Console result state; loading is client-only. not_found
+            covers unknown sessions and sessions lost to a restart of the
+            process-bound store or terminal retention deletion (never an
+            empty stand-in).
+        session_fingerprint:
+          type: string
+          maxLength: 128
+          description: Opaque fingerprint of the queried session ID, never the raw id
+        as_of:
+          type: string
+          maxLength: 64
+          description: >-
+            RFC3339 as-of marker (inclusive timestamp floor) when the read
+            requested one; empty when the read requested the whole window
+        event_count:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Number of transcript events served by the read
+        truncated:
+          type: boolean
+          description: >-
+            True when the tail window cut events satisfying the as-of floor
+            (honest completeness signal; no backward paging exists)
         request_id:
           type: string
           maxLength: 255

@@ -880,7 +880,7 @@ var _ = Describe("CreateInvestigationSession (#1332 — IS CRD-driven takeover)"
 			JoinMode: v1alpha1.SessionJoinModeTakeover,
 		})
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("RRName is required"))
+		Expect(err.Error()).To(ContainSubstring("rrName is required"))
 	})
 
 	It("UT-AF-1332-056: rejects empty TaskID", func() {
@@ -893,7 +893,7 @@ var _ = Describe("CreateInvestigationSession (#1332 — IS CRD-driven takeover)"
 			JoinMode: v1alpha1.SessionJoinModeTakeover,
 		})
 		Expect(err).To(HaveOccurred())
-		Expect(err.Error()).To(ContainSubstring("TaskID is required"))
+		Expect(err.Error()).To(ContainSubstring("taskID is required"))
 	})
 
 	It("UT-AF-1332-057: rejects empty Username", func() {
