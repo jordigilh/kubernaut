@@ -247,10 +247,14 @@ func (h *ConsoleSessionTranscriptHandler) writePage(w http.ResponseWriter, r *ht
 		// Retryable with a smaller tail (documented in the pinned spec's
 		// 503 description); fail closed, never an oversized 200. The audit
 		// outcome is the SERVED state (unavailable) with ZERO served
-		// events — the client received an envelope, not the page (#2903
-		// finding A3 + CodeRabbit: event_count counts what was served).
+		// events and truncated=false — the client received an envelope,
+		// not a page, so recording the projection's truncation would
+		// describe a page that was never served (#2903 finding A3 +
+		// CodeRabbit: the audit reflects the served outcome, not the
+		// source outcome; ocr-gate round-13: the service log already
+		// carries the projection-level truncation for operators).
 		h.logger.Error(fmt.Errorf("serialized Console session transcript response exceeds provisional response budget"), "reject Console session transcript response", "bytes", len(body))
-		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, 0, truncated)
+		h.emitOutcome(r, user, sessionID, after, inventory.StateUnavailable, 0, false)
 		h.writeState(w, r, inventory.StateUnavailable)
 		return
 	}

@@ -297,12 +297,16 @@ var _ = Describe("IT-AF-2903: Console session-transcript read route (#2903, BR-I
 
 		// A3 fix pin: exactly one audit event, and it records the SERVED
 		// state (unavailable), never the projected success the client did
-		// not receive.
+		// not receive. truncated=false too (ocr-gate round-13): the page
+		// was never served, so the projection-level truncation flag must
+		// not leak into the audit of an envelope.
 		Expect(auditor.events).To(HaveLen(1), "exactly one read audit per HTTP read")
 		Expect(auditor.events[0].Type).To(Equal(audit.EventConsoleSessionTranscriptRead))
 		Expect(auditor.events[0].Detail["result_state"]).To(Equal("unavailable"),
 			"the over-budget downgrade audits the served wire state")
 		Expect(auditor.events[0].Detail["event_count"]).To(Equal("0"),
 			"an over-budget response serves an envelope, not the page: zero events were served")
+		Expect(auditor.events[0].Detail["truncated"]).To(Equal("false"),
+			"an envelope was served, not a truncated page: the audit records the served outcome, not the source outcome")
 	})
 })
