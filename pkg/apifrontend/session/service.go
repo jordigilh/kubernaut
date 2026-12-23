@@ -225,10 +225,12 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 
 	// Early-CRD linkage + per-CRD phase lock (OCR round-7 pass-4/5): see
 	// linkedTaskCRD for the linkage contract. acquireLinkageLock returns
-	// with mu HELD and the phase lock held; the existing s.mu.Unlock()
-	// below and the deferred unlock release them.
+	// with mu HELD and the phase lock held; the s.mu.Unlock() below
+	// releases mu, and unlockPhase is called at the same boundary (not
+	// deferred to function end — the lock must not span the logging and
+	// audit emissions that follow, or a slow audit sink blocks
+	// transitions on the same CRD; OCR round-7 pass-6).
 	effName, unlockPhase := s.acquireLinkageLock(cfg, crdName)
-	defer unlockPhase()
 	s.crdIndex[resp.Session.ID()] = effName
 	s.crdOwners[effName] = resp.Session.ID()
 	if cfg != nil {
@@ -257,6 +259,7 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	// increment (OCR round-4).
 	s.incSessionGauge(string(v1alpha1.SessionPhaseActive))
 	s.mu.Unlock()
+	unlockPhase()
 
 	s.logger.Info("session created (CRD deferred until kubernaut_remediate)",
 		"session_id", resp.Session.ID(),
@@ -1535,15 +1538,14 @@ func (s *CRDSessionService) reconcileExistingIS(ctx context.Context, crdName str
 
 	if !IsTerminal(existing.Status.Phase) {
 		if existing.Spec.UserIdentity.Username == cfg.Username {
-			// Task identity check (OCR round-7 pass-4): the idempotent
-			// done-path registers cfg.TaskID against this CRD — binding a
-			// DIFFERENT task's ID to an existing CRD (same RR, same user)
-			// would let the wrong ADK session claim it. An empty legacy
-			// A2ATaskID is allowed (pre-field CRDs).
-			if existing.Spec.A2ATaskID != "" && existing.Spec.A2ATaskID != cfg.TaskID {
-				return true, "", fmt.Errorf("task_mismatch: an active investigation session for RR %s/%s belongs to task %s (requested %s)",
-					cfg.RRNamespace, cfg.RRName, existing.Spec.A2ATaskID, cfg.TaskID)
-			}
+			// Task-AGNOSTIC idempotency (pinned by UT-AF-1332-052): same
+			// RR + same active user returns the existing CRD regardless of
+			// the caller's TaskID — an A2A redelivery gets a NEW task ID
+			// and must join the existing IS, not be rejected. The
+			// registerTaskCRDLink call in the done path then binds the new
+			// TaskID to the existing CRD; the crdOwners guard prevents a
+			// rebind while a live ADK session has claimed it
+			// (single-driver, OCR round-7 pass-4).
 			return true, crdName, nil
 		}
 		return true, "", fmt.Errorf("session_active: an active investigation session already exists for RR %s/%s",

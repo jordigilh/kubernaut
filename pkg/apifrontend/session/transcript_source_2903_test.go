@@ -877,10 +877,12 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(err).NotTo(HaveOccurred(),
 			"the CIS retry must not re-assert TaskID ownership over the live session's claim")
 
-		// (e) Same RR, DIFFERENT TaskID: the reconcile-done path rejects
-		// the task mismatch instead of binding the new TaskID to the
-		// existing CRD.
-		_, err = testSvc.CreateInvestigationSession(ctx, session.CreateISConfig{
+		// (e) Same RR, DIFFERENT TaskID (A2A redelivery): idempotency is
+		// task-AGNOSTIC per the #1332 contract (UT-AF-1332-052) — the
+		// existing CRD is returned and the new TaskID is registered
+		// against it, but the live session's owner claim prevents a
+		// rebind while it is active.
+		otherName, err := testSvc.CreateInvestigationSession(ctx, session.CreateISConfig{
 			RRNamespace: "test-ns",
 			RRName:      "rr-016",
 			TaskID:      "task-016-other",
@@ -888,8 +890,21 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 			Groups:      []string{"sre"},
 			JoinMode:    v1alpha1.SessionJoinModeStart,
 		})
-		Expect(err).To(MatchError(ContainSubstring("task_mismatch")),
-			"a different task's ID must not bind to the existing CRD")
+		Expect(err).NotTo(HaveOccurred(), "task-agnostic idempotency: the redelivery joins the existing IS")
+		Expect(otherName).To(Equal("is-rr-016"))
+		otherCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		otherCtx = session.WithCreateContext(otherCtx, &session.CreateContext{TaskID: "task-016-other"})
+		_, err = testDec.Create(otherCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016e"})
+		Expect(err).NotTo(HaveOccurred())
+		getRespE, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016e"})
+		Expect(err).NotTo(HaveOccurred())
+		evtE := adksession.NewEvent(ctx, "inv-016e")
+		evtE.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016e turn"}}}}
+		evtE.Timestamp = time.Date(2026, 12, 21, 12, 4, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getRespE.Session, evtE)).To(Succeed())
+		_, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016e", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(),
+			"the redelivery keeps its own deferred lifecycle while the first session's owner claim is live")
 
 		// Delete the CRD and sweep: the linked session's entries
 		// (including crdOwners) are wiped; the task-ID-keyed entries
