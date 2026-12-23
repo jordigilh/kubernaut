@@ -27,6 +27,25 @@ import (
 	"github.com/jordigilh/kubernaut/internal/kubernautagent/session"
 )
 
+// leaseFenceContextKey marks the write-time dispatch-Lease ownership check
+// (#2922) so the Lease Get it issues is distinguishable, at the client
+// interceptor layer, from the caller's qualification-time check — both hit
+// the same Lease object with the same semantics, but only the fence's Get
+// carries the marker. Production code uses it for log attribution; tests use
+// it to inject a takeover exactly inside the check→write window the fence
+// exists to close.
+type leaseFenceContextKey struct{}
+
+func withLeaseFenceMarker(ctx context.Context) context.Context {
+	return context.WithValue(ctx, leaseFenceContextKey{}, true)
+}
+
+// isLeaseFenceGet reports whether ctx carries the write-time fence marker.
+func isLeaseFenceGet(ctx context.Context) bool {
+	v, _ := ctx.Value(leaseFenceContextKey{}).(bool)
+	return v
+}
+
 // maxStatusUpdateRetries bounds retry-on-conflict for Status subresource
 // updates. KA is the sole writer of AgentSession.Status (BR-AA-KA-065.9), so
 // a conflict here is never a Status-field collision -- but resourceVersion

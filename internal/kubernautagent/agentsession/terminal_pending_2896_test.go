@@ -56,6 +56,16 @@ import (
 type faultKnobs2896 struct {
 	failTerminalStatus atomic.Bool
 	failLeaseGet       atomic.Bool
+	// fenceFlipHolder flips the dispatch Lease's holder to "replica-b" in
+	// the backing store when the FENCE's Lease Get arrives (#2922): the
+	// qualification check (unmarked Get) still observes replica-a, the
+	// write-time fence observes the takeover — the exact check→write
+	// interleaving the fence closes. Call-site scoped via the fence
+	// context marker, never a global Get counter.
+	fenceFlipHolder atomic.Bool
+	// fenceFailGet fails the fence's Lease Get with a server timeout, so
+	// ownership is unresolvable at write time (tri-state unknown).
+	fenceFailGet atomic.Bool
 }
 
 func newPendingClient2896(knobs *faultKnobs2896) crclient.WithWatch {
@@ -75,6 +85,19 @@ func newPendingClient2896(knobs *faultKnobs2896) crclient.WithWatch {
 				return c.SubResource(subResourceName).Update(ctx, obj, opts...)
 			},
 			Get: func(ctx context.Context, c crclient.WithWatch, key crclient.ObjectKey, obj crclient.Object, opts ...crclient.GetOption) error {
+				if lease, ok := obj.(*coordinationv1.Lease); ok && isLeaseFenceGet(ctx) {
+					if knobs.fenceFailGet.Load() {
+						return apierrors.NewServerTimeout(coordinationv1.Resource("lease"), "get", 1)
+					}
+					if knobs.fenceFlipHolder.Load() {
+						if err := c.Get(ctx, key, obj, opts...); err != nil {
+							return err
+						}
+						other := "replica-b"
+						lease.Spec.HolderIdentity = &other
+						return c.Update(ctx, lease)
+					}
+				}
 				if knobs.failLeaseGet.Load() {
 					if _, ok := obj.(*coordinationv1.Lease); ok {
 						return apierrors.NewServerTimeout(coordinationv1.Resource("lease"), "get", 1)
@@ -572,6 +595,107 @@ var _ = ginkgo.Describe("Dispatcher — BR-AA-KA-065.11 pending terminal publica
 			"the next attempt runs once the resync spacing has elapsed")
 	})
 
+	ginkgo.It("UT-KA-2922-001: a lease takeover between the qualification check and the write-time fence no-ops the terminal write and parks", func() {
+		// #2922 (BR-AA-KA-065.3/065.11): the qualification check observes
+		// replica-a's ownership, the fence observes the flipped holder --
+		// the exact check→write window a takeover could previously slip
+		// through. The stale terminal outcome must not land on the CR.
+		sink := &capturingLogSink2896{}
+		knobs.fenceFlipHolder.Store(true)
+		d, cli, key := seed2896(knobs, "as-2922-001", "rr-22-1", "sess-22-1", sink)
+
+		d.OnTerminal(completedSnap2896("rr-22-1", "sess-22-1"))
+
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
+			"a former owner's terminal outcome must not land once the dispatch Lease is lost (#2922)")
+		Expect(got.Status.Result).To(BeNil())
+		Expect(pendingState2896(d)).To(HaveKey("rr-22-1"),
+			"a fenced-off write is not acknowledged: the snapshot parks for retry")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-22-1"),
+			"the entry stays registered until acknowledged or superseded")
+		Expect(sink.hasInfoContaining("status write fenced")).To(BeTrue(),
+			"a fenced-off write must be observable (SOC2 CC7.2: distinguishable from an apiserver error)")
+	})
+
+	ginkgo.It("UT-KA-2922-002: the pending-retry deliver path is fenced; a takeover inside its check→write window keeps the write pending until superseded", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2922-002", "rr-22-2", "sess-22-2", nil)
+		d.OnTerminal(completedSnap2896("rr-22-2", "sess-22-2"))
+		Expect(pendingState2896(d)).To(HaveKey("rr-22-2"))
+
+		// Retry 1: the write fault has cleared, but the Lease flips inside
+		// the deliver path's own check→write window.
+		knobs.failTerminalStatus.Store(false)
+		knobs.fenceFlipHolder.Store(true)
+		d.retryPendingPublications(ctx, key)
+
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating),
+			"the fenced deliver must not land the stale snapshot")
+		p := pendingState2896(d)["rr-22-2"]
+		Expect(p.sessionID).To(Equal("sess-22-2"),
+			"the unacknowledged publication stays pending")
+		Expect(p.attempts).To(Equal(1),
+			"the fenced-off deliver consumed one bounded-budget attempt")
+
+		// Retry 2: the flipped holder is authoritative at qualification
+		// time too -- a confirmed not-owner supersedes the pending
+		// publication (pre-existing keep-entry behavior).
+		knobs.fenceFlipHolder.Store(false)
+		time.Sleep(d.resyncInterval + 20*time.Millisecond)
+		d.retryPendingPublications(ctx, key)
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"a confirmed not-owner retry supersedes the pending publication")
+		Expect(dispatchedState2896(d)).To(HaveKey("rr-22-2"),
+			"pre-existing behavior: not-owner clears pending but keeps the dispatched entry")
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+	})
+
+	ginkgo.It("UT-KA-2922-003: an unresolvable fence keeps the publication pending and converges once ownership resolves again", func() {
+		knobs.failTerminalStatus.Store(true)
+		d, cli, key := seed2896(knobs, "as-2922-003", "rr-22-3", "sess-22-3", nil)
+		d.OnTerminal(completedSnap2896("rr-22-3", "sess-22-3"))
+
+		// Retry 1: the fence's Lease Get fails -- ownership unresolvable at
+		// write time (tri-state unknown). The write must not land, and the
+		// snapshot must park rather than be silently dropped.
+		knobs.failTerminalStatus.Store(false)
+		knobs.fenceFailGet.Store(true)
+		d.retryPendingPublications(ctx, key)
+
+		Expect(pendingState2896(d)).To(HaveKey("rr-22-3"),
+			"unknown ownership at write time parks, never silently drops")
+		Expect(getAgentSession2896(ctx, cli, key).Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseInvestigating))
+
+		// Retry 2: the fault clears; the fenced write lands and the
+		// handshake completes.
+		knobs.fenceFailGet.Store(false)
+		time.Sleep(d.resyncInterval + 20*time.Millisecond)
+		d.retryPendingPublications(ctx, key)
+
+		Expect(pendingState2896(d)).To(BeEmpty(),
+			"the acknowledged write clears the pending publication")
+		Expect(dispatchedState2896(d)).To(BeEmpty(),
+			"the acknowledged write completes the unregister handshake")
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseCompleted))
+		Expect(got.Status.Result).NotTo(BeNil())
+	})
+
+	ginkgo.It("UT-KA-2922-004: the fenced writer never blocks a legitimate owner's terminal write", func() {
+		d, cli, key := seed2896(knobs, "as-2922-004", "rr-22-4", "sess-22-4", nil)
+
+		d.OnTerminal(completedSnap2896("rr-22-4", "sess-22-4"))
+
+		got := getAgentSession2896(ctx, cli, key)
+		Expect(got.Status.Phase).To(Equal(agentsessionv1.AgentSessionPhaseCompleted),
+			"the fence must re-establish, not contradict, the qualification check's ownership")
+		Expect(got.Status.Result).NotTo(BeNil())
+		Expect(pendingState2896(d)).To(BeEmpty())
+		Expect(dispatchedState2896(d)).To(BeEmpty())
+	})
+
 	ginkgo.It("UT-KA-2896-006: a StatusUserDriving snapshot is never parked and never unregisters the entry", func() {
 		knobs.failTerminalStatus.Store(true)
 		d, _, _ := seed2896(knobs, "as-2896-006", "rr-6", "sess-6", nil)
@@ -702,4 +826,8 @@ func (c *capturingLogSink2896) hasErrorContaining(substr string) bool {
 		}
 	}
 	return false
+}
+
+func (c *capturingLogSink2896) hasInfoContaining(substr string) bool {
+	return c.hasErrorContaining(substr)
 }
