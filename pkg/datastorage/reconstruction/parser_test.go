@@ -365,15 +365,17 @@ var _ = Describe("PARSER-AA-2923: Parse aianalysis.analysis.late_result_observed
 			EventData: ogenclient.AuditEventEventData{
 				Type: ogenclient.AuditEventEventDataAianalysisAnalysisLateResultObservedAuditEventEventData,
 				AIAnalysisAuditPayload: ogenclient.AIAnalysisAuditPayload{
-					EventType:         ogenclient.AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved,
-					AnalysisName:      "aa-late-1",
-					Namespace:         "default",
-					Phase:             ogenclient.AIAnalysisAuditPayloadPhaseFailed,
-					ApprovalRequired:  false,
-					DegradedMode:      false,
-					WarningsCount:     0,
-					SessionID:         ogenclient.NewOptString("sess-late-1"),
-					AgentSessionPhase: ogenclient.NewOptString("Completed"),
+					EventType:              ogenclient.AIAnalysisAuditPayloadEventTypeAianalysisAnalysisLateResultObserved,
+					AnalysisName:           "aa-late-1",
+					Namespace:              "default",
+					Phase:                  ogenclient.AIAnalysisAuditPayloadPhaseFailed,
+					ApprovalRequired:       false,
+					DegradedMode:           false,
+					WarningsCount:          0,
+					SessionID:              ogenclient.NewOptString("sess-late-1"),
+					AgentSessionPhase:      ogenclient.NewOptString("Completed"),
+					AgentSessionCompletedAt: ogenclient.NewOptDateTime(ts),
+					AnalysisCompletedAt:    ogenclient.NewOptDateTime(ts),
 				},
 			},
 		}
@@ -386,5 +388,9 @@ var _ = Describe("PARSER-AA-2923: Parse aianalysis.analysis.late_result_observed
 		Expect(parsed.LateResultSessionID).To(Equal("sess-late-1"),
 			"the observed KA session ID rides the reconstruction output (AU-3)")
 		Expect(parsed.LateResultAgentPhase).To(Equal("Completed"))
+		Expect(parsed.LateResultAgentCompletedAt).To(Equal(ts.Format(time.RFC3339)),
+			"the AgentSession's own completion timestamp is the core late-vs-on-time evidence (OCR round 1)")
+		Expect(parsed.LateResultAnalysisCompletedAt).To(Equal(ts.Format(time.RFC3339)),
+			"the analysis's own terminal-commit timestamp rides the reconstruction output")
 	})
 })

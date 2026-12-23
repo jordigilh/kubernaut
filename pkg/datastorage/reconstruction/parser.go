@@ -19,6 +19,7 @@ package reconstruction
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/go-faster/jx"
 	ogenclient "github.com/jordigilh/kubernaut/pkg/datastorage/ogen-client"
@@ -55,9 +56,15 @@ type ParsedAuditData struct {
 
 	// #2923: late-result observation fields (from
 	// aianalysis.analysis.late_result_observed) — a terminal AgentSession
-	// result that arrived after the analysis's own Failed commit.
-	LateResultSessionID string
-	LateResultAgentPhase string
+	// result that arrived after the analysis's own Failed commit. Deliberately
+	// NOT consumed by rrFieldMappers: the event mutates no RR fields; its
+	// reconstruction value is its typed presence in the correlation-keyed
+	// event timeline (the parsed fields serve timeline consumers and future
+	// merge needs).
+	LateResultSessionID           string
+	LateResultAgentPhase          string
+	LateResultAgentCompletedAt    string // RFC3339, the AgentSession's own completion
+	LateResultAnalysisCompletedAt string // RFC3339, the analysis's own terminal commit
 
 	// Workflow fields (Gap #5-6)
 	SelectedWorkflowRef *WorkflowRefData  // from workflowexecution.selection.completed
@@ -343,6 +350,15 @@ func parseAIAnalysisLateResultObserved(event ogenclient.AuditEvent) (*ParsedAudi
 	}
 	if payload.AgentSessionPhase.IsSet() {
 		data.LateResultAgentPhase = payload.AgentSessionPhase.Value
+	}
+	// The two CompletedAt timestamps are the core evidence distinguishing
+	// "late" from "on-time" — extract both (OCR round 1: dropping them
+	// silently lost the evidence while storing everything else).
+	if payload.AgentSessionCompletedAt.IsSet() {
+		data.LateResultAgentCompletedAt = payload.AgentSessionCompletedAt.Value.Format(time.RFC3339)
+	}
+	if payload.AnalysisCompletedAt.IsSet() {
+		data.LateResultAnalysisCompletedAt = payload.AnalysisCompletedAt.Value.Format(time.RFC3339)
 	}
 
 	return data, nil

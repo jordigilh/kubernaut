@@ -18,7 +18,6 @@ package aianalysis
 
 import (
 	"context"
-	"fmt"
 
 	"github.com/go-logr/logr"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -27,6 +26,7 @@ import (
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
+	"github.com/jordigilh/kubernaut/pkg/aianalysis/creator"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -78,15 +78,20 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 		return false
 	}
 	as := &agentsessionv1.AgentSession{}
-	key := client.ObjectKey{Name: fmt.Sprintf("as-%s", rrName), Namespace: analysis.Namespace}
+	key := client.ObjectKey{Name: creator.AgentSessionName(rrName), Namespace: analysis.Namespace}
 	if err := r.Get(ctx, key, as); err != nil {
-		if !apierrors.IsNotFound(err) {
+		if apierrors.IsNotFound(err) {
 			// NotFound is expected (session never created before the
-			// failure, or cascade-deleted) and silently ignored; anything
-			// else is logged but never fails the terminal reconcile.
-			log.Error(err, "Failed to get AgentSession for late-result observation", "agentSession", key.Name)
+			// failure, or cascade-deleted) and safe to ignore: a missing
+			// child can never produce an observation.
+			return false
 		}
-		return false
+		// Transient errors (API server timeout, throttling) requeue: the
+		// deep-tail steady-state rationale applies to this Get exactly as
+		// it does to the store call below — no further watch event fires,
+		// so nothing else would ever retry the observation (OCR round 1).
+		log.Error(err, "Failed to get AgentSession for late-result observation; requeuing to retry", "agentSession", key.Name)
+		return true
 	}
 	// Owner-identity validation (adversarial-review finding 3, mirroring
 	// cancellation.MatchesCancellationIdentity's defense): a same-named
@@ -102,6 +107,12 @@ func (r *AIAnalysisReconciler) observeLateTerminalResult(ctx context.Context, an
 		return false
 	}
 	if r.AuditClient == nil {
+		// A nil audit client loses this once-only compliance-relevant
+		// event forever (nothing else re-enters this path in the deep-tail
+		// steady state) — at minimum the loss must be observable in the
+		// controller log (OCR round 1).
+		log.Info("Late-result observation skipped: no audit client wired",
+			"analysis", analysis.Name, "agentSession", key.Name)
 		return false
 	}
 	if err := r.AuditClient.RecordLateResultObserved(ctx, analysis, as); err != nil {

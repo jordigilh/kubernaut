@@ -100,7 +100,7 @@ Wiring Manifest (CHECKPOINT W):
 | UT-AA-2923-002 | Normal-flow terminal analysis (Completed, or session not Completed) → no event | Unit | The observation-based discriminator does not misfire on normal completion (covers the Completed-analysis scope scenario) |
 | UT-AA-2923-003 | Second reconcile after emission (condition present) → no duplicate event; condition unchanged | Unit | At-most-once idempotency via the Conditions marker |
 | UT-AA-2923-004 | AgentSession NotFound or same-named but owned by a different AIAnalysis UID, or empty RemediationRequestRef → no event, no error, no condition | Unit | Identity validation + missing-child tolerance (no resurrection, no spurious event) |
-| UT-AA-2923-006 | Audit-store failure during emission → logged, no reconcile error, condition NOT set, Result requeues; the retry emits exactly once and stops requeueing | Unit | Fail-open observability without event loss; the deep-tail steady state has no other retry trigger (AU-9 grace) |
+| UT-AA-2923-006 | Audit-store failure during emission → logged, no reconcile error, condition NOT set, Result requeues; the retry emits exactly once and stops requeueing. A transient AgentSession Get error requeues identically | Unit | Fail-open observability without event loss; the deep-tail steady state has no other retry trigger (AU-9 grace) |
 | UT-DS-2923-007 | Reconstruction by correlation_id returns the late_result_observed event (typed decode + structured fields + relevance) | Unit | BR-AUDIT-005/CC7.2: the event is reconstructable, not just stored |
 
 Coverage: 6 of 6 in-scope scenarios (the Completed-analysis scope check
@@ -145,6 +145,10 @@ pass at 0 open findings before PR (methodology Tier 1 #5).
   event on the next reconcile; there is no query-time dedupe for this event
   type — the duplicate is visible-but-benign in the timeline (adversarial
   finding 2, post-implementation loop).
+- The retry cadence is a fixed 30s RequeueAfter with no escalation: the
+  retry population is bounded to deep-tail analyses only and the loop ends
+  when the store recovers; per-object attempt state would need a new
+  persisted counter (OCR round 1, accepted).
 - `docs/services/stateless/data-storage/api/audit-write-api.openapi.yaml`
   (documentation-only spec copy) and
   `test/shared/validators/history_selection_2496.go` switch on AA event

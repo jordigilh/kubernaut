@@ -47,6 +47,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentsessionv1 "github.com/jordigilh/kubernaut/api/agentsession/v1alpha1"
 	aianalysisv1 "github.com/jordigilh/kubernaut/api/aianalysis/v1alpha1"
@@ -303,6 +304,46 @@ var _ = Describe("AIAnalysis late terminal result observation (#2923)", func() {
 		_, err = r3.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis3)})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(spy3.countOf(lateResultEventTypeName)).To(Equal(int32(0)))
+	})
+
+	It("UT-AA-2923-008: a transient AgentSession Get error requeues; the retry emits the event", func() {
+		// OCR round 1: the deep-tail steady-state rationale applies to the
+		// Get exactly as to the store call — a transient Get error at the
+		// one observation moment must not permanently drop the event.
+		ctx := context.Background()
+		scheme := lateResultTestScheme()
+		analysis := newLateResultAnalysis("ut-2923-008", "uid-2923-008")
+		as := newLateResultAgentSession(analysis, agentsessionv1.AgentSessionPhaseCompleted, "uid-2923-008")
+		spy := newLateResultAuditSpy()
+		failGet := atomic.Bool{}
+		failGet.Store(true)
+		k8sClient := fake.NewClientBuilder().
+			WithScheme(scheme).
+			WithStatusSubresource(&aianalysisv1.AIAnalysis{}).
+			WithObjects(analysis, as).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, ok := obj.(*agentsessionv1.AgentSession); ok && failGet.Load() {
+						return apierrors.NewServerTimeout(schema.GroupResource{Group: "kubernaut.ai", Resource: "agentsessions"}, "get", 1)
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+			}).
+			Build()
+		r := newLateResultReconciler(k8sClient, spy)
+
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeNumerically(">", 0),
+			"a transient Get error must requeue: nothing else re-enters the terminal branch in the deep-tail steady state")
+		Expect(spy.countOf(lateResultEventTypeName)).To(Equal(int32(0)))
+
+		failGet.Store(false)
+		res, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(analysis)})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(res.RequeueAfter).To(BeZero())
+		Expect(spy.countOf(lateResultEventTypeName)).To(Equal(int32(1)),
+			"the retry after recovery emits the event exactly once")
 	})
 
 	It("UT-AA-2923-006: a store failure requeues without setting the condition; the retry emits the event exactly once", func() {

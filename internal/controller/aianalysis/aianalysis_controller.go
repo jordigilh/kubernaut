@@ -292,10 +292,14 @@ func (r *AIAnalysisReconciler) dispatchPhase(ctx context.Context, analysis *aian
 		// #2923 (BR-AUDIT-005 / SOC2 CC7.2 / FedRAMP AU-2/AU-3): a terminal
 		// AgentSession result arriving after the analysis's own Failed
 		// commit (backstop deep tail) is observed and recorded as a
-		// late-result audit event. The analysis stays Failed. A store
-		// failure requeues: in the deep-tail steady state both objects are
-		// terminal and no further watch event fires, so nothing else would
-		// ever retry the emission (adversarial-review finding 1).
+		// late-result audit event. The analysis stays Failed. A store or
+		// transient-Get failure requeues: in the deep-tail steady state both
+		// objects are terminal and no further watch event fires, so nothing
+		// else would ever retry the emission (adversarial-review finding 1).
+		// The fixed 30s cadence is accepted: the retry population is bounded
+		// to deep-tail analyses only, the loop ends when the dependency
+		// recovers, and per-object attempt state would need a new persisted
+		// counter (OCR round 1).
 		if currentPhase == PhaseFailed && r.observeLateTerminalResult(ctx, analysis, log) {
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 		}
