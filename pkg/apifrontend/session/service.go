@@ -433,10 +433,14 @@ func (s *CRDSessionService) verifyRetentionState(ctx context.Context, sessionID 
 	return nil
 }
 
-// transcriptDefaultTail mirrors sessiontranscript.DefaultTailLimit for the
+// TranscriptDefaultTail mirrors sessiontranscript.DefaultTailLimit for the
 // exported GetTranscript seam (the sessiontranscript package cannot be
-// imported here — import cycle via crdSessionSource).
-const transcriptDefaultTail = 200
+// imported here — import cycle via crdSessionSource). The two constants
+// govern the same user-visible default tail, so their equality is pinned
+// by a cross-package guard test in transcript_source_2903_test.go
+// (ocr-gate round-16): tuning one without the other fails the suite
+// instead of silently diverging.
+const TranscriptDefaultTail = 200
 
 // GetTranscript reads the owner's stored events and composes the window
 // client-side (#2903, #2908 CodeRabbit round-3): the inclusive after floor
@@ -519,7 +523,7 @@ func (s *CRDSessionService) GetTranscript(ctx context.Context, req TranscriptReq
 	if tail < 1 {
 		// Mirrors sessiontranscript.DefaultTailLimit (the constant is
 		// unimportable here: sessiontranscript imports this package).
-		tail = transcriptDefaultTail
+		tail = TranscriptDefaultTail
 	}
 
 	// Tail window over the floor-passing events. A cut is always visible
@@ -669,6 +673,12 @@ func (s *CRDSessionService) Delete(ctx context.Context, req *adksession.DeleteRe
 	}
 	s.cleanupReusedSession(req.SessionID)
 	delete(s.crdOwners, crdName)
+	// The wiped generation's UID goes with it (ocr-gate round-16): a
+	// later registration of the same name records its own generation, and
+	// a retention link created in between must not bind to the dead one
+	// (crdUIDs is only read while populating a NEW link; existing links
+	// carry their own recorded UID copy).
+	delete(s.crdUIDs, crdName)
 	// Retention-link cascade (ocr-gate round-14): an explicit Delete
 	// destroys the CRD exactly like the retention sweep does, so the
 	// RETENTION-mode redelivery sessions bound to it get the same wipe —
@@ -1083,6 +1093,7 @@ func (s *CRDSessionService) sweepSessionEntry(ctx context.Context, sessionID, cr
 		}
 		delete(s.crdIndex, sessionID)
 		delete(s.crdOwners, crdName)
+		delete(s.crdUIDs, crdName)
 		delete(s.crdMaterialized, sessionID)
 		delete(s.pendingConfigs, sessionID)
 		delete(s.appNames, sessionID)
@@ -1722,10 +1733,10 @@ func (s *CRDSessionService) registerTaskCRDLinkClaimLocked(crdName, taskID strin
 //   - If a non-terminal IS exists for a DIFFERENT user, returns single-driver error.
 func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg CreateISConfig) (string, error) {
 	if cfg.RRName == "" {
-		return "", fmt.Errorf("RRName is required for IS CRD creation")
+		return "", fmt.Errorf("rrName is required for IS CRD creation")
 	}
 	if cfg.TaskID == "" {
-		return "", fmt.Errorf("TaskID is required for spec.a2aTaskID (minLength=1)")
+		return "", fmt.Errorf("taskID is required for spec.a2aTaskID (minLength=1)")
 	}
 	if cfg.Username == "" {
 		return "", fmt.Errorf("username is required for IS CRD creation")

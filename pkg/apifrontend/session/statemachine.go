@@ -55,6 +55,14 @@ func (s *CRDSessionService) recordUnresolvedTransition(ctx context.Context, d de
 		"verify_error", verifyErr.Error(),
 		"terminal", IsTerminal(d.to),
 	)
+	// Reconcile before the move (ocr-gate round-16): the tracked entry may
+	// have diverged from the committed phase (an earlier unresolved
+	// optimistic move left sessionPhases holding a phase the status write
+	// never landed). moveSessionGauge silently no-ops when entry != from,
+	// stranding the count — the same divergence the success paths' pre-move
+	// reconcileGaugePhase prevents (r5027845941). The committed baseline
+	// here is d.committedFrom: the commit was verified to have landed.
+	s.reconcileGaugePhase(d.crdName, d.committedFrom)
 	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
 	s.emitAudit(ctx, audit.EventSessionPhaseChanged, d.userID, map[string]string{
 		"session_id": d.sessionID,
@@ -159,6 +167,14 @@ func (s *CRDSessionService) recordDegradedTransition(ctx context.Context, d degr
 	// lock, so the helper's own mu acquisition is the same critical
 	// section the inline body had). The AUDIT records unconditionally
 	// when recovery runs — the transition was live in the API server.
+	// Reconcile before the move (ocr-gate round-16): the tracked entry may
+	// have diverged from the committed phase (an earlier unresolved
+	// optimistic move left sessionPhases holding a phase the status write
+	// never landed) — moveSessionGauge then silently no-ops and strands the
+	// count, the same divergence the success paths' pre-move
+	// reconcileGaugePhase prevents (r5027845941). The committed baseline is
+	// d.committedFrom (the commit was confirmed live).
+	s.reconcileGaugePhase(d.crdName, d.committedFrom)
 	s.moveSessionGauge(d.crdName, d.committedFrom, d.to)
 	s.logger.Error(d.causeErr, "session phase update committed but did not complete cleanly; gauge and audit recorded from the committed transition",
 		"session_id", d.sessionID,

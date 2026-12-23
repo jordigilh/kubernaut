@@ -50,6 +50,16 @@ import (
 // BR-INTERACTIVE-013, AC-6/CC7.2). Real InMemoryService delegate and fake
 // client; no session-store mocks.
 var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)", func() {
+	// Tail-default sync guard (ocr-gate round-16): the session package's
+	// exported seam cannot import sessiontranscript (cycle via
+	// crdSessionSource), so its default tail is a mirror constant. This
+	// external test package MAY import sessiontranscript (test-only cycle),
+	// pinning the mirror to the production default: tuning one without the
+	// other fails here instead of silently diverging the handler's default
+	// and GetTranscript's fallback.
+	Expect(session.TranscriptDefaultTail).To(Equal(sessiontranscript.DefaultTailLimit),
+		"session.TranscriptDefaultTail must mirror sessiontranscript.DefaultTailLimit")
+
 	var (
 		svc *session.CRDSessionService
 		dec *session.ServiceDecorator
