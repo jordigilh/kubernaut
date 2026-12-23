@@ -27,9 +27,9 @@ No change to the emission side (recovery logic) — persistence only.
 
 | Scenario ID | Type | Scenario | Expected result | Verdict |
 |---|---|---|---|---|
-| UT-AF-2918-001 | UT (validatingStore lineage) | `degraded: "unresolved"` in Detail survives into the stored payload and passes `ValidateAuditEventRequest` (embedded-spec persist-path validation) | persisted `EventData` decodes as `ApifrontendSessionPhaseChangedPayload` with `Degraded == "unresolved"` | PASS |
-| UT-AF-2918-002 | UT (validatingStore lineage) | `degraded: "true"` survives persistence | `Degraded == "true"` | PASS |
-| UT-AF-2918-003 | UT (validatingStore lineage) | `degraded` key absent (ordinary confirmed transition) | `Degraded` unset — field absence, not empty string | PASS |
+| UT-AF-2918-001 | UT (validatingStore lineage) | `degraded: "unresolved"` in Detail survives into the stored payload and passes `ValidateAuditEventRequest` (embedded-spec persist-path validation) | persisted `EventData` decodes as `ApifrontendSessionPhaseChangedPayload` with `Degraded == "unresolved"`; the serialized `event_data` JSON carries `degraded:"unresolved"` (CodeRabbit 6486182306: catches a generated-encoder regression the typed assertions cannot) | PASS |
+| UT-AF-2918-002 | UT (validatingStore lineage) | `degraded: "true"` survives persistence | `Degraded == "true"`; serialized `event_data` carries `degraded:"true"` | PASS |
+| UT-AF-2918-003 | UT (validatingStore lineage) | `degraded` key absent (ordinary confirmed transition) | `Degraded` unset — field absence, not empty string; serialized `event_data` omits the key entirely | PASS |
 | UT-AF-2918-004 | UT (validatingStore lineage) | out-of-contract `degraded` value (producer bug), bogus and present-but-empty | event still persists; marker skipped (containment per `ambiguityReasonValue` DD-AF-012 precedent — an invalid enum value must not drop the AU-12 event); empty string persists as field absence | PASS |
 | UT-AF-1156-005 (regression) | UT | Existing event-type mapping for `session.phase_changed` | unchanged | PASS |
 

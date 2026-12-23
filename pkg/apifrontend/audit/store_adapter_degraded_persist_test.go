@@ -2,6 +2,7 @@ package audit
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/go-logr/logr"
 	sharedaudit "github.com/jordigilh/kubernaut/pkg/audit"
@@ -38,6 +39,21 @@ var _ = Describe("UT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		return store
 	}
 
+	// serializedDegraded asserts the durable JSON wire shape (CodeRabbit
+	// review 6486182306): the typed Degraded assertions alone cannot catch a
+	// generated-encoder regression that stops emitting the field, because
+	// ValidateAuditEventRequest passes on optional-field absence.
+	serializedDegraded := func(event json.Marshaler) any {
+		raw, err := event.MarshalJSON()
+		ExpectWithOffset(1, err).NotTo(HaveOccurred())
+		var envelope struct {
+			EventData map[string]any `json:"event_data"`
+		}
+		ExpectWithOffset(1, json.Unmarshal(raw, &envelope)).To(Succeed())
+		ExpectWithOffset(1, envelope.EventData).NotTo(BeNil(), "event_data must be present in the serialized event")
+		return envelope.EventData["degraded"]
+	}
+
 	It("persists degraded=\"unresolved\" (transient-verification path) into the stored payload", func() {
 		store := emitted(map[string]string{
 			"session_id": "sess-2918",
@@ -51,6 +67,8 @@ var _ = Describe("UT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		Expect(ok).To(BeTrue(), "event_data must decode as the phase_changed payload")
 		Expect(payload.Degraded.IsSet()).To(BeTrue(), "the degraded marker must survive persistence")
 		Expect(string(payload.Degraded.Value)).To(Equal("unresolved"))
+		Expect(serializedDegraded(store.stored[0])).To(Equal("unresolved"),
+			"the serialized event_data must carry degraded=\"unresolved\" — catches a generated-encoder regression the typed assertions cannot")
 	})
 
 	It("UT-AF-2918-002: persists degraded=\"true\" (committed-but-degraded path) into the stored payload", func() {
@@ -66,6 +84,8 @@ var _ = Describe("UT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		Expect(ok).To(BeTrue())
 		Expect(payload.Degraded.IsSet()).To(BeTrue())
 		Expect(string(payload.Degraded.Value)).To(Equal("true"))
+		Expect(serializedDegraded(store.stored[0])).To(Equal("true"),
+			"the serialized event_data must carry degraded=\"true\"")
 	})
 
 	It("UT-AF-2918-003: leaves degraded unset (absent, not empty-string) when the emission omits the key", func() {
@@ -79,5 +99,7 @@ var _ = Describe("UT-AF-2918-001 [BR-AUDIT-005, AU-3, AU-12]: the session_phase_
 		payload, ok := store.stored[0].EventData.GetApifrontendSessionPhaseChangedPayload()
 		Expect(ok).To(BeTrue())
 		Expect(payload.Degraded.IsSet()).To(BeFalse(), "absence must persist as field absence, never an empty string")
+		Expect(serializedDegraded(store.stored[0])).To(BeNil(),
+			"the serialized event_data must omit the degraded key entirely when the emission omits it")
 	})
 })
