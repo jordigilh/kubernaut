@@ -484,6 +484,10 @@ type PresentDecisionArgs struct {
 	SignalTarget   *TargetInfo      `json:"signal_target,omitempty"`
 	// RRID is an ambient cross-phase hint (#2364). It is tolerated here for
 	// strict ADK schema compatibility but is ignored by HandlePresentDecision.
+	// #2909: enforceGroundingGuard overwrites it server-side with the
+	// session's verified RR identity (or removes it when none exists) before
+	// the call executes, so the stored args (and the transcript's
+	// approval_ref projection) never carry an unverified model hint.
 	RRID string `json:"rr_id,omitempty"`
 }
 

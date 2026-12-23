@@ -1391,6 +1391,12 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 	}
 	restoreDecisionRCAClassification(ctx, state)
 	restoreDecisionSelectionContext(ctx, state)
+	// #2909 (BR-INTERACTIVE-013): ground rr_id before either branch so the
+	// identity marker is server-owned on both the grounded and the honest
+	// no-data path -- the stored FunctionCall args (what the transcript
+	// read projects as approval_ref) must never carry the model's ambient
+	// hint unverified. See groundPresentDecisionRRID.
+	groundPresentDecisionRRID(state, args, logr.FromContextOrDiscard(ctx))
 
 	grounded := false
 	if v, err := state.Get(session.StateKeyGroundedContentAvailable); err == nil {
@@ -1419,6 +1425,47 @@ func enforceGroundingGuard(ctx agent.Context, args map[string]any) {
 	// execute and emit its structured artifact even when ungrounded).
 	args["rca"] = emptyRCAPayload
 	args["options"] = []any{}
+}
+
+// groundPresentDecisionRRID implements #2909 (BR-INTERACTIVE-013,
+// follow-up to #2908/#2903): present_decision's rr_id argument is an
+// ambient cross-phase hint (#2364) -- tolerated for strict ADK schema
+// compatibility, IGNORED by HandlePresentDecision (ka_tools.go), yet it is
+// exactly what the session-transcript read projects as
+// payload.approval_ref. Left as the model authored it, a hallucinated hint
+// flows into the transcript unverified, and a missing hint leaves the
+// approval_ref marker absent even when approval work exists.
+//
+// This deterministically overwrites args["rr_id"] with the session's
+// server-owned RR identity -- session.StateKeyActiveRRID, persisted by
+// storeActiveRRID from the kubernaut_investigate/kubernaut_reconnect
+// RESPONSE (KA/server-owned, never model-authored), the same session-state
+// seam canonicalGroundedRCA substitutes RCA facts from, and the same
+// identity EventBridge.SetRRContext carries. When no identity is recorded
+// (no investigate/reconnect ran in this session, or a terminal tool cleared
+// it), the unverified hint is REMOVED rather than passed through: no
+// approval work exists, so the transcript's approval_ref must stay absent
+// rather than carry a fabricated reference. This mirrors the guard's honest
+// no-data posture; console#406's candidate-key + authoritative-read
+// verification remains defense-in-depth for pre-change stored sessions
+// (forward-only: those keep the model hint forever).
+func groundPresentDecisionRRID(state adksession.State, args map[string]any, logger logr.Logger) {
+	if args == nil || state == nil {
+		return
+	}
+	stored, _ := state.Get(stateKeyActiveRRID)
+	rrID, _ := stored.(string)
+	if rrID == "" {
+		if _, present := args["rr_id"]; present {
+			logger.Info("grounding-guard removed unverified rr_id hint: no server-owned RR identity in session state")
+			delete(args, "rr_id")
+		}
+		return
+	}
+	if hint, _ := args["rr_id"].(string); hint != rrID {
+		logger.Info("grounding-guard grounded rr_id from session state", "hint", hint, "rr_id", rrID)
+	}
+	args["rr_id"] = rrID
 }
 
 // replayGrounded reports whether the state records that this conversation's
