@@ -207,8 +207,9 @@ source queried on authorizer error.
 | `IT-AF-2903-007` | Empty-after-floor → 200 state=empty |
 | `IT-AF-2903-008` | Over-budget projection → 503 state envelope (retryable with smaller tail) |
 | `IT-AF-2903-OPENAPI-001..003` | Served success/state/problem bodies validate against pinned spec; undocumented fields rejected |
-| `IT-AF-2903-ROUTER-001` | Route registered on authenticated tier, GET-only, omitted when unwired |
-| `UT-AF-2903-024b` | `normalizePath` maps the parameterized route to its template (bounded labels) |
+| `IT-AF-2903-ROUTER-001` | Route registered on authenticated tier, GET-only (the unwired-route omission check is `IT-AF-2903-ROUTER-003`) |
+| `IT-AF-2903-ROUTER-003` | Route omitted entirely when no handler is wired (fail-closed degradation) |
+| `UT-AF-2903-024b` | `normalizePath` maps the parameterized route to its template (bounded labels) — an inline comment tag on the session row of the parent table test `TestNormalizePath_ConsoleRoutes_BoundedCardinality` (`middleware_test.go`), not a separately selectable Ginkgo spec |
 | `IT-AF-2903-OWNER-001` | `ResolveOwner` returns the creator identity over the real store |
 | `IT-AF-2903-OWNER-002` | Unknown session wraps `adksession.ErrNotFound` |
 | `IT-AF-2903-OWNER-003` | `GetTranscript` applies the inclusive floor first, then the tail window, over the real ADK delegate and reports truncation |
@@ -250,7 +251,7 @@ source queried on authorizer error.
    workflow_options, `payload.approval_ref` == the stored rr_id, and no other
    approval content (no review_token, no card shape)
 
-### IT-AF-2903-OPENAPI-002: state envelopes conform
+### IT-AF-2903-OPENAPI-003: state envelopes conform
 
 **BR**: SC-2 **Control**: SI-10
 
