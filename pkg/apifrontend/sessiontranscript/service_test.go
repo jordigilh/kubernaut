@@ -664,6 +664,41 @@ var _ = Describe("BR-INTERACTIVE-013: Console session-transcript read (#2903)", 
 				"non-secret identifiers survive the payload redaction verbatim")
 		})
 
+		It("redacts credential-shaped and control-character MAP KEYS exactly like values (ocr-gate round-10)", func() {
+			// Key/value parity: a tool echoing a credential or a
+			// control-character payload as a map KEY must get the same
+			// normalization a value gets — a raw key would hand the
+			// owner stored tool I/O text the live stream would have
+			// redacted. Nested map keys are covered too (nested maps
+			// funnel through redactArgsMap).
+			call := toolCallEvent("inv-keys", turnTime, "kubernaut_watch", map[string]any{
+				"Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sigK": "value-one",
+				"nested": map[string]any{
+					"token\x00 Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.sigN": "value-two",
+				},
+			})
+			source.events = []adksession.Event{call}
+			page, err := read(sessiontranscript.Query{SessionID: "sess-2903"})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(page.Events).To(HaveLen(1))
+
+			encoded, err := json.Marshal(page.Events)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(string(encoded)).NotTo(ContainSubstring("eyJhbGciOiJIUzI1NiIs"),
+				"credential-shaped map keys inside replayed tool payloads must be redacted")
+			Expect(string(encoded)).NotTo(ContainSubstring("\x00"),
+				"control characters in map keys must be stripped like values")
+
+			nested, ok := page.Events[0].Payload.ToolArgs["nested"].(map[string]any)
+			Expect(ok).To(BeTrue(), "the nested map survives the key redaction")
+			Expect(nested).To(HaveLen(1), "the redacted key keeps its entry")
+			_, hasValue := nested["value-two"]
+			Expect(hasValue).To(BeFalse(), "sanity: value-two is a value, not a key")
+			for _, v := range nested {
+				Expect(v).To(Equal("value-two"), "the entry's value is preserved under the redacted key")
+			}
+		})
+
 		It("redacts credential-shaped strings inside native Go containers (no JSON round-trip shapes)", func() {
 			// #2908 CodeRabbit round-4 MAJOR: tool results written by Go
 			// tool code without a JSON round-trip carry native containers

@@ -35,6 +35,7 @@ import (
 	adksession "google.golang.org/adk/v2/session"
 	"google.golang.org/genai"
 
+	"github.com/go-logr/logr"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/audit"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/projection"
 	"github.com/jordigilh/kubernaut/pkg/apifrontend/requestid"
@@ -44,10 +45,14 @@ import (
 
 // Service serves the Console session-transcript read.
 type Service struct {
-	deps Dependencies
+	deps   Dependencies
+	logger logr.Logger
 }
 
-// NewService validates dependencies and constructs the Service.
+// NewService validates dependencies and constructs the Service. A nil
+// Logger (or one without a sink) defaults to Discard (ocr-gate round-10:
+// the declared dependency is now actually used — every fail-closed error
+// path in Read is logged so no rejection is silent).
 func NewService(deps Dependencies) (*Service, error) {
 	if deps.Source == nil {
 		return nil, fmt.Errorf("sessiontranscript: source is required")
@@ -55,7 +60,10 @@ func NewService(deps Dependencies) (*Service, error) {
 	if deps.Authorizer == nil {
 		return nil, fmt.Errorf("sessiontranscript: authorizer is required")
 	}
-	return &Service{deps: deps}, nil
+	if deps.Logger.GetSink() == nil {
+		deps.Logger = logr.Discard()
+	}
+	return &Service{deps: deps, logger: deps.Logger.WithName("sessiontranscript")}, nil
 }
 
 // Read serves one transcript window. Fail-closed order (auditlifecycle
@@ -71,10 +79,14 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 	if err != nil {
 		// Fail closed on authorizer errors: an authorization infrastructure
 		// failure must never degrade into an allowed or ambiguous read.
+		s.logger.Error(err, "transcript read failed closed: authorization check unavailable",
+			"session_id", query.SessionID)
 		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateUnavailable, 0, false)
 		return Page{}, stateError(inventory.StateUnavailable, fmt.Errorf("transcript read authorization check failed: %w", err))
 	}
 	if !allowed {
+		s.logger.Info("transcript read failed closed: capability denied",
+			"session_id", query.SessionID, "capability", TranscriptReadCapability)
 		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("transcript read capability %s denied", TranscriptReadCapability))
 	}
@@ -85,10 +97,14 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		if errors.Is(err, adksession.ErrNotFound) {
 			state = inventory.StateNotFound
 		}
+		s.logger.Error(err, "transcript read failed closed: owner resolution failed",
+			"session_id", query.SessionID, "state", state)
 		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, state, 0, false)
 		return Page{}, stateError(state, fmt.Errorf("resolve session owner: %w", err))
 	}
 	if owner != user {
+		s.logger.Info("transcript read failed closed: caller is not the owner",
+			"session_id", query.SessionID)
 		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, inventory.StateForbidden, 0, false)
 		return Page{}, stateError(inventory.StateForbidden, fmt.Errorf("caller is not the session owner"))
 	}
@@ -99,6 +115,8 @@ func (s *Service) Read(ctx context.Context, user string, groups []string, query 
 		if errors.Is(err, adksession.ErrNotFound) {
 			state = inventory.StateNotFound
 		}
+		s.logger.Error(err, "transcript read failed closed: event read failed",
+			"session_id", query.SessionID, "state", state)
 		s.emitReadIfUnowned(ctx, user, query.SessionID, validated.After, state, 0, false)
 		return Page{}, stateError(state, fmt.Errorf("read session events: %w", err))
 	}
@@ -303,22 +321,28 @@ func stripControlChars(text string) string {
 	}, text)
 }
 
-// redactArgsMap applies the payload redaction pass to a top-level tool
-// args map, preserving nil.
+// redactArgsMap applies the payload redaction pass to a tool args map,
+// preserving nil. KEYS are normalized exactly like values (ocr-gate
+// round-10): a credential or control-character payload stored as a map
+// key must not ride through raw while the same content in a value is
+// redacted — key/value parity is the invariant the live/replay redaction
+// contract states. Redaction is lossy: distinct keys that normalize to
+// the same string collapse to one entry (last wins), which is the same
+// lossiness the value path already has for repeated redacted text.
 func redactArgsMap(m map[string]any) map[string]any {
 	if m == nil {
 		return nil
 	}
 	out := make(map[string]any, len(m))
 	for k, val := range m {
-		out[k] = redactPayloadStrings(val)
+		out[redactPayloadText(k)] = redactPayloadStrings(val)
 	}
 	return out
 }
 
 // redactPayloadStrings applies the same control-character normalization
-// and secret-redaction pass as the text path to every string value inside
-// a replayed tool payload. JSON-shaped containers (map[string]any, []any)
+// and secret-redaction pass as the text path to every string — keys AND
+// values (ocr-gate round-10) — inside a replayed tool payload. JSON-shaped containers (map[string]any, []any)
 // walk the fast paths; named byte-slice types (json.RawMessage and kin)
 // are treated as text payloads; every other composite written by tool
 // code without a JSON round-trip — native maps/slices, structs, pointers,

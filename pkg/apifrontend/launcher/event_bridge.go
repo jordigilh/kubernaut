@@ -158,18 +158,37 @@ type EventBridge struct {
 }
 
 // messageEventInfo pins one stored event's live sequencing context: the
-// original full part list (pointer-stable snapshot taken at first sight)
-// and the tie-group base the event's part indices are added to. The
-// consumed map guards against a duplicate part POINTER appearing in two
-// slots (ocr-gate round-9: ADK never does this today, but a reused
-// pointer would otherwise derive the SAME message_id twice — a dropped
-// message under console dedup); repeat conversions of one pointer get
-// increasing offsets so every derived id stays unique (mismatch
-// direction: unmatched keys, harmless per the a2a convention).
+// per-pointer slot-index queues for the original part list (pointer-stable
+// snapshot taken at first sight) and the tie-group base the event's slot
+// indices are added to. Slot queues (ocr-gate round-10, superseding the
+// round-9 consumed counter) guarantee that a part POINTER appearing in
+// several slots ([P, X, P]) hands each conversion its OWN slot index in
+// conversion order — matching the transcript projection's per-slot
+// numbering — so two emissions never share a message_id (a shared id is
+// a dropped message under console dedup). Conversions beyond a pointer's
+// slot count (unknown pointers, or re-conversions of a modified event
+// ADK re-split) draw a fresh tie-group sequence recorded in allocated, so
+// repeats reuse the same fresh id instead of colliding with stored ones
+// (mismatch direction: unmatched keys, harmless per the a2a convention).
 type messageEventInfo struct {
-	base     int
-	parts    []*genai.Part
-	consumed map[*genai.Part]int
+	base      int
+	slots     map[*genai.Part][]int
+	allocated map[*genai.Part]int
+}
+
+// newMessageEventInfo snapshots the event's part list as per-pointer
+// slot-index queues and consumes the tie-group base exactly as the
+// transcript projection will when numbering this event's parts.
+func newMessageEventInfo(base int, parts []*genai.Part) *messageEventInfo {
+	slots := make(map[*genai.Part][]int, len(parts))
+	for i, part := range parts {
+		slots[part] = append(slots[part], i)
+	}
+	return &messageEventInfo{
+		base:      base,
+		slots:     slots,
+		allocated: make(map[*genai.Part]int),
+	}
 }
 
 const (
@@ -514,12 +533,15 @@ func (b *EventBridge) EmitStatusWithMeta(ctx context.Context, text string, meta 
 
 // nextMessageID derives the deterministic message_id for one
 // stored-eligible part (#2903, BR-INTERACTIVE-013 SC-3), sequence =
-// tie-group base + the part's index within the original event's part
-// list. The rule matches the transcript projection exactly and is robust
-// to ADK's inputRequiredProcessor part reordering (see the EventBridge
-// field docs): bases are consumed once per event in append order, part
-// indices come from the original (first-sight) part list matched by
-// pointer identity, which survives the processor's event splitting.
+// tie-group base + the part's SLOT index within the original event's
+// part list, consumed one per conversion of that pointer in slot order.
+// The rule matches the transcript projection exactly (per-slot
+// numbering) and is robust to ADK's inputRequiredProcessor part
+// reordering (see the EventBridge field docs): bases are consumed once
+// per event in append order, slot indices come from the original
+// (first-sight) part list matched by pointer identity, which survives
+// the processor's event splitting — including one pointer occupying
+// several slots (ocr-gate round-10).
 // Only call this for non-partial events: partial events are stream-only
 // and never stored, so they must not consume a stored sequence.
 func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) string {
@@ -542,36 +564,32 @@ func (b *EventBridge) nextMessageID(evt *adksession.Event, part *genai.Part) str
 		if evt.Content != nil {
 			parts = append([]*genai.Part(nil), evt.Content.Parts...)
 		}
-		info = &messageEventInfo{base: b.groupBase[key], parts: parts, consumed: make(map[*genai.Part]int)}
+		info = newMessageEventInfo(b.groupBase[key], parts)
 		b.eventInfo[evt.ID] = info
 		b.groupBase[key] += len(parts)
 	}
 
-	// Duplicate-pointer guard (ocr-gate round-9): the FIRST match fixes
-	// the index; repeat conversions of the same pointer advance past it
-	// so two slots holding one pointer never share a message_id.
-	seq := info.base + partIndexOf(info.parts, part) + info.consumed[part]
-	info.consumed[part]++
-	if seq < info.base {
+	// Slot-queue assignment (ocr-gate round-10): each conversion of a
+	// pointer consumes its next slot index, so a pointer in two slots
+	// derives two DIFFERENT ids matching the projection's per-slot
+	// numbering. Conversions beyond the pointer's slot count draw one
+	// recorded fresh tie-group sequence (reused verbatim on further
+	// repeats) — an extra unmatched key, never a dropped one.
+	var seq int
+	if idxs := info.slots[part]; len(idxs) > 0 {
+		seq = info.base + idxs[0]
+		info.slots[part] = idxs[1:]
+	} else if fresh, have := info.allocated[part]; have {
+		seq = fresh
+	} else {
 		// Defensive fallback (unreachable per ADK's pointer-preserving
-		// splitting): an unrecognized part gets a fresh sequence so the id
-		// stays unique — the mismatch direction the a2a EventRef convention
-		// calls harmless (an extra unmatched key, never a dropped one).
+		// splitting): an unrecognized or extra part gets a fresh sequence
+		// so the id stays unique.
 		seq = b.groupBase[key]
 		b.groupBase[key] = seq + 1
+		info.allocated[part] = seq
 	}
 	return sessiontranscript.MessageID(evt.InvocationID, evt.Timestamp, seq)
-}
-
-// partIndexOf returns the part's index in the snapshot by pointer
-// identity, or -1 when absent.
-func partIndexOf(parts []*genai.Part, part *genai.Part) int {
-	for i, candidate := range parts {
-		if candidate == part {
-			return i
-		}
-	}
-	return -1
 }
 
 // mergeMessageID stamps the deterministic message_id into caller meta when

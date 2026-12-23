@@ -216,10 +216,9 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 		// Defensive-shape probe: ADK never duplicates a part pointer within
 		// one event today, but a reused pointer would otherwise derive the
 		// SAME message_id for both converter calls (first-match index) —
-		// a dropped message under console dedup. The consumed-counter
-		// guard advances repeat conversions so every derived id is unique
-		// (mismatch direction: unmatched keys, harmless per the a2a
-		// convention).
+		// a dropped message under console dedup. The slot-queue guard
+		// hands each conversion its own slot index so every derived id is
+		// unique and matches the projection's per-slot numbering.
 		queue, ctx := partConverterBridgeCtx()
 		shared := watchCallPart() // SAME pointer in both slots
 		evt := streamEvent("inv-dup", turnTime, false, shared, shared)
@@ -234,5 +233,61 @@ var _ = Describe("IT-AF-2903-BRIDGE: message_id bridge parity (#2903)", func() {
 		Expect(ids).To(HaveLen(2), "both slots emitted")
 		Expect(ids[0]).NotTo(Equal(ids[1]),
 			"the duplicate pointer must not derive one message_id for two slots")
+	})
+
+	It("assigns each slot's projection index when a pointer repeats between other parts (ocr-gate round-10)", func() {
+		// [P, X, P]: the round-9 consumed-counter would collide the second
+		// P with X's index (base+1 twice). The slot-queue assignment hands
+		// conversions their slot indices in order — base+0, base+1, base+2 —
+		// matching the transcript projection's per-slot numbering exactly,
+		// so no two emissions share a message_id.
+		queue, ctx := partConverterBridgeCtx()
+		p := watchCallPart()
+		x := watchResultPart()
+		evt := streamEvent("inv-pxp", turnTime, false, p, x, p)
+
+		convert := launcher.BuildStreamingPartConverterForTest()
+		for _, part := range evt.Content.Parts {
+			_, err := convert(ctx, evt, part)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		ids := messageIDs(queue.events)
+		Expect(ids).To(HaveLen(3), "all three slots emitted")
+		Expect(ids).To(ConsistOf(
+			sessiontranscript.MessageID("inv-pxp", turnTime, 0),
+			sessiontranscript.MessageID("inv-pxp", turnTime, 1),
+			sessiontranscript.MessageID("inv-pxp", turnTime, 2),
+		), "each slot keeps its own projection index; no two emissions share an id")
+	})
+
+	It("reuses ONE recorded fresh id for repeat conversions of an unknown pointer (ocr-gate round-10)", func() {
+		// A pointer absent from the event's first-sight snapshot (or
+		// converted more times than it has slots) must never collide with
+		// a stored slot id: the first such conversion draws a fresh
+		// tie-group sequence and RECORDS it, so repeats reuse the same id
+		// instead of re-deriving the event's base (a dropped-message
+		// collision under console dedup).
+		queue, ctx := partConverterBridgeCtx()
+		known := watchCallPart()
+		evt := streamEvent("inv-unknown", turnTime, false, known)
+		convert := launcher.BuildStreamingPartConverterForTest()
+
+		// Convert the known slot first so the event's base is claimed.
+		_, err := convert(ctx, evt, known)
+		Expect(err).NotTo(HaveOccurred())
+
+		stranger := &genai.Part{Text: "not in the snapshot"}
+		for i := 0; i < 2; i++ {
+			_, err := convert(ctx, evt, stranger)
+			Expect(err).NotTo(HaveOccurred())
+		}
+
+		ids := messageIDs(queue.events)
+		Expect(ids).To(HaveLen(3), "known slot plus two stranger conversions emitted")
+		Expect(ids[1]).To(Equal(ids[2]),
+			"repeat conversions of the same unknown pointer reuse the one recorded fresh id")
+		Expect(ids[1]).NotTo(Equal(ids[0]),
+			"the fresh id never collides with the event's stored slot id")
 	})
 })
