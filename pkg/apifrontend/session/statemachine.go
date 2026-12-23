@@ -324,8 +324,14 @@ func (s *CRDSessionService) UpdatePhase(ctx context.Context, sessionID string, t
 	// Test-only seam (OWNER-015): fired between the successful commit and
 	// the gauge move so the interleaving test can pause this transition
 	// exactly where the out-of-order-callback bug lived. Nil in production.
-	if s.phaseCommitHook != nil {
-		s.phaseCommitHook()
+	// Read under mu (OCR round-7: the test may clear the hook while
+	// transitions are in flight); invoked OUTSIDE the registry lock, still
+	// INSIDE the per-CRD phase lock (the serialization the test pins).
+	s.mu.RLock()
+	commitHook := s.phaseCommitHook
+	s.mu.RUnlock()
+	if commitHook != nil {
+		commitHook()
 	}
 
 	// Gauge move + phase tracking via the take-once helper: only a

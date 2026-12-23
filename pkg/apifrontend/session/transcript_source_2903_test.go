@@ -776,6 +776,93 @@ var _ = Describe("IT-AF-2903-OWNER: CRDSessionService transcript seams (#2903)",
 		Expect(testK8s.Get(ctx, types.NamespacedName{Name: "sess-015-serial", Namespace: "test-ns"}, &crd)).To(Succeed())
 		Expect(crd.Status.Phase).To(Equal(v1alpha1.SessionPhaseFailed))
 	})
+
+	It("IT-AF-2903-OWNER-016 [OCR round-7]: idempotent CreateInvestigationSession re-entry registers the linkage, and a stale task entry never binds a new session to a deleted CRD", func() {
+		// Two corners of the early-CRD linkage the round-7 fix exposed:
+		// (a) CreateInvestigationSession's idempotent early returns
+		// (reconcile-existing / AlreadyExists) previously skipped the
+		// TaskID registry registration, so a retried call left
+		// crdIndex[TaskID] unset and the ADK session's backstop silently
+		// missed; (b) after the linked session is deleted and swept, the
+		// task-ID-keyed entries linger — a new session with the same
+		// TaskID must NOT bind to the deleted CRD (crdOwners liveness
+		// check) and instead keeps its own deferred lifecycle.
+		testScheme := newScheme()
+		cachedK8s := newFakeClient(testScheme)
+		sweepGetFailures := 0
+		uncachedReader := &flakyReader{Client: cachedK8s, getFailures: &sweepGetFailures}
+		testSvc := session.NewCRDSessionService(
+			adksession.InMemoryService(), cachedK8s, testScheme, "test-ns",
+			session.WithAPIReader(uncachedReader),
+		)
+		testDec := session.NewServiceDecorator(testSvc)
+
+		isCfg := session.CreateISConfig{
+			RRNamespace: "test-ns",
+			RRName:      "rr-016",
+			TaskID:      "task-016",
+			Username:    "alice@corp",
+			Groups:      []string{"sre"},
+			JoinMode:    v1alpha1.SessionJoinModeStart,
+		}
+
+		// Fresh create registers the linkage.
+		_, err := testSvc.CreateInvestigationSession(ctx, isCfg)
+		Expect(err).NotTo(HaveOccurred())
+
+		// AA acknowledges the IS.
+		var early v1alpha1.InvestigationSession
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-016", Namespace: "test-ns"}, &early)).To(Succeed())
+		early.Status.Phase = v1alpha1.SessionPhaseActive
+		Expect(cachedK8s.Status().Update(ctx, &early)).To(Succeed())
+
+		// (a) Idempotent re-entry: the reconcile-existing done branch must
+		// register the linkage too — a third CreateInvestigationSession
+		// call (retry) leaves the registry intact either way.
+		for i := 0; i < 2; i++ {
+			_, err = testSvc.CreateInvestigationSession(ctx, isCfg)
+			Expect(err).NotTo(HaveOccurred(), "idempotent re-entry %d", i)
+		}
+
+		// The ADK session links through the (re-registered) task entry.
+		createCtx := auth.WithUserIdentity(ctx, &auth.UserIdentity{Username: "alice@corp", Groups: []string{"sre"}})
+		createCtx = session.WithCreateContext(createCtx, &session.CreateContext{TaskID: "task-016"})
+		_, err = testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016a"})
+		Expect(err).NotTo(HaveOccurred())
+		getResp, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016a"})
+		Expect(err).NotTo(HaveOccurred())
+		evt := adksession.NewEvent(ctx, "inv-016")
+		evt.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016a turn"}}}}
+		evt.Timestamp = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getResp.Session, evt)).To(Succeed())
+		result, err := testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016a", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.Events).To(HaveLen(1), "the linked session reads through the live task CRD")
+
+		// Delete the CRD and sweep: the linked session's entries
+		// (including crdOwners) are wiped; the task-ID-keyed entries
+		// linger as stale state.
+		Expect(cachedK8s.Get(ctx, types.NamespacedName{Name: "is-rr-016", Namespace: "test-ns"}, &early)).To(Succeed())
+		Expect(cachedK8s.Delete(ctx, &early)).To(Succeed())
+		Expect(testSvc.PruneTerminalEntries(ctx)).To(Equal(1))
+
+		// (b) A NEW session with the SAME TaskID must not bind to the
+		// stale (deleted) CRD: the crdOwners liveness check skips the
+		// linkage, the session keeps its own deferred lifecycle, and its
+		// read works without any CRD existing.
+		_, err = testDec.Create(createCtx, &adksession.CreateRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016b"})
+		Expect(err).NotTo(HaveOccurred())
+		getRespB, err := testSvc.Get(ctx, &adksession.GetRequest{AppName: "kubernaut", UserID: "alice@corp", SessionID: "sess-016b"})
+		Expect(err).NotTo(HaveOccurred())
+		evtB := adksession.NewEvent(ctx, "inv-016b")
+		evtB.LLMResponse = model.LLMResponse{Content: &genai.Content{Role: "model", Parts: []*genai.Part{{Text: "016b turn"}}}}
+		evtB.Timestamp = time.Date(2026, 12, 21, 12, 1, 0, 0, time.UTC)
+		Expect(testSvc.AppendEvent(ctx, getRespB.Session, evtB)).To(Succeed())
+		result, err = testSvc.GetTranscript(ctx, session.TranscriptRequest{SessionID: "sess-016b", UserID: "alice@corp"})
+		Expect(err).NotTo(HaveOccurred(),
+			"the stale task entry must not bind the new session to the deleted CRD (fail-closed not_found would indicate a stale linkage)")
+		Expect(result.Events).To(HaveLen(1))
+	})
 })
 
 type allowAllAuthorizer struct{}

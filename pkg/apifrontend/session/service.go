@@ -105,11 +105,26 @@ type CRDSessionService struct {
 	// per-CRD lock across the whole UpdatePhase/forceSessionPhase body
 	// (attempt, commit, gauge move) makes the callback order follow the
 	// lock order, which follows the commit order.
+	//
+	// Growth note (OCR round-7): entries are never deleted — one mutex
+	// per distinct CRD name persists for the process lifetime
+	// (~O(sessions ever served), accepted). Deleting a held mutex from
+	// the sync.Map mid-transition would let a concurrent LoadOrStore
+	// create a second lock for the same name and break the
+	// serialization; eviction would require the lock itself to track
+	// holders. The bounded alternative — keying by sessionID-keyed state
+	// that IS swept — reintroduces the same problem after a sweep. If
+	// long-lived-process growth ever matters, replace with a refcounted
+	// lock pool.
 	phaseLocks sync.Map
 	// phaseCommitHook is a test-only seam fired between a transition's
 	// successful commit and its gauge move (OWNER-015): it lets the
 	// interleaving test pause the first transition exactly where the
 	// out-of-order-callback bug lives. Nil in production (zero cost).
+	// Guarded by mu (OCR round-7: the test installs/clears it while
+	// transitions are in flight). The hook runs while the per-CRD
+	// phase lock is HELD — a hook that waits on the same session's next
+	// transition will deadlock; wait on test channels instead.
 	phaseCommitHook func()
 }
 
@@ -220,10 +235,8 @@ func (s *CRDSessionService) Create(ctx context.Context, req *adksession.CreateRe
 	// (crdIndex, crdOwners, sessionPhases) uses the linked CRD name so
 	// the sweep, the gauge, and the read backstop share one identity.
 	effName := crdName
-	if cfg != nil && cfg.A2ATaskID != "" {
-		if taskCRD, ok := s.crdIndex[cfg.A2ATaskID]; ok && s.crdMaterialized[cfg.A2ATaskID] {
-			effName = taskCRD
-		}
+	if linked, ok := s.linkedTaskCRD(cfg); ok {
+		effName = linked
 	}
 	s.crdIndex[resp.Session.ID()] = effName
 	s.crdOwners[effName] = resp.Session.ID()
@@ -684,6 +697,30 @@ func (s *CRDSessionService) decSessionGauge(phase string) {
 	}
 }
 
+// linkedTaskCRD resolves the early-CRD linkage target for a Create call
+// (OCR round-7): the live task CRD registered by CreateInvestigationSession
+// under the config's A2A TaskID, when one exists. The caller MUST hold mu.
+//
+// Liveness: the task-ID-keyed entries are never cleaned up on Delete/sweep,
+// so a stale entry can outlive its CRD (task retry after the session was
+// deleted). crdOwners[taskCRD] is mapped iff a live registration exists
+// (every creation path registers it; Delete and the sweep remove it) —
+// link only when a live owner is present; otherwise the new session falls
+// back to its own deferred lifecycle instead of binding to a deleted CRD.
+func (s *CRDSessionService) linkedTaskCRD(cfg *CreateConfig) (string, bool) {
+	if cfg == nil || cfg.A2ATaskID == "" {
+		return "", false
+	}
+	taskCRD, hasTask := s.crdIndex[cfg.A2ATaskID]
+	if !hasTask || !s.crdMaterialized[cfg.A2ATaskID] {
+		return "", false
+	}
+	if _, live := s.crdOwners[taskCRD]; !live {
+		return "", false
+	}
+	return taskCRD, true
+}
+
 // lockSessionTransitions serializes each session's commit + gauge effects
 // (CodeRabbit r5027208770). Two transitions on one session can commit in
 // order but run their gauge callbacks in reverse; the value-checked
@@ -710,8 +747,14 @@ func (s *CRDSessionService) lockSessionTransitions(crdName string) func() {
 // successful commit and its gauge move (OWNER-015). It lets the
 // interleaving test pause the first transition exactly where the
 // out-of-order-callback bug lives, deterministically. Pass nil to clear.
+// Guarded by mu (OCR round-7): safe to install/clear while transitions are
+// in flight. CONSTRAINT: the hook runs while the per-CRD phase lock is
+// held — it must not wait on the same session's next transition (that
+// would deadlock); wait on test channels instead.
 func (s *CRDSessionService) SetPhaseCommitHookForTest(hook func()) {
+	s.mu.Lock()
 	s.phaseCommitHook = hook
+	s.mu.Unlock()
 }
 
 // MoveSessionGaugeForTest exposes moveSessionGauge for the scenario-B
@@ -1316,6 +1359,19 @@ type CreateISConfig struct {
 	JoinMode    v1alpha1.SessionJoinMode
 }
 
+// registerTaskCRDLink records the TaskID → CRD-name linkage that Create()'s
+// early-CRD path reads (OCR round-7): crdIndex[TaskID] + crdOwners[crdName] +
+// the materialized marker, in one critical section. Called from every
+// CreateInvestigationSession exit path that leaves a live IS CRD behind
+// (fresh create, reconcile-done idempotent re-entry, AlreadyExists).
+func (s *CRDSessionService) registerTaskCRDLink(crdName, taskID string) {
+	s.mu.Lock()
+	s.crdIndex[taskID] = crdName
+	s.crdOwners[crdName] = taskID
+	s.mu.Unlock()
+	s.markCRDMaterialized(taskID)
+}
+
 // CreateInvestigationSession creates an InvestigationSession CRD using the
 // deterministic naming convention is-{rr.Name} (aligned with RO child CRDs:
 // sp-{rr.Name}, ai-{rr.Name}, etc. per DD-AUDIT-CORRELATION-002).
@@ -1343,6 +1399,15 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 
 	done, result, err := s.reconcileExistingIS(ctx, crdName, cfg)
 	if done {
+		// Idempotent re-entry (existing non-terminal IS for the same
+		// user): the registry linkage below is what Create()'s early-CRD
+		// linkage reads, so the early return must register it too —
+		// otherwise a retried CreateInvestigationSession leaves
+		// crdIndex[TaskID] unset and the ADK session's retention
+		// backstop silently misses (OCR round-7).
+		if err == nil {
+			s.registerTaskCRDLink(crdName, cfg.TaskID)
+		}
 		return result, err
 	}
 
@@ -1353,16 +1418,16 @@ func (s *CRDSessionService) CreateInvestigationSession(ctx context.Context, cfg 
 
 	if err := s.client.Create(ctx, crd); err != nil {
 		if apierrors.IsAlreadyExists(err) {
+			// Same registration requirement as the reconcile-done branch
+			// above (OCR round-7): the CRD exists, so the linkage must be
+			// recorded even though nothing was created this call.
+			s.registerTaskCRDLink(crdName, cfg.TaskID)
 			return crdName, nil
 		}
 		return "", fmt.Errorf("create IS CRD: %w", err)
 	}
 
-	s.mu.Lock()
-	s.crdIndex[cfg.TaskID] = crdName
-	s.crdOwners[crdName] = cfg.TaskID
-	s.mu.Unlock()
-	s.markCRDMaterialized(cfg.TaskID)
+	s.registerTaskCRDLink(crdName, cfg.TaskID)
 
 	s.emitSessionCreatedAudit(ctx, cfg.Username, map[string]string{
 		"crd_name":  crdName,
