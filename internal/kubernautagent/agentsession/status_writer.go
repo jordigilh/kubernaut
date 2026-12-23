@@ -31,9 +31,12 @@ import (
 // (#2922) so the Lease Get it issues is distinguishable, at the client
 // interceptor layer, from the caller's qualification-time check — both hit
 // the same Lease object with the same semantics, but only the fence's Get
-// carries the marker. Production code uses it for log attribution; tests use
-// it to inject a takeover exactly inside the check→write window the fence
-// exists to close.
+// carries the marker. Production code only SETS the marker
+// (dispatchLeaseFence.check) and never reads it: the fenced-write log line
+// carries the tri-state owner/known outcome directly, with no marker
+// dependency. The sole reader is the test interceptor (isLeaseFenceGet),
+// which injects a takeover or fault exactly inside the check→write window
+// the fence exists to close.
 type leaseFenceContextKey struct{}
 
 func withLeaseFenceMarker(ctx context.Context) context.Context {

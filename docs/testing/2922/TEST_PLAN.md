@@ -42,7 +42,9 @@ identity:
 - The fence re-runs the existing tri-state `checkDispatchLeaseOwnership`
   against `d.holderIdentity`, with a context marker
   (`leaseFenceContextKey`) distinguishing the fence's Lease Get from the
-  caller's qualification check (test interception and log attribution).
+  caller's qualification check (call-site-scoped test interception; the
+  fenced-write log line itself carries the tri-state owner/known outcome
+  directly and never reads the marker).
   Fence outcomes: known not-owner → mutate never runs, `(false, "")` returns
   (the same contract as "nothing landed"); unknown → same. Both park in the
   caller and converge through the existing pending-retry machinery, whose own

@@ -1435,9 +1435,9 @@ contract — so the snapshot parks and converges through the unchanged
 pending-retry machinery (confirmed not-owner supersedes at qualification
 time; pre-#2896 keep-entry behavior preserved). The fence's Lease Get
 carries a context marker (`leaseFenceContextKey`) distinguishing it from
-the qualification check (log attribution, call-site-scoped test
-interception); a fenced-off write logs `owner`/`known` for SOC2 CC7.2
-postmortems. `writeTerminalStatus` keeps its unfenced 3-arg form (direct
+the qualification check (call-site-scoped test interception — production
+sets the marker but never reads it); a fenced-off write logs `owner`/`known`
+for SOC2 CC7.2 postmortems. `writeTerminalStatus` keeps its unfenced 3-arg form (direct
 unit-cell use; the #2885 cells seed no Lease), and the
 `StatusUserDriving` branch is fenced too. One extra successful Lease Get
 per normal terminal write is the retained-qualification-check cost,
