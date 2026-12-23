@@ -28,13 +28,14 @@ No change to the emission side (recovery logic) — persistence only.
 | UT-AF-2918-001 | UT (validatingStore lineage) | `degraded: "unresolved"` in Detail survives into the stored payload and passes `ValidateAuditEventRequest` (embedded-spec persist-path validation) | persisted `EventData` decodes as `ApifrontendSessionPhaseChangedPayload` with `Degraded == "unresolved"` | PASS |
 | UT-AF-2918-002 | UT (validatingStore lineage) | `degraded: "true"` survives persistence | `Degraded == "true"` | PASS |
 | UT-AF-2918-003 | UT (validatingStore lineage) | `degraded` key absent (ordinary confirmed transition) | `Degraded` unset — field absence, not empty string | PASS |
+| UT-AF-2918-004 | UT (validatingStore lineage) | out-of-contract `degraded` value (producer bug) | event still persists; marker skipped (containment per `ambiguityReasonValue` DD-AF-012 precedent — an invalid enum value must not drop the AU-12 event) | PASS |
 | UT-AF-1156-005 (regression) | UT | Existing event-type mapping for `session.phase_changed` | unchanged | PASS |
 
 Wiring Manifest / CHECKPOINT W: the field is consumed by the production persist path (`StoreAdapter.Emit` → `buildSessionPhaseChangedPayload` → ogen client → DS), proven by `UT-AF-2918-001..003` exercising the same `ValidateAuditEventRequest` the `BufferedAuditStore` applies before buffering (pattern: `store_adapter_audit_lifecycle_persist_test.go`, #2749).
 
 ## 4. Out of scope
 
-- Emission-side values other than the two contract values: the enum-constrained schema rejects unknown `degraded` values at the persist-path validation (fail-closed, SI-10), matching the validatingStore persist contract.
+- Emission-side values other than the two contract values: contained at the adapter (marker skipped, event persists — UT-AF-2918-004), per the `ambiguityReasonValue` DD-AF-012 precedent; the enum-constrained schema still rejects any bogus marker that would otherwise reach the DS boundary (SI-10).
 - Any read-side projection of the marker (nothing queries it yet; follow-up if the console needs it).
 
 ## 5. Gates

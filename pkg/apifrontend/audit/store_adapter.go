@@ -500,9 +500,17 @@ func buildSessionPhaseChangedPayload(e *Event) ogenclient.AuditEventRequestEvent
 	// on the ambiguous-commit paths; presence, not value, decides persistence
 	// (absent stays absent, never an empty string) so the stored AU-12 trail
 	// distinguishes confirmed, degraded-confirmed, and unresolved transitions.
+	// Containment follows the ambiguityReasonValue precedent (DD-AF-012): an
+	// out-of-contract value must not drop the AU-12 event — the marker has no
+	// safe default semantic, so it is skipped and the transition persists
+	// without it.
 	if v, ok := d["degraded"]; ok {
-		p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
-			ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+		switch ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v) {
+		case ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedUnresolved,
+			ogenclient.ApifrontendSessionPhaseChangedPayloadDegradedTrue:
+			p.Degraded = ogenclient.NewOptApifrontendSessionPhaseChangedPayloadDegraded(
+				ogenclient.ApifrontendSessionPhaseChangedPayloadDegraded(v))
+		}
 	}
 	return ogenclient.NewApifrontendSessionPhaseChangedPayloadAuditEventRequestEventData(p)
 }

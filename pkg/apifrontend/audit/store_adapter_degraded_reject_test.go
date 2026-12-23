@@ -9,15 +9,14 @@ import (
 	. "github.com/onsi/gomega"
 )
 
-// UT-AF-2918-004 documents the persist-path boundary for the degraded
-// marker (OCR round-1 finding, waived with reason): the adapter performs no
-// adapter-level enum validation — same convention as every other
-// enum-constrained payload field in this adapter (e.g. JoinMode) — and an
-// out-of-contract value is rejected fail-closed by the embedded-spec
-// persist-path validation (SI-10), never silently stored with a corrupted
-// marker.
-var _ = Describe("IT-AF-2918-004 [BR-AUDIT-005, SI-10]: an out-of-contract degraded value is rejected at the persist-path validation", func() {
-	It("drops the event rather than persisting a corrupted marker", func() {
+// UT-AF-2918-004 pins the containment boundary for a bogus degraded value
+// (OCR round-1 finding, fixed per the ambiguityReasonValue precedent,
+// DD-AF-012): the adapter skips an out-of-contract marker instead of
+// persisting it — an invalid enum value would otherwise fail the
+// embedded-spec persist-path validation and drop the whole AU-12 event for
+// the transition. The event itself must stay persistable.
+var _ = Describe("IT-AF-2918-004 [BR-AUDIT-005, AU-3, AU-12, SI-10]: an out-of-contract degraded value is contained, not allowed to drop the AU-12 event", func() {
+	It("persists the transition without the marker", func() {
 		store := &validatingStore{validate: sharedaudit.ValidateAuditEventRequest}
 		adapter := NewStoreAdapter(store, logr.Discard())
 		adapter.Emit(context.Background(), &Event{
@@ -32,6 +31,9 @@ var _ = Describe("IT-AF-2918-004 [BR-AUDIT-005, SI-10]: an out-of-contract degra
 				"degraded":   "bogus-value",
 			},
 		})
-		Expect(store.stored).To(BeEmpty(), "unknown value must be rejected at persist-path validation, not silently stored")
+		Expect(store.stored).To(HaveLen(1), "the transition must persist even when a producer emits a bogus marker value")
+		payload, ok := store.stored[0].EventData.GetApifrontendSessionPhaseChangedPayload()
+		Expect(ok).To(BeTrue())
+		Expect(payload.Degraded.IsSet()).To(BeFalse(), "a bogus marker must be skipped, never persisted")
 	})
 })
