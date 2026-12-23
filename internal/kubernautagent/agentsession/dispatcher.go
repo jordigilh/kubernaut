@@ -956,6 +956,22 @@ func (d *Dispatcher) unregisterDispatched(remediationID, sessionID string) {
 	delete(d.dispatched, remediationID)
 }
 
+// dispatchLeaseFence is the #2922 write-time ownership gate: it re-runs the
+// tri-state dispatch-Lease ownership check against this replica's
+// holderIdentity, with the leaseFenceContextKey marker so the fence's Lease
+// Get is distinguishable from the caller's qualification-time check (log
+// attribution and test interception). A fence instance is bound to one
+// AgentSession key and stateless beyond that, so a single value is reused
+// across updateStatusFenced's per-attempt re-evaluations.
+type dispatchLeaseFence struct {
+	d   *Dispatcher
+	key crclient.ObjectKey
+}
+
+func (f *dispatchLeaseFence) check(ctx context.Context) (owner bool, known bool) {
+	return f.d.checkDispatchLeaseOwnership(withLeaseFenceMarker(ctx), f.key)
+}
+
 // OnTerminal implements session.TerminalHookFunc (registered on
 // session.Manager at wiring time, cmd/kubernautagent/agentsession_wiring.go).
 // It is the SOLE status-writing path for outcomes reached after dispatch
@@ -1012,7 +1028,12 @@ func (d *Dispatcher) OnTerminal(snap session.TerminalSnapshot) {
 		d.parkPendingPublication(entry.key, snap)
 		return
 	}
-	applied, phase := d.writeTerminalStatus(context.Background(), entry.key, snap)
+	// #2922: write-time lease-identity fencing -- the qualification check
+	// above and the write below are not atomic; the fence re-establishes
+	// ownership inside the write's retry loop so a takeover in that window
+	// no-ops the write (parked here, retried, superseded).
+	fence := &dispatchLeaseFence{d: d, key: entry.key}
+	applied, phase := d.writeTerminalStatusFenced(context.Background(), entry.key, snap, fence)
 	if applied || isTerminalPhase(phase) {
 		if snap.Status != session.StatusUserDriving {
 			// CodeRabbit PR #2915 review: a UserDriving acknowledgement
@@ -1302,7 +1323,13 @@ func (d *Dispatcher) deliverPendingPublication(ctx context.Context, p pendingPub
 		d.bumpPendingPublicationAttempt(p)
 		return
 	}
-	applied, phase := d.writeTerminalStatus(ctx, p.key, p.snap)
+	// #2922: write-time lease-identity fencing on the retry path too -- the
+	// qualification check above and the write below are not atomic; the
+	// fence re-establishes ownership inside the write's retry loop so a
+	// takeover in that window no-ops the write (stays pending, next retry's
+	// qualification check supersedes on the confirmed not-owner).
+	fence := &dispatchLeaseFence{d: d, key: p.key}
+	applied, phase := d.writeTerminalStatusFenced(ctx, p.key, p.snap, fence)
 	if applied || isTerminalPhase(phase) {
 		d.finalizePendingPublication(p, "pending terminal publication acknowledged",
 			"applied", applied, "phase", phase)

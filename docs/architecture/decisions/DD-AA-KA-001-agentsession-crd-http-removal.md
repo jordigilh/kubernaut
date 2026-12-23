@@ -1415,6 +1415,65 @@ follow-ups rather than fixed here (owner authorization on #2915):
 `docs/testing/2896/TEST_PLAN.md`). No `cmd/` wiring change — the hooks and Reconciler this
 rides are already registered in `cmd/kubernautagent/agentsession_wiring.go`.
 
+## Amendment: #2922 — write-time lease-identity fencing for terminal status writes (2026-12-23)
+
+Narrows to its storage-level minimum this decision's #2896 residual bullet 1
+(the ORIGINAL OnTerminal check→write window; CodeRabbit PR #2915 architecture
+finding A). The qualification-time `checkDispatchLeaseOwnership` and the
+terminal `AgentSession.Status` write were not atomic: a dispatch-Lease
+takeover in that window could let a former owner's terminal outcome land on
+the successor's attempt when the CR's `Status.SessionID` was empty or stale.
+
+**Resolution** (the issue's approved fix direction — consume-time
+re-verification, same discipline the pending machinery applies to attempt
+identity): the two production terminal writers (`OnTerminal`,
+`deliverPendingPublication`) now pass a `dispatchLeaseFence` into
+`updateStatusFenced`'s retry loop, which re-establishes tri-state Lease
+ownership before EVERY mutate attempt (re-fenced on conflict retry). Known
+not-owner and unresolvable both return `(false, "")` — the "nothing landed"
+contract — so the snapshot parks and converges through the unchanged
+pending-retry machinery (confirmed not-owner supersedes at qualification
+time; pre-#2896 keep-entry behavior preserved). The fence's Lease Get
+carries a context marker (`leaseFenceContextKey`) distinguishing it from
+the qualification check (call-site-scoped test interception — production
+sets the marker but never reads it); a fenced-off write logs `owner`/`known`
+for SOC2 CC7.2 postmortems. `writeTerminalStatus` keeps its unfenced 3-arg form (direct
+unit-cell use; the #2885 cells seed no Lease). The `StatusUserDriving`
+branch deliberately ignores the fence: an interactive hold owns no pending
+machinery, so a fenced-off write would be an unretried drop of the
+interactive marker (CodeRabbit PR #2926 review). One extra successful Lease
+Get per normal terminal write is the retained-qualification-check cost,
+accepted for the existing tri-state park/supede classification and logs.
+
+Residuals (CodeRabbit PR #2926 review; the repo owner's merge of PR #2926 is
+the recorded acceptance, per the #2884 plan-of-record precedent): (1) the
+fence NARROWS the
+takeover-to-write race, it does not close it — a reclaim in the final
+Lease-read-to-Update window can still slip through, because a Lease update
+does not bump the AgentSession's resourceVersion and Status-update
+preconditions cannot contend on Lease identity; closing it fully would need
+storage-enforced conditional state coupling the Lease to the CR write
+(rejected with #2896 option B's multi-writer-surface rationale). (2) No
+guaranteed exhaustion-before-reclaim ordering: the epoch-aware reclaim path
+(`dispatchLeaseNeedsReclaim`) can fire while the dispatch Lease is fresh if
+the former owner's epoch is stale, and the pending budget bounds delivery
+attempts, not elapsed lifetime; the ~10min typical bound holds only under
+the quiescent-case assumptions (live owner renewing both Leases, ~30s
+resync scheduling).
+
+Sibling writers stay unfenced with explicit accepted-risk justifications
+(`cancelOnTimeout`'s deliberately replica-independent deadline enforcement;
+`writeDispatchedStatus`/`writeFailedStatus` running post-acquire as the
+Lease holder by construction; `OnInteractiveUpgrade`'s benign
+human-takeover metadata): `docs/testing/2922/TEST_PLAN.md` §1.3.
+
+**Implemented**: `internal/kubernautagent/agentsession/dispatcher.go`
+(`dispatchLeaseFence`, fenced `OnTerminal`/`deliverPendingPublication` call
+sites) and `status_writer.go` (`updateStatusFenced`, `writeTerminalStatus`
+fence threading); cells `UT-KA-2922-001..004`
+(`terminal_pending_2896_test.go`, `docs/testing/2922/TEST_PLAN.md`). No
+`cmd/` wiring change.
+
 ## Consequences
 
 - **RBAC surface shrinks** for AA (drops IS Get/List/Watch, retaining only a narrow write-only
