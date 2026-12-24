@@ -181,7 +181,7 @@ func waitForDemoConsoleAccessRBAC(ctx context.Context, kubeconfigPath, group str
 			err = fmt.Errorf("SubjectAccessReview denied kubernaut.ai/console for user %s in group %s: %s",
 				demoConsoleReaderSARUser, group, result.Status.Reason)
 		}
-		if sleepErr := sleepOrDone(pollCtx, 2*time.Second); sleepErr != nil {
+		if sleepErr := sleepOrDone(pollCtx); sleepErr != nil {
 			return fmt.Errorf("demo console access RBAC SAR did not allow console access within 60s: %w", err)
 		}
 	}
@@ -243,7 +243,7 @@ func waitForDemoConsoleRBAC(ctx context.Context, kubeconfigPath, namespace, grou
 			_, _ = fmt.Fprintf(writer, "  ✅ console-access and console-reader SARs verified for %s/%s\n", group, namespace)
 			return nil
 		}
-		if sleepErr := sleepOrDone(pollCtx, 2*time.Second); sleepErr != nil {
+		if sleepErr := sleepOrDone(pollCtx); sleepErr != nil {
 			return fmt.Errorf("demo console RBAC SARs did not allow console access within 60s: %w", err)
 		}
 	}
