@@ -2157,7 +2157,7 @@ var (
 // Every read (Secret + polling) is bounded by the convergence budget so a
 // stalled client cannot exceed it.
 func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
-	readCtx, cancelRead := context.WithTimeout(ctx, operatorAuthWebhookCAConvergenceTimeout)
+	readCtx, cancelRead, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(ctx)
 	defer cancelRead()
 	clientset, err := getKubernetesClient(config.KubeconfigPath)
 	if err != nil {
@@ -2165,6 +2165,13 @@ func WaitForOperatorAuthWebhookCAConvergence(ctx context.Context, config Operato
 	}
 	caBundle, err := readOperatorAuthWebhookCA(readCtx, config.KubeconfigPath, config.Namespace)
 	if err != nil {
+		if operatorAuthWebhookCAConvergenceBudgetExpired(readCtx, budgetDeadline) {
+			// The Secret read exhausted the convergence budget before polling
+			// could start. Collect the same operator-side diagnostics, but
+			// name the actual stall — a missing Secret or broken kubeconfig is
+			// not evidence of a pre-#701 operator (CodeRabbit #2933).
+			return operatorAuthWebhookCAConvergenceTimedOut(readCtx, config, errors.New("timed out reading the authwebhook-tls Secret within the caBundle convergence budget; verify the Secret exists and was rendered by the operator"), writer)
+		}
 		return err
 	}
 	return waitForOperatorAuthWebhookCAConvergence(readCtx, clientset, config, caBundle, writer)
@@ -2183,6 +2190,34 @@ func readOperatorAuthWebhookCA(ctx context.Context, kubeconfigPath, namespace st
 	return caBundle, nil
 }
 
+// applyOperatorAuthWebhookCAConvergenceBudget bounds ctx by the convergence
+// budget when the caller has no deadline or its own deadline is later. When
+// the caller's EARLIER deadline governs, the returned budget deadline is the
+// zero time: any expiry then belongs to the caller, not to the convergence
+// budget, and must not be misattributed as a convergence timeout (OCR:
+// deadline-exceeded misattribution on parent deadlines).
+func applyOperatorAuthWebhookCAConvergenceBudget(ctx context.Context) (context.Context, context.CancelFunc, time.Time) {
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline && time.Until(deadline) <= operatorAuthWebhookCAConvergenceTimeout {
+		wrapped, cancel := context.WithCancel(ctx)
+		return wrapped, cancel, time.Time{}
+	}
+	bounded, cancel := context.WithTimeout(ctx, operatorAuthWebhookCAConvergenceTimeout)
+	budgetDeadline, _ := bounded.Deadline()
+	return bounded, cancel, budgetDeadline
+}
+
+// operatorAuthWebhookCAConvergenceBudgetExpired reports whether the
+// convergence budget (as installed by applyOperatorAuthWebhookCAConvergenceBudget)
+// is what expired — as opposed to a caller's own earlier deadline or a
+// cancellation.
+func operatorAuthWebhookCAConvergenceBudgetExpired(ctx context.Context, budgetDeadline time.Time) bool {
+	if !errors.Is(ctx.Err(), context.DeadlineExceeded) || budgetDeadline.IsZero() {
+		return false
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	return hasDeadline && deadline.Equal(budgetDeadline)
+}
+
 // waitForOperatorAuthWebhookCAConvergence polls the operator-owned AuthWebhook
 // webhook configurations until the operator has populated every
 // clientConfig.caBundle with the authwebhook-tls Secret's ca.crt (proven by
@@ -2190,36 +2225,42 @@ func readOperatorAuthWebhookCA(ctx context.Context, kubeconfigPath, namespace st
 // timeout surfaces operator diagnostics so a non-converging operator (e.g.
 // an image older than kubernaut-operator#701) is debuggable. Callers without
 // a deadline get the convergence budget applied; a stalled API read cannot
-// outlive it, and expiry routes through the timeout-error and diagnostic
-// path rather than surfacing a bare context error from a Get.
+// outlive it, and budget expiry routes through the timeout-error and
+// diagnostic path rather than surfacing a bare context error from a Get.
 func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kubernetes.Interface, config OperatorDeploymentConfig, caBundle []byte, writer io.Writer) error {
-	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		bounded, cancel := context.WithTimeout(ctx, operatorAuthWebhookCAConvergenceTimeout)
-		defer cancel()
-		ctx = bounded
-	}
+	ctx, cancelBudget, budgetDeadline := applyOperatorAuthWebhookCAConvergenceBudget(ctx)
+	defer cancelBudget()
 	mutatingName := config.Namespace + "-authwebhook-mutating"
 	validatingName := config.Namespace + "-authwebhook-validating"
+	var lastReadErr error
 	for {
 		mutating, validating, _, err := getOperatorAuthWebhookConfigurations(ctx, clientset, mutatingName, validatingName)
 		if err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
+			if operatorAuthWebhookCAConvergenceBudgetExpired(ctx, budgetDeadline) {
+				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, operatorAuthWebhookCAConvergenceTimeoutCause(lastReadErr), writer)
 			}
-			return err
-		}
-		if operatorAuthWebhookCABundlesConverged(mutating, validating, caBundle) {
-			_, _ = fmt.Fprintln(writer, "  ✅ operator converged AuthWebhook webhook CA bundles to the authwebhook-tls ca.crt")
-			return nil
+			// Transient read failures (throttling, momentary connection
+			// blips) poll within the budget exactly like NotFound — one blip
+			// must not abort the deployment with a bare read error
+			// (OCR: only budget expiry surfaces diagnostics).
+			lastReadErr = err
+			_, _ = fmt.Fprintf(writer, "  ⚠️ AuthWebhook webhook configuration read failed (retrying within the convergence budget): %v\n", err)
+		} else {
+			lastReadErr = nil
+			if operatorAuthWebhookCABundlesConverged(mutating, validating, caBundle) {
+				_, _ = fmt.Fprintln(writer, "  ✅ operator converged AuthWebhook webhook CA bundles to the authwebhook-tls ca.crt")
+				return nil
+			}
 		}
 		select {
 		case <-ctx.Done():
-			// Only budget expiry is a convergence timeout with diagnostics;
-			// a cancelled parent context (suite shutdown) propagates promptly
+			// Only the convergence budget's expiry is a convergence timeout
+			// with diagnostics; a cancelled parent context (suite shutdown)
+			// or the caller's own earlier deadline propagates promptly
 			// without spending the diagnostics budget or misreporting the
 			// operator as pre-#701.
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, writer)
+			if operatorAuthWebhookCAConvergenceBudgetExpired(ctx, budgetDeadline) {
+				return operatorAuthWebhookCAConvergenceTimedOut(ctx, config, operatorAuthWebhookCAConvergenceTimeoutCause(lastReadErr), writer)
 			}
 			return ctx.Err()
 		case <-time.After(operatorAuthWebhookCAConvergencePeriod):
@@ -2227,16 +2268,33 @@ func waitForOperatorAuthWebhookCAConvergence(ctx context.Context, clientset kube
 	}
 }
 
-// operatorAuthWebhookCAConvergenceTimeout reports the convergence timeout
+// operatorAuthWebhookCAConvergenceTimeoutCause builds the timeout cause from
+// the last poll outcome: persistent read failures name the read path (the
+// operator may be fine — the API read is what kept failing), otherwise the
+// cause names the missing convergence capability.
+func operatorAuthWebhookCAConvergenceTimeoutCause(lastReadErr error) error {
+	if lastReadErr != nil {
+		return fmt.Errorf("timed out waiting for operator AuthWebhook caBundle convergence; webhook configuration reads kept failing within the budget (last error: %w); verify the API server is reachable and the operator image includes kubernaut-operator#701", lastReadErr)
+	}
+	return errors.New("timed out waiting for operator AuthWebhook caBundle convergence; verify the operator image includes kubernaut-operator#701")
+}
+
+// operatorAuthWebhookCAConvergenceTimedOut reports the convergence timeout
 // and surfaces operator-side evidence (controller logs and application
 // events). Diagnostics run under their own bounded context derived without
 // the expired deadline so collection is never suppressed by the timeout it
 // reports — and can never itself block indefinitely.
-func operatorAuthWebhookCAConvergenceTimedOut(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
+// operatorAuthWebhookCAConvergenceTimedOut reports the convergence timeout
+// (whose cause names what actually stalled) and surfaces operator-side
+// evidence (controller logs and application events). Diagnostics run under
+// their own bounded context derived without the expired deadline so
+// collection is never suppressed by the timeout it reports — and can never
+// itself block indefinitely.
+func operatorAuthWebhookCAConvergenceTimedOut(ctx context.Context, config OperatorDeploymentConfig, cause error, writer io.Writer) error {
 	diagnosticsCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), operatorAuthWebhookCAConvergenceDiagnosticsTimeout)
 	defer cancel()
 	dumpOperatorCAConvergenceDiagnostics(diagnosticsCtx, config, writer)
-	return errors.New("timed out waiting for operator AuthWebhook caBundle convergence; verify the operator image includes kubernaut-operator#701")
+	return cause
 }
 
 // operatorAuthWebhookCABundleRevisionAnnotation mirrors kubernaut-operator's
@@ -2296,7 +2354,11 @@ var legacyAuthWebhookCABundlePatchTimeout = 2 * time.Minute
 
 func ensureOperatorAuthWebhookCABundleLegacy(ctx context.Context, config OperatorDeploymentConfig, writer io.Writer) error {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
-		bounded, cancel := context.WithTimeout(ctx, legacyAuthWebhookCABundlePatchTimeout)
+		// One poll period of slack over the loop's own deadline so the loop's
+		// descriptive timer error wins deterministically instead of racing
+		// this context's bare DeadlineExceeded (OCR: the two clocks must not
+		// race).
+		bounded, cancel := context.WithTimeout(ctx, legacyAuthWebhookCABundlePatchTimeout+legacyAuthWebhookCABundlePatchPeriod)
 		defer cancel()
 		ctx = bounded
 	}
@@ -2374,6 +2436,12 @@ func operatorCAConvergenceDiagnosticsCommands(config OperatorDeploymentConfig) [
 	}
 }
 
+// operatorCAConvergenceCollector runs a kubectl diagnostic collection.
+// Package-level so the timeout specs can record invocations and prove both
+// collections actually execute (CodeRabbit: assert that diagnostic commands
+// run, not only their labels). Swapped per-spec with a defer restore.
+var operatorCAConvergenceCollector = kubectlDiagnostic
+
 // dumpOperatorCAConvergenceDiagnostics surfaces operator-side evidence
 // (controller logs and events) when caBundle convergence does not happen. It
 // is best-effort: diagnostics must never mask the convergence timeout error.
@@ -2385,7 +2453,7 @@ func dumpOperatorCAConvergenceDiagnostics(ctx context.Context, config OperatorDe
 	}
 	for index, args := range commands {
 		_, _ = fmt.Fprintf(writer, "  ❌ collecting %s:\n", labels[index])
-		_, _ = fmt.Fprintln(writer, kubectlDiagnostic(ctx, config.KubeconfigPath, args...))
+		_, _ = fmt.Fprintln(writer, operatorCAConvergenceCollector(ctx, config.KubeconfigPath, args...))
 	}
 	_, _ = fmt.Fprintf(writer, "  ❌ AuthWebhook CA bundles did not converge; operator diagnostics above are from namespace %s\n", operatorNamespaceForConfig(config))
 }

@@ -19,6 +19,9 @@ package infrastructure
 import (
 	"bytes"
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -216,22 +219,31 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			validating := buildValidating(nil)
 			clientset = fake.NewSimpleClientset(mutating, validating)
 
+			// Both diagnostic collections must run, each labeled uniquely so
+			// removing either call fails this spec (CodeRabbit: assert log and
+			// event collection, not a shared header word). The recording fake
+			// proves the kubectl invocations EXECUTE, not just their labels.
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
 			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
 			Expect(err).To(HaveOccurred())
 			Expect(err.Error()).To(ContainSubstring("timed out waiting for operator AuthWebhook caBundle convergence"))
 
-			// Both diagnostic collections must run, each labeled uniquely so
-			// removing either call fails this spec (CodeRabbit: assert log and
-			// event collection, not a shared header word).
 			output := writer.String()
 			Expect(output).To(ContainSubstring("collecting operator controller logs (deployment/" + operatorManagerDeploymentName + ")"))
 			Expect(output).To(ContainSubstring("collecting application events (kubernaut-system)"))
-			commands := operatorCAConvergenceDiagnosticsCommands(convergenceConfig())
-			Expect(commands).To(HaveLen(2))
-			Expect(commands[0]).To(ContainElement("logs"), "the first collection reads operator controller-manager logs")
-			Expect(commands[0]).To(ContainElement("deployment/" + operatorManagerDeploymentName))
-			Expect(commands[1]).To(ContainElement("events"), "the second collection reads application events")
-			Expect(commands[1]).To(ContainElement("-n"))
+			Expect(invoked).To(HaveLen(2), "both diagnostic collections must run on the timeout path")
+			Expect(invoked[0]).To(ContainElement("logs"), "the first collection reads operator controller-manager logs")
+			Expect(invoked[0]).To(ContainElement("deployment/" + operatorManagerDeploymentName))
+			Expect(invoked[0]).To(ContainElement(operatorNamespaceForConfig(convergenceConfig())), "log collection targets the operator namespace")
+			Expect(invoked[1]).To(ContainElement("events"), "the second collection reads application events")
+			Expect(invoked[1]).To(ContainElement(convergenceConfig().Namespace), "event collection targets the application namespace")
 		})
 
 		It("UT-2764-007 [BR-E2E-001]: every pre-#701 release image keeps the legacy patch; dev/post-#701 targets converge", func() {
@@ -300,16 +312,144 @@ var _ = Describe("operator-managed AuthWebhook caBundle convergence (kubernaut#2
 			validating := buildValidating(nil)
 			clientset = fake.NewSimpleClientset(mutating, validating)
 
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
 			cancelled, cancel := context.WithCancel(context.Background())
 			cancel()
 			err := waitForOperatorAuthWebhookCAConvergence(cancelled, clientset, convergenceConfig(), []byte(secretCA), writer)
 			Expect(err).To(MatchError(context.Canceled),
 				"a cancelled parent context must propagate as-is, not as a convergence timeout")
-			Expect(writer.String()).ToNot(ContainSubstring("collecting operator controller logs"),
-				"cancellation must not spend the diagnostics budget or misreport the operator as pre-#701")
+			Expect(invoked).To(BeEmpty(),
+				"cancellation must not run diagnostic collections, spend the diagnostics budget, or misreport the operator as pre-#701")
+		})
+
+		It("UT-2764-012 [BR-E2E-001]: Secret-read budget expiry routes through the timeout diagnostics with a distinct cause (CodeRabbit: no bare Secret-read timeout error)", func() {
+			// Deterministic construction (adversarial-plan-review blocker):
+			// a ZERO convergence budget means readCtx is already expired when
+			// the kubectl Secret read runs, so the expiry branch is taken
+			// deterministically regardless of how fast kubectl fails.
+			origTimeout := operatorAuthWebhookCAConvergenceTimeout
+			operatorAuthWebhookCAConvergenceTimeout = 0
+			defer func() { operatorAuthWebhookCAConvergenceTimeout = origTimeout }()
+
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
+			// A parseable kubeconfig pointing at an unreachable server so
+			// client construction succeeds and the Secret read is reached.
+			kubeconfigPath := filepath.Join(GinkgoT().TempDir(), "kubeconfig")
+			Expect(os.WriteFile(kubeconfigPath, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: c
+  cluster:
+    server: https://127.0.0.1:1
+contexts:
+- name: c
+  context:
+    cluster: c
+    user: u
+current-context: c
+users:
+- name: u
+  user: {}
+`), 0o600)).To(Succeed())
+			config := convergenceConfig()
+			config.KubeconfigPath = kubeconfigPath
+
+			err := WaitForOperatorAuthWebhookCAConvergence(context.Background(), config, writer)
+			Expect(err).To(HaveOccurred())
+			Expect(err.Error()).To(ContainSubstring("timed out reading the authwebhook-tls Secret"),
+				"the Secret-read expiry must name the actual stall, not misattribute it to a pre-#701 operator")
+			Expect(err.Error()).ToNot(ContainSubstring("verify the operator image includes"),
+				"a failed Secret read is not evidence about the operator revision")
+			Expect(invoked).To(HaveLen(2),
+				"the Secret-read timeout still collects operator logs and application events")
+		})
+		It("UT-2764-013 [BR-E2E-001]: transient webhook-configuration read errors poll within the budget instead of aborting the deployment (OCR: only budget expiry aborts)", func() {
+			mutating := buildMutating(nil)
+			validating := buildValidating(nil)
+			clientset = fake.NewSimpleClientset(mutating, validating)
+
+			getCalls := 0
+			mutatingGVR := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "mutatingwebhookconfigurations"}
+			validatingGVR := schema.GroupVersionResource{Group: "admissionregistration.k8s.io", Version: "v1", Resource: "validatingwebhookconfigurations"}
+			clientset.PrependReactor("get", "mutatingwebhookconfigurations", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				getCalls++
+				if getCalls <= 2 {
+					// A transient non-NotFound error (throttling, connection
+					// blip) must not abort: the wait keeps polling.
+					return true, nil, errors.New("transient API hiccup")
+				}
+				// Third poll: the operator converges.
+				obj, err := clientset.Tracker().Get(mutatingGVR, "", mutating.Name)
+				if err != nil {
+					return false, nil, err
+				}
+				converged := obj.(*admissionregistrationv1.MutatingWebhookConfiguration).DeepCopy()
+				for index := range converged.Webhooks {
+					converged.Webhooks[index].ClientConfig.CABundle = []byte(secretCA)
+				}
+				stampOperatorRevision(converged)
+				_ = clientset.Tracker().Update(mutatingGVR, converged, "")
+				obj, err = clientset.Tracker().Get(validatingGVR, "", validating.Name)
+				if err != nil {
+					return false, nil, err
+				}
+				convergedValidating := obj.(*admissionregistrationv1.ValidatingWebhookConfiguration).DeepCopy()
+				for index := range convergedValidating.Webhooks {
+					convergedValidating.Webhooks[index].ClientConfig.CABundle = []byte(secretCA)
+				}
+				stampOperatorRevision(convergedValidating)
+				_ = clientset.Tracker().Update(validatingGVR, convergedValidating, "")
+				return false, nil, nil
+			})
+
+			err := waitForOperatorAuthWebhookCAConvergence(context.Background(), clientset, convergenceConfig(), []byte(secretCA), writer)
+			Expect(err).NotTo(HaveOccurred(), "a transient read error must not abort the convergence wait")
+			Expect(writer.String()).To(ContainSubstring("retrying within the convergence budget"))
+			Expect(writer.String()).To(ContainSubstring("operator converged AuthWebhook webhook CA bundles"))
+		})
+		It("UT-2764-014 [BR-E2E-001]: a caller's own earlier deadline is never misattributed as a convergence timeout (OCR: parent-deadline misattribution)", func() {
+			mutating := buildMutating(nil)
+			validating := buildValidating(nil)
+			clientset = fake.NewSimpleClientset(mutating, validating)
+
+			var invoked [][]string
+			origCollector := operatorCAConvergenceCollector
+			operatorCAConvergenceCollector = func(ctx context.Context, kubeconfigPath string, args ...string) string {
+				invoked = append(invoked, args)
+				return collectedDiagnostics
+			}
+			defer func() { operatorCAConvergenceCollector = origCollector }()
+
+			// The caller's deadline (50ms) is EARLIER than the 2s convergence
+			// budget, so its expiry belongs to the caller: no convergence
+			// timeout error, no diagnostics, no pre-#701 misreport.
+			parentCtx, cancelParent := context.WithTimeout(context.Background(), 50*time.Millisecond)
+			defer cancelParent()
+			err := waitForOperatorAuthWebhookCAConvergence(parentCtx, clientset, convergenceConfig(), []byte(secretCA), writer)
+			Expect(err).To(MatchError(context.DeadlineExceeded),
+				"the caller's own deadline must propagate as-is")
+			Expect(err.Error()).ToNot(ContainSubstring("verify the operator image includes"),
+				"caller deadline expiry is not evidence about the operator revision")
+			Expect(invoked).To(BeEmpty(), "caller deadline expiry must not run convergence diagnostics")
 		})
 	})
 })
+
+const collectedDiagnostics = "collected"
 
 func strPtr(value string) *string {
 	return &value
