@@ -164,6 +164,15 @@ pass at 0 open findings before PR (methodology Tier 1 #5).
   event on the next reconcile; there is no query-time dedupe for this event
   type — the duplicate is visible-but-benign in the timeline (adversarial
   finding 2, post-implementation loop).
+- Migration boundary (waived, OCR sig 5bf8529fa799ac26): the
+  `BackstopExceeded` marker is only set by checkInvestigationTimeout from
+  this deploy onward; analyses that failed at the backstop BEFORE the
+  deploy never carry it, so their late terminal results are unobserved.
+  Exposure is a one-deploy-window intersection of the already
+  triply-faulty deep tail. A post-hoc backfill cannot distinguish backstop
+  failures from ordinary processed failures (the marker's entire purpose),
+  and a legacy-signature fallback would reintroduce the misfire the marker
+  fixed. Recorded in .opencodereview/waivers.json.
 - The retry cadence is a fixed 30s RequeueAfter with no escalation: the
   retry population is bounded to deep-tail analyses only and the loop ends
   when the store recovers; per-object attempt state would need a new
